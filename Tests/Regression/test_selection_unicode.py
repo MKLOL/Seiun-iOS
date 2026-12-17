@@ -24,7 +24,14 @@ assert(select.isJapaneseChar('𠮷'));
 const first = { textContent: '𠮷野' }, second = { textContent: '家です。' };
 select.getCharacterAtPoint = () => ({ node: first, offset: 0 });
 select.findParagraph = () => document.body;
-select.createWalker = () => ({ currentNode: first, nextNode() { if (this.currentNode === first) return this.currentNode = second; return null; } });
+select.createWalker = () => ({
+  currentNode: first,
+  nextNode() { if (this.currentNode === first) return this.currentNode = second; return null; },
+  previousNode() { if (this.currentNode === second) return this.currentNode = first; return null; }
+});
+assert.equal(select.precedingText(select.createWalker(), {node:second,offset:0}, false), '𠮷野');
+assert.equal(select.precedingText(select.createWalker(), {node:second,offset:1}, false), '野家');
+assert.equal(select.precedingText(select.createWalker(), {node:first,offset:0}, false), '');
 select.getSentence = () => '𠮷野家です。';
 select.getSelectionRect = () => ({x:0,y:0,width:10,height:10});
 for (const [limit, expected] of [[1, '𠮷'], [2,'𠮷野'], [3,'𠮷野家'], [20,'𠮷野家です']]) {
@@ -55,6 +62,8 @@ select.clearSelection();
 window.hoshiManga = {paintWordHighlight: () => true, clearWordHighlight() {}};
 document.body.closest = () => ({dataset:{hoshiBlock:'p1b2', ocrText:base.textContent + wrapped.textContent}});
 assert.equal(select.selectText(0, 0, 16), '食べなくちゃ');
+assert.equal(message.precedingText, '𠮷は');
+assert.equal(select.precedingText(select.createWalker(), {node:wrapped,offset:3}, true), 'は食べ');
 assert.deepStrictEqual(message.mangaContext, {id:'p1b2', text:'𠮷は食べ\nなくちゃ。', offset:3});
 ranges.length = 0;
 assert(select.highlightSelection(6));

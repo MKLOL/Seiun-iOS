@@ -251,7 +251,9 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                 let request = selectionEpoch
                 selectionTask = Task { [weak self] in
                     guard let self, let webView = self.webView, request == self.selectionEpoch else { return }
-                    let selection = SelectionData(text: text, sentence: sentence, rect: CGRect(x: x, y: y, width: width, height: height))
+                    let selection = SelectionData(text: text, sentence: sentence,
+                        rect: CGRect(x: x, y: y, width: width, height: height),
+                        precedingText: body["precedingText"] as? String ?? "")
                     let matched = await self.parent.onSelect(index, selection)
                     guard !Task.isCancelled, request == self.selectionEpoch else { return }
                     if let matched {

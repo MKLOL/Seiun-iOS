@@ -176,7 +176,9 @@ struct DictionarySearchView: View {
         guard !Task.isCancelled else { return nil }
         lookupGeneration += 1
         let generation = lookupGeneration
-        let snapshot = await LookupEngine.shared.lookupTapAsync(selection.text, maxResults: maxResults, scanLength: scanLength)
+        let snapshot = await LookupEngine.shared.lookupTapAsync(
+            selection.text, maxResults: maxResults, scanLength: scanLength, precedingText: selection.precedingText
+        )
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
         let lookupResults = snapshot.results
         let dictionaryStyles = snapshot.styles

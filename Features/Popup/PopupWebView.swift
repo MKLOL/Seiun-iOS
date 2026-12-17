@@ -329,7 +329,8 @@ struct PopupWebView: UIViewRepresentable {
                     width: w * zoom,
                     height: h * zoom
                 )
-                let selectionData = SelectionData(text: text, sentence: sentence, rect: rect)
+                let selectionData = SelectionData(text: text, sentence: sentence, rect: rect,
+                                                  precedingText: body["precedingText"] as? String ?? "")
                 
                 redirectGeneration += 1
                 selectionTask?.cancel()

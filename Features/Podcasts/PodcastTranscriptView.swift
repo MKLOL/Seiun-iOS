@@ -95,7 +95,8 @@ struct PodcastTranscriptView: View {
                 playback.playOriginal(episode, from: transcript.lines[index].start)
             }, onSelect: { index, selection in
                 let positioned = SelectionData(text: selection.text, sentence: selection.sentence,
-                    rect: selection.rect.offsetBy(dx: transcriptFrame.minX, dy: transcriptFrame.minY))
+                    rect: selection.rect.offsetBy(dx: transcriptFrame.minX, dy: transcriptFrame.minY),
+                    precedingText: selection.precedingText)
                 return await lookup.select(positioned, line: index, config: config, pause: playback.pause)
             }, onScroll: { following = false; dismissLookup() }, onTapOutside: dismissLookup)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.coordinateSpace)) } action: { transcriptFrame = $0 }

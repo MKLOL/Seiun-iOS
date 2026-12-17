@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import CHoshiDicts
+import Foundation
+
+/// Score an existing dictionary alternative from the characters around its boundary.
+/// The bundled signed-byte weights use the same feature indices as JapaneseBoundary on Android.
+nonisolated struct JapaneseBoundary {
+    static let shared: JapaneseBoundary? = {
+        guard let url = Bundle.main.url(forResource: "JapaneseBoundary", withExtension: "bin"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return JapaneseBoundary(data: data)
+    }()
+
+    private let weights: [Int8]
+
+    init?(data: Data) {
+        guard data.count == 65_536 else { return nil }
+        weights = data.withUnsafeBytes { Array($0.bindMemory(to: Int8.self)) }
+    }
+
+    /// Native rows are ordered by decreasing matched length. Score only the first
+    /// entry at each length, so equal-length choices keep dictionary ordering.
+    func select(scan: String, precedingText: String, top: String, hits: [LookupResult],
+                lookup: (String) -> [LookupResult] = { _ in [] }) -> LookupResult? {
+        let n = top.utf16.count
+        guard n >= 2, hits.count > 1, scan.hasPrefix(top), let unit = top.utf16.first,
+              Self.symbol(unit) < 93, let first = hits.first, first.trace.isEmpty else { return nil }
+        var previous = n
+        var winner: LookupResult?
+        let topLiteral = top == cxxStringToSwift(first.term.expression)
+        // Require stronger evidence when splitting a verbatim dictionary entry.
+        var best = topLiteral ? 50 : 28
+        let left = precedingText.utf16.suffix(3).map(Self.symbol)
+        let input = scan.utf16.map(Self.symbol)
+        for hit in hits.dropFirst() {
+            let word = cxxStringToSwift(hit.matched)
+            let k = word.utf16.count
+            guard k > 0, k < previous, top.hasPrefix(word) else { continue }
+            previous = k
+            let shortLiteral = word == cxxStringToSwift(hit.term.expression)
+            let shape = (topLiteral ? 4 : 0) | (hit.trace.isEmpty ? 0 : 2) | (shortLiteral ? 1 : 0)
+            let value = score(left: left, scan: input, n: n, k: k, shape: shape)
+            if value > best {
+                best = value
+                winner = hit
+            }
+            if k == 1 { break }
+        }
+        // The result cap can hide a one-character particle behind homophones.
+        // Only make a second query for a high-confidence split, and require the
+        // actual literal particle instead of another character with the same reading.
+        if previous > 1, hits.count >= 16, let initial = top.first, "はがをにもへのとで".contains(initial) {
+            let shape = (topLiteral ? 4 : 0) | 1
+            if score(left: left, scan: input, n: n, k: 1, shape: shape) > max(best, 32) {
+                let particle = String(initial)
+                if let row = lookup(particle).first(where: {
+                    cxxStringToSwift($0.matched) == particle && cxxStringToSwift($0.term.expression) == particle
+                        && $0.trace.isEmpty
+                }) { return row }
+            }
+        }
+        return winner
+    }
+
+    private static func symbol(_ unit: UInt16) -> Int {
+        switch unit {
+        case 0x3041...0x3096: return Int(unit) - 0x3041 + 1
+        case 0x30FC: return 90
+        case 0x30A1...0x30FA: return 91
+        case 0x3005, 0xD800...0xDFFF: return 92
+        default: return Unicode.Scalar(unit)?.properties.isIdeographic == true ? 92 : 93
+        }
+    }
+
+    private func score(left: [Int], scan: [Int], n: Int, k: Int, shape: Int) -> Int {
+        func kind(_ symbol: Int) -> Int { symbol == 0 ? 0 : symbol < 90 ? 1 : symbol - 88 }
+        func at(_ i: Int) -> Int { scan.indices.contains(i) ? scan[i] : 0 }
+        let l = left.last ?? 0, m = left.dropLast().last ?? 0
+        let a = at(0), b = at(1), c = at(2)
+        let u = k == 1 ? l : at(k - 2)
+        let v = at(k - 1), w = at(k), x = at(k + 1)
+        let y = at(n - 1), z = at(n)
+        let len = min(n, 7) * 8 + min(k, 7)
+
+        // Java's hash uses wrapping 32-bit multiplication and logical right shifts.
+        var sum = 0
+        func add(_ id: Int, _ a: Int = 0, _ b: Int = 0, _ c: Int = 0) {
+            var key = UInt32((id << 21) | (a << 14) | (b << 7) | c)
+            key ^= key >> 16
+            key &*= 0x7feb352d
+            key ^= key >> 15
+            sum += Int(weights[Int(key & 0xffff)])
+        }
+        add(1)
+        add(2, len)
+        add(3, shape)
+        add(4, shape, len)
+        add(5, l)
+        add(6, a)
+        add(7, v)
+        add(8, w)
+        add(9, z)
+        add(10, l, a)
+        add(11, m, l, a)
+        add(12, a, b)
+        add(13, a, b, c)
+        add(14, u, v)
+        add(15, v, w)
+        add(16, w, x)
+        add(17, u, v, w)
+        add(18, v, w, x)
+        add(19, y, z)
+        add(20, len, v, w)
+        add(21, len, a, b)
+        add(22, shape, a, b)
+        add(23, shape, v, w)
+        add(24, len, kind(l), a)
+        add(25, len, kind(u), kind(v))
+        add(26, len, kind(w), kind(x))
+        add(27, len, kind(y), kind(z))
+        add(28, shape, kind(v), kind(w))
+        add(29, kind(l), a, b)
+        add(30, kind(u), v, w)
+        add(31, v, w, kind(x))
+        add(32, a, b, kind(z))
+        add(33, len, y, z)
+        add(34, shape, a, y)
+        add(35, kind(l), kind(a), kind(b))
+        add(36, kind(v), kind(w), kind(x))
+        return sum
+    }
+}

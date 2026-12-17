@@ -338,6 +338,27 @@ window.hoshiSelection = {
         return sentence.slice(startSlice, endSlice + 1).trim();
     },
     
+    // Collect only the raw text immediately before this glyph. The walker stays
+    // in the same paragraph and excludes ruby readings and translation buttons.
+    precedingText(walker, hit, manga) {
+        walker.currentNode = hit.node;
+        let node = hit.node, end = hit.offset;
+        let left = '';
+        while (node) {
+            const content = node.textContent;
+            while (end > 0 && left.length < 3) {
+                const unit = content[--end];
+                if (manga && (unit === '\n' || unit === '\r')) continue;
+                left = unit + left;
+            }
+            if (left.length === 3) break;
+            node = walker.previousNode();
+            if (node) end = node.textContent.length;
+        }
+        // Never pass half a supplementary kanji across the WebKit bridge.
+        return left.replace(/^[\uDC00-\uDFFF]/, '');
+    },
+
     selectText(x, y, maxLength, resolvedHit) {
         // A sentence-translation button is handled here rather than with its own click listener:
         // the reader drives selection from a native tap recognizer, so a competing JS listener
@@ -370,6 +391,7 @@ window.hoshiSelection = {
         const container = this.findParagraph(hit.node) || document.body;
         const walker = this.createWalker(container);
         const box = window.hoshiManga && container.closest?.('.ocr-box[data-hoshi-block]');
+        const precedingText = this.precedingText(walker, hit, !!box);
         let mangaContext = null;
         if (box && box.dataset.ocrText) {
             // DOM offsets and the canonical OCR source both use UTF-16. The shared
@@ -448,6 +470,7 @@ window.hoshiSelection = {
             rect,
             // Hosts with multiple paragraphs can pair the selection with its original line.
             paragraphId: container.id || null,
+            precedingText,
             mangaContext,
             // Manga only (set by getSelectionRect): the tapped block's true writing
             // orientation from the mokuro data. The box aspect ratio is a bad proxy for

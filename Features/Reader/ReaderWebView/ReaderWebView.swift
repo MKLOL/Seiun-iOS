@@ -27,6 +27,7 @@ struct SelectionData {
     var mangaGlyphRect: CGRect?
     var mangaLookupOnRight: Bool?
     var mangaWordContext: MangaWordContext?
+    var precedingText: String = ""
 }
 
 struct HighlightData {
@@ -381,7 +382,9 @@ struct ReaderWebView: UIViewRepresentable {
                 }
                 let rect = CGRect(x: x, y: y, width: w, height: h)
                 let normalizedOffset = body["normalizedOffset"] as? Int
-                let selectionData = SelectionData(text: text, sentence: sentence, rect: rect, normalizedOffset: normalizedOffset)
+                let selectionData = SelectionData(text: text, sentence: sentence, rect: rect,
+                                                  normalizedOffset: normalizedOffset,
+                                                  precedingText: body["precedingText"] as? String ?? "")
                 
                 selectionTask?.cancel()
                 selectionTask = Task {

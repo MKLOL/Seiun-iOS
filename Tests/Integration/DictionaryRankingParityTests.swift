@@ -50,6 +50,45 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         return result
     }
 
+    func testRawContextKeepsAtMostThreeUTF16UnitsWithoutHalfAKanji() {
+        XCTAssertEqual(JapaneseTap.context(""), "")
+        XCTAssertEqual(JapaneseTap.context("猫は"), "猫は")
+        XCTAssertEqual(JapaneseTap.context("いつも公園に"), "公園に")
+        XCTAssertEqual(JapaneseTap.context("前𠮷野"), "𠮷野")
+        XCTAssertEqual(JapaneseTap.context("前𠮷野家"), "野家")
+    }
+
+    func testBoundaryUsesRawContextAndOnlyPromotesExistingDictionaryRows() throws {
+        XCTAssertNotNil(JapaneseBoundary.shared, "The production weights must be included in the app resources")
+        XCTAssertNil(JapaneseBoundary(data: Data(count: 65_535)))
+        let literal = try entry("はこ", "はこ")
+        let particle = try entry("は", "は")
+        let hits = [literal, particle]
+        var bytes = Data(count: 65_536)
+        // Android feature 11 for two preceding UTF-16 symbols (kanji, に) followed by は.
+        bytes[1782] = 127
+        let model = try XCTUnwrap(JapaneseBoundary(data: bytes))
+        let winner = try XCTUnwrap(model.select(scan: "はこれ", precedingText: "本に", top: "はこ", hits: hits))
+        XCTAssertEqual(cxxStringToSwift(winner.term.expression), "は")
+        XCTAssertNil(model.select(scan: "はこれ", precedingText: "", top: "はこ", hits: hits))
+        XCTAssertNil(model.select(scan: "はこれ", precedingText: "本に", top: "はこ", hits: [literal]))
+        let verb = try entry("見ていた", "見る")
+        let stem = try entry("見", "見")
+        let strongSplit = try XCTUnwrap(JapaneseBoundary(data: Data(repeating: 127, count: 65_536)))
+        XCTAssertNil(strongSplit.select(scan: "見ていた", precedingText: "", top: "見ていた", hits: [verb, stem]))
+        let crowded = Array(repeating: literal, count: 16)
+        var queries = [String]()
+        let recovered = model.select(scan: "はこれ", precedingText: "本に", top: "はこ", hits: crowded) { query in
+            queries.append(query)
+            return [particle]
+        }
+        XCTAssertEqual(queries, ["は"])
+        XCTAssertEqual(cxxStringToSwift(try XCTUnwrap(recovered).matched), "は")
+        bytes[1782] = 255 // signed -1 is evidence against a split
+        let negative = try XCTUnwrap(JapaneseBoundary(data: bytes))
+        XCTAssertNil(negative.select(scan: "はこれ", precedingText: "本に", top: "はこ", hits: hits))
+    }
+
     func testTapShowsVerifiedHeadwordAndFormOnTheSameEntry() throws {
         for (scan, stem, term, expected, label) in [
             ("帰らなくちゃよ", "帰らなく", "帰る", "帰らなくちゃ", "〜なくちゃ"),
@@ -62,6 +101,10 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
             ("大きくって", "大きく", "大きい", "大きくって", "〜くって"),
             ("使いにくいです", "使い", "使う", "使いにくい", "〜にくい"),
             ("食べやすかった", "食べ", "食べる", "食べやすかった", "〜かった"),
+            ("見てもいいよ", "見て", "見る", "見てもいい", "〜てもいい"),
+            ("飲んでほしい", "飲んで", "飲む", "飲んでほしい", "〜てほしい"),
+            ("食べて欲しい", "食べて", "食べる", "食べて欲しい", "〜て欲しい"),
+            ("行けばいいの", "行けば", "行く", "行けばいい", "〜ばいい"),
             ("してはいけません", "して", "する", "してはいけません", "〜てはいけません")
         ] {
             let literal = try entry(stem, stem)
@@ -120,6 +163,24 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         }
     }
 
+    func testClippedVolitionalRequiresAFullNativeAnalysisAtAClauseEnd() throws {
+        let volitional = try entry("帰ろう", "帰る")
+        let casual = JapaneseTap.rank("帰ろか", hint: nil, hits: []) { $0 == "帰ろう" ? [volitional] : [] }
+        let top = try XCTUnwrap(casual.first)
+        XCTAssertEqual(cxxStringToSwift(top.matched), "帰ろ")
+        XCTAssertEqual(top.trace.map { cxxStringToSwift($0.name) }, ["〜う省略", "volitional"])
+        let midClause = JapaneseTap.rank("帰ろうね", hint: nil, hits: []) { _ in
+            XCTFail("Do not restore a vowel when it is already present")
+            return []
+        }
+        XCTAssertTrue(midClause.isEmpty)
+        let stem = try entry("食べ", "食べる")
+        let polite = try entry("食べましょう", "食べる")
+        let result = JapaneseTap.rank("食べましょ", hint: nil, hits: [stem]) { _ in [polite] }
+        XCTAssertEqual(cxxStringToSwift(result[0].matched), "食べましょ")
+        XCTAssertEqual(cxxStringToSwift(result[0].term.expression), "食べる")
+    }
+
     func testTapSeparatesYokattaAndPromotesOnlyVerifiedSuru() throws {
         let request = try entry("聞いてよ", "聞く")
         let plain = try entry("聞いて", "聞く")
@@ -131,8 +192,11 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         for surface in ["しない", "した", "して", "したい", "しよう"] {
             let literal = try entry(surface, surface)
             let verb = try entry(surface, "する")
-            let unverified = JapaneseTap.rank(surface, hint: nil, hits: [literal, verb]) { _ in [] }
+            let unverified = JapaneseTap.rank(surface, hint: nil, hits: [literal]) { _ in [] }
             XCTAssertEqual(cxxStringToSwift(unverified[0].term.expression), surface)
+            let blind = JapaneseTap.rank(surface, hint: nil, hits: [literal, verb]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(blind[0].term.expression), "する")
+            XCTAssertFalse(blind[0].trace.isEmpty)
             let ranked = JapaneseTap.rank(surface, hint: surface, hits: [literal]) { _ in [verb] }
             XCTAssertEqual(cxxStringToSwift(ranked[0].term.expression), "する")
             XCTAssertFalse(ranked[0].trace.isEmpty)
@@ -141,6 +205,28 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         let negative = try entry("しない", "する")
         let verb = JapaneseTap.rank("しないです", hint: nil, hits: [city, negative]) { _ in [] }
         XCTAssertEqual(cxxStringToSwift(verb[0].term.expression), "する")
+    }
+
+    func testCommonCopulasAndVerbsKeepAVerifiedDefinition() throws {
+        let copula = try entry("だ", "だ")
+        for top in ["んだ", "んです", "じゃない"] {
+            let expression = try entry(top, top)
+            let choice = JapaneseTap.rank(top, hint: nil, hits: [expression]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(choice[0].term.expression), top)
+            XCTAssertEqual(cxxStringToSwift(try XCTUnwrap(choice[0].trace.first).name), "〜" + top)
+        }
+        for top in ["だった", "だったら", "だろう"] {
+            let literal = try entry(top, top)
+            let selected = JapaneseTap.rank(top, hint: nil, hits: [literal, copula]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(selected[0].term.expression), "だ")
+            XCTAssertEqual(cxxStringToSwift(try XCTUnwrap(selected[0].trace.first).name), "〜" + top)
+        }
+        for (surface, lemma) in [("いない", "いる"), ("行った", "行く"), ("やって", "やる")] {
+            let hits = [try entry(surface, surface), try entry(surface, lemma)]
+            let selected = JapaneseTap.rank(surface, hint: nil, hits: hits) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(selected[0].term.expression), lemma)
+            XCTAssertFalse(selected[0].trace.isEmpty)
+        }
     }
 
     func testMangaTableRequiresCompleteAlignmentAndExactTappedStart() throws {
@@ -202,9 +288,26 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
             XCTAssertEqual(cxxStringToSwift(chosen[0].matched), full)
             XCTAssertEqual(cxxStringToSwift(chosen[0].term.expression), word)
             XCTAssertEqual(cxxStringToSwift(try XCTUnwrap(chosen[0].trace.first).name), "〜" + ending)
-            let unsupported = JapaneseTap.rank(full, hint: nil, hits: [literal]) { _ in [] }
-            XCTAssertEqual(cxxStringToSwift(unsupported[0].matched), word)
+            let blind = JapaneseTap.rank(full, hint: nil, hits: [literal]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(blind[0].matched), ["っ", "ー"].contains(ending) ? full : word)
         }
+    }
+
+    func testFinalEmphasisRequiresACompleteScanAndKeepsTheNativeTrace() throws {
+        let verb = try entry("見た", "見る")
+        let clipped = JapaneseTap.rank("見たっ", hint: nil, hits: [verb]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(clipped[0].matched), "見たっ")
+        XCTAssertEqual(cxxStringToSwift(clipped[0].term.expression), "見る")
+        XCTAssertEqual(clipped[0].trace.map { cxxStringToSwift($0.name) }, ["〜っ", "-た"])
+        let limit = JapaneseTap.rank("見たっ", scanLength: 3, hint: nil, hits: [verb]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(limit[0].matched), "見た")
+        let particle = try entry("が", "が")
+        let internalStop = JapaneseTap.rank("がっこう", hint: nil, hits: [particle]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(internalStop[0].matched), "が")
+        var falseFriend = try entry("エリ", "エリ")
+        falseFriend.term.expression = std.string("襟")
+        let name = JapaneseTap.rank("エリー", hint: nil, hits: [falseFriend]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(name[0].matched), "エリ")
     }
 
     private func importFixture(_ root: URL, _ title: String) throws -> URL {

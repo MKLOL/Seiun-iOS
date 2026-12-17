@@ -404,7 +404,8 @@ struct SentenceReaderView: View {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         let rect = tap.rect.offsetBy(dx: textFrame.minX, dy: textFrame.minY)
-        let scalarOffset = String(text.substring(to: tap.characterOffset)).unicodeScalars.count
+        let prefix = text.substring(to: tap.characterOffset)
+        let scalarOffset = prefix.unicodeScalars.count
         let selection = SelectionData(
             text: query,
             sentence: sentence.text,
@@ -412,7 +413,8 @@ struct SentenceReaderView: View {
             normalizedOffset: sentence.start + EpubSentenceSegmenter.matchableCount(
                 sentence.text,
                 scalarOffset: scalarOffset
-            )
+            ),
+            precedingText: JapaneseTap.context(prefix)
         )
         let generation = lookupGeneration
         Task {
@@ -447,7 +449,8 @@ struct SentenceReaderView: View {
         let snapshot = await LookupEngine.shared.lookupTapAsync(
             selection.text,
             maxResults: userConfig.maxResults,
-            scanLength: userConfig.scanLength
+            scanLength: userConfig.scanLength,
+            precedingText: selection.precedingText
         )
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
         let lookupResults = snapshot.results
