@@ -392,7 +392,11 @@ final class MangaReaderViewModel {
         guard !Task.isCancelled else { return nil }
         lookupGeneration += 1
         let generation = lookupGeneration
-        let snapshot = await LookupEngine.shared.lookupAsync(selection.text, maxResults: maxResults, scanLength: scanLength)
+        let hint = await selection.mangaWordContext?.word(folder: metadata.folder, scan: selection.text)
+        guard !Task.isCancelled, lookupGeneration == generation else { return nil }
+        let snapshot = await LookupEngine.shared.lookupTapAsync(
+            selection.text, maxResults: maxResults, scanLength: scanLength, hint: hint
+        )
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
         let lookupResults = snapshot.results
         usage?.record(.lookup, text: lookupResults.first.map { cxxStringToSwift($0.matched) } ?? selection.text,

@@ -522,7 +522,7 @@ class ReaderViewModel {
         isLookingUp = true
         defer { if lookupGeneration == generation { isLookingUp = false } }
         if autoPause, sasayakiPlayer.isPlaying { sasayakiPlayer.togglePlayback(); wasPaused = true }
-        let snapshot = await LookupEngine.shared.lookupAsync(selection.text, maxResults: maxResults, scanLength: scanLength)
+        let snapshot = await LookupEngine.shared.lookupTapAsync(selection.text, maxResults: maxResults, scanLength: scanLength)
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
         let lookupResults = snapshot.results
         usage?.record(.lookup, text: lookupResults.first.map { cxxStringToSwift($0.matched) } ?? selection.text,

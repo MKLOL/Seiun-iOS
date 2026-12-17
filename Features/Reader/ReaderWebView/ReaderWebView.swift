@@ -26,6 +26,7 @@ struct SelectionData {
     var mangaBubbleRect: CGRect?
     var mangaGlyphRect: CGRect?
     var mangaLookupOnRight: Bool?
+    var mangaWordContext: MangaWordContext?
 }
 
 struct HighlightData {

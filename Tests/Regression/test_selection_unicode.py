@@ -37,9 +37,28 @@ for (const [limit, expected] of [[1, '𠮷'], [2,'𠮷野'], [3,'𠮷野家'], [
 select.clearSelection(); select.selectText(0,0,3);
 const ranges=[];
 document.createRange = () => { const r={setStart(node,offset){this.start=offset;},setEnd(node,offset){this.end=offset;}}; ranges.push(r); return r; };
-global.Highlight = class { constructor(...r) { this.ranges=r; } };
+global.Highlight = class { constructor(...r) { this.ranges=r; } clear() { this.ranges=[]; } };
 select.highlightSelection(1);
 assert.equal(ranges[0].end,2);
+
+// A physical OCR line break can occur inside a conjugation. Keep it out of
+// the logical match and the selected glyphs while reporting the source offset.
+const base = {textContent: '𠮷は'}, wrapped = {textContent: '食べ\nなくちゃ。'};
+select.getCharacterAtPoint = () => ({node: wrapped, offset: 0});
+select.createWalker = () => ({
+  nextNode() { return null; },
+  previousNode() { return this.currentNode === wrapped ? this.currentNode = base : null; }
+});
+select.clearSelection();
+assert.equal(select.selectText(0, 0, 16), '食べ'); // Ordinary prose still stops.
+select.clearSelection();
+window.hoshiManga = {paintWordHighlight: () => true, clearWordHighlight() {}};
+document.body.closest = () => ({dataset:{hoshiBlock:'p1b2', ocrText:base.textContent + wrapped.textContent}});
+assert.equal(select.selectText(0, 0, 16), '食べなくちゃ');
+assert.deepStrictEqual(message.mangaContext, {id:'p1b2', text:'𠮷は食べ\nなくちゃ。', offset:3});
+ranges.length = 0;
+assert(select.highlightSelection(6));
+assert.deepStrictEqual(ranges.map(r=>[r.start,r.end]), [[0,2], [3,7]]);
 '''.replace('SOURCE', json.dumps(str(source)))
         subprocess.run(['node', '-e', script], check=True, timeout=10)
 

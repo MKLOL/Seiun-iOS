@@ -36,6 +36,135 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         }
     }
 
+    // Exercise the package's actual transform order and the popup bridge.
+    private func entry(_ surface: String, _ term: String) throws -> LookupResult {
+        var result = LookupResult()
+        result.matched = std.string(surface)
+        result.term.expression = std.string(term)
+        result.deinflected = std.string(term)
+        if surface != term {
+            let forms = Array(Deinflector().deinflect(std.string(surface)))
+            let form = try XCTUnwrap(forms.first { cxxStringToSwift($0.text) == term })
+            result.trace = form.trace
+        }
+        return result
+    }
+
+    func testTapShowsVerifiedHeadwordAndFormOnTheSameEntry() throws {
+        for (scan, stem, term, expected, label) in [
+            ("帰らなくちゃよ", "帰らなく", "帰る", "帰らなくちゃ", "〜なくちゃ"),
+            ("食べなくっちゃ", "食べなく", "食べる", "食べなくっちゃ", "〜なくっちゃ"),
+            ("食べなきゃいけないよ", "食べなきゃ", "食べる", "食べなきゃいけない", "〜いけない"),
+            ("行かなくちゃならない", "行かなく", "行く", "行かなくちゃならない", "〜ならない"),
+            ("しないでね", "しない", "する", "しないで", "〜ないで"),
+            ("書かないでください", "書かない", "書く", "書かないでください", "〜ないでください"),
+            ("出かけずに", "出かけず", "出かける", "出かけずに", "〜ずに"),
+            ("大きくって", "大きく", "大きい", "大きくって", "〜くって"),
+            ("使いにくいです", "使い", "使う", "使いにくい", "〜にくい"),
+            ("食べやすかった", "食べ", "食べる", "食べやすかった", "〜かった"),
+            ("してはいけません", "して", "する", "してはいけません", "〜てはいけません")
+        ] {
+            let literal = try entry(stem, stem)
+            let verb = try entry(stem, term)
+            let results = JapaneseTap.rank(scan, hint: nil, hits: [literal, verb]) { _ in [] }
+            let top = try XCTUnwrap(results.first)
+            let popup = DictionaryEntry.entryDict(from: top)
+            let labels = try XCTUnwrap(popup["deinflectionTrace"] as? [[String: String]])
+            XCTAssertEqual(popup["expression"] as? String, term, scan)
+            XCTAssertEqual(popup["matched"] as? String, expected, scan)
+            XCTAssertEqual(labels.last?["name"], label, scan)
+            XCTAssertFalse(labels.last?["description"]?.isEmpty ?? true)
+            XCTAssertEqual(cxxStringToSwift(results.last!.matched), stem)
+            XCTAssertTrue(results.last!.trace.isEmpty)
+        }
+    }
+
+    func testTapRespectsLongerConjugationsAndRefusesUnsupportedMatches() throws {
+        let native = try entry("見ていた", "見る")
+        let split = try entry("見", "見")
+        let ranked = JapaneseTap.rank("見ていたよ", hint: "見", hits: [native, split]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(ranked[0].matched), "見ていた")
+        let negative = try entry("食べない", "食べる")
+        for tail in ["です", "でした", "でしょう", "でも"] {
+            let results = JapaneseTap.rank("食べない" + tail, hint: nil, hits: [negative]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(results[0].matched), "食べない")
+        }
+        let city = try entry("しない", "しない")
+        let noTrace = JapaneseTap.rank("しないで", hint: nil, hits: [city]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(noTrace[0].matched), "しない")
+        let copula = try entry("です", "です")
+        let past = JapaneseTap.rank("でしたよ", hint: nil, hits: []) { $0 == "です" ? [copula] : [] }
+        XCTAssertEqual(cxxStringToSwift(past.first!.matched), "でした")
+        XCTAssertEqual(cxxStringToSwift(past.first!.term.expression), "です")
+        XCTAssertEqual(cxxStringToSwift(past.first!.trace.first!.name), "〜でした")
+    }
+
+    func testTapRequiresBothLessonAndNativeEvidenceForAmbiguousForms() throws {
+        let noun = try entry("会話", "会話")
+        let suru = try entry("した", "する")
+        let verb = try entry("帰ろう", "帰る")
+        for (scan, hint, hits, query, proof, term, label) in [
+            ("会話したよ", "会話した", [noun], "した", suru, "会話", "〜する"),
+            ("帰ろね", "帰ろ", [], "帰ろう", verb, "帰る", "〜う省略")
+        ] {
+            let unverified = JapaneseTap.rank(scan, hint: hint, hits: hits) { _ in [] }
+            XCTAssertNotEqual(unverified.first.map { cxxStringToSwift($0.matched) }, hint)
+            let noLesson = JapaneseTap.rank(scan, hint: nil, hits: hits) { _ in [proof] }
+            XCTAssertNotEqual(noLesson.first.map { cxxStringToSwift($0.matched) }, hint)
+            let ranked = JapaneseTap.rank(scan, hint: hint, hits: hits) { $0 == query ? [proof] : [] }
+            let top = try XCTUnwrap(ranked.first)
+            XCTAssertEqual(cxxStringToSwift(top.term.expression), term)
+            XCTAssertEqual(cxxStringToSwift(top.matched), hint)
+            XCTAssertTrue(top.trace.contains { cxxStringToSwift($0.name) == label })
+            XCTAssertGreaterThan(top.trace.count, 1)
+        }
+    }
+
+    func testTapSeparatesYokattaAndPromotesOnlyVerifiedSuru() throws {
+        let request = try entry("聞いてよ", "聞く")
+        let plain = try entry("聞いて", "聞く")
+        let glad = JapaneseTap.rank("聞いてよかった", hint: nil, hits: [request]) { $0 == "聞いて" ? [plain] : [] }
+        XCTAssertEqual(cxxStringToSwift(glad[0].matched), "聞いて")
+        let imperative = try entry("入れてよ", "入れる")
+        let kept = JapaneseTap.rank("入れてよ", hint: nil, hits: [imperative]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(kept[0].matched), "入れてよ")
+        for surface in ["しない", "した", "して", "したい", "しよう"] {
+            let literal = try entry(surface, surface)
+            let verb = try entry(surface, "する")
+            let unverified = JapaneseTap.rank(surface, hint: nil, hits: [literal, verb]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(unverified[0].term.expression), surface)
+            let ranked = JapaneseTap.rank(surface, hint: surface, hits: [literal]) { _ in [verb] }
+            XCTAssertEqual(cxxStringToSwift(ranked[0].term.expression), "する")
+            XCTAssertFalse(ranked[0].trace.isEmpty)
+        }
+        let city = try entry("しない", "しない")
+        let negative = try entry("しない", "する")
+        let verb = JapaneseTap.rank("しないです", hint: nil, hits: [city, negative]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(verb[0].term.expression), "する")
+    }
+
+    func testMangaTableRequiresCompleteAlignmentAndExactTappedStart() throws {
+        let markdown = """
+        | Word | Furigana | Romaji | Meaning |
+        |---|---|---|---|
+        | **今日** | きょう | kyō | today |
+        | は | は | wa | particle |
+        """
+        func context(at offset: Int) throws -> MangaWordContext {
+            try XCTUnwrap(MangaWordContext(message: [
+                "mangaContext": ["id": "p0b1", "text": "「今\n日は」", "offset": offset]
+            ]))
+        }
+        let first = try context(at: 1)
+        XCTAssertEqual(first.alignedWord(explanation: markdown, scan: "今日は"), "今日")
+        XCTAssertNil(try context(at: 3).alignedWord(explanation: markdown, scan: "日は"))
+        XCTAssertNil(first.alignedWord(explanation: markdown.replacingOccurrences(of: "は", with: "を"), scan: "今日は"))
+        let longer = try entry("今日は", "今日は")
+        let day = try entry("今日", "今日")
+        let chosen = JapaneseTap.rank("今日は", hint: "今日", hits: [longer, day]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(chosen[0].matched), "今日")
+    }
+
     private func importFixture(_ root: URL, _ title: String) throws -> URL {
         let archive = try XCTUnwrap(Bundle(for: Self.self).url(
             forResource: title, withExtension: "zip", subdirectory: "dictionary-ranking"))

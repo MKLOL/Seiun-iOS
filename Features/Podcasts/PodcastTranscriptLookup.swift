@@ -11,7 +11,7 @@ import Observation
     private let lookup: (String, Int, Int) async -> LookupSnapshot
 
     init(lookup: @escaping (String, Int, Int) async -> LookupSnapshot = {
-        await LookupEngine.shared.lookupAsync($0, maxResults: $1, scanLength: $2)
+        await LookupEngine.shared.lookupTapAsync($0, maxResults: $1, scanLength: $2)
     }) { self.lookup = lookup }
 
     /// Reuse the EPUB selection payload: its query excludes ruby and its rectangle is a base glyph.

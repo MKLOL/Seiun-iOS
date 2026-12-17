@@ -369,6 +369,17 @@ window.hoshiSelection = {
         
         const container = this.findParagraph(hit.node) || document.body;
         const walker = this.createWalker(container);
+        const box = window.hoshiManga && container.closest?.('.ocr-box[data-hoshi-block]');
+        let mangaContext = null;
+        if (box && box.dataset.ocrText) {
+            // DOM offsets and the canonical OCR source both use UTF-16. The shared
+            // walker omits the reading above each base glyph when ruby is enabled.
+            walker.currentNode = hit.node;
+            let baseOffset = hit.offset;
+            let previous;
+            while ((previous = walker.previousNode())) baseOffset += previous.textContent.length;
+            mangaContext = { id: box.dataset.hoshiBlock, text: box.dataset.ocrText, offset: baseOffset };
+        }
         
         let text = '';
         let codePoints = 0;
@@ -379,10 +390,17 @@ window.hoshiSelection = {
         walker.currentNode = node;
         while (codePoints < maxLength && node) {
             const content = node.textContent;
-            const start = offset;
-            
+            let start = offset;
+
             while (offset < content.length && codePoints < maxLength) {
                 const char = String.fromCodePoint(content.codePointAt(offset));
+                // A manga line wrap can split one word. Leave it out of both the
+                // dictionary string and highlight ranges. Never leave this bubble.
+                if (box && (char === '\n' || char === '\r')) {
+                    if (offset > start) ranges.push({ node, start, end: offset });
+                    start = ++offset;
+                    continue;
+                }
                 if (this.isScanBoundary(char)) {
                     break;
                 }
@@ -430,6 +448,7 @@ window.hoshiSelection = {
             rect,
             // Hosts with multiple paragraphs can pair the selection with its original line.
             paragraphId: container.id || null,
+            mangaContext,
             // Manga only (set by getSelectionRect): the tapped block's true writing
             // orientation from the mokuro data. The box aspect ratio is a bad proxy for
             // squat multi-column vertical bubbles (wider than tall), which the popup

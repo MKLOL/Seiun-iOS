@@ -656,7 +656,8 @@ struct MangaReaderWebView: UIViewRepresentable {
                                               normalizedOffset: normalizedOffset, verticalBlock: verticalBlock,
                                               mangaBubbleRect: messageRect(body["mangaBubbleRect"]),
                                               mangaGlyphRect: messageRect(body["mangaGlyphRect"]),
-                                              mangaLookupOnRight: body["mangaLookupOnRight"] as? Bool)
+                                              mangaLookupOnRight: body["mangaLookupOnRight"] as? Bool,
+                                              mangaWordContext: MangaWordContext(message: body))
                 cancelLookup()
                 let request = LookupRequest(document: identity, selectionId: selectionId,
                                             viewport: parent.controller.captureViewport())

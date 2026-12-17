@@ -444,7 +444,7 @@ struct SentenceReaderView: View {
         let generation = lookupGeneration
         isLookingUp = true
         defer { if lookupGeneration == generation { isLookingUp = false } }
-        let snapshot = await LookupEngine.shared.lookupAsync(
+        let snapshot = await LookupEngine.shared.lookupTapAsync(
             selection.text,
             maxResults: userConfig.maxResults,
             scanLength: userConfig.scanLength
