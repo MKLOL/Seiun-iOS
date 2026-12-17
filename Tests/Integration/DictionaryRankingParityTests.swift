@@ -656,6 +656,49 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         XCTAssertEqual(cxxStringToSwift(split.matched), "で")
     }
 
+    func testMixedKanaHomophoneSplitsOnlyWithAnActualParticle() throws {
+        let model = try XCTUnwrap(JapaneseBoundary(data: Data(count: 65_536)))
+        var homophone = try entry("羽織れ", "羽織る")
+        homophone.matched = std.string("はオレ")
+        let particle = try entry("は", "は")
+        let winner = model.select(scan: "はオレたち", precedingText: "私", top: "はオレ", hits: [homophone, particle])
+        XCTAssertEqual(cxxStringToSwift(try XCTUnwrap(winner).term.expression), "は")
+        XCTAssertNil(model.select(scan: "はオレたち", precedingText: "", top: "はオレ", hits: [homophone, particle]))
+        var wrong = particle
+        wrong.term.expression = std.string("歯")
+        XCTAssertNil(model.select(scan: "はオレたち", precedingText: "私", top: "はオレ", hits: [homophone, wrong]))
+        XCTAssertNil(model.select(scan: "はオレたち", precedingText: "私", top: "はオレ", hits: [homophone]))
+    }
+
+    func testCompleteReduplicationsAndEmphaticAliasesRequireTheMatchingEntry() throws {
+        let entire = try entry("わくわく", "わくわく")
+        let repeated = JapaneseTap.rank("わくわくする", hint: nil, hits: [entire]) { _ in [] }
+        XCTAssertEqual(repeated[0].trace.map { cxxStringToSwift($0.name) }, ["繰り返し"])
+        let short = try entry("わく", "わく")
+        let separate = JapaneseTap.rank("わくわく", hint: nil, hits: [short]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(separate[0].matched), "わく")
+        var alias = try entry("ぼく", "ぼく")
+        alias.term.expression = std.string("僕")
+        let long = JapaneseTap.rank("ぼくー", hint: nil, hits: [alias]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(long[0].matched), "ぼくー")
+        alias.term.expression = std.string("木")
+        let unrelated = JapaneseTap.rank("ぼくー", hint: nil, hits: [alias]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(unrelated[0].matched), "ぼく")
+    }
+
+    func testQuestionDoesNotOverrideTheSeventhDayOfAMonth() throws {
+        var date = try entry("なのか", "なのか")
+        date.term.expression = std.string("七日")
+        let explanatory = try entry("なの", "なの")
+        let question = JapaneseTap.rank("なのか", precedingText: "本当", hint: nil, hits: [date, explanatory]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(question[0].term.expression), "なの")
+        XCTAssertEqual(question[0].trace.map { cxxStringToSwift($0.name) }, ["なの＋か"])
+        for previous in ["", "五月", "12", "二十"] {
+            let day = JapaneseTap.rank("なのか", precedingText: previous, hint: nil, hits: [date, explanatory]) { _ in [] }
+            XCTAssertNotEqual(day[0].trace.map { cxxStringToSwift($0.name) }, ["なの＋か"])
+        }
+    }
+
     private func importFixture(_ root: URL, _ title: String) throws -> URL {
         let archive = try XCTUnwrap(Bundle(for: Self.self).url(
             forResource: title, withExtension: "zip", subdirectory: "dictionary-ranking"))

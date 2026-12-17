@@ -25,7 +25,22 @@ nonisolated struct JapaneseBoundary {
                 lookup: (String) -> [LookupResult] = { _ in [] }) -> LookupResult? {
         let n = top.utf16.count
         guard n >= 2, hits.count > 1, scan.hasPrefix(top), let unit = top.utf16.first,
-              Self.symbol(unit) < 93, let first = hits.first, first.trace.isEmpty else { return nil }
+              Self.symbol(unit) < 93, let first = hits.first else { return nil }
+        // Kana folding can mistake はオレ for 羽織れ. A script change
+        // inside a clause needs a literal particle in these same results.
+        if !precedingText.isEmpty, let initial = top.unicodeScalars.first,
+           "はをのがにも".unicodeScalars.contains(initial), scan.utf16.count >= 3 {
+            let tail = scan.utf16.dropFirst()
+            if tail.first.map(Self.symbol) == 91, let next = tail.dropFirst().first,
+               (90...91).contains(Self.symbol(next)), top != cxxStringToSwift(first.term.expression) {
+                let particle = String(initial)
+                if let row = hits.dropFirst().first(where: {
+                    cxxStringToSwift($0.matched) == particle && cxxStringToSwift($0.term.expression) == particle &&
+                        $0.trace.isEmpty
+                }) { return row }
+            }
+        }
+        guard first.trace.isEmpty else { return nil }
         // Sentence-initial はい is usually an acknowledgement. Inside
         // a clause, は may still be the topic particle before いい.
         if top == "はい", (precedingText.utf16.last.map(Self.symbol) ?? 93) == 93 { return nil }

@@ -39,7 +39,14 @@ nonisolated extension JapaneseTap {
             guard let character = scan.dropFirst(top.count).first else { return false }
             return letters.contains(character)
         }
+        // Only annotate a repetition already present as a single native entry.
+        // Never concatenate two adjacent words to create one.
+        let length = top.utf16.count
         switch top {
+        case _ where length >= 4 && length.isMultiple(of: 2) &&
+            (0x3041...0x30FA).contains(top.utf16.first ?? 0) &&
+            top.utf16.prefix(length / 2).elementsEqual(top.utf16.suffix(length / 2)):
+            step = Step("繰り返し", "The repeated sound forms a single dictionary expression (reduplication)")
         case "のか":
             if followedBy("もならしわたげんかけ") { return nil }
             step = Step("の＋か", "の presents the situation and か asks about it")
@@ -175,6 +182,72 @@ nonisolated extension JapaneseTap {
             step = Step("すぐ＋に", "に reinforces すぐ as an adverb, meaning right away or nearby")
         case "方がいい", "ほうがいい", "方が良い":
             step = Step("方＋が＋いい", "が singles out the preferable alternative, often giving advice")
+        case "そうだね":
+            step = Step("そう＋だ＋ね", "そう means that way, followed by the copula and ね for agreement")
+        case "そうですね":
+            step = Step("そう＋です＋ね", "そう means that way, followed by the copula and ね for agreement")
+        case "そうかも":
+            step = Step("そう＋かも", "そう with tentative かも means that may be so")
+        case "そうなの":
+            step = Step("そう＋な＋の", "そう followed by linking な and explanatory の")
+        case "これだけ", "それだけ", "あれだけ":
+            step = Step("指示語＋だけ", "だけ limits the amount to what is indicated")
+        case "これも", "それも", "あれも":
+            step = Step("指示語＋も", "も adds the indicated thing")
+        case "これが", "それが", "あれが":
+            step = Step("指示語＋が", "が marks the indicated thing as subject")
+        case "こうやって", "そうやって", "どうやって", "ああやって":
+            step = Step("こそあど＋やって", "A word indicating manner followed by the て-form of やる")
+        case "こんなに", "そんなに", "あんなに", "どんなに":
+            step = Step("程度＋に", "に turns the degree expression into an adverb")
+        case "これまでに", "それまでに":
+            step = Step("まで＋に", "までに sets a deadline or limit")
+        case "しかない":
+            step = Step("しか＋ない", "しか with the negative ない excludes alternatives")
+        case "ことになる":
+            step = Step("こと＋に＋なる", "こと makes a noun of the preceding clause and になる gives the outcome")
+        case "気になる":
+            step = Step("気＋に＋なる", "気 refers to the mind or attention, になる indicates a change")
+        case "はずがない":
+            step = Step("はず＋が＋ない", "が marks はず as what ない denies, ruling out the possibility")
+        case "ことはない":
+            step = Step("こと＋は＋ない", "は singles out the nominalized action and ない negates it")
+        case "やるな":
+            step = Step("やる＋な", "な after やる can prohibit an action or express admiration")
+        case "かなー", "かな〜":
+            step = Step("か＋な", "A question with reflective な, often meaning “I wonder”")
+        case "かもね":
+            step = Step("かも＋ね", "かも marks possibility and ね invites agreement")
+        case "だよな":
+            step = Step("だ＋よ＋な", "The copula with emphatic よ and agreement-seeking な")
+        case "ものか", "もんか":
+            step = Step("もの＋か", "もの or its contraction もん followed by rhetorical か")
+        case "かね", "かねえ", "かねぇ":
+            step = Step("か＋ね", "Question particle か followed by an appeal for agreement")
+        case "でしょう":
+            step = Step("です＋推量", "Tentative or confirmation-seeking form of です")
+        case "ので":
+            step = Step("の＋で", "ので introduces a reason, with の linking the clause to で")
+        case "のだ":
+            step = Step("の＋だ", "の presents the situation and だ makes it an explanation")
+        case "であれば":
+            step = Step("で＋あれば", "Conditional form of the copula である")
+        case "といって", "と言って":
+            step = Step("と＋言って", "Quotative と with the て-form of 言う")
+        case "というのは", "と言うのは":
+            step = Step("という＋の＋は", "という names what の turns into a topic marked by は")
+        case "それに", "これに", "あれに":
+            step = Step("指示語＋に", "に indicates a target or an addition")
+        case "他に", "ほかに":
+            step = Step("ほか＋に", "に marks what is outside or in addition to the previous item")
+        case "誰にも", "何にも", "どこにも":
+            step = Step("疑問語＋にも", "に marks a target or place and も extends the scope")
+        case "なんの":
+            step = Step("疑問語＋の", "の links the question word to the following noun")
+        case "ホントに", "ほんとに":
+            step = Step("な形容詞＋に", "Adverbial form of a な-adjective")
+        case "今の", "前の", "次の":
+            step = Step("時点＋の", "の links a time or sequence word to the following noun")
         case "ために", "為に":
             step = Step("ため＋に", "ため marks a purpose, benefit or cause, with に linking it to the action")
         case "よな":
@@ -226,6 +299,8 @@ nonisolated extension JapaneseTap {
             case "そのへん": return term == "其の辺" || term == "その辺"
             case "あのへん": return term == "彼の辺" || term == "あの辺"
             case "どのへん": return term == "何の辺" || term == "どの辺"
+            case "なんの": return term == "何の"
+            case "ほんとに", "ホントに": return term == "本当に"
             case "ために": return term == "為に" || term == "爲に"
             case "たまるか": return term == "堪まるか"
             case "ひとりで": return term == "独りで" || term == "一人で" || term == "１人で"
@@ -264,7 +339,8 @@ nonisolated extension JapaneseTap {
     }
 
     /// Extend only a real base entry, e.g. だ in だったん rather than 脱炭.
-    static func grammarEnding(complete: Bool = true, top: String, scan: String, hits: [LookupResult]) -> LookupResult? {
+    static func grammarEnding(complete: Bool = true, precedingText: String = "", top: String, scan: String,
+                              hits: [LookupResult]) -> LookupResult? {
         guard scan.utf16.count >= 2, let first = scan.unicodeScalars.first, "んのなだごほ関でよ".unicodeScalars.contains(first) else { return nil }
         func literal(_ base: String, _ word: String, _ name: String, _ gloss: String) -> LookupResult? {
             for row in hits where matched(row) == base && row.trace.isEmpty {
@@ -302,6 +378,21 @@ nonisolated extension JapaneseTap {
             }
         }
         switch top {
+        case "なのか":
+            // 七日 is a real homophone. Keep it in a date or at the start of a clause.
+            if scan == "なのか", let before = precedingText.last, !before.isWholeNumber,
+               !"月日らの一二三四五六七八九十".contains(before) {
+                return literal("なの", "なのか", "なの＋か", "か turns explanatory なの into a question")
+            }
+        case "のこ":
+            if scan.hasPrefix("のこと"), !scan.hasPrefix("のことば"), !precedingText.isEmpty {
+                return literal("の", "のこと", "の＋こと", "の connects the preceding noun to こと, the matter or person in question")
+            }
+        case "の":
+            if scan == "のね" { return literal("の", "のね", "の＋ね", "Explanatory の with ね seeking confirmation") }
+            if scan.hasPrefix("のほうが") || scan.hasPrefix("のほうに") {
+                return literal("の", "のほう", "の＋ほう", "の links the preceding word to ほう, a side or alternative")
+            }
         case "なんだか":
             if scan.hasPrefix("なんだから") {
                 return literal("なんだ", "なんだから", "なんだ＋から", "から gives a reason after explanatory なんだ")

@@ -59,9 +59,17 @@ nonisolated enum JapaneseTap {
             (0x30A1...0x30FA).contains($0.value) || $0.value == 0x30FC
         }) { return false } // The vowel may be part of a katakana name.
         guard let outer = hit.trace.first else {
-            return sameSpelling(top, expression(hit)) ||
+            let term = expression(hit)
+            switch (top, term) {
+            case ("みんな", "皆"), ("みな", "皆"), ("あなた", "貴方"), ("あなた", "貴女"),
+                 ("あんた", "貴方"), ("やつ", "奴"), ("ぼく", "僕"), ("だめ", "駄目"),
+                 ("ほんと", "本当"), ("ほんとう", "本当"), ("ばか", "馬鹿"), ("ばか", "莫迦"):
+                return true
+            default: break
+            }
+            return sameSpelling(top, term) ||
                 (ending.first == "ー" && top.utf16.count >= 3 && (top.unicodeScalars.last?.value ?? 0) <= 0x3096 &&
-                 expression(hit).last == top.last)
+                 term.last == top.last)
         }
         return ["-た", "-て", "-ます", "negative", "imperative", "volitional", "-いる", "-たい", "-ください", "-え"]
             .contains(cxxStringToSwift(outer.name))
@@ -282,7 +290,8 @@ nonisolated enum JapaneseTap {
         if hint == nil, let suffix = ending(top: top, rest: rest, complete: complete, hits: hits) {
             return promote(suffix)
         }
-        if hint == nil, let ending = grammarEnding(complete: complete, top: top, scan: scan, hits: hits) {
+        if hint == nil, let ending = grammarEnding(complete: complete, precedingText: precedingText,
+                                                    top: top, scan: scan, hits: hits) {
             return promote(ending)
         }
         if hint == nil, let preferred = preferredForm(top: top, scan: scan, hits: hits) {
