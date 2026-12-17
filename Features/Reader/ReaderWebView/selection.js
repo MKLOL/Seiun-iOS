@@ -234,20 +234,51 @@ window.hoshiSelection = {
         return null;
     },
     
-    getSentence(startNode, startOffset) {
-        const container = this.findParagraph(startNode) || document.body;
-        const walker = this.createWalker(container);
+    // Ruby can divide one OCR line between several text nodes. Verify that
+    // walking the base glyphs yields exactly the canonical bubble before joining.
+    mangaContextAt(walker, hit, box) {
+        const text = box?.dataset.ocrText;
+        if (!text || !box.dataset.hoshiBlock) return null;
+        let offset = hit.offset;
+        const parts = [hit.node.textContent];
+        walker.currentNode = hit.node;
+        let node;
+        while ((node = walker.previousNode())) {
+            parts.push(node.textContent);
+            offset += node.textContent.length;
+        }
+        parts.reverse();
+        walker.currentNode = hit.node;
+        while ((node = walker.nextNode())) parts.push(node.textContent);
+        return parts.join('') === text ? {id:box.dataset.hoshiBlock, text, offset} : null;
+    },
+
+    // A single CRLF or LF inside a bubble can split an inflection. A blank
+    // line or adjacent whitespace still separates passages.
+    ocrWrap(text, index) {
+        let before = index - 1, after = index + 1;
+        if (text[index] === '\n' && text[before] === '\r') before--;
+        if (text[index] === '\r' && text[after] === '\n') after++;
+        return before >= 0 && after < text.length && !/\s/.test(text[before] + text[after]);
+    },
+
+    getSentence(startNode, startOffset, manga) {
+        // Keep the sentence used for mining consistent with the highlighted
+        // word, even when the tap starts on the next OCR line.
+        const walker = manga ? null : this.createWalker(this.findParagraph(startNode) || document.body);
+        const boundary = (text, i) => this.sentenceDelimiters.includes(text[i]) &&
+            !(manga && (text[i] === '\n' || text[i] === '\r') && this.ocrWrap(text, i));
         
-        walker.currentNode = startNode;
+        if (walker) walker.currentNode = startNode;
         const partsBefore = [];
         let node = startNode;
-        let limit = startOffset;
+        let limit = manga?.offset ?? startOffset;
         
         while (node) {
-            const text = node.textContent;
+            const text = manga?.text ?? node.textContent;
             let foundStart = false;
             for (let i = limit - 1; i >= 0; i--) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (boundary(text, i)) {
                     partsBefore.push(text.slice(i + 1, limit));
                     foundStart = true;
                     break;
@@ -259,21 +290,21 @@ window.hoshiSelection = {
             }
             
             partsBefore.push(text.slice(0, limit));
-            node = walker.previousNode();
+            node = walker?.previousNode();
             if (node) limit = node.textContent.length;
         }
         
-        walker.currentNode = startNode;
+        if (walker) walker.currentNode = startNode;
         const partsAfter = [];
         node = startNode;
-        let start = startOffset;
+        let start = manga?.offset ?? startOffset;
         
         while (node) {
-            const text = node.textContent;
+            const text = manga?.text ?? node.textContent;
             let foundEnd = false;
             
             for (let i = start; i < text.length; i++) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (boundary(text, i)) {
                     let end = i + 1;
                     
                     while (end < text.length) {
@@ -292,11 +323,12 @@ window.hoshiSelection = {
             
             partsAfter.push(text.slice(start));
             
-            node = walker.nextNode();
+            node = walker?.nextNode();
             start = 0;
         }
         
         let sentence = (partsBefore.reverse().join('') + partsAfter.join('')).trim();
+        if (manga) sentence = sentence.replace(/[\n\r]/g, '');
 
         const closeBrackets = new Set(Object.values(this.brackets));
         const openBrackets = new Set(Object.keys(this.brackets));
@@ -343,12 +375,19 @@ window.hoshiSelection = {
     precedingText(walker, hit, manga) {
         walker.currentNode = hit.node;
         let node = hit.node, end = hit.offset;
+        let cursor = manga?.offset;
         let left = '';
         while (node) {
             const content = node.textContent;
             while (end > 0 && left.length < 3) {
                 const unit = content[--end];
-                if (manga && (unit === '\n' || unit === '\r')) continue;
+                if (manga) {
+                    cursor--;
+                    if (unit === '\n' || unit === '\r') {
+                        if (this.ocrWrap(manga.text, cursor)) continue;
+                        return left;
+                    }
+                }
                 left = unit + left;
             }
             if (left.length === 3) break;
@@ -391,18 +430,10 @@ window.hoshiSelection = {
         const container = this.findParagraph(hit.node) || document.body;
         const walker = this.createWalker(container);
         const box = window.hoshiManga && container.closest?.('.ocr-box[data-hoshi-block]');
-        const precedingText = this.precedingText(walker, hit, !!box);
-        let mangaContext = null;
-        if (box && box.dataset.ocrText) {
-            // DOM offsets and the canonical OCR source both use UTF-16. The shared
-            // walker omits the reading above each base glyph when ruby is enabled.
-            walker.currentNode = hit.node;
-            let baseOffset = hit.offset;
-            let previous;
-            while ((previous = walker.previousNode())) baseOffset += previous.textContent.length;
-            mangaContext = { id: box.dataset.hoshiBlock, text: box.dataset.ocrText, offset: baseOffset };
-        }
-        
+        const mangaContext = box ? this.mangaContextAt(walker, hit, box) : null;
+        const precedingText = this.precedingText(walker, hit, mangaContext);
+        let cursor = mangaContext?.offset;
+
         let text = '';
         let codePoints = 0;
         let node = hit.node;
@@ -418,7 +449,8 @@ window.hoshiSelection = {
                 const char = String.fromCodePoint(content.codePointAt(offset));
                 // A manga line wrap can split one word. Leave it out of both the
                 // dictionary string and highlight ranges. Never leave this bubble.
-                if (box && (char === '\n' || char === '\r')) {
+                if (mangaContext && (char === '\n' || char === '\r') && this.ocrWrap(mangaContext.text, cursor)) {
+                    cursor++;
                     if (offset > start) ranges.push({ node, start, end: offset });
                     start = ++offset;
                     continue;
@@ -427,6 +459,7 @@ window.hoshiSelection = {
                     break;
                 }
                 text += char;
+                if (mangaContext) cursor += char.length;
                 offset += char.length;
                 codePoints++;
             }
@@ -459,7 +492,7 @@ window.hoshiSelection = {
             text
         };
         
-        const sentence = this.getSentence(hit.node, hit.offset);
+        const sentence = this.getSentence(hit.node, hit.offset, mangaContext);
         const normalizedOffset = window.hoshiReader ? this.getNormalizedOffset(hit.node, hit.offset) : null;
         const rect = this.getSelectionRect(x, y);
         webkit.messageHandlers.textSelected.postMessage({
