@@ -207,6 +207,45 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         XCTAssertEqual(cxxStringToSwift(verb[0].term.expression), "する")
     }
 
+    func testVerbTieUsesTheCommonLemmaBeforeAddingAnEndingAndKeepsTheOtherEntry() throws {
+        for (scan, surface, rare, common, expected, steps) in [
+            ("行ってもいい", "行って", "行る", "行く", "行ってもいい", ["〜てもいい", "-て"]),
+            ("行ってほしい", "行って", "行る", "行く", "行ってほしい", ["〜てほしい", "-て"]),
+            ("行っちゃだめ", "行っちゃ", "行る", "行く", "行っちゃ", ["-ちゃ"]),
+            ("くればいい", "くれば", "繰る", "来る", "くればいい", ["〜ばいい", "-ば"])
+        ] {
+            func verb(_ lemma: String) throws -> LookupResult {
+                // くれば deinflects to the reading くる before dictionary lookup.
+                var result = try entry(surface, surface == "くれば" ? "くる" : lemma)
+                result.term.expression = std.string(lemma)
+                return result
+            }
+            let hits = [try verb(rare), try verb(common)]
+            for hint: String? in [nil, expected] {
+                let result = JapaneseTap.rank(scan, hint: hint, hits: hits) { _ in [] }
+                XCTAssertEqual(result.map { cxxStringToSwift($0.term.expression) }, [common, rare], scan)
+                XCTAssertEqual(cxxStringToSwift(result[0].matched), expected)
+                XCTAssertEqual(result[0].trace.map { cxxStringToSwift($0.name) }, steps)
+                XCTAssertEqual(cxxStringToSwift(result[1].matched), surface)
+                XCTAssertEqual(result[1].trace.map { cxxStringToSwift($0.name) }, [steps.last!])
+            }
+        }
+    }
+
+    func testVerbTieRequiresAnIdenticalSurfaceAndNativeTrace() throws {
+        let rare = try entry("行って", "行る")
+        let common = try entry("行って", "行く")
+        var differentTrace = common
+        differentTrace.trace = try entry("行った", "行く").trace
+        for other in [try entry("行った", "行く"), differentTrace, try entry("行く", "行く")] {
+            let ranked = JapaneseTap.rank("行って", hint: nil, hits: [rare, other]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(ranked[0].term.expression), "行る")
+        }
+        let conduct = try entry("行って", "行う")
+        let ranked = JapaneseTap.rank("行って", hint: nil, hits: [conduct, common]) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(ranked[0].term.expression), "行う")
+    }
+
     func testCommonCopulasAndVerbsKeepAVerifiedDefinition() throws {
         let copula = try entry("だ", "だ")
         for top in ["んだ", "んです", "じゃない"] {

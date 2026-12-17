@@ -111,12 +111,33 @@ nonisolated enum JapaneseTap {
         return String(decoding: tail.dropFirst(start), as: UTF16.self)
     }
 
+    /// Without a frequency dictionary, 行る and 繰る can appear first. Resolve
+    /// these ties before attaching an ending, keeping both native entries.
+    private static func preferCommonVerb(top: String, hits: [LookupResult]) -> [LookupResult] {
+        guard top.hasPrefix("行っ") || top == "くれば", let first = hits.first, !first.trace.isEmpty else { return hits }
+        let preferred: String
+        switch (top == "くれば", expression(first)) {
+        case (true, "繰る"): preferred = "来る"
+        case (false, "行る"): preferred = "行く"
+        default: return hits
+        }
+        let steps = trace(first)
+        guard let index = hits.firstIndex(where: {
+            matched($0) == top && expression($0) == preferred && trace($0) == steps
+        }) else { return hits }
+        var ordered = hits
+        let verb = ordered.remove(at: index)
+        ordered.insert(verb, at: 0)
+        return ordered
+    }
+
     static func rank(_ scan: String, precedingText: String = "", scanLength: Int = 16,
                      hint: String?, hits: [LookupResult],
                      lookup: (String) -> [LookupResult]) -> [LookupResult] {
         let hint = hint.flatMap { !$0.isEmpty && scan.hasPrefix($0) ? $0 : nil }
         let top = hits.first.map(matched) ?? ""
         guard scan.hasPrefix(top) else { return hits }
+        let hits = preferCommonVerb(top: top, hits: hits)
         func promote(_ hit: LookupResult) -> [LookupResult] {
             [hit] + hits.filter { $0.term.expression != hit.term.expression || $0.term.reading != hit.term.reading }
         }
@@ -255,6 +276,7 @@ nonisolated enum JapaneseTap {
         case "できた", "できて", "できれば":
             lemma = "出来る"
         case "行った", "行って", "行ってた", "行ってる", "行っている":
+            guard hits.first?.trace.isEmpty == true else { return nil }
             lemma = "行く"
         case "やった", "やって":
             lemma = "やる"
