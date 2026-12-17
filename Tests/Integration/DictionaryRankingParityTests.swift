@@ -330,8 +330,7 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
 
     func testLessonBackedSpokenEndingsKeepAnExplanation() throws {
         for (word, ending) in [("ねえ", "ー"), ("すごい", "っ"), ("だ", "よ"), ("読む", "な")] {
-            var literal = try entry(word, word)
-            if word == "読む" { literal.term.rules = std.string("v5") }
+            let literal = try word == "読む" ? tagged(word, "v5m") : entry(word, word)
             let full = word + ending
             let chosen = JapaneseTap.rank(full, hint: full, hits: [literal]) { _ in [] }
             XCTAssertEqual(cxxStringToSwift(chosen[0].matched), full)
@@ -509,7 +508,15 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         var gloss = GlossaryEntry()
         gloss.dict_name = std.string("JMnedict [test]")
         gloss.glossary = std.string(#""Yotsuba""#)
+        for tag in ["", "place", "unclass"] {
+            var other = name
+            gloss.definition_tags = std.string(tag)
+            other.term.glossaries.push_back(gloss)
+            XCTAssertNil(JapaneseNames.honorific("よつばちゃん", [other]))
+        }
+        gloss.definition_tags = std.string("given")
         name.term.glossaries.push_back(gloss)
+        XCTAssertNil(JapaneseNames.honorific("よつばさんぽ", [name]))
         XCTAssertNil(JapaneseNames.honorific("よつばちゃんと", [name]))
         XCTAssertNil(JapaneseNames.honorific("よつばちゃん", [try entry("よつばちゃん", "よつばちゃん"), name]))
         let names = JapaneseTap.rank("よつばちゃんが", hint: nil, hits: [common, name]) { _ in [] }
@@ -554,6 +561,51 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         XCTAssertNil(try at(4, lesson.replacingOccurrences(of: "repeated", with: "")))
         XCTAssertNil(try at(4, lesson.replacingOccurrences(of: "repeated", with: "<b>name</b>")))
         XCTAssertNil(try at(4, lesson.replacingOccurrences(of: "repeated", with: "[link](https://example.com)")))
+    }
+
+    func testVoicedKanaUseNativeDictionaryBytes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Two generated Yomitan terms, タイプ and ガラス, encoded as precomposed UTF-8.
+        let archive = root.appendingPathComponent("kana.zip")
+        try XCTUnwrap(Data(base64Encoded: "UEsDBBQAAAAIABeJkV3exTV0LAAAAC8AAAAKAAAAaW5kZXguanNvbqtWKsksyUlVslJQ8k7MS1TSUVBKyy/KTSwBihgDOUWpZZnFmfl5IAWGSrUAUEsDBBQAAAAIABeJkV3g7JbTUQAAAHMAAAAQAAAAdGVybV9iYW5rXzEuanNvbouOVnrctP9x05LHzdOVdBSUHjfOf9zY8rhxO4iTByKA2FBHIVqppLIgVSkWzFEC0SCNax43r3zctBOisedxU+fjxpkYGtNzEouLQTqMwDpjAVBLAQIUAxQAAAAIABeJkV3exTV0LAAAAC8AAAAKAAAAAAAAAAAAAACAAQAAAABpbmRleC5qc29uUEsBAhQDFAAAAAgAF4mRXeDsltNRAAAAcwAAABAAAAAAAAAAAAAAAIABVAAAAHRlcm1fYmFua18xLmpzb25QSwUGAAAAAAIAAgB2AAAA0wAAAAAA")).write(to: archive)
+        let title = try DictionaryDownloads.importArchive(at: archive, to: root)
+        var query = DictionaryQuery()
+        query.add_term_dict(std.string(root.appendingPathComponent(title).path(percentEncoded: false)))
+        for (input, term) in [("ﾀｲﾌﾟ", "タイプ"), ("ｶﾞﾗｽ", "ガラス"), ("カ\u{3099}ラス", "ガラス")] {
+            let key = JapaneseTap.dictionaryQuery(input)
+            XCTAssertEqual(Array(key.utf8), Array(term.utf8))
+            XCTAssertFalse(Array(query.query(std.string(key))).isEmpty)
+        }
+    }
+
+    func testLegacyWordMeaningStopsAtMarkdownLineBreak() throws {
+        let context = try XCTUnwrap(MangaWordContext(message: [
+            "mangaContext": ["id": "p0b1", "text": "食べる飲む", "offset": 3]
+        ]))
+        let line = "**Words:** 食べる【たべる; taberu】: to eat; 飲む: to **drink**"
+        for separator in ["\n", "\r\n", "  \n", "\r"] {
+            let explanation = line + separator + "Next line; grammar here."
+            XCTAssertEqual(context.alignedWord(explanation: explanation, scan: "飲む")?.meaning, "to drink")
+        }
+        for bad in ["[link](https://example.org)", "<b>drink</b>"] {
+            XCTAssertNil(context.alignedWord(explanation: line.replacingOccurrences(of: "**drink**", with: bad), scan: "飲む"))
+        }
+    }
+
+    func testFoldedMangaWordsPreserveRawOffsets() throws {
+        let lesson = "Words: タイプ【たいぷ】: type; ガラス【がらす】: glass"
+        func word(at offset: Int, scan: String) throws -> String? {
+            let context = try XCTUnwrap(MangaWordContext(message: [
+                "mangaContext": ["id": "p0b1", "text": "ﾀｲﾌﾟ\r\nカ\u{3099}ラス", "offset": offset]
+            ]))
+            return context.alignedWord(explanation: lesson, scan: scan)?.surface
+        }
+        XCTAssertEqual(try word(at: 0, scan: "ﾀｲﾌﾟ"), "タイプ")
+        XCTAssertNil(try word(at: 3, scan: "ﾟ"))
+        XCTAssertEqual(try word(at: 6, scan: "カ\u{3099}ラス"), "ガラス")
+        XCTAssertNil(try word(at: 6, scan: "カラス"))
     }
 
     func testInlineLegacyStudyWordsAndFallbackAreConservative() throws {

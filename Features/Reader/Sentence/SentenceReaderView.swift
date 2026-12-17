@@ -396,12 +396,12 @@ struct SentenceReaderView: View {
     // MARK: - Dictionary
 
     private func handleTap(_ tap: SentenceTap, sentence: ReaderSentence) {
-        closePopups()
         let text = sentence.text as NSString
-        guard tap.characterOffset < text.length else { return }
-        let queryLength = min(Self.maxTapQueryChars, text.length - tap.characterOffset)
-        let query = text.substring(with: text.rangeOfComposedCharacterSequences(for: NSRange(location: tap.characterOffset, length: queryLength)))
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard (0..<text.length).contains(tap.characterOffset),
+              text.rangeOfComposedCharacterSequence(at: tap.characterOffset).location == tap.characterOffset else { return }
+        let query = JapaneseTap.scan(text.substring(from: tap.characterOffset), limit: Self.maxTapQueryChars)
+        guard !query.isEmpty else { return }
+        closePopups()
 
         let rect = tap.rect.offsetBy(dx: textFrame.minX, dy: textFrame.minY)
         let prefix = text.substring(to: tap.characterOffset)

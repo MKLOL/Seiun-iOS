@@ -85,7 +85,14 @@ nonisolated struct MangaWordContext: Sendable {
         var runs = parsed.runs[\.presentationIntent].makeIterator()
         guard let (intent, range) = runs.next(), let parts = intent?.components,
               parts.count == 1, case .paragraph = parts[0].kind else { return [] }
-        let heading = String(parsed[range].characters.prefix { !$0.isNewline })
+        // Foundation renders a Markdown soft break as a space, but preserves its
+        // intent. Only the first physical line belongs to an inline Words lesson.
+        var heading = ""
+        for run in parsed[range].runs {
+            if run.inlinePresentationIntent?.intersection([.softBreak, .lineBreak]).isEmpty == false { break }
+            guard run.link == nil, run.inlinePresentationIntent?.contains(.inlineHTML) != true else { return [] }
+            heading += String(parsed[run.range].characters)
+        }
         var lines = [String]()
         if heading.hasPrefix("Words: ") {
             // Keep semicolons inside 【kana; romaji】 intact.
@@ -98,6 +105,9 @@ nonisolated struct MangaWordContext: Sendable {
             while let (intent, range) = runs.next(), let parts = intent?.components,
                   parts.count == 3, case .paragraph = parts[0].kind, case .listItem = parts[1].kind,
                   case .unorderedList = parts[2].kind, listID == nil || listID == parts[2].identity {
+                guard parsed[range].runs.allSatisfy({
+                    $0.link == nil && $0.inlinePresentationIntent?.contains(.inlineHTML) != true
+                }) else { return [] }
                 listID = parts[2].identity
                 lines.append(String(parsed[range].characters))
             }
@@ -125,24 +135,28 @@ nonisolated struct MangaWordContext: Sendable {
     func alignedWord(explanation: String, scan: String) -> Word? {
         let words = Self.words(explanation)
         guard !words.isEmpty else { return nil }
-        var remaining = text.unicodeScalars[...]
-        var cursor = 0
+        // A voiced kana can span two UTF-16 units. Compare whole kana, but
+        // advance using the actual bubble so every later offset stays exact.
+        var remaining = text[...]
         var found: Word?
         let gaps = CharacterSet.punctuationCharacters.union(.symbols).union(.whitespacesAndNewlines)
         for word in words {
-            while let next = remaining.first, next != word.surface.unicodeScalars.first, gaps.contains(next) {
-                cursor += remaining.removeFirst().utf16.count
+            while let next = remaining.first, next != word.surface.first, next.unicodeScalars.allSatisfy(gaps.contains) {
+                remaining.removeFirst()
             }
-            if cursor == offset, scan.hasPrefix(word.surface) { found = word }
-            for scalar in word.surface.unicodeScalars {
-                while remaining.first == "\n" || remaining.first == "\r" {
+            let tapped = remaining.startIndex.utf16Offset(in: text) == offset
+            var raw = ""
+            for _ in word.surface {
+                while let next = remaining.first, next == "\n" || next == "\r" || next == "\r\n" {
                     remaining.removeFirst()
-                    cursor += 1
                 }
-                guard remaining.popFirst() == scalar else { return nil }
-                cursor += scalar.utf16.count
+                guard let glyph = remaining.popFirst() else { return nil }
+                raw.append(glyph)
             }
+            let normalized = JapaneseTap.dictionaryQuery(word.surface)
+            guard JapaneseTap.dictionaryQuery(raw) == normalized else { return nil }
+            if tapped, JapaneseTap.dictionaryQuery(scan).hasPrefix(normalized) { found = word }
         }
-        return remaining.allSatisfy(gaps.contains) ? found : nil
+        return remaining.unicodeScalars.allSatisfy(gaps.contains) ? found : nil
     }
 }

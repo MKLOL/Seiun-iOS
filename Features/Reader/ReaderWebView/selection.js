@@ -10,7 +10,7 @@ window.hoshiSelection = {
     selection: null,
     nextSelectionId: 0,
     scanDelimiters: '。！？!?、，,「」『』…（）()【】．.：:；;“”〝〟〈〉《》',
-    sentenceDelimiters: '。！？.!?\n\r',
+    sentenceDelimiters: '。！？.!?\n\r\u0085\u2028\u2029',
     trailingSentenceChars: '。、！？…‥」』）)】〉》〕｝}］]',
     brackets: {'「':'」', '『': '』', '（':'）', '(':')', '【':'】', '〈':'〉', '《':'》', '〔':'〕', '｛':'｝', '{':'}', '［':'］', '[':']'},
 
@@ -19,7 +19,7 @@ window.hoshiSelection = {
     },
 
     isScanBoundary(char) {
-        return /^[\s\u3000]$/.test(char) || this.scanDelimiters.includes(char);
+        return /^[\p{White_Space}\u001C-\u001F]$/u.test(char) || this.scanDelimiters.includes(char);
     },
 
     isJapaneseChar(char) {
@@ -49,21 +49,46 @@ window.hoshiSelection = {
         return !!el?.closest('.hoshi-tl');
     },
 
+    blockSelector: 'p, div, li, ul, ol, dt, dd, td, th, blockquote, h1, h2, h3, h4, h5, h6, hr, pre, tr, caption, summary, .glossary-content',
+
     findParagraph(node) {
         let el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-        return el?.closest('p, .glossary-content') || null;
+        return el?.closest(this.blockSelector) || null;
     },
-    
-    createWalker(rootNode) {
-        const root = rootNode || document.body;
 
-        return document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-            acceptNode: (n) => (this.isFurigana(n) || this.isTranslationButton(n))
-                ? NodeFilter.FILTER_REJECT
-                : NodeFilter.FILTER_ACCEPT
+    createWalker(rootNode, includeBreaks = false) {
+        const root = rootNode || document.body;
+        const mask = NodeFilter.SHOW_TEXT | (includeBreaks ? NodeFilter.SHOW_ELEMENT : 0);
+        return document.createTreeWalker(root, mask, {
+            acceptNode: n => {
+                if (this.isFurigana(n) || this.isTranslationButton(n)) return NodeFilter.FILTER_REJECT;
+                if (n.nodeType === Node.TEXT_NODE)
+                    return n.textContent ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+                if (n.matches('br, ' + this.blockSelector)) return NodeFilter.FILTER_ACCEPT;
+                return NodeFilter.FILTER_SKIP;
+            }
         });
     },
-    
+
+    // Include explicit breaks in the walk. On a backward step WebKit can
+    // enter the last text node of another block before visiting its parent.
+    lineWalker(container) {
+        const walker = this.createWalker(container, true);
+        const sameLine = node => node?.nodeType === Node.TEXT_NODE &&
+            (this.findParagraph(node) || document.body) === container ? node : null;
+        return {
+            set currentNode(node) { walker.currentNode = node; },
+            previousNode: () => sameLine(walker.previousNode()),
+            nextNode: () => sameLine(walker.nextNode()),
+            neighbor(direction) {
+                const here = walker.currentNode;
+                const text = this[direction]()?.textContent || '';
+                walker.currentNode = here;
+                return text;
+            }
+        };
+    },
+
     inCharRange(charRange, x, y) {
         const rects = charRange.getClientRects();
         if (rects.length) {
@@ -265,9 +290,16 @@ window.hoshiSelection = {
     getSentence(startNode, startOffset, manga) {
         // Keep the sentence used for mining consistent with the highlighted
         // word, even when the tap starts on the next OCR line.
-        const walker = manga ? null : this.createWalker(this.findParagraph(startNode) || document.body);
-        const boundary = (text, i) => this.sentenceDelimiters.includes(text[i]) &&
-            !(manga && (text[i] === '\n' || text[i] === '\r') && this.ocrWrap(text, i));
+        const walker = manga ? null : this.lineWalker(this.findParagraph(startNode) || document.body);
+        const boundary = (text, i) => {
+            if (!this.sentenceDelimiters.includes(text[i])) return false;
+            if (text[i] === '.') {
+                const before = text.slice(0, i) || walker?.neighbor('previousNode') || '';
+                const after = text.slice(i + 1) || walker?.neighbor('nextNode') || '';
+                return !/\p{Nd}$/u.test(before) || !/^\p{Nd}/u.test(after);
+            }
+            return !(manga && (text[i] === '\n' || text[i] === '\r') && this.ocrWrap(text, i));
+        };
         
         if (walker) walker.currentNode = startNode;
         const partsBefore = [];
@@ -376,10 +408,11 @@ window.hoshiSelection = {
         walker.currentNode = hit.node;
         let node = hit.node, end = hit.offset;
         let cursor = manga?.offset;
-        let left = '';
+        // The ranker needs three UTF-16 units after composing voiced kana.
+        let left = '', units = 0;
         while (node) {
             const content = node.textContent;
-            while (end > 0 && left.length < 3) {
+            while (end > 0 && units < 3 && left.length < 6) {
                 const unit = content[--end];
                 if (manga) {
                     cursor--;
@@ -388,14 +421,16 @@ window.hoshiSelection = {
                         return left;
                     }
                 }
+                if (!/[\u3099\u309a\uff9e\uff9f]/.test(unit)) units++;
                 left = unit + left;
             }
-            if (left.length === 3) break;
+            if (units === 3 || left.length === 6) break;
             node = walker.previousNode();
             if (node) end = node.textContent.length;
         }
         // Never pass half a supplementary kanji across the WebKit bridge.
-        return left.replace(/^[\uDC00-\uDFFF]/, '');
+        left = left.split(/[\r\n\u0085\u2028\u2029]/).pop().replace(/^[\uDC00-\uDFFF]/, '');
+        return /^[\s－–—―-]+$/.test(left) ? '' : left;
     },
 
     selectText(x, y, maxLength, resolvedHit) {
@@ -428,7 +463,7 @@ window.hoshiSelection = {
         this.clearSelection();
         
         const container = this.findParagraph(hit.node) || document.body;
-        const walker = this.createWalker(container);
+        const walker = this.lineWalker(container);
         const box = window.hoshiManga && container.closest?.('.ocr-box[data-hoshi-block]');
         const mangaContext = box ? this.mangaContextAt(walker, hit, box) : null;
         const precedingText = this.precedingText(walker, hit, mangaContext);
@@ -456,7 +491,10 @@ window.hoshiSelection = {
                     continue;
                 }
                 if (this.isScanBoundary(char)) {
-                    break;
+                    // Only retain separators inside numbers, including across inline ruby or spans.
+                    if (!'.,．，'.includes(char) || codePoints + 1 >= maxLength || !/\p{Nd}$/u.test(text)) break;
+                    const after = content.slice(offset + 1) || walker.neighbor('nextNode');
+                    if (!/^\p{Nd}/u.test(after)) break;
                 }
                 text += char;
                 if (mangaContext) cursor += char.length;

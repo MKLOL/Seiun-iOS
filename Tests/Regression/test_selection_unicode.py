@@ -13,6 +13,8 @@ class SelectionUnicodeTests(unittest.TestCase):
         source = ROOT / 'Features/Reader/ReaderWebView/selection.js'
         script = r'''
 const assert = require('assert');
+global.Node = { TEXT_NODE: 3 };
+global.NodeFilter = { SHOW_TEXT:4, SHOW_ELEMENT:1, FILTER_ACCEPT:1, FILTER_REJECT:2, FILTER_SKIP:3 };
 global.window = { getSelection: () => null, scanNonJapaneseText: false };
 global.document = { addEventListener() {}, elementFromPoint: () => null, body: {} };
 global.CSS = { highlights: new Map() };
@@ -25,8 +27,10 @@ assert(!select.isScanBoundary('・'));
 for (const delimiter of '。！？!?、，,「」『』…（）()【】．.：:；;“”〝〟〈〉《》　') {
     assert(select.isScanBoundary(delimiter), delimiter);
 }
-const first = { textContent: '𠮷野' }, second = { textContent: '家です。' };
+const first = { nodeType: 3, textContent: '𠮷野' }, second = { nodeType: 3, textContent: '家です。' };
 select.getCharacterAtPoint = () => ({ node: first, offset: 0 });
+const realParagraph = select.findParagraph;
+const realWalker = select.createWalker;
 select.findParagraph = () => document.body;
 select.createWalker = () => ({
   currentNode: first,
@@ -56,7 +60,7 @@ assert.equal(ranges[0].end,2);
 // A physical OCR line break can occur inside a conjugation. Keep it out of
 // the logical match and the selected glyphs while reporting the source offset.
 select.getSentence = realSentence;
-const base = {textContent: '𠮷は'}, wrapped = {textContent: '食べ\nなくちゃ。'};
+const base = {nodeType:3, textContent: '𠮷は'}, wrapped = {nodeType:3, textContent: '食べ\nなくちゃ。'};
 select.getCharacterAtPoint = () => ({node: wrapped, offset: 0});
 select.createWalker = () => ({
   nextNode() { return null; },
@@ -79,7 +83,7 @@ assert.equal(message.sentence, '𠮷は食べなくちゃ。');
 // With no lesson or ruby, lookup, context and Anki must use the same whole
 // word. An empty OCR line separates passages, even across base text nodes.
 function tap(parts, index, offset, canonical = parts.join('')) {
-  const nodes = parts.map(textContent => ({textContent}));
+  const nodes = parts.map(textContent => ({nodeType:3, textContent}));
   document.body.closest = () => ({dataset:{hoshiBlock:'p1b3', ocrText:canonical}});
   select.createWalker = () => ({
     nextNode() { return this.currentNode = nodes[nodes.indexOf(this.currentNode) + 1]; },
@@ -103,6 +107,65 @@ assert.equal(message.sentence, '書かないで。');
 assert.equal(tap(['読ん\nだこと'], 0, 0, '読ん\nでない'), '読ん');
 assert.equal(message.mangaContext, null);
 assert.equal(message.sentence, '読ん');
+assert.equal(tap(['高さ3.', '5m\nです。'], 0, 0), '高さ3.5mです');
+assert.equal(message.sentence, '高さ3.5mです。');
+assert.equal(tap(['高さ3.', '5m\nです。'], 1, 0), '5mです');
+assert.equal(message.sentence, '高さ3.5mです。');
+
+// Exercise the production TreeWalker filter and paragraph selection too.
+window.hoshiManga = null;
+window.scanNonJapaneseText = true;
+select.findParagraph = realParagraph;
+select.createWalker = realWalker;
+const element = tag => ({
+    nodeType: 1, matches: selector => selector.split(', ').includes(tag),
+    closest(selector) { return this.matches(selector) ? this : null; }
+});
+function scan(parts, index, offset = 0, limit = 16) {
+  const p = element('p');
+  const nodes = parts.map(part => typeof part === 'string'
+    ? {nodeType:3, textContent:part, parentElement:p} : part);
+  document.createTreeWalker = (root, mask, filter) => {
+    const accepted = nodes.filter(n => (mask & (1 << (n.nodeType - 1))) &&
+        filter.acceptNode(n) === NodeFilter.FILTER_ACCEPT);
+    return {
+        nextNode() { return this.currentNode = accepted[accepted.indexOf(this.currentNode) + 1]; },
+        previousNode() { return this.currentNode = accepted[accepted.indexOf(this.currentNode) - 1]; }
+    };
+  };
+  select.clearSelection();
+  const text = select.selectText(0, 0, limit, {node:nodes[index], offset});
+  assert.equal(select.selection.ranges.map(r=>r.node.textContent.slice(r.start,r.end)).join(''), text);
+  return text;
+}
+for (const word of ['1,000円', '2.5次元', '３．５', '３，０００円', '𝟙.𝟚次元']) {
+  assert.equal(scan([word + '。'], 0), word);
+  assert.equal(message.sentence, word + '。');
+}
+for (const ch of ['\u001C', '\u001F', '\u0085', '\u2028']) assert.equal(scan(['猫' + ch + '犬'], 0), '猫');
+assert.equal(scan(['第2.', '', '5話。'], 0), '第2.5話');
+assert.equal(message.sentence, '第2.5話。');
+assert.equal(scan(['第2', '', '.', '', '5話。'], 4), '5話');
+assert.equal(message.sentence, '第2.5話。');
+assert.equal(scan(['第2.', '', '5話。'], 0, 0, 3), '第2');
+assert.equal(scan(['第2.', element('br'), '5話。'], 0), '第2');
+for (const tag of ['br','li','hr','h2','tr','pre','caption','summary']) {
+  const parts = ['太郎',element(tag),'にわ'];
+  assert.equal(scan(parts,0),'太郎');
+  assert.equal(message.sentence,'太郎');
+  assert.equal(scan(parts,2),'にわ');
+  assert.equal(message.precedingText,'');
+  assert.equal(message.sentence,'にわ');
+}
+assert.equal(scan(['猫ﾀｲﾌ', 'ﾟ', '次元'], 2), '次元');
+assert.equal(message.precedingText,'ﾀｲﾌﾟ');
+const other = {nodeType:3, parentElement:element('li'), textContent:'太郎'};
+assert.equal(scan([other, 'はなし'], 1), 'はなし');
+assert.equal(message.precedingText,'');
+for (const previous of ['太郎\n', '太郎\u0085', '—', '- ', '－']) {
+  assert.equal(scan([previous, 'なのか'], 1), 'なのか');
+  assert.equal(message.precedingText,'');
+}
 
 '''.replace('SOURCE', json.dumps(str(source)))
         subprocess.run(['node', '-e', script], check=True, timeout=10)
