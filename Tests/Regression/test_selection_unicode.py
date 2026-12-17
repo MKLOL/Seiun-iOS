@@ -21,6 +21,10 @@ global.webkit = { messageHandlers: { textSelected: { postMessage: m => message =
 eval(require('fs').readFileSync(SOURCE, 'utf8'));
 const select = window.hoshiSelection;
 assert(select.isJapaneseChar('𠮷'));
+assert(!select.isScanBoundary('・'));
+for (const delimiter of '。！？!?、，,「」『』…（）()【】．.：:；;“”〝〟〈〉《》　') {
+    assert(select.isScanBoundary(delimiter), delimiter);
+}
 const first = { textContent: '𠮷野' }, second = { textContent: '家です。' };
 select.getCharacterAtPoint = () => ({ node: first, offset: 0 });
 select.findParagraph = () => document.body;

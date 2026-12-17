@@ -9,7 +9,7 @@
 window.hoshiSelection = {
     selection: null,
     nextSelectionId: 0,
-    scanDelimiters: '。、！？…‥「」『』（）()【】〈〉《》〔〕｛｝{}［］[]・：；:;，,.─\n\r',
+    scanDelimiters: '。！？!?、，,「」『』…（）()【】．.：:；;“”〝〟〈〉《》',
     sentenceDelimiters: '。！？.!?\n\r',
     trailingSentenceChars: '。、！？…‥」』）)】〉》〕｝}］]',
     brackets: {'「':'」', '『': '』', '（':'）', '(':')', '【':'】', '〈':'〉', '《':'》', '〔':'〕', '｛':'｝', '{':'}', '［':'］', '[':']'},

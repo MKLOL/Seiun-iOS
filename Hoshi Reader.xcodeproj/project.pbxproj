@@ -382,6 +382,7 @@
 				48107AB32F114021009E12D1 /* Sources */,
 				48107AB42F114021009E12D1 /* Frameworks */,
 				48107AB52F114021009E12D1 /* Resources */,
+				CEAA871377614A338AFB5A12 /* Verify Japanese dictionary model */,
 			);
 			buildRules = (
 			);
@@ -530,6 +531,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "/bin/bash \"$SRCROOT/tools/build-hoshi-core.sh\"\n";
+		};
+		CEAA871377614A338AFB5A12 /* Verify Japanese dictionary model */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/JapaneseBoundary.bin",
+				"$(SRCROOT)/Dependencies/SuiStudyCore/swift-dictionary/JapaneseBoundary.bin",
+			);
+			name = "Verify Japanese dictionary model";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nif [ \"$(/usr/bin/wc -c < \"$SCRIPT_INPUT_FILE_0\")\" -ne 65536 ] || ! /usr/bin/cmp -s \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\"; then\n    echo \"error: JapaneseBoundary.bin in the app must match the 65,536-byte Sui Study Core model.\" >&2\n    exit 1\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

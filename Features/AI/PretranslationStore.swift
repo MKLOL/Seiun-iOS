@@ -95,6 +95,16 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
         return load(folder: folder)?.blob.entries.count ?? 0
     }
 
+    /// A Study row can affect the selected span and supply a definition. Do not
+    /// reuse a lesson from another occurrence of the same text or a stale OCR.
+    func studyExplanation(blockId: String, bubbleText: String, folder: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = load(folder: folder)?.blob.entries[blockId],
+              entry.text.utf16.elementsEqual(bubbleText.utf16) else { return nil }
+        return entry.explanation
+    }
+
     /// Resolves a tapped bubble.
     ///
     /// - Parameters:
