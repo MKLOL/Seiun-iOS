@@ -26,11 +26,14 @@ nonisolated struct JapaneseBoundary {
         let n = top.utf16.count
         guard n >= 2, hits.count > 1, scan.hasPrefix(top), let unit = top.utf16.first,
               Self.symbol(unit) < 93, let first = hits.first, first.trace.isEmpty else { return nil }
+        // Sentence-initial はい is usually an acknowledgement. Inside
+        // a clause, は may still be the topic particle before いい.
+        if top == "はい", (precedingText.utf16.last.map(Self.symbol) ?? 93) == 93 { return nil }
         var previous = n
         var winner: LookupResult?
         let topLiteral = top == cxxStringToSwift(first.term.expression)
         // Require stronger evidence when splitting a verbatim dictionary entry.
-        var best = topLiteral ? 50 : 28
+        var best = topLiteral ? 22 : 16
         let left = precedingText.utf16.suffix(3).map(Self.symbol)
         let input = scan.utf16.map(Self.symbol)
         for hit in hits.dropFirst() {
@@ -59,6 +62,12 @@ nonisolated struct JapaneseBoundary {
                         && $0.trace.isEmpty
                 }) { return row }
             }
+        }
+        // In the uncertain band, keep an independently verified grammar
+        // construction intact. A strong break can still split a homophone.
+        if winner != nil, best <= (topLiteral ? 66 : 50),
+           let grammar = JapaneseTap.grammarForm(top: top, scan: scan, hits: hits) {
+            return grammar
         }
         return winner
     }

@@ -27,7 +27,7 @@ extension LookupEngine {
 /// A dictionary hit owns its glosses, reading, headword and trace. Extend only the hit
 /// whose native trace proves the construction, even when another homophone ranked first.
 nonisolated enum JapaneseTap {
-    private struct Step {
+    struct Step {
         let name: String
         let meaning: String
         init(_ name: String, _ meaning: String) {
@@ -42,9 +42,9 @@ nonisolated enum JapaneseTap {
         }
     }
 
-    private static func matched(_ hit: LookupResult) -> String { cxxStringToSwift(hit.matched) }
-    private static func expression(_ hit: LookupResult) -> String { cxxStringToSwift(hit.term.expression) }
-    private static func trace(_ hit: LookupResult) -> [String] { hit.trace.map { cxxStringToSwift($0.name) } }
+    static func matched(_ hit: LookupResult) -> String { cxxStringToSwift(hit.matched) }
+    static func expression(_ hit: LookupResult) -> String { cxxStringToSwift(hit.term.expression) }
+    static func trace(_ hit: LookupResult) -> [String] { hit.trace.map { cxxStringToSwift($0.name) } }
 
     private static func sameSpelling(_ word: String, _ term: String) -> Bool {
         func folded(_ c: Unicode.Scalar) -> UInt32 {
@@ -58,27 +58,34 @@ nonisolated enum JapaneseTap {
         if ending.first == "ー", top.unicodeScalars.allSatisfy({
             (0x30A1...0x30FA).contains($0.value) || $0.value == 0x30FC
         }) { return false } // The vowel may be part of a katakana name.
-        guard let outer = hit.trace.first else { return sameSpelling(top, expression(hit)) }
-        return ["-た", "-て", "-ます", "negative", "imperative", "volitional", "-いる", "-たい", "-ください"]
+        guard let outer = hit.trace.first else {
+            return sameSpelling(top, expression(hit)) ||
+                (ending.first == "ー" && top.utf16.count >= 3 && (top.unicodeScalars.last?.value ?? 0) <= 0x3096 &&
+                 expression(hit).last == top.last)
+        }
+        return ["-た", "-て", "-ます", "negative", "imperative", "volitional", "-いる", "-たい", "-ください", "-え"]
             .contains(cxxStringToSwift(outer.name))
+    }
+
+    static func clauseEnd(_ tail: Substring) -> Bool {
+        let end = tail.first == "っ" || tail.first == "か" ? tail.dropFirst() : tail
+        return end.first.map { "。！？!?…．、，」』）ー〜～".contains($0) } ?? true
     }
 
     /// In the absence of a lesson, try a dropped う only at a clause boundary.
     private static func clippedVolitional(scan: String, top: String, lookup: (String) -> [LookupResult]) -> LookupResult? {
-        guard scan.count > top.count else { return nil }
+        guard scan.utf8.count > top.utf8.count else { return nil }
         let short: Substring
         let polite: Bool
-        if top.count < 2, let first = scan.unicodeScalars.first, first.properties.isIdeographic,
+        if top.utf16.count < 2, let first = scan.unicodeScalars.first, first.properties.isIdeographic,
            let vowel = scan.dropFirst().first, "こごそぼろお".contains(vowel) {
             short = scan.prefix(2)
             polite = false
-        } else if !top.isEmpty, scan.dropFirst(top.count).hasPrefix("ましょ") {
+        } else if !top.isEmpty, scan.utf8.dropFirst(top.utf8.count).starts(with: "ましょ".utf8) {
             short = scan.prefix(top.count + 3)
             polite = true
         } else { return nil }
-        var tail = scan.dropFirst(short.count)
-        if tail.first == "っ" || tail.first == "か" { tail = tail.dropFirst() }
-        if let next = tail.first, !"。！？!?…．、，」』）ー〜～".contains(next) { return nil }
+        guard clauseEnd(scan.dropFirst(short.count)) else { return nil }
         let full = String(short) + "う"
         for verb in lookup(full) where matched(verb) == full && !expression(verb).isEmpty {
             let steps = trace(verb)
@@ -92,7 +99,7 @@ nonisolated enum JapaneseTap {
     }
 
     /// Native order is outside-in. DictionaryEntry reverses it for the popup.
-    private static func extending(_ hit: LookupResult, to surface: String, steps: [Step],
+    static func extending(_ hit: LookupResult, to surface: String, steps: [Step],
                                   replacing count: Int = 0) -> LookupResult {
         var result = hit
         result.matched = std.string(surface)
@@ -137,9 +144,18 @@ nonisolated enum JapaneseTap {
         let hint = hint.flatMap { !$0.isEmpty && scan.hasPrefix($0) ? $0 : nil }
         let top = hits.first.map(matched) ?? ""
         guard scan.hasPrefix(top) else { return hits }
+        if hint == nil, let name = JapaneseNames.match(scan, native: top) {
+            return [name] + hits
+        }
         let hits = preferCommonVerb(top: top, hits: hits)
         func promote(_ hit: LookupResult) -> [LookupResult] {
-            [hit] + hits.filter { $0.term.expression != hit.term.expression || $0.term.reading != hit.term.reading }
+            var result = [hit]
+            result.reserveCapacity(hits.count + 1)
+            for index in hits.indices where hits[index].term.expression != hit.term.expression ||
+                hits[index].term.reading != hit.term.reading {
+                result.append(hits[index])
+            }
+            return result
         }
 
         if scan.hasPrefix("でした"), top.count < 3,
@@ -147,7 +163,8 @@ nonisolated enum JapaneseTap {
             return promote(extending(copula, to: "でした", steps: [Step("〜でした", "Polite past of です.")]))
         }
 
-        if hint == nil, let verb = clippedVolitional(scan: scan, top: top, lookup: lookup) {
+        let complete = scan.unicodeScalars.count < scanLength
+        if hint == nil, complete, let verb = clippedVolitional(scan: scan, top: top, lookup: lookup) {
             return promote(verb)
         }
         // With a verified lesson, its exact boundary can also justify a mid-clause form.
@@ -184,8 +201,17 @@ nonisolated enum JapaneseTap {
                 matched($0) == plain && expression($0) == expression(first) && trace($0).first == "-て"
             }) { return promote(verb) }
         }
-        for hit in hits.prefix(while: { matched($0) == top }) where !hit.trace.isEmpty {
-            if let result = extended(hit, top: top, rest: rest, hint: hint) { return promote(result) }
+        // Avoid copying native rows and inspecting traces on ordinary taps.
+        let contracted = top.hasSuffix("なくちゃ") || top.hasSuffix("なくっちゃ")
+        if contracted || rest.unicodeScalars.first.map({ "っちでとにもしはなやづいたほ欲".unicodeScalars.contains($0) }) == true {
+            for row in hits {
+                let base = matched(row)
+                guard base == top || (contracted && base.hasSuffix("なく")) else { break }
+                guard !row.trace.isEmpty else { continue }
+                let tail = base == top ? rest : String(scan.dropFirst(base.count))
+                if let result = extended(row, top: base, rest: tail, hint: hint),
+                   matched(result).count >= top.count { return promote(result) }
+            }
         }
 
         if let hint, hint.count > top.count, let next = rest.first, "しすさせ".contains(next),
@@ -201,15 +227,23 @@ nonisolated enum JapaneseTap {
         }
         // Without a verified row, a final っ can mark a clipped utterance. Never
         // swallow the start of a following word or a scan truncated at its limit.
-        let terminal = hint ?? (scan.unicodeScalars.count < scanLength ? scan : "")
-        if terminal.count > top.count, let kana = top.unicodeScalars.last, (0x3041...0x30ff).contains(kana.value) {
-            let ending = terminal.dropFirst(top.count)
-            if ending.count <= 4, ending.allSatisfy({ "ーっッ".contains($0) }),
+        if let next = rest.unicodeScalars.first, "ーっッぁぃぅぇぉ".unicodeScalars.contains(next),
+           let kana = top.unicodeScalars.last, (0x3041...0x30ff).contains(kana.value) {
+            var ending = (hint ?? scan).dropFirst(top.count)
+            if hint == nil, next == "ー", top.utf16.count >= 2, kana.value <= 0x3096 {
+                let marks = ending.prefix(while: { $0 == "ー" })
+                if let after = ending.dropFirst(marks.count).unicodeScalars.first, after != "ッ",
+                   after.properties.isIdeographic || (0x30A1...0x30FA).contains(after.value) {
+                    ending = marks
+                }
+            }
+            if !ending.isEmpty, ending.count <= 4, hint != nil || complete || ending.count < rest.count,
+               ending.allSatisfy({ "ーっッ".contains($0) }) || drawnOut(ending, after: top.last),
                hint != nil || canEmphasize(first, top: top, ending: ending) {
-                let label = Step("〜" + ending, ending.hasPrefix("ー")
-                    ? "The final sound is drawn out for emphasis."
-                    : "The final sound is cut short for emphasis.")
-                return promote(extending(first, to: terminal, steps: [label]))
+                let label = Step("〜" + ending, ending.first == "っ" || ending.first == "ッ"
+                    ? "The final sound is cut short for emphasis."
+                    : "The final sound is drawn out for emphasis.")
+                return promote(extending(first, to: top + ending, steps: [label]))
             }
         }
         if let hint, hint.count > top.count {
@@ -240,6 +274,17 @@ nonisolated enum JapaneseTap {
                 return promote(verb)
             }
         }
+        if hint == nil || (hint?.count ?? 0) > top.count,
+           let spoken = spoken(top: top, rest: rest, complete: complete, hits: hits, lookup: lookup),
+           hint == nil || matched(spoken) == hint {
+            return promote(spoken)
+        }
+        if hint == nil, let suffix = ending(top: top, rest: rest, complete: complete, hits: hits) {
+            return promote(suffix)
+        }
+        if hint == nil, let ending = grammarEnding(complete: complete, top: top, scan: scan, hits: hits) {
+            return promote(ending)
+        }
         if hint == nil, let preferred = preferredForm(top: top, scan: scan, hits: hits) {
             return promote(preferred)
         }
@@ -247,6 +292,9 @@ nonisolated enum JapaneseTap {
             scan: scan, precedingText: precedingText, top: top, hits: hits, lookup: lookup
         ) {
             return promote(candidate)
+        }
+        if hint == nil, first.trace.isEmpty, let form = grammarForm(top: top, scan: scan, hits: hits) {
+            return promote(form)
         }
         return hits
     }
@@ -312,7 +360,7 @@ nonisolated enum JapaneseTap {
         return hint == top || context.contains(where: rest.hasPrefix) ? label : nil
     }
 
-    private static func extended(_ hit: LookupResult, top: String, rest: String, hint: String?) -> LookupResult? {
+    static func extended(_ hit: LookupResult, top: String, rest: String, hint: String?) -> LookupResult? {
         let names = trace(hit)
         let separate = top == hint
         func extend(_ extra: String, _ step: Step, replacing count: Int = 0) -> LookupResult {
@@ -323,6 +371,9 @@ nonisolated enum JapaneseTap {
         }
         func duty(_ ending: String) -> Step {
             Step("〜" + ending, "With a negative conditional, expresses an obligation to do something.")
+        }
+        if top.hasSuffix("なく"), rest.hasPrefix("たって"), names.starts(with: ["-く", "negative"]) {
+            return extend("たって", Step("〜なくたって", "Informal なくても, even without doing."), replacing: 1)
         }
         if top.hasSuffix("なく"), names.starts(with: ["-く", "negative"]),
            let suffix = ["っちゃ", "ちゃ"].first(where: rest.hasPrefix) {
@@ -341,7 +392,7 @@ nonisolated enum JapaneseTap {
             return extend(ending, duty(ending))
         }
         if top.hasSuffix("ない"), names.first == "negative" {
-            if rest.hasPrefix("で"), !["です", "でした", "でしょう", "でも"].contains(where: rest.hasPrefix) {
+            if rest.hasPrefix("で"), !["です", "でし", "では", "でも"].contains(where: rest.hasPrefix) {
                 if rest.hasPrefix("でください") {
                     return extend("でください", Step("〜ないでください", "Polite request not to do something."))
                 }
@@ -349,6 +400,11 @@ nonisolated enum JapaneseTap {
                     return extend("でくれ", Step("〜ないでくれ", "Direct request not to do something."))
                 }
                 return extend("で", Step("〜ないで", "Without doing something, or a negative request."))
+            }
+            if rest.hasPrefix("と"), let tail = obligation(String(rest.dropFirst())) {
+                return extending(hit, to: top + "と" + tail, steps: [
+                    duty(tail), Step("〜ないと", "If one does not.")
+                ])
             }
             if rest.hasPrefix("と"), hint == top + "と" {
                 return extend("と", Step("〜ないと", "If one does not. Often implies “must” when the consequence is left unsaid."))
