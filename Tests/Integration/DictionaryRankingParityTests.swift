@@ -165,6 +165,48 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         XCTAssertEqual(cxxStringToSwift(chosen[0].matched), "今日")
     }
 
+    func testLegacyListUsesSourceOffsetsAndInvalidatesOnChangedExplanation() throws {
+        let lesson = """
+        **Word by word**
+        - 友達【ともだち; tomodachi】: friend
+        - に (ni): to
+        - なった (natta): became
+        """
+        let context = try XCTUnwrap(MangaWordContext(message: [
+            "mangaContext": ["id": "p0b3", "text": "友達になった！", "offset": 2]
+        ]))
+        XCTAssertEqual(context.alignedWord(explanation: lesson, scan: "になった"), "に")
+        XCTAssertNil(context.alignedWord(explanation: lesson.replacingOccurrences(of: "友達", with: "学校"), scan: "になった"))
+        let other = try XCTUnwrap(MangaWordContext(message: [
+            "mangaContext": ["id": "p0b3", "text": "友達になった！", "offset": 3]
+        ]))
+        XCTAssertEqual(other.alignedWord(explanation: lesson, scan: "なった"), "なった")
+    }
+
+    func testAlignedParticleCanStartAFalseLongerMatch() throws {
+        let particle = try entry("に", "に")
+        let phrase = try entry("になった", "になる")
+        let hits = [phrase, particle]
+        let separated = JapaneseTap.rank("になった", hint: "に", hits: hits) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(separated[0].matched), "に")
+        let preserved = JapaneseTap.rank("になった", hint: nil, hits: hits) { _ in [] }
+        XCTAssertEqual(cxxStringToSwift(preserved[0].matched), "になった")
+    }
+
+    func testLessonBackedSpokenEndingsKeepAnExplanation() throws {
+        for (word, ending) in [("ねえ", "ー"), ("すごい", "っ"), ("だ", "よ"), ("読む", "な")] {
+            var literal = try entry(word, word)
+            if word == "読む" { literal.term.rules = std.string("v5") }
+            let full = word + ending
+            let chosen = JapaneseTap.rank(full, hint: full, hits: [literal]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(chosen[0].matched), full)
+            XCTAssertEqual(cxxStringToSwift(chosen[0].term.expression), word)
+            XCTAssertEqual(cxxStringToSwift(try XCTUnwrap(chosen[0].trace.first).name), "〜" + ending)
+            let unsupported = JapaneseTap.rank(full, hint: nil, hits: [literal]) { _ in [] }
+            XCTAssertEqual(cxxStringToSwift(unsupported[0].matched), word)
+        }
+    }
+
     private func importFixture(_ root: URL, _ title: String) throws -> URL {
         let archive = try XCTUnwrap(Bundle(for: Self.self).url(
             forResource: title, withExtension: "zip", subdirectory: "dictionary-ranking"))

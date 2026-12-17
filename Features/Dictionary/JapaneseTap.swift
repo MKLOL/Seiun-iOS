@@ -79,11 +79,14 @@ nonisolated enum JapaneseTap {
         }
         guard let first = hits.first, !top.isEmpty else { return hits }
 
-        if let hint, top.count > hint.count, first.trace.isEmpty {
+        if let hint, top.count > hint.count {
+            // A fully aligned particle row can precede a separate verb (に + なった).
+            // A verb stem followed by an auxiliary must keep its native analysis.
+            let particle = ["に", "が", "は", "を", "も", "の", "と", "で", "へ", "から", "まで", "か", "よ", "ね"].contains(hint)
             let ending = String(top.dropFirst(hint.count))
             let splitStem = ["る", "い", "する", "した", "して", "た"].contains(ending)
                 || (ending == "だ" && hint.hasSuffix("ん"))
-            if !splitStem, !hits.contains(where: { matched($0) == top && !$0.trace.isEmpty }),
+            if particle || (!splitStem && first.trace.isEmpty),
                let alternative = hits.first(where: { matched($0) == hint })
                     ?? lookup(hint).first(where: { matched($0) == hint }) {
                 return promote(alternative)
@@ -113,6 +116,33 @@ nonisolated enum JapaneseTap {
                 noun.trace = suru.trace
                 noun.trace.push_back(Step("〜する", "する turns this noun into a verb.").group)
                 return promote(noun)
+            }
+        }
+        if let hint, hint.count > top.count {
+            let ending = String(hint.dropFirst(top.count))
+            if ending.count <= 4, ending.allSatisfy({ "ーっッ".contains($0) }),
+               let kana = top.unicodeScalars.last, (0x3041...0x30ff).contains(kana.value) {
+                let label = Step("〜" + ending, ending.hasPrefix("ー")
+                    ? "The final sound is drawn out for emphasis."
+                    : "The final sound is cut short for emphasis.")
+                return promote(extending(first, to: hint, steps: [label]))
+            }
+            if ending == "な", let verb = hits.first(where: {
+                matched($0) == top && $0.trace.isEmpty && cxxStringToSwift($0.term.rules)
+                    .split(separator: " ").contains { ["v1", "v5", "vk", "vs"].contains($0) }
+            }) {
+                return promote(extending(verb, to: hint, steps: [
+                    Step("〜な", "After a dictionary-form verb, な can express a prohibition.")
+                ]))
+            }
+            if top == "だ" || top == "です" {
+                let meanings = ["ね": "Seeks agreement.", "よ": "Emphasizes information for the listener.",
+                                "ぞ": "Adds force to an assertion.", "な": "Expresses reflection or emphasis.",
+                                "よね": "Asks the listener to confirm an assertion."]
+                if let meaning = meanings[ending],
+                   let copula = hits.first(where: { matched($0) == top && expression($0) == top }) {
+                    return promote(extending(copula, to: hint, steps: [Step("〜" + ending, meaning)]))
+                }
             }
         }
         if let expected = suruTransform(top, rest: rest, hint: hint) {
