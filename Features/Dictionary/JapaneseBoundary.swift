@@ -29,6 +29,10 @@ nonisolated struct JapaneseBoundary {
         // Sentence-initial はい is usually an acknowledgement. Inside
         // a clause, は may still be the topic particle before いい.
         if top == "はい", (precedingText.utf16.last.map(Self.symbol) ?? 93) == 93 { return nil }
+        // Keep the formal copula together before a sentence-final particle.
+        if top == "である", scan.dropFirst(top.count).first.map({ "ぞよなねか。！？!?、…」".contains($0) }) ?? true {
+            return nil
+        }
         var previous = n
         var winner: LookupResult?
         let topLiteral = top == cxxStringToSwift(first.term.expression)

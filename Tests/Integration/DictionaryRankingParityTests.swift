@@ -646,6 +646,16 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         XCTAssertEqual(cxxStringToSwift(particle.matched), "は")
     }
 
+    func testFormalCopulaAtClauseEndIsNotSplitIntoAStandaloneParticle() throws {
+        let model = try XCTUnwrap(JapaneseBoundary(data: Data(repeating: 127, count: 65_536)))
+        let hits = [try entry("である", "である"), try entry("で", "で")]
+        for scan in ["である", "であるぞ", "である。", "であるか"] {
+            XCTAssertNil(model.select(scan: scan, precedingText: "それ", top: "である", hits: hits), scan)
+        }
+        let split = try XCTUnwrap(model.select(scan: "である意味", precedingText: "そこ", top: "である", hits: hits))
+        XCTAssertEqual(cxxStringToSwift(split.matched), "で")
+    }
+
     private func importFixture(_ root: URL, _ title: String) throws -> URL {
         let archive = try XCTUnwrap(Bundle(for: Self.self).url(
             forResource: title, withExtension: "zip", subdirectory: "dictionary-ranking"))
