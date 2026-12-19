@@ -136,5 +136,30 @@ window.hoshiTranscript = {
     },
     clearSelection() {
         window.hoshiSelection.clearSelection();
+    },
+    _lastWidth: 0,
+    _lastAnchor: null,
+    _recordAnchor() {
+        const anchor = this.visibleAnchor();
+        if (anchor) this._lastAnchor = anchor;
+    },
+    handleResize() {
+        const width = window.innerWidth;
+        if (width <= 0 || Math.abs(width - this._lastWidth) <= 1) return;
+        this._lastWidth = width;
+        this.clearSelection();
+        if (this.state.following && this.state.current != null) {
+            this.revealCurrent();
+        } else if (this._lastAnchor) {
+            this.restoreAnchor(this._lastAnchor);
+        }
+        this._recordAnchor();
     }
 };
+
+window.hoshiTranscript._lastWidth = window.innerWidth;
+window.addEventListener('scroll', () => window.hoshiTranscript._recordAnchor(), { passive: true });
+window.addEventListener('resize', () => window.hoshiTranscript.handleResize());
+if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => window.hoshiTranscript.handleResize()).observe(document.documentElement);
+}

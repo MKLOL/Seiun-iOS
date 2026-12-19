@@ -7,25 +7,17 @@
 //
 
 import SwiftUI
-import SwiftUIIntrospect
+import UIKit
 
 struct CSSEditorView: View {
     let dictionaryManager = DictionaryManager.shared
     @Binding var text: String
-    @FocusState private var isFocused: Bool
+    @State private var isFocused = false
     
     var body: some View {
         VStack(spacing: 0) {
             toolbar
-            TextEditor(text: $text)
-                .font(.system(.body, design: .monospaced))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .focused($isFocused)
-                .introspect(.textEditor, on: .iOS(.v18, .v26)) { uiTextView in
-                    uiTextView.smartQuotesType = .no
-                    uiTextView.smartDashesType = .no
-                }
+            CodeTextView(text: $text, isFocused: $isFocused)
         }
     }
     
@@ -94,5 +86,67 @@ struct CSSEditorView: View {
             .padding(.horizontal, 12)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Native `UITextView` wrapper that disables smart quotes/dashes reliably across all iOS versions
+/// (including iOS 27+, where version-pinned SwiftUI introspection no-ops).
+private struct CodeTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, isFocused: $isFocused) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.font = .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.spellCheckingType = .no
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.smartInsertDeleteType = .no
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 12, right: 10)
+        view.delegate = context.coordinator
+        view.text = text
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.isFocused = $isFocused
+        if uiView.markedTextRange == nil && uiView.text != text {
+            uiView.text = text
+        }
+        if !isFocused && uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>
+        var isFocused: Binding<Bool>
+
+        init(text: Binding<String>, isFocused: Binding<Bool>) {
+            self.text = text
+            self.isFocused = isFocused
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !isFocused.wrappedValue { isFocused.wrappedValue = true }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if isFocused.wrappedValue { isFocused.wrappedValue = false }
+            if text.wrappedValue != textView.text { text.wrappedValue = textView.text }
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            if textView.markedTextRange == nil && text.wrappedValue != textView.text {
+                text.wrappedValue = textView.text
+            }
+        }
     }
 }

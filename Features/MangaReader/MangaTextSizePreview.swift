@@ -95,6 +95,7 @@ struct MangaTextSizePreview: View {
     @State private var original = false
     @State private var controlsVisible = true
     @State private var loadedPage: Int?
+    @State private var loadedSize: CGSize = .zero
     @State private var viewportSize: CGSize = .zero
     @State private var headerHeight: CGFloat = 0
     @State private var controller = MangaWebViewController()
@@ -134,12 +135,13 @@ struct MangaTextSizePreview: View {
                         let html = await cache.htmlFor(page: page, leftPage: left, config: config)
                         guard !Task.isCancelled else { return }
                         let initialIndex = source.pageIndex / step * step
-                        let viewport = loadedPage == index ? controller.viewportForReload()
+                        let viewport = (loadedPage == index && loadedSize == geometry.size) ? controller.viewportForReload()
                             : (loadedPage == nil && index == initialIndex ? source.viewport : nil)
                         controller.bookRootForScheme = source.root
                         var paths: Set<String> = [page.imagePath.trimmingPrefixSlash()]
                         if let left { paths.insert(left.imagePath.trimmingPrefixSlash()) }
                         loadedPage = index
+                        loadedSize = geometry.size
                         controller.load(html: html, allowedImagePaths: paths, preservingViewport: viewport, textSizePreview: true)
                     }
                     .overlay {

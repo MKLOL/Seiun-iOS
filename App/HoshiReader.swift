@@ -119,6 +119,7 @@ struct SuiMangaApp: App {
             .onOpenURL { url in
                 handleURL(url)
             }
+            .modifier(OrientationTraitObserver())
             .onChange(of: shortcutHandler.pendingType, initial: true) { _, type in
                 switch type {
                 case "com.ristache.sui.books":
@@ -193,6 +194,17 @@ struct SuiMangaApp: App {
     }
 }
 
+private struct OrientationTraitObserver: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: horizontalSizeClass, initial: true) { _, _ in VideoOrientation.traitsChanged() }
+            .onChange(of: verticalSizeClass, initial: true) { _, _ in VideoOrientation.traitsChanged() }
+    }
+}
+
 @Observable
 class ShortcutHandler {
     static let shared = ShortcutHandler()
@@ -211,9 +223,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return config
     }
 
-    /// Upright only on an iPhone, except while a video is playing.
+    /// Upright only on a compact phone (or folded Duo), except while a video is playing.
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        VideoOrientation.allowed
+        VideoOrientation.allowed(for: window)
     }
 
     func application(_ application: UIApplication,

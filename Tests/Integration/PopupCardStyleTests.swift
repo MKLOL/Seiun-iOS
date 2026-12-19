@@ -250,4 +250,42 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         XCTAssertEqual(explicit.height, 170)
         XCTAssertEqual(PopupCardStyle(scale: .infinity, fontScale: 99).normalized, PopupCardStyle(fontScale: 3))
     }
+
+    @MainActor func testDuoFoldedAndUnfoldedPopupGeometry() {
+        let foldedDuo = CGSize(width: 466, height: 678)
+        let unfoldedDuoLandscape = CGSize(width: 951, height: 669)
+        let unfoldedDuoPortrait = CGSize(width: 669, height: 951)
+
+        XCTAssertFalse(PopupCardGeometry.isExpandedCanvas(size: foldedDuo))
+        XCTAssertTrue(PopupCardGeometry.isExpandedCanvas(size: unfoldedDuoLandscape))
+        XCTAssertTrue(PopupCardGeometry.isExpandedCanvas(size: unfoldedDuoPortrait))
+
+        // Full-width dictionary cards stay centered and capped at 600pt on unfolded Duo instead
+        // of stretching across 939pt, while keeping full width on folded Duo (466pt).
+        let foldedFull = PopupLayout(
+            selectionRect: CGRect(x: 40, y: 120, width: 60, height: 24),
+            screenSize: foldedDuo, maxWidth: 240, maxHeight: 170,
+            isVertical: false, isFullWidth: true, topInset: 59, bottomInset: 34
+        )
+        XCTAssertEqual(foldedFull.frame.width, foldedDuo.width - 12, accuracy: 0.1)
+        XCTAssertEqual(foldedFull.frame.midX, foldedDuo.width / 2, accuracy: 0.1)
+
+        let unfoldedFull = PopupLayout(
+            selectionRect: CGRect(x: 100, y: 120, width: 60, height: 24),
+            screenSize: unfoldedDuoLandscape, maxWidth: 240, maxHeight: 170,
+            isVertical: false, isFullWidth: true, topInset: 24, bottomInset: 20, preferTallPopup: true
+        )
+        XCTAssertEqual(unfoldedFull.frame.width, 600, accuracy: 0.1)
+        XCTAssertEqual(unfoldedFull.frame.midX, unfoldedDuoLandscape.width / 2, accuracy: 0.1)
+        XCTAssertLessThanOrEqual(unfoldedFull.frame.maxY, unfoldedDuoLandscape.height - 20)
+        XCTAssertGreaterThanOrEqual(unfoldedFull.frame.minY, 24)
+
+        // Transient zero-size frame during display transitions never yields negative width/height.
+        let transient = PopupLayout(
+            selectionRect: .zero, screenSize: .zero, maxWidth: 240, maxHeight: 170,
+            isVertical: false, isFullWidth: true
+        )
+        XCTAssertGreaterThanOrEqual(transient.frame.width, 1)
+        XCTAssertGreaterThanOrEqual(transient.frame.height, 1)
+    }
 }

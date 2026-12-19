@@ -184,10 +184,18 @@ final class MangaWebViewController {
     func restoreViewport(_ viewport: MangaViewportState) {
         guard let scroll = webView?.scrollView, viewport.zoomScale.isFinite,
               viewport.offsetX.isFinite, viewport.offsetY.isFinite else { return }
-        if abs(Double(scroll.zoomScale) - viewport.zoomScale) > 0.001 {
-            scroll.setZoomScale(CGFloat(viewport.zoomScale), animated: false)
+        let clampedZoom = min(max(CGFloat(viewport.zoomScale), scroll.minimumZoomScale), scroll.maximumZoomScale)
+        if abs(scroll.zoomScale - clampedZoom) > 0.001 {
+            scroll.setZoomScale(clampedZoom, animated: false)
         }
-        scroll.setContentOffset(CGPoint(x: viewport.offsetX, y: viewport.offsetY), animated: false)
+        let insets = scroll.adjustedContentInset
+        let minX = -insets.left
+        let minY = -insets.top
+        let maxX = max(minX, scroll.contentSize.width - scroll.bounds.width + insets.right)
+        let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
+        let clampedX = min(max(CGFloat(viewport.offsetX), minX), maxX)
+        let clampedY = min(max(CGFloat(viewport.offsetY), minY), maxY)
+        scroll.setContentOffset(CGPoint(x: clampedX, y: clampedY), animated: false)
         syncHostViewport()
     }
 

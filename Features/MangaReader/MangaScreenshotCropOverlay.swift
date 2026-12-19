@@ -19,6 +19,7 @@ import SwiftUI
 
 struct MangaScreenshotCropOverlay: View {
     let containerSize: CGSize
+    var topSafeArea: CGFloat = UIApplication.topSafeArea
     let onCancel: () -> Void
     let onConfirm: (MangaScreenshotCropRect) -> Void
 
@@ -56,9 +57,7 @@ struct MangaScreenshotCropOverlay: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            if dragStart == nil {
-                                dragStart = value.startLocation
-                            }
+                            dragStart = value.startLocation
                             dragEnd = value.location
                         }
                 )
@@ -83,6 +82,10 @@ struct MangaScreenshotCropOverlay: View {
             actionBar
         }
         .ignoresSafeArea()
+        .onChange(of: containerSize) { _, _ in
+            dragStart = nil
+            dragEnd = nil
+        }
     }
 
     /// Cancel (left) + Translate (right) on a solid pill, pinned just below the status bar.
@@ -116,7 +119,7 @@ struct MangaScreenshotCropOverlay: View {
         .background(
             Capsule().fill(Color.black.opacity(0.82))
         )
-        .padding(.top, max(UIApplication.topSafeArea, 8) + 8)
+        .padding(.top, max(topSafeArea, 8) + 8)
         // Sits above the drag layer so the buttons stay tappable.
         .zIndex(10)
     }

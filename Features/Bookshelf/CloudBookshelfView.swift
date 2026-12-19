@@ -6,6 +6,7 @@ struct CloudBookshelfView: View {
     var sortOption: SortOption
     private var cloud = HttpSyncCloudBooks.shared
     @State private var expanded = false
+    @State private var compactRowCount = 4
 
     private var items: [HttpSyncCloudBookRecord] {
         let installed = Set(installedBooks.compactMap { syncId(for: $0) })
@@ -41,13 +42,18 @@ struct CloudBookshelfView: View {
                     }
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 12)], spacing: 12) {
-                        ForEach(items.prefix(4)) { record in
+                        ForEach(items.prefix(compactRowCount)) { record in
                             Button {
                                 withAnimation { expanded = true }
                             } label: { cover(record, badge: 34) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Expand not downloaded manga")
                         }
+                    }
+                    .onGeometryChange(for: Int.self) { proxy in
+                        max(1, Int((proxy.size.width + 12) / (80 + 12)))
+                    } action: { count in
+                        compactRowCount = count
                     }
                 }
             }

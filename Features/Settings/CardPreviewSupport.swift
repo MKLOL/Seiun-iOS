@@ -47,6 +47,12 @@ struct CardFont: ViewModifier {
 }
 
 enum PopupCardGeometry {
+    /// True on tablet-sized canvases — both full-screen iPads and an unfolded iPhone Duo
+    /// (which reports `.phone` idiom while offering a 669×951 / 951×669 pt inner display).
+    static func isExpandedCanvas(size: CGSize) -> Bool {
+        min(size.width, size.height) >= 600
+    }
+
     static func translationDefaults(in size: CGSize, isPad: Bool) -> CGSize {
         CGSize(width: isPad ? 680 : 520, height: max(isPad ? 520 : 320, size.height * (isPad ? 0.84 : 0.78)))
     }

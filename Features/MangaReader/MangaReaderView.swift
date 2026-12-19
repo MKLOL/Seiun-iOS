@@ -324,8 +324,8 @@ struct MangaReaderView: View {
                                 isFullWidth: popup.isFullWidth,
                                 // The reader surface is full-bleed, so keep popups out of the
                                 // status-bar / home-indicator regions.
-                                topInset: UIApplication.topSafeArea,
-                                bottomInset: UIApplication.bottomSafeArea,
+                                topInset: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea),
+                                bottomInset: max(geometry.safeAreaInsets.bottom, UIApplication.bottomSafeArea),
                                 coverURL: metadata.coverURL,
                                 documentTitle: model.title,
                                 clearSelection: popup.clearSelection,
@@ -369,6 +369,7 @@ struct MangaReaderView: View {
                         if screenshotCropMode {
                             MangaScreenshotCropOverlay(
                                 containerSize: geometry.size,
+                                topSafeArea: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea),
                                 onCancel: { screenshotCropMode = false },
                                 onConfirm: { rect in
                                     screenshotCropMode = false
@@ -484,6 +485,11 @@ struct MangaReaderView: View {
         }
         .onChange(of: geometry.size) { _, newSize in
             model.closePopups()
+            screenshotCropMode = false
+            slideGeneration += 1
+            pageReadyTimeoutTask?.cancel()
+            clearSlide()
+            pageOpacity = 1
             lastSize = newSize
             model.viewportSize = newSize
             model.isLandscape = newSize.width > newSize.height

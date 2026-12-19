@@ -67,30 +67,34 @@ struct PopupLayout {
     // Keep the popup compact: never wider/taller than a fraction of the screen, regardless of the
     // user's configured max. A definition panel that filled most of the page was overwhelming and
     // sat on top of the surrounding art.
-    private var cappedMaxWidth: CGFloat { max(1, min(maxWidth, customWidth ? screenSize.width - screenBorderPadding * 2 : screenSize.width * 0.58)) }
+    private var cappedMaxWidth: CGFloat { max(1, min(maxWidth, customWidth ? max(1, screenSize.width - screenBorderPadding * 2) : screenSize.width * 0.58)) }
     private var cappedMaxHeight: CGFloat {
-        if customHeight { return max(1, min(maxHeight, screenSize.height - topInset - bottomInset - screenBorderPadding * 2)) }
+        let availableHeight = max(1, screenSize.height - topInset - bottomInset - screenBorderPadding * 2)
+        if customHeight { return max(1, min(maxHeight, availableHeight)) }
         if preferTallPopup {
-            return max(1, min(max(maxHeight, screenSize.height * 0.32), screenSize.height * 0.42))
+            return max(1, min(availableHeight, min(max(maxHeight, screenSize.height * 0.32), screenSize.height * 0.42)))
         }
         // The phone used to be capped at 20% of the screen with no floor, which made the cap —
         // not the user's `popupHeight` setting — the binding constraint: ~175pt on a 874pt phone,
         // enough for a headword and about two lines of gloss, so almost every lookup needed a
         // scroll. Give it the same shape as the iPad, one notch smaller: a floor so a tap is
         // readable out of the box, and a ceiling so a definition never swallows the page.
-        return max(1, min(max(maxHeight, screenSize.height * 0.30), screenSize.height * 0.38))
+        return max(1, min(availableHeight, min(max(maxHeight, screenSize.height * 0.30), screenSize.height * 0.38)))
     }
 
     private var preferredWidth: CGFloat {
         if isFullWidth {
-            return screenSize.width - screenBorderPadding * 2
+            let available = max(1, screenSize.width - screenBorderPadding * 2)
+            // Keep full-width cards readable on wide unfolded Duo / iPad canvases rather than
+            // stretching a narrow strip edge-to-edge across 950+ pt.
+            return screenSize.width >= 600 ? min(available, 600) : available
         }
 
         if useSidePlacement {
-            return min(max(spaceLeft, spaceRight) - screenBorderPadding, cappedMaxWidth)
+            return max(1, min(max(spaceLeft, spaceRight) - screenBorderPadding, cappedMaxWidth))
         }
 
-        return min(screenSize.width - screenBorderPadding * 2, cappedMaxWidth)
+        return max(1, min(screenSize.width - screenBorderPadding * 2, cappedMaxWidth))
     }
 
     private var preferredHeight: CGFloat {
@@ -107,8 +111,10 @@ struct PopupLayout {
         var y: CGFloat
 
         if isFullWidth {
-            x = width / 2 + screenBorderPadding
-            y = screenSize.height - bottomInset - height / 2 - screenBorderPadding
+            x = screenSize.width / 2
+            let minY = height / 2 + topInset + screenBorderPadding
+            let maxY = screenSize.height - bottomInset - height / 2 - screenBorderPadding
+            y = max(minY, maxY)
         } else {
             if useSidePlacement {
                 if showOnRight {
@@ -262,7 +268,7 @@ struct PopupView: View {
             mangaGlyphRect: selectionData.mangaGlyphRect,
             mangaLookupOnRight: selectionData.mangaLookupOnRight
         )
-        result.preferTallPopup = UIDevice.current.userInterfaceIdiom == .pad
+        result.preferTallPopup = PopupCardGeometry.isExpandedCanvas(size: screenSize)
         result.customWidth = userConfig.dictionaryCard.normalized.width != nil
         result.customHeight = userConfig.dictionaryCard.normalized.height != nil
         
@@ -419,7 +425,7 @@ struct PopupView: View {
         let snapshot = await LookupEngine.shared.lookupAsync(
             trimmed,
             maxResults: userConfig.maxResults,
-            scanLength: trimmed.count
+            scanLength: trimmed.unicodeScalars.count
         )
         guard !Task.isCancelled else { return [] }
         return snapshot.results.map { PopupView.entryDict(from: $0) }

@@ -53,6 +53,17 @@ struct DictionarySearchView: View {
                     onMine: { minedContent in
                         await AnkiManager.shared.addNote(content: minedContent, context: MiningContext(sentence: lastQuery, documentTitle: nil, coverURL: nil))
                     },
+                    onLookupRedirect: { query in
+                        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return [] }
+                        let snapshot = await LookupEngine.shared.lookupAsync(
+                            trimmed,
+                            maxResults: userConfig.maxResults,
+                            scanLength: trimmed.unicodeScalars.count
+                        )
+                        guard !Task.isCancelled else { return [] }
+                        return snapshot.results.map { PopupView.entryDict(from: $0) }
+                    },
                     onTextSelected: {
                         closePopups()
                         return await handleTextSelection($0, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength, isVertical: false, isFullWidth: false)
@@ -72,8 +83,8 @@ struct DictionarySearchView: View {
                         screenSize: geometry.size,
                         isVertical: popup.isVertical,
                         isFullWidth: popup.isFullWidth,
-                        topInset: UIApplication.topSafeArea + searchBarInset,
-                        bottomInset: max(UIApplication.bottomSafeArea, 30) + tabBarInset,
+                        topInset: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea + searchBarInset),
+                        bottomInset: max(geometry.safeAreaInsets.bottom, max(UIApplication.bottomSafeArea, 30) + tabBarInset),
                         coverURL: nil,
                         documentTitle: nil,
                         clearSelection: popup.clearSelection,
@@ -105,13 +116,19 @@ struct DictionarySearchView: View {
                     .zIndex(Double(100 + (popups.firstIndex(where: { $0.id == popupId }) ?? 0)))
                 }
             }
+            .onChange(of: geometry.size) { oldSize, newSize in
+                if oldSize != .zero && oldSize != newSize {
+                    clearSelection.toggle()
+                    closePopups()
+                }
+            }
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [Color(.systemBackground), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea + 50))
+                    .allowsHitTesting(false)
+            }
         }
         .ignoresSafeArea()
-        .overlay(alignment: .top) {
-            LinearGradient(colors: [Color(.systemBackground), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: UIApplication.topSafeArea + 50)
-                .ignoresSafeArea(edges: .top)
-        }
         .safeAreaInset(edge: .top) {
             DictionarySearchBar(text: $query, isFocused: $searchFocused) {
                 Task { await runLookup() }
@@ -329,7 +346,7 @@ struct DictionarySearchBar: View {
             .padding(.vertical, 12)
             .glassEffect(.regular.interactive())
             .contentShape(Capsule())
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: 640)
             .padding(.horizontal, 20)
         }
         else {
@@ -357,7 +374,7 @@ struct DictionarySearchBar: View {
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(Color.primary.opacity(0.2), lineWidth: 1))
             .contentShape(Capsule())
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: 640)
             .padding(.horizontal, 20)
         }
     }

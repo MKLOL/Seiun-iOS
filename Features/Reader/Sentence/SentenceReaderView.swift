@@ -65,6 +65,9 @@ struct SentenceReaderView: View {
                 popupStack(screenSize: geometry.size)
             }
             .coordinateSpace(name: Self.rootSpace)
+            .onChange(of: geometry.size) { oldSize, newSize in
+                if oldSize != .zero && oldSize != newSize { dismissPopups() }
+            }
             .consumesOutsideLookupTouches(isActive: isLookingUp || popups.contains(where: \.showPopup), dismiss: dismissPopups)
         }
         .onDisappear { closePopups(); readerModel?.persistReadingTime() }

@@ -40,9 +40,9 @@ struct MangaAiPopupView: View {
         Group {
         if inlinePreview { card } else {
         GeometryReader { geometry in
-            let isPad = UIDevice.current.userInterfaceIdiom == .pad
-            let sideMargin: CGFloat = isPad ? 36 : 16
-            let defaults = PopupCardGeometry.translationDefaults(in: geometry.size, isPad: isPad)
+            let isExpanded = PopupCardGeometry.isExpandedCanvas(size: geometry.size)
+            let sideMargin: CGFloat = isExpanded ? 36 : 16
+            let defaults = PopupCardGeometry.translationDefaults(in: geometry.size, isPad: isExpanded)
             let maxCardWidth = defaults.width
             let width = min(userConfig.translationCard.normalized.width ?? maxCardWidth, max(1, geometry.size.width - sideMargin * 2))
             let availableHeight = max(
@@ -544,7 +544,7 @@ struct ZoomableScreenshotViewer: View {
                     .font(.system(size: 30))
                     .foregroundStyle(.white.opacity(0.9))
             }
-            .padding(.top, max(UIApplication.topSafeArea, 12))
+            .padding(.top, 12)
             .padding(.trailing, 16)
         }
     }

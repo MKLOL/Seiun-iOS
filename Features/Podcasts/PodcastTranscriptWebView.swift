@@ -144,7 +144,8 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
             }
             // Playback redraws this view five times a second. Build the stylesheet, which checks
             // the font file on disk, only when one of its inputs changed.
-            let inputs = StyleInputs(config: parent.config, color: UIColor.label.resolvedColor(with: webView.traitCollection).hexString)
+            let traits = UITraitCollection(userInterfaceStyle: parent.colorScheme == .dark ? .dark : .light)
+            let inputs = StyleInputs(config: parent.config, color: UIColor.label.resolvedColor(with: traits).hexString)
             let css = inputs == styleInputs && !awaitingFontFile ? style : stylesheet(inputs)
             styleInputs = inputs
             if style != css {
@@ -205,6 +206,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                         lineHeight: inputs.lineHeight, characterSpacing: inputs.characterSpacing, color: inputs.color))
                     margin: 0; padding: 16px; writing-mode: horizontal-tb; overflow-wrap: break-word;
                 }
+                #transcript { max-width: 720px; margin: 0 auto; }
                 article { padding: 12px; margin-bottom: 12px; border-radius: 12px; background: rgba(128,128,128,.06); }
                 article.current { background: rgba(0,122,255,.12); }
                 p.japanese { margin: 8px 0 0; }

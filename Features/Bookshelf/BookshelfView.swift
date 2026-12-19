@@ -224,10 +224,10 @@ struct BookshelfView: View {
                 .environment(\.horizontalSizeClass, contentSizeClass)
             }
         }
-        // Give the tab controller its own bottom bar instead of sharing the iPad toolbar.
-        // Restore the real size class inside every tab so tablet readers and split layouts
-        // retain their normal dimensions and presentations.
-        .environment(\.horizontalSizeClass, UIDevice.current.userInterfaceIdiom == .pad ? .compact : contentSizeClass)
+        // Give the tab controller its own bottom bar instead of sharing the toolbar on iPad or
+        // unfolded iPhone Duo (where `contentSizeClass` is `.regular`). Restore the real size
+        // class inside every tab so readers and split layouts retain their normal dimensions.
+        .environment(\.horizontalSizeClass, .compact)
         .task { await privateLibrary.restoreLegacyAccess() }
         .onChange(of: privateLibrary.currentConfig(), initial: true) { old, config in
             if old != config {

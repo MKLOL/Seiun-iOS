@@ -28,20 +28,36 @@ enum VideoPlayerChrome {
     }
 }
 
-/// The app stays upright on an iPhone. A video is the one thing worth turning the phone for, so
-/// the player lifts that while it is on screen. An iPad already turns freely.
+/// Compact phones stay upright except while a video is playing. iPads and expanded foldable
+/// displays (such as an unfolded iPhone Duo, which reports `.phone` idiom with `.regular`
+/// horizontal and vertical size classes) rotate freely across the entire app.
 @MainActor enum VideoOrientation {
     /// A replacement player can appear before the one it replaces disappears, so this counts.
     private static var players = 0
 
-    /// What the app delegate tells UIKit this device may turn to.
-    static var allowed: UIInterfaceOrientationMask {
+    /// Returns whether `window` is on a large canvas (iPad or unfolded iPhone Duo) that should
+    /// rotate freely outside video playback.
+    static func allowsFreeRotation(for window: UIWindow?) -> Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return true }
+        guard let window else { return false }
+        let traits = window.traitCollection
+        if traits.horizontalSizeClass != .unspecified && traits.verticalSizeClass != .unspecified {
+            return traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular
+        }
+        return min(window.bounds.width, window.bounds.height) >= 600
+    }
+
+    /// What the app delegate tells UIKit this window may turn to.
+    static func allowed(for window: UIWindow?) -> UIInterfaceOrientationMask {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        if allowsFreeRotation(for: window) { return .allButUpsideDown }
         return players > 0 ? .allButUpsideDown : .portrait
     }
 
     static func playerAppeared() { players += 1; if players == 1 { apply() } }
     static func playerDisappeared() { players = max(0, players - 1); if players == 0 { apply() } }
+    /// Called when the root window's size classes change (e.g. folding/unfolding iPhone Duo).
+    static func traitsChanged() { apply() }
 
     private static func apply() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
@@ -53,8 +69,12 @@ enum VideoPlayerChrome {
                     controller = current.presentedViewController
                 }
             }
-            // Leaving the player sideways puts the rest of the app upright again.
-            if players == 0 { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in } }
+            // Leaving the player sideways puts a compact phone upright again, but leaves an
+            // unfolded Duo in whatever orientation the user is holding it.
+            let keyWindow = scene.keyWindow ?? scene.windows.first
+            if players == 0 && !allowsFreeRotation(for: keyWindow) {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            }
         }
     }
 }

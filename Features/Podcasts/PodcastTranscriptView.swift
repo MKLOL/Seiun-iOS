@@ -40,7 +40,7 @@ struct PodcastTranscriptView: View {
                         }
                         if let error = playback.error { Text(error).foregroundStyle(.red).font(.caption).padding(.horizontal) }
                         PodcastPlaybackControls(playback: playback)
-                            .padding().background(.bar)
+                            .padding(.horizontal).padding(.vertical, 10).background(.bar)
                     }
                 } else if loaded {
                     ContentUnavailableView("Transcript unavailable", systemImage: "text.alignleft", description: Text("Download the transcript and original recording again from Podcasts."))
@@ -51,6 +51,11 @@ struct PodcastTranscriptView: View {
                     onDismiss: dismissLookup, onCloseChildren: lookup.closeChildren)
             }
             .coordinateSpace(name: Self.coordinateSpace)
+            .onChange(of: geometry.size.width) { oldWidth, newWidth in
+                if oldWidth > 0 && abs(oldWidth - newWidth) > 1 {
+                    dismissLookup()
+                }
+            }
         }
         .navigationTitle(PodcastRules.display(episode.title) ?? "Transcript")
         .navigationBarTitleDisplayMode(.inline)

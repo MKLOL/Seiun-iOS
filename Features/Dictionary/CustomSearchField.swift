@@ -60,30 +60,38 @@ struct CustomSearchField: UIViewRepresentable {
         searchField.returnKeyType = .search
         searchField.setContentHuggingPriority(.defaultHigh, for: .vertical)
         searchField.delegate = context.coordinator
+        searchField.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
         searchField.onTransitionComplete = { [weak searchField] in
-            if context.coordinator.isFocused {
-                searchField?.becomeFirstResponder()
+            if context.coordinator.isFocused, let searchField, !searchField.isFirstResponder {
+                searchField.becomeFirstResponder()
+                if !(searchField.text?.isEmpty ?? true) {
+                    searchField.selectAll(nil)
+                }
             }
         }
         return searchField
     }
     
     func updateUIView(_ uiView: UITextField, context: Context) {
+        let wasFocused = context.coordinator.lastAppliedFocus
         context.coordinator.updateSelf(searchText: $searchText, isFocused: $isFocused)
         
+        if uiView.markedTextRange == nil && uiView.text != searchText {
+            uiView.text = searchText
+        }
+        
         if uiView.window != nil {
-            if isFocused {
+            if isFocused && !wasFocused {
                 if !uiView.isFirstResponder {
                     uiView.becomeFirstResponder()
                 }
-                uiView.selectAll(nil)
-            } else {
+                if !(uiView.text?.isEmpty ?? true) {
+                    uiView.selectAll(nil)
+                }
+            } else if !isFocused && uiView.isFirstResponder {
                 uiView.resignFirstResponder()
             }
-        }
-        
-        if uiView.text != searchText {
-            uiView.text = searchText
+            context.coordinator.lastAppliedFocus = isFocused
         }
     }
     
@@ -95,9 +103,19 @@ struct CustomSearchField: UIViewRepresentable {
         @Binding var searchText: String
         @Binding var isFocused: Bool
         let onSubmit: () -> Void
+        var lastAppliedFocus = false
         private var shouldSubmit = false
         
+        @objc func editingChanged(_ textField: UITextField) {
+            guard textField.markedTextRange == nil else { return }
+            let updated = textField.text ?? ""
+            if searchText != updated {
+                searchText = updated
+            }
+        }
+        
         func textFieldDidBeginEditing(_ textField: UITextField) {
+            lastAppliedFocus = true
             if !isFocused {
                 isFocused = true
             }
@@ -106,12 +124,14 @@ struct CustomSearchField: UIViewRepresentable {
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             shouldSubmit = true
             textField.resignFirstResponder()
+            lastAppliedFocus = false
             isFocused = false
             return true
         }
         
         func textFieldDidEndEditing(_ textField: UITextField) {
             searchText = textField.text ?? ""
+            lastAppliedFocus = false
             isFocused = false
             if shouldSubmit {
                 shouldSubmit = false

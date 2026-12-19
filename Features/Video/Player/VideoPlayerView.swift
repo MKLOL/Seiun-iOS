@@ -32,6 +32,7 @@ struct VideoPlayerView: View {
     @State private var popupResumeSession: UUID?
     @State private var popupResumeSurface: UUID?
     @State private var importingSubtitle = false
+    @State private var pendingSubtitleImport = false
     @State private var showingOptions: VideoPlayerOptions?
     @State private var showingTranscript = false
     @State private var controlsVisible = true
@@ -126,7 +127,10 @@ struct VideoPlayerView: View {
                     if playback.isOpening { ProgressView("Opening video…").frame(maxWidth: .infinity, maxHeight: .infinity) }
                     expandButton.padding(12)
                     if let notice = playback.pictureNotice {
-                        autoCropNotice(notice).padding(.top, 12).padding(.horizontal, 64)
+                        autoCropNotice(notice)
+                            .padding(.top, 12)
+                            .padding(.leading, sizeClass == .compact ? 12 : 64)
+                            .padding(.trailing, 64)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
                 }
@@ -181,6 +185,9 @@ struct VideoPlayerView: View {
         // A phone on its side has no room for the picture between the title and the transport.
         // The picture takes the screen; the corner button brings the controls back.
         .onChange(of: heightClass, initial: true) { _, height in controlsVisible = height != .compact }
+        .onChange(of: controlsVisible) { _, _ in
+            if lookupActive { dismissDictionaryForLayoutChange() }
+        }
         .videoPlayerSession(id: movie.id, currentID: { playback.movie?.id },
                             open: {
                                 // LongFormAudioCoordinator pauses any active podcast or audiobook when video opens.
@@ -209,6 +216,11 @@ struct VideoPlayerView: View {
                         onTextSelected: { await lookup.show($0, config: config) },
                         onDismiss: closeDictionary, onCloseChildren: lookup.closeChildren)
                 }
+                .onChange(of: geometry.size) { oldSize, newSize in
+                    if oldSize != .zero && oldSize != newSize && lookupActive {
+                        dismissDictionaryForLayoutChange()
+                    }
+                }
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -218,7 +230,12 @@ struct VideoPlayerView: View {
             else if phase == .background { playback.suspendForBackground(); Diagnostics.flush() }
         }
         .onDisappear { lookupTask?.cancel(); lookup.dismiss() }
-        .sheet(item: $showingOptions) { options($0) }
+        .sheet(item: $showingOptions, onDismiss: {
+            if pendingSubtitleImport {
+                pendingSubtitleImport = false
+                importingSubtitle = true
+            }
+        }) { options($0) }
         .sheet(isPresented: $showingTranscript, onDismiss: resumeFromPopup) { transcript }
         .fileImporter(isPresented: $importingSubtitle, allowedContentTypes: [.data, .plainText], allowsMultipleSelection: false) { result in
             Task {
@@ -265,6 +282,14 @@ struct VideoPlayerView: View {
         lookupTask?.cancel(); lookup.dismiss()
         selectedCueID = nil
         resumeFromPopup()
+    }
+
+    /// Live fold/unfold or rotation invalidates the tapped word's screen rect. Clear the
+    /// popup cleanly without unexpectedly restarting playback behind the viewer's back.
+    private func dismissDictionaryForLayoutChange() {
+        lookupTask?.cancel(); lookup.dismiss()
+        selectedCueID = nil
+        resumeAfterPopup = false; popupResumeSession = nil; popupResumeSurface = nil
     }
 
     private func rememberPlaybackIntent() {
@@ -324,14 +349,33 @@ struct VideoPlayerView: View {
     /// First-play detection changed the picture: say so where the viewer is looking, with the way
     /// back. Undo keeps the encoded frame as their choice, so the video is never scanned again.
     private func autoCropNotice(_ crop: PictureCrop) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "rectangle.dashed").foregroundStyle(.tint)
-            Text("Black bars removed on first play: picture cropped to \(Int((crop.width * 100).rounded()))% of the width, \(Int((crop.height * 100).rounded()))% of the height.")
-                .font(.footnote).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Button("Undo") { playback.setCrop(.full); playback.pictureNotice = nil }
-            Button("Adjust…") { playback.pictureNotice = nil; showingOptions = .picture }
-            Button { playback.pictureNotice = nil } label: { Image(systemName: "xmark").frame(width: 20, height: 20) }
-                .accessibilityLabel("Dismiss")
+        let message = "Black bars removed on first play: picture cropped to \(Int((crop.width * 100).rounded()))% of the width, \(Int((crop.height * 100).rounded()))% of the height."
+        return Group {
+            if sizeClass == .compact {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "rectangle.dashed").foregroundStyle(.tint)
+                        Text(message).font(.footnote).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 8) {
+                        Button("Undo") { playback.setCrop(.full); playback.pictureNotice = nil }
+                        Button("Adjust…") { playback.pictureNotice = nil; showingOptions = .picture }
+                        Spacer(minLength: 0)
+                        Button { playback.pictureNotice = nil } label: { Image(systemName: "xmark").frame(width: 20, height: 20) }
+                            .accessibilityLabel("Dismiss")
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: "rectangle.dashed").foregroundStyle(.tint)
+                    Text(message)
+                        .font(.footnote).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Button("Undo") { playback.setCrop(.full); playback.pictureNotice = nil }
+                    Button("Adjust…") { playback.pictureNotice = nil; showingOptions = .picture }
+                    Button { playback.pictureNotice = nil } label: { Image(systemName: "xmark").frame(width: 20, height: 20) }
+                        .accessibilityLabel("Dismiss")
+                }
+            }
         }
         .buttonStyle(.bordered).controlSize(.small)
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -512,7 +556,10 @@ struct VideoPlayerView: View {
             Button("Reset subtitle appearance") { playback.setFontSize(28); playback.setSubtitleInset(16); playback.setFurigana(true); playback.setSubtitleOpacity(0.58) }
         }
         Section {
-            Button("Add or replace Japanese subtitles…") { showingOptions = nil; importingSubtitle = true }
+            Button("Add or replace Japanese subtitles…") {
+                pendingSubtitleImport = true
+                showingOptions = nil
+            }
         }
     }
 

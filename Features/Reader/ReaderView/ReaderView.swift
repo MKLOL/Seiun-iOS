@@ -89,6 +89,7 @@ struct ReaderView: View {
     @Environment(UserConfig.self) private var userConfig
     @State private var viewModel: ReaderViewModel
     @State private var topSafeArea: CGFloat = UIApplication.topSafeArea
+    @State private var bottomSafeArea: CGFloat = UIApplication.bottomSafeArea
     /// Shared with the manga reader: the same tutor reply, the same popup, the same offline-first
     /// ordering. Only the cache it reads differs (sentences rather than bubbles).
     @State private var aiController = MangaAiController()
@@ -408,6 +409,14 @@ struct ReaderView: View {
                             .tint(.secondary)
                     }
                 }
+                .onChange(of: geometry.size) { oldSize, newSize in
+                    if oldSize != .zero && oldSize != newSize {
+                        viewModel.clearSelection()
+                        viewModel.closePopups()
+                        topSafeArea = UIApplication.topSafeArea
+                        bottomSafeArea = UIApplication.bottomSafeArea
+                    }
+                }
             }
             
             HStack {
@@ -475,7 +484,7 @@ struct ReaderView: View {
                 .opacity(focusMode ? 0 : 1)
             }
             .padding(.horizontal, 20)
-            .frame(height: (UIApplication.bottomSafeArea > 25 ? UIApplication.bottomSafeArea : 44) + 10, alignment: .top)
+            .frame(height: (bottomSafeArea > 25 ? bottomSafeArea : 44) + 10, alignment: .top)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(.default.speed(2)) {
@@ -673,7 +682,7 @@ struct ReaderView: View {
             switch item {
             case .appearance:
                 AppearanceView(userConfig: userConfig, showDismiss: true)
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                     .preferredColorScheme(readerTheme)
             case .chapters:
                 ChapterListView(document: viewModel.document, bookInfo: viewModel.bookInfo, currentIndex: viewModel.index, currentCharacter: viewModel.currentCharacter, coverURL: viewModel.coverURL) { spineIndex, fragment in
@@ -712,7 +721,7 @@ struct ReaderView: View {
                 }) {
                     viewModel.activeSheet = nil
                 }
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
             }
         }
         .onAppear {

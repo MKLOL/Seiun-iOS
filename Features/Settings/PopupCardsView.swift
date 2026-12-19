@@ -8,16 +8,17 @@ struct PopupCardsView: View {
     @State private var fullPreview = false
     @State private var windowSize = CGSize(width: 1024, height: 768)
     private var style: PopupCardStyle { dictionary ? userConfig.dictionaryCard.normalized : userConfig.translationCard.normalized }
+    private var isExpandedCanvas: Bool { PopupCardGeometry.isExpandedCanvas(size: windowSize) }
     private var defaults: CGSize {
         if dictionary {
             let layout = PopupLayout(selectionRect: CGRect(x: 20, y: 40, width: 30, height: 20), screenSize: windowSize,
                 maxWidth: CGFloat(userConfig.popupWidth), maxHeight: CGFloat(userConfig.popupHeight),
-                isVertical: false, isFullWidth: userConfig.popupFullWidth, preferTallPopup: UIDevice.current.userInterfaceIdiom == .pad)
+                isVertical: false, isFullWidth: userConfig.popupFullWidth, preferTallPopup: isExpandedCanvas)
             return CGSize(width: layout.width, height: layout.height)
         }
-        return PopupCardGeometry.translationDefaults(in: windowSize, isPad: UIDevice.current.userInterfaceIdiom == .pad)
+        return PopupCardGeometry.translationDefaults(in: windowSize, isPad: isExpandedCanvas)
     }
-    private var size: CGSize { style.size(defaults: defaults, available: windowSize, margin: dictionary ? 6 : (UIDevice.current.userInterfaceIdiom == .pad ? 36 : 16)) }
+    private var size: CGSize { style.size(defaults: defaults, available: windowSize, margin: dictionary ? 6 : (isExpandedCanvas ? 36 : 16)) }
 
     var body: some View {
         GeometryReader { geometry in

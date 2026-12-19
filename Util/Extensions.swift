@@ -57,16 +57,23 @@ extension URL {
 }
 
 extension UIApplication {
+    static var activeWindowScene: UIWindowScene? {
+        let scenes = shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+            ?? scenes.first
+    }
+
+    static var activeKeyWindow: UIWindow? {
+        activeWindowScene?.keyWindow ?? activeWindowScene?.windows.first(where: \.isKeyWindow) ?? activeWindowScene?.windows.first
+    }
+
     static var topSafeArea: CGFloat {
-        (shared.connectedScenes.first as? UIWindowScene)?
-            .keyWindow?
-            .safeAreaInsets.top ?? 0
+        activeKeyWindow?.safeAreaInsets.top ?? 0
     }
     
     static var bottomSafeArea: CGFloat {
-        (shared.connectedScenes.first as? UIWindowScene)?
-            .keyWindow?
-            .safeAreaInsets.bottom ?? 0
+        activeKeyWindow?.safeAreaInsets.bottom ?? 0
     }
 }
 
