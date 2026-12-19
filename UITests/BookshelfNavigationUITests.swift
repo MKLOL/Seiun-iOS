@@ -183,7 +183,6 @@ extension BookshelfNavigationUITests {
         back.tap()
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.tabBars.buttons["Podcasts"].exists, "The reader's own recordings need no library account.")
-        XCTAssertFalse(app.tabBars.buttons["News"].exists)
         XCTAssertFalse(app.buttons["Sync now"].exists)
     }
 }

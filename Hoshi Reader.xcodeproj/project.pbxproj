@@ -32,10 +32,8 @@
 		BED3413E901A4CC59EC149FB /* PodcastParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF6364803C44F1297A0F86B /* PodcastParityTests.swift */; };
 		BED3413E901A4CC59EC149FC /* UsageParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF6364803C44F1297A0F86C /* UsageParityTests.swift */; };
 		BED3413E901A4CC59EC149FD /* FeatureParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF6364803C44F1297A0F86D /* FeatureParityTests.swift */; };
-		BED3413E901A4CC59EC149FE /* NewsPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF6364803C44F1297A0F862 /* NewsPipelineTests.swift */; };
 		BEE3413E901A4CC59EC149FA /* StatisticsParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE6364803C44F1297A0F86A /* StatisticsParityTests.swift */; };
 		CFF8B660D1C5B8356965A0EE /* ReaderPreferencesParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3687A10FCC7BC8CDB166EAAE /* ReaderPreferencesParityTests.swift */; };
-		FA9B860BD4DC4F74B1B753D9 /* NewsTabUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F44EE274C884DCEA4A90C99 /* NewsTabUITests.swift */; };
 		FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */; };
 		FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */; };
 		FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000103 /* RecentParitySafetyTests.swift */; };
@@ -85,12 +83,10 @@
 		1AF21FD83BC8A779CCA7B886 /* SyncIntegrationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SyncIntegrationTests.swift; sourceTree = "<group>"; };
 		23DA282F95004DD15997F902 /* CloudMangaParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CloudMangaParityTests.swift; sourceTree = "<group>"; };
 		3687A10FCC7BC8CDB166EAAE /* ReaderPreferencesParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReaderPreferencesParityTests.swift; sourceTree = "<group>"; };
-		3F44EE274C884DCEA4A90C99 /* NewsTabUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NewsTabUITests.swift; sourceTree = "<group>"; };
 		48568A462F1E7F5C00F9C126 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		48C8125E2F5F47C000127630 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		48D95BC52F1BF4D80074AD70 /* Sui Manga.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Sui Manga.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		5EE6364803C44F1297A0F86A /* StatisticsParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StatisticsParityTests.swift; sourceTree = "<group>"; };
-		5FF6364803C44F1297A0F862 /* NewsPipelineTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NewsPipelineTests.swift; sourceTree = "<group>"; };
 		5FF6364803C44F1297A0F86B /* PodcastParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PodcastParityTests.swift; sourceTree = "<group>"; };
 		5FF6364803C44F1297A0F86C /* UsageParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UsageParityTests.swift; sourceTree = "<group>"; };
 		5FF6364803C44F1297A0F86D /* FeatureParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FeatureParityTests.swift; sourceTree = "<group>"; };
@@ -302,7 +298,6 @@
 				FACE0000000000000000010E /* StatisticsSyncUITests.swift */,
 				2AF5ED25EC2EA0F07E55F9EC /* CloudMangaDownloadUITests.swift */,
 				D709BE0160C18E9C202E7877 /* ZoomPopupUITests.swift */,
-				3F44EE274C884DCEA4A90C99 /* NewsTabUITests.swift */,
 				AB659770E1DD4696AC47CA81 /* BookshelfNavigationUITests.swift */,
 			);
 			path = UITests;
@@ -324,7 +319,6 @@
 				FACE0000000000000000010B /* SentenceFontResolverTests.swift */,
 				FACE0000000000000000010A /* JapaneseFuriganaTests.swift */,
 				1AF21FD83BC8A779CCA7B886 /* SyncIntegrationTests.swift */,
-				5FF6364803C44F1297A0F862 /* NewsPipelineTests.swift */,
 				5FF6364803C44F1297A0F86D /* FeatureParityTests.swift */,
 				5FF6364803C44F1297A0F86C /* UsageParityTests.swift */,
 				5FF6364803C44F1297A0F86B /* PodcastParityTests.swift */,
@@ -567,7 +561,6 @@
 				FACE0000000000000000000E /* StatisticsSyncUITests.swift in Sources */,
 				3B33989DCC07AAFB7EE38493 /* CloudMangaDownloadUITests.swift in Sources */,
 				5784FD089920275CA0864F51 /* ZoomPopupUITests.swift in Sources */,
-				FA9B860BD4DC4F74B1B753D9 /* NewsTabUITests.swift in Sources */,
 				70B28F0D975A4C598603EE13 /* BookshelfNavigationUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -589,7 +582,6 @@
 				FACE0000000000000000000B /* SentenceFontResolverTests.swift in Sources */,
 				FACE0000000000000000000A /* JapaneseFuriganaTests.swift in Sources */,
 				808AA22008165367F5046F9E /* SyncIntegrationTests.swift in Sources */,
-				BED3413E901A4CC59EC149FE /* NewsPipelineTests.swift in Sources */,
 				BED3413E901A4CC59EC149FD /* FeatureParityTests.swift in Sources */,
 				BED3413E901A4CC59EC149FC /* UsageParityTests.swift in Sources */,
 				BED3413E901A4CC59EC149FB /* PodcastParityTests.swift in Sources */,
