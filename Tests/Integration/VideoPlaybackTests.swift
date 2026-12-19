@@ -182,6 +182,61 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
     }
 
+    /// Consumed files that arrived through Documents/Inbox are removed after import; files elsewhere stay untouched.
+    func testOpenedVideoInboxCleanupRemovesOnlyInboxCopies() throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let documents = root.appendingPathComponent("Documents", isDirectory: true)
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+        let external = root.appendingPathComponent("External", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+        let inboxClip = inbox.appendingPathComponent("episode.mkv")
+        let externalClip = external.appendingPathComponent("episode.mkv")
+        try Data([1, 2, 3]).write(to: inboxClip)
+        try Data([1, 2, 3]).write(to: externalClip)
+
+        VideoOpenedFile.removeInboxCopy(inboxClip, documentsDirectory: documents)
+        VideoOpenedFile.removeInboxCopy(externalClip, documentsDirectory: documents)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inboxClip.path), "Transient Inbox copies must be removed after import.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: externalClip.path), "Files outside Documents/Inbox must never be deleted.")
+    }
+
+    /// Opening a standalone subtitle attaches and opens the matching video, or explains when none matches.
+    @MainActor func testStandaloneSubtitleImportMatchesExistingVideoOrReportsMissingMatch() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("Source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let unmatched = source.appendingPathComponent("Unmatched.srt")
+        try Self.subtitles.write(to: unmatched, atomically: true, encoding: .utf8)
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-sub-tests-\(UUID().uuidString)"))
+        let root = folder.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = VideoLibraryStore(directory: root, defaults: defaults)
+
+        let missingResult = await library.importURLs([unmatched], openForPlayback: true)
+        XCTAssertNil(missingResult)
+        XCTAssertNotNil(library.error, "Opening an unmatched standalone subtitle explains that no video matched.")
+        library.error = nil
+
+        let video = source.appendingPathComponent("Matched.mp4")
+        try await VideoTestClip.write(to: video, seconds: 2)
+        let added = await library.importURLs([video])
+        let movie = try XCTUnwrap(added)
+        XCTAssertNil(movie.subtitleFile)
+
+        let matchedSub = source.appendingPathComponent("Matched.ja.srt")
+        try Self.subtitles.write(to: matchedSub, atomically: true, encoding: .utf8)
+        let attached = await library.importURLs([matchedSub], openForPlayback: true)
+        XCTAssertNil(library.error)
+        XCTAssertEqual(attached?.id, movie.id)
+        XCTAssertNotNil(attached?.subtitleFile)
+        XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id)
+    }
+
     private static func folder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("VideoPlaybackTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

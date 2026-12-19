@@ -183,6 +183,10 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         for removed in [restore, copy, manga.deletingLastPathComponent().deletingLastPathComponent(), dictionary.deletingLastPathComponent(), stale] {
             XCTAssertFalse(fm.fileExists(atPath: removed.path), removed.lastPathComponent)
         }
+        XCTAssertTrue(StorageCleanup.isAppTemporary("recording-restore-123.mp3"))
+        XCTAssertTrue(StorageCleanup.isAppTemporary("recording-backup-123.json"))
+        XCTAssertTrue(StorageCleanup.isAppTemporary("hoshi-picture-123.png"))
+        XCTAssertFalse(StorageCleanup.isAppTemporary("CFNetworkDownload_abc.tmp"))
     }
 
     /// AnkiMobile and the app's own pages fetch a card's cover and audio through localhost. The

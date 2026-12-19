@@ -290,6 +290,13 @@ final class VideoLibraryStore {
 
     private var queuedImports: [(urls: [URL], openForPlayback: Bool, storage: VideoStorage, completion: CheckedContinuation<LocalMovie?, Never>)] = []
     private var drainingImports = false
+
+    func hasQueuedImport(for url: URL) -> Bool {
+        let target = url.standardizedFileURL.resolvingSymlinksInPath()
+        return queuedImports.contains { request in
+            request.urls.contains { $0.standardizedFileURL.resolvingSymlinksInPath() == target }
+        }
+    }
     /// Returns the one video the open resolved to, so the caller can start playing it; nil when an
     /// open produced no video or several (a folder of episodes stays in the grid).
     @discardableResult func importURLs(_ urls: [URL], openForPlayback: Bool = false, storage: VideoStorage = .copy) async -> LocalMovie? {
@@ -326,7 +333,8 @@ final class VideoLibraryStore {
             Diagnostics.record("import.finished", ["elapsed": .number(ProcessInfo.processInfo.systemUptime - started), "error_present": .flag(error != nil), "movies": .count(movies.count)])
         }
         let subtitleExtensions = SubtitleSelection.extensions
-        let videoExtensions: Set<String> = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"]
+        let folderVideoExtensions: Set<String> = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv", "ogv"]
+        let isFolderVideo: (URL) -> Bool = { folderVideoExtensions.contains($0.pathExtension.lowercased()) || VideoOpenedFile.isVideo($0) }
         let subtitles = urls.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) }
         var handledMovies: Set<String> = []
         // Every URL the user chose is security-scoped: hold all of their grants for the whole
@@ -345,7 +353,7 @@ final class VideoLibraryStore {
                 let values = try url.resourceValues(forKeys: [.isDirectoryKey])
                 if values.isDirectory == true {
                     let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                    let videos = children.filter { videoExtensions.contains($0.pathExtension.lowercased()) }
+                    let videos = children.filter(isFolderVideo)
                     let files = SubtitleSelection.candidates(selected: subtitles, listed: children)
                     let selected = SubtitleSelection.assignments(movieStems: movies.map(\.title) + videos.map { $0.deletingPathExtension().lastPathComponent }, files: files)
                     for video in videos {
@@ -370,7 +378,7 @@ final class VideoLibraryStore {
                     let listed = (try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
                     // Probe only subtitle files: opening a neighbouring cloud-only video would download it.
                     let files = SubtitleSelection.candidates(selected: subtitles, listed: listed.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) && Self.canRead($0) })
-                    let stems = movies.map(\.title) + (urls + listed).filter { videoExtensions.contains($0.pathExtension.lowercased()) }.map { $0.deletingPathExtension().lastPathComponent }
+                    let stems = movies.map(\.title) + (urls + listed).filter(isFolderVideo).map { $0.deletingPathExtension().lastPathComponent }
                     let stem = url.deletingPathExtension().lastPathComponent
                     if let sub = SubtitleSelection.assignments(movieStems: stems, files: files)[stem] {
                         try await attachSubtitle(sub, to: movie.id)
@@ -383,9 +391,13 @@ final class VideoLibraryStore {
             } catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(url.lastPathComponent): \(error.localizedDescription)" }
         }
         let assignments = SubtitleSelection.assignments(movieStems: movies.map(\.title), files: subtitles)
+        var attachedExisting: [LocalMovie] = []
         for movie in movies where !handledMovies.contains(movie.id) {
             if let subtitle = assignments[movie.title] {
-                do { try await attachSubtitle(subtitle, to: movie.id) } catch { Diagnostics.failure("library.operation_failed", error); self.error = error.localizedDescription }
+                do {
+                    try await attachSubtitle(subtitle, to: movie.id)
+                    if let updated = movies.first(where: { $0.id == movie.id }) { attachedExisting.append(updated) }
+                } catch { Diagnostics.failure("library.operation_failed", error); self.error = error.localizedDescription }
             }
             if let sidecar = SubtitleSelection.translationSidecar(for: movie.title, files: subtitles) { sidecars.append((movie.id, sidecar)) }
         }
@@ -404,7 +416,14 @@ final class VideoLibraryStore {
             do { _ = try await importTranslations(sidecar, movie) }
             catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(sidecar.lastPathComponent): \(error.localizedDescription)" }
         }
-        return opened.count == 1 ? opened.first : nil
+        if !opened.isEmpty { return opened.count == 1 ? opened.first : nil }
+        if attachedExisting.count == 1 { return attachedExisting.first }
+        if !subtitles.isEmpty && attachedExisting.isEmpty && sidecars.isEmpty && self.error == nil {
+            self.error = subtitles.count == 1
+                ? "Could not find a video matching “\(subtitles[0].lastPathComponent)” in Video. Add the video first, or select the video and subtitle file together."
+                : "Could not find matching videos in Video for the selected subtitle files. Add the videos first, or select them together with their subtitles."
+        }
+        return nil
     }
 
     /// The sandbox lets `access()` succeed on files the app cannot open, so really open it.

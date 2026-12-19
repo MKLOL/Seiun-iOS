@@ -141,7 +141,7 @@ struct SuiMangaApp: App {
                 pendingTutorialBook: $pendingTutorialBook
             )
             .sheet(isPresented: Binding(
-                get: { firstLaunchSetup.isPresented && (!HoshiAutomation.isTesting || HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_TUTORIAL"] == "1") },
+                get: { firstLaunchSetup.isShowingSheet },
                 set: { if !$0 { firstLaunchSetup.finish() } }
             ), onDismiss: {
                 // ReaderWindow presents from the frontmost controller. Wait for UIKit to finish
@@ -176,7 +176,12 @@ struct SuiMangaApp: App {
             if VideoOpenedFile.accepts(url) {
                 // A video or subtitle file opened from Files or Finder goes to Video and plays.
                 pendingTab = 5
-                Task { await VideoLibraryStore.shared.importURLs([url], openForPlayback: true) }
+                Task {
+                    await VideoLibraryStore.shared.importURLs([url], openForPlayback: true)
+                    if !VideoLibraryStore.shared.hasQueuedImport(for: url) {
+                        VideoOpenedFile.removeInboxCopy(url)
+                    }
+                }
             } else {
                 pendingImportURL = url
             }

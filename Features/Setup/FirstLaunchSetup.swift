@@ -9,6 +9,10 @@ final class FirstLaunchSetup {
     private let defaults: UserDefaults
     private static let finishedKey = "suiManga.tutorial.completed"
     private(set) var isPresented: Bool
+    /// True while the welcome sheet is actually on screen (suppressed in non-tutorial UI tests).
+    var isShowingSheet: Bool {
+        isPresented && (!HoshiAutomation.isTesting || HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_TUTORIAL"] == "1")
+    }
     private(set) var isOpening = false
     private(set) var errorMessage: String?
 
