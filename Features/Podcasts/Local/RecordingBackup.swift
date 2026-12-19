@@ -33,7 +33,7 @@ nonisolated struct RecordingBackupUpload: Sendable {
 }
 
 nonisolated enum RecordingBackupError: LocalizedError, Equatable {
-    case signedOut, unavailable, missing, invalid, storageFull
+    case signedOut, unavailable, missing, invalid, storageFull, tooLarge
     var errorDescription: String? {
         switch self {
         case .signedOut: "Sign in to iCloud in Settings to back up recordings."
@@ -41,6 +41,7 @@ nonisolated enum RecordingBackupError: LocalizedError, Equatable {
         case .missing: "This backup is no longer there."
         case .invalid: "The backup is damaged and could not be restored."
         case .storageFull: "There is not enough storage for this recording."
+        case .tooLarge: "This recording is too large for iCloud backup (250 MB limit)."
         }
     }
 }

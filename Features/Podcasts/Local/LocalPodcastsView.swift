@@ -244,6 +244,7 @@ struct LocalPodcastsView: View {
 
     private func delete(_ episode: LocalPodcastEpisode) {
         transcriptions.cancel(episode.id)
+        backups.cancel(episode.id)
         if playback.episode?.id == episode.id { playback.stop() }
         if transcriptEpisode?.id == episode.id { transcriptEpisode = nil }
         library.delete(episode.id)

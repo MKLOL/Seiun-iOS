@@ -152,7 +152,12 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
                 progress(.preparingModel(value.fractionCompleted))
             }
             defer { observation.invalidate() }
-            try await request.downloadAndInstall()
+            nonisolated(unsafe) let downloadProgress = request.progress
+            try await withTaskCancellationHandler {
+                try await request.downloadAndInstall()
+            } onCancel: {
+                downloadProgress.cancel()
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {

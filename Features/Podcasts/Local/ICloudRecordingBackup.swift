@@ -40,8 +40,10 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         if error is CancellationError || error is RecordingBackupError { return error }
         guard let error = error as? CKError else { return RecordingBackupError.unavailable }
         switch error.code {
+        case .operationCancelled: return CancellationError()
         case .notAuthenticated: return RecordingBackupError.signedOut
         case .quotaExceeded: return RecordingBackupError.storageFull
+        case .limitExceeded: return RecordingBackupError.tooLarge
         case .unknownItem: return RecordingBackupError.missing
         default: return RecordingBackupError.unavailable
         }
@@ -94,32 +96,39 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         do {
             try await prepareZone()
             let id = CKRecord.ID(recordName: upload.meta.id, zoneID: Self.zoneID)
-            // Changing an existing record keeps its audio asset; only the changed fields are sent.
+            // Fetch only metadata fields so updating a title or transcript never downloads the audio asset.
+            var isNewRecord = false
             let record: CKRecord
-            do { record = try await database.record(for: id) }
-            catch let error as CKError where error.code == .unknownItem { record = CKRecord(recordType: Self.type, recordID: id) }
+            if let fetched = try await database.records(for: [id], desiredKeys: ["audioBytes", "transcriptHash"])[id] {
+                do { record = try fetched.get() }
+                catch let error as CKError where error.code == .unknownItem {
+                    record = CKRecord(recordType: Self.type, recordID: id)
+                    isNewRecord = true
+                }
+            } else {
+                record = CKRecord(recordType: Self.type, recordID: id)
+                isNewRecord = true
+            }
             record["title"] = upload.meta.title
             record["addedAt"] = upload.meta.addedAt
             record["durationSeconds"] = upload.meta.durationSeconds
             record["fileExtension"] = upload.meta.fileExtension
-            if record["audio"] == nil || (record["audioBytes"] as? Int64) != size {
+            if isNewRecord || (record["audioBytes"] as? Int64) != size {
                 record["audio"] = CKAsset(fileURL: upload.audio)
                 record["audioBytes"] = size
             }
             if let transcript = upload.transcript {
                 let hash = RecordingBackupCoding.hash(transcript)
-                if (record["transcriptHash"] as? String) != hash || record["transcript"] == nil {
+                if isNewRecord || (record["transcriptHash"] as? String) != hash {
                     try transcript.write(to: staged, options: .atomic)
                     record["transcript"] = CKAsset(fileURL: staged)
                     record["transcriptHash"] = hash
                 }
-            } else {
+            } else if !isNewRecord && record["transcriptHash"] != nil {
                 record["transcript"] = nil
                 record["transcriptHash"] = nil
             }
-            let saved = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .changedKeys, atomically: true)
-            guard let result = saved.saveResults[id] else { throw RecordingBackupError.unavailable }
-            _ = try result.get()
+            try await saveRecord(record, progress: progress)
             progress(1)
         } catch { throw Self.translated(error) }
     }
@@ -128,7 +137,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
                   progress: @escaping @Sendable (Double) -> Void) async throws -> Data? {
         try await requireAccount()
         do {
-            let record = try await database.record(for: CKRecord.ID(recordName: entry.id, zoneID: Self.zoneID))
+            let record = try await fetchRecord(CKRecord.ID(recordName: entry.id, zoneID: Self.zoneID), progress: progress)
             guard let audio = (record["audio"] as? CKAsset)?.fileURL else { throw RecordingBackupError.invalid }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.copyItem(at: audio, to: destination)
@@ -136,6 +145,62 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             guard let transcript = (record["transcript"] as? CKAsset)?.fileURL else { return nil }
             return try? Data(contentsOf: transcript)
         } catch { throw Self.translated(error) }
+    }
+
+    private func saveRecord(_ record: CKRecord, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)
+        operation.savePolicy = .changedKeys
+        operation.isAtomic = true
+        operation.perRecordProgressBlock = { _, fraction in
+            if fraction.isFinite { progress(min(1, max(0, fraction))) }
+        }
+        nonisolated(unsafe) let op = operation
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let state = OperationState<Void>()
+                op.perRecordSaveBlock = { _, result in
+                    if case .failure(let error) = result { state.setError(error) }
+                }
+                op.modifyRecordsResultBlock = { result in
+                    if let recordError = state.takeError() {
+                        state.resume(continuation, with: .failure(recordError))
+                    } else {
+                        state.resume(continuation, with: result)
+                    }
+                }
+                database.add(op)
+            }
+        } onCancel: {
+            op.cancel()
+        }
+    }
+
+    private func fetchRecord(_ id: CKRecord.ID, progress: @escaping @Sendable (Double) -> Void) async throws -> CKRecord {
+        let operation = CKFetchRecordsOperation(recordIDs: [id])
+        operation.perRecordProgressBlock = { _, fraction in
+            if fraction.isFinite { progress(min(1, max(0, fraction))) }
+        }
+        nonisolated(unsafe) let op = operation
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKRecord, Error>) in
+                let state = OperationState<CKRecord>()
+                op.perRecordResultBlock = { _, result in
+                    state.setResult(result)
+                }
+                op.fetchRecordsResultBlock = { result in
+                    if let perRecord = state.takeResult() {
+                        state.resume(continuation, with: perRecord)
+                    } else if case .failure(let error) = result {
+                        state.resume(continuation, with: .failure(error))
+                    } else {
+                        state.resume(continuation, with: .failure(RecordingBackupError.missing))
+                    }
+                }
+                database.add(op)
+            }
+        } onCancel: {
+            op.cancel()
+        }
     }
 
     func transcript(_ entry: RecordingBackupEntry) async throws -> Data? {
@@ -155,5 +220,29 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         do { _ = try await database.deleteRecord(withID: CKRecord.ID(recordName: id, zoneID: Self.zoneID)) }
         catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound { return }
         catch { throw Self.translated(error) }
+    }
+}
+
+/// Coordinates per-record and overall CloudKit operation callbacks so a continuation resumes once.
+nonisolated private final class OperationState<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    private var recordError: Error?
+    private var recordResult: Result<Value, Error>?
+
+    func setError(_ error: Error) {
+        lock.withLock { if recordError == nil { recordError = error } }
+    }
+    func takeError() -> Error? { lock.withLock { recordError } }
+    func setResult(_ result: Result<Value, Error>) { lock.withLock { recordResult = result } }
+    func takeResult() -> Result<Value, Error>? { lock.withLock { recordResult } }
+    func resume(_ continuation: CheckedContinuation<Value, Error>, with result: Result<Value, Error>) {
+        let shouldResume = lock.withLock {
+            guard !resumed else { return false }
+            resumed = true
+            return true
+        }
+        guard shouldResume else { return }
+        continuation.resume(with: result)
     }
 }

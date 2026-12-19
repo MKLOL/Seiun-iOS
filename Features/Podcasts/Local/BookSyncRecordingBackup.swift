@@ -14,12 +14,19 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
     /// The client reports transfer progress through a callback fixed when it is made, so each
     /// operation builds its own.
     let makeTransport: @Sendable (@escaping @Sendable (HttpSyncTransferSample) -> Void) -> any HttpSyncKvTransport
+    private let cacheScope: String
+    private let metaCache: MetaCache
+    private static let sharedMetaCache = MetaCache()
 
     init(config: HttpSyncConfig) {
         makeTransport = { HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token, onTransfer: $0) }
+        cacheScope = PodcastRules.account(baseURL: config.baseURL, token: config.token)
+        metaCache = Self.sharedMetaCache
     }
     init(transport: any HttpSyncKvTransport) {
         makeTransport = { _ in transport }
+        cacheScope = "injected"
+        metaCache = MetaCache()
     }
 
     static func metaKey(_ id: String) -> String { prefix + id + "/meta.json" }
@@ -31,18 +38,31 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         var keys: [String: HttpSyncKvKeyMeta] = [:]
         try await transport.listAll(prefix: Self.prefix, since: nil) { keys[$0.key] = $0 }
         var entries: [RecordingBackupEntry] = []
+        var activeCacheKeys: Set<String> = []
         for key in keys.keys.sorted() where key.hasSuffix("/meta.json") {
             try Task.checkCancellation()
             let id = String(key.dropFirst(Self.prefix.count).dropLast("/meta.json".count))
             // One description this app cannot trust must not hide the reader's other backups.
-            guard PodcastRules.validID(id), (keys[key]?.size ?? 0) <= Self.maximumMetaBytes,
-                  let fetched = try await transport.getBounded(key: key, maxBytes: Self.maximumMetaBytes),
-                  let meta = RecordingBackupCoding.decode(fetched.body), meta.id == id,
+            guard PodcastRules.validID(id), (keys[key]?.size ?? 0) <= Self.maximumMetaBytes else { continue }
+            let cacheKey = cacheScope + "/" + key
+            activeCacheKeys.insert(cacheKey)
+            let listedEtag = keys[key]?.etag
+            let meta: RecordingBackupMeta
+            if let cached = metaCache.meta(for: cacheKey, etag: listedEtag) {
+                meta = cached
+            } else {
+                guard let fetched = try await transport.getBounded(key: key, maxBytes: Self.maximumMetaBytes),
+                      let decoded = RecordingBackupCoding.decode(fetched.body) else { continue }
+                meta = decoded
+                metaCache.store(decoded, for: cacheKey, etag: fetched.etag ?? listedEtag)
+            }
+            guard meta.id == id,
                   let audio = keys[Self.audioKey(id, meta.fileExtension)], (audio.size ?? 0) > 0 else { continue }
             // A server that reports no hash still has the transcript; it just cannot be compared.
             entries.append(RecordingBackupEntry(meta: meta, audioBytes: Int64(audio.size ?? 0),
                                                 transcriptHash: keys[Self.transcriptKey(id)].map { $0.etag ?? "unknown" }))
         }
+        metaCache.prune(scopePrefix: cacheScope + "/", keeping: activeCacheKeys)
         return entries.sorted { $0.meta.addedAt > $1.meta.addedAt }
     }
 
@@ -101,5 +121,33 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         try await transport.listAll(prefix: Self.prefix + id + "/", since: nil) { keys.append($0.key) }
         let description = Self.metaKey(id)
         for key in [description] + keys.filter({ $0 != description }) { try await transport.delete(key: key) }
+        metaCache.remove(cacheScope + "/" + description)
+    }
+
+    /// Caches decoded `meta.json` records by ETag so revisiting the Podcasts tab skips repeated GETs.
+    private final class MetaCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (etag: String, meta: RecordingBackupMeta)] = [:]
+        private static let maxEntries = 512
+
+        func meta(for key: String, etag: String?) -> RecordingBackupMeta? {
+            guard let etag, !etag.isEmpty else { return nil }
+            return lock.withLock { entries[key]?.etag == etag ? entries[key]?.meta : nil }
+        }
+        func store(_ meta: RecordingBackupMeta, for key: String, etag: String?) {
+            guard let etag, !etag.isEmpty else { return }
+            lock.withLock {
+                if entries.count >= Self.maxEntries, entries[key] == nil, let oldest = entries.keys.first {
+                    entries[oldest] = nil
+                }
+                entries[key] = (etag, meta)
+            }
+        }
+        func remove(_ key: String) { lock.withLock { entries[key] = nil } }
+        func prune(scopePrefix: String, keeping active: Set<String>) {
+            lock.withLock {
+                entries = entries.filter { !$0.key.hasPrefix(scopePrefix) || active.contains($0.key) }
+            }
+        }
     }
 }

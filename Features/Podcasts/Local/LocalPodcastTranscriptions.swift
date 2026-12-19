@@ -19,7 +19,7 @@ import Observation
     private let library: LocalPodcastLibrary
     private let transcriber: any PodcastTranscribing
     private var queue: [String] = []
-    private var running: (id: String, task: Task<Void, Never>)?
+    private var running: (id: String, runID: UUID, task: Task<Void, Never>)?
     /// Lets a waiting caller, such as a test, observe the queue emptying.
     private(set) var completed = 0
 
@@ -68,31 +68,33 @@ import Observation
         guard let audio = library.audioURL(id), states[id] != nil else { states[id] = nil; advance(); return }
         // A long recording takes minutes; a locked screen would suspend it.
         ScreenAwake.set(.transcription, true)
+        let runID = UUID()
         let transcriber = transcriber
         let task = Task { [weak self] in
             let outcome: Result<SpeechTranscription, Error>
             do {
                 outcome = .success(try await transcriber.transcribe(audio: audio) { stage in
-                    Task { @MainActor in self?.report(stage, for: id) }
+                    Task { @MainActor in self?.report(stage, for: id, runID: runID) }
                 })
             } catch { outcome = .failure(error) }
-            self?.finish(id, outcome)
+            self?.finish(id, runID: runID, outcome)
         }
-        running = (id, task)
+        running = (id, runID, task)
     }
 
     /// Progress hops to the main actor and can land after the work ended or was cancelled.
-    private func report(_ stage: SpeechTranscriptionStage, for id: String) {
-        guard running?.id == id, states[id] != nil else { return }
+    private func report(_ stage: SpeechTranscriptionStage, for id: String, runID: UUID) {
+        guard running?.id == id, running?.runID == runID, states[id] != nil else { return }
         switch stage {
         case .preparingModel(let fraction): states[id] = .preparingModel(fraction)
         case .transcribing(let fraction): states[id] = .transcribing(fraction)
         }
     }
 
-    private func finish(_ id: String, _ outcome: Result<SpeechTranscription, Error>) {
-        guard running?.id == id else { return }
-        let cancelled = states[id] == nil || running?.task.isCancelled == true
+    private func finish(_ id: String, runID: UUID, _ outcome: Result<SpeechTranscription, Error>) {
+        guard running?.id == id, running?.runID == runID else { return }
+        let reQueued = queue.contains(id)
+        let cancelled = reQueued || states[id] == nil || running?.task.isCancelled == true
         running = nil
         switch outcome {
         case .success(let result) where !cancelled:
@@ -103,7 +105,9 @@ import Observation
         case .failure(let error) where !cancelled && !(error is CancellationError):
             states[id] = .failed(Self.message(error))
         default:
-            states[id] = nil
+            // If the reader cancelled and immediately started this recording again before the
+            // prior task exited, keep its new .waiting state intact for advance().
+            if !reQueued { states[id] = nil }
         }
         completed += 1
         advance()

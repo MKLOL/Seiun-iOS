@@ -27,7 +27,7 @@ import Observation
     private static let iCloud = ICloudRecordingBackup()
     /// Whose backup `remote` describes. Connecting or leaving an account changes it.
     private var scope: String?
-    private var tasks: [String: Task<Void, Never>] = [:]
+    private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
 
     init(library: LocalPodcastLibrary? = nil, source: (@MainActor () -> Source)? = nil) {
         self.library = library ?? .shared
@@ -65,7 +65,8 @@ import Observation
 
     private func adopt(_ current: Source) {
         guard scope != current.scope else { return }
-        for task in tasks.values { task.cancel() }
+        for entry in tasks.values { entry.task.cancel() }
+        tasks = [:]; activity = [:]
         scope = current.scope; remote = [:]; errors = [:]; listError = nil
     }
 
@@ -94,11 +95,11 @@ import Observation
         guard activity[id] == nil, let meta = library.backupMeta(id), let audio = library.audioURL(id) else { return }
         let transcript = library.transcriptData(id), existing = remote[id]
         let size = (try? audio.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-        run(id, .uploading(0), current) { [self] in
+        run(id, .uploading(0), current) { [self] token in
             try await current.store.upload(RecordingBackupUpload(meta: meta, audio: audio, transcript: transcript), replacing: existing) { fraction in
-                Task { @MainActor in self.report(id, .uploading(fraction)) }
+                Task { @MainActor in self.report(id, token: token, .uploading(fraction)) }
             }
-            guard source().scope == current.scope else { return }
+            guard source().scope == current.scope, tasks[id]?.token == token else { return }
             remote[id] = RecordingBackupEntry(meta: meta, audioBytes: size, transcriptHash: transcript.map(RecordingBackupCoding.hash))
         }
     }
@@ -108,14 +109,15 @@ import Observation
         let current = source()
         adopt(current)
         guard activity[id] == nil, let entry = remote[id], !library.episodes.contains(where: { $0.id == id }) else { return }
-        run(id, .downloading(0), current) { [self] in
+        run(id, .downloading(0), current) { [self] token in
             let staged = FileManager.default.temporaryDirectory
                 .appendingPathComponent("recording-restore-" + UUID().uuidString + "." + entry.meta.fileExtension)
             defer { try? FileManager.default.removeItem(at: staged) }
             let transcript = try await current.store.download(entry, audioTo: staged) { fraction in
-                Task { @MainActor in self.report(id, .downloading(fraction)) }
+                Task { @MainActor in self.report(id, token: token, .downloading(fraction)) }
             }
             try Task.checkCancellation()
+            guard tasks[id]?.token == token else { return }
             try library.restore(entry.meta, audio: staged, transcript: transcript)
         }
     }
@@ -125,9 +127,10 @@ import Observation
         let current = source()
         adopt(current)
         guard activity[id] == nil, let entry = remote[id], library.backupMeta(id) != nil else { return }
-        run(id, .downloading(0), current) { [self] in
+        run(id, .downloading(0), current) { [self] token in
             let transcript = try await current.store.transcript(entry)
             try Task.checkCancellation()
+            guard tasks[id]?.token == token else { return }
             try library.applyBackup(entry.meta, transcript: transcript)
         }
     }
@@ -137,29 +140,42 @@ import Observation
         let current = source()
         adopt(current)
         guard activity[id] == nil, remote[id] != nil else { return }
-        run(id, .removing, current) { [self] in
+        run(id, .removing, current) { [self] token in
             try await current.store.delete(id)
-            guard source().scope == current.scope else { return }
+            guard source().scope == current.scope, tasks[id]?.token == token else { return }
             remote[id] = nil
         }
     }
 
-    func cancel(_ id: String) { tasks[id]?.cancel() }
-
-    private func run(_ id: String, _ start: Activity, _ current: Source, _ work: @escaping @MainActor () async throws -> Void) {
-        errors[id] = nil
-        activity[id] = start
-        tasks[id] = Task {
-            do { try await work() }
-            catch is CancellationError {}
-            catch { if !Task.isCancelled, scope == current.scope { errors[id] = Self.message(error, current.destination) } }
-            activity[id] = nil
-            tasks[id] = nil
-        }
+    func cancel(_ id: String) {
+        tasks[id]?.task.cancel()
+        tasks[id] = nil
+        activity[id] = nil
     }
 
-    /// Progress hops to the main actor and can arrive after the transfer has finished.
-    private func report(_ id: String, _ update: Activity) {
+    private func run(_ id: String, _ start: Activity, _ current: Source, _ work: @escaping @MainActor (UUID) async throws -> Void) {
+        let token = UUID()
+        errors[id] = nil
+        activity[id] = start
+        let task = Task {
+            do { try await work(token) }
+            catch is CancellationError {}
+            catch {
+                if !Task.isCancelled, scope == current.scope, tasks[id]?.token == token {
+                    errors[id] = Self.message(error, current.destination)
+                }
+            }
+            if tasks[id]?.token == token {
+                activity[id] = nil
+                tasks[id] = nil
+            }
+        }
+        tasks[id] = (token, task)
+    }
+
+    /// Progress hops to the main actor and can arrive after the transfer has finished or been replaced.
+    private func report(_ id: String, token: UUID, _ update: Activity) {
+        guard tasks[id]?.token == token else { return }
         switch (activity[id], update) {
         case (.uploading, .uploading), (.downloading, .downloading): activity[id] = update
         default: break

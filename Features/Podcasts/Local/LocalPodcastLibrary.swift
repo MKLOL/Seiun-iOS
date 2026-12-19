@@ -46,14 +46,59 @@ nonisolated enum LocalPodcastError: LocalizedError {
     private(set) var revision = 0
     /// Hashing a transcript for every list row would reread its file on each redraw.
     @ObservationIgnored private var transcriptHashes: [String: (revision: Int, hash: String?)] = [:]
+    /// Cached in memory so periodic position saves do not synchronously re-read positions.json.
+    @ObservationIgnored private var cachedPositions: [String: Double]?
 
     init(root: URL? = nil) {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LocalPodcasts", isDirectory: true)
-        if let data = try? Data(contentsOf: indexURL),
-           let saved = try? Self.decoder.decode([LocalPodcastEpisode].self, from: data) {
-            episodes = saved.filter { PodcastRules.validID($0.id) }
+        loadIndex()
+    }
+
+    private func loadIndex() {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: indexURL.path) {
+            if let data = try? Data(contentsOf: indexURL),
+               let saved = try? Self.decoder.decode([LocalPodcastEpisode].self, from: data) {
+                episodes = saved.filter { PodcastRules.validID($0.id) }
+                return
+            }
+            // Never silently overwrite a damaged index: keep a copy beside it and rescue recordings from disk.
+            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let backup = root.appendingPathComponent("library.unreadable-\(stamp)-\(UUID().uuidString.prefix(8)).json")
+            try? fm.copyItem(at: indexURL, to: backup)
         }
+        rescueOrphanedRecordings()
+        if !episodes.isEmpty { try? saveIndex() }
+    }
+
+    /// Rebuilds index entries for any `<id>/audio.<ext>` folders still on disk after an index loss or corruption.
+    private func rescueOrphanedRecordings() {
+        let fm = FileManager.default
+        guard let folders = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+        var known = Set(episodes.map(\.id))
+        var rescued: [LocalPodcastEpisode] = []
+        for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            let id = folder.lastPathComponent
+            guard PodcastRules.validID(id), !known.contains(id),
+                  let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey]) else { continue }
+            guard let audio = files.first(where: {
+                $0.deletingPathExtension().lastPathComponent == "audio" && Self.audioExtensions.contains($0.pathExtension.lowercased())
+            }) else { continue }
+            known.insert(id)
+            let values = try? audio.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let addedAt = values?.creationDate ?? values?.contentModificationDate ?? Date()
+            let duration = transcript(id)?.duration ?? 0
+            rescued.append(LocalPodcastEpisode(
+                id: id,
+                title: "Recovered recording \(id.prefix(8))",
+                addedAt: addedAt,
+                durationSeconds: duration,
+                fileExtension: audio.pathExtension.lowercased()
+            ))
+        }
+        guard !rescued.isEmpty else { return }
+        episodes = (episodes + rescued).sorted { $0.addedAt > $1.addedAt }
     }
 
     private static var encoder: JSONEncoder {
@@ -237,8 +282,14 @@ nonisolated enum LocalPodcastError: LocalizedError {
         return PodcastTranscript.parse(data: data, episodeID: id)
     }
     private var positions: [String: Double] {
-        get { (try? Data(contentsOf: positionsURL)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:] }
+        get {
+            if let cachedPositions { return cachedPositions }
+            let loaded = (try? Data(contentsOf: positionsURL)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+            cachedPositions = loaded
+            return loaded
+        }
         set {
+            cachedPositions = newValue
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             if let data = try? JSONEncoder().encode(newValue) { try? data.write(to: positionsURL, options: .atomic) }
         }

@@ -411,6 +411,122 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(backups.remoteOnly.map(\.id), [added.id], "Deleting from the device leaves the backup to download again.")
     }
 
+    @MainActor func testCancellingAndImmediatelyRestartingTranscriptionRunsTheNewAttempt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("retry.wav")
+        try Self.silentWAV(seconds: 3).write(to: source)
+
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let episode = try await library.importAudio(from: source)
+        let transcriber = CancelRetryTestTranscriber()
+        let queue = LocalPodcastTranscriptions(library: library, transcriber: transcriber)
+
+        queue.start(episode.id)
+        for _ in 0..<200 {
+            if await transcriber.firstStarted { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let startedFirst = await transcriber.firstStarted
+        XCTAssertTrue(startedFirst)
+
+        // Cancel and immediately re-queue while the first task is still unwinding.
+        queue.cancel(episode.id)
+        queue.start(episode.id)
+        XCTAssertEqual(queue.states[episode.id], .waiting)
+        await transcriber.releaseFirst()
+
+        for _ in 0..<400 where !queue.isIdle { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(queue.isIdle)
+        let totalAttempts = await transcriber.attempts
+        XCTAssertEqual(totalAttempts, 2, "The re-queued transcription must not be dropped when the cancelled attempt unwinds.")
+        XCTAssertTrue(library.hasTranscript(episode.id))
+        XCTAssertNil(queue.states[episode.id])
+    }
+
+    @MainActor func testCorruptLocalPodcastIndexIsBackedUpAndRecordingsAreRescued() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        try Self.silentWAV(seconds: 5).write(to: source)
+
+        let libRoot = root.appendingPathComponent("library")
+        let library = LocalPodcastLibrary(root: libRoot)
+        let added = try await library.importAudio(from: source)
+        try library.saveTranscript(PodcastTranscript(episode: added.id, duration: 5, lines: [.init(start: 0, end: 2, text: "テスト", english: nil)]), id: added.id)
+
+        // Corrupt library.json on disk.
+        try Data("{corrupt".utf8).write(to: libRoot.appendingPathComponent("library.json"))
+
+        let recovered = LocalPodcastLibrary(root: libRoot)
+        XCTAssertEqual(recovered.episodes.map(\.id), [added.id], "Audio on disk must be rescued with its original ID.")
+        XCTAssertEqual(recovered.episodes.first?.fileExtension, "wav")
+        XCTAssertEqual(recovered.episodes.first?.durationSeconds, 5)
+        XCTAssertTrue(recovered.hasTranscript(added.id))
+        let backups = try FileManager.default.contentsOfDirectory(atPath: libRoot.path).filter { $0.hasPrefix("library.unreadable-") }
+        XCTAssertEqual(backups.count, 1, "The unreadable index must be preserved beside the repaired one.")
+    }
+
+    @MainActor func testRecordingBackupListCachesMetaByEtagAndScopeSwitchClearsActivity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("cache.wav")
+        try Self.silentWAV(seconds: 2).write(to: source)
+
+        let id = String(repeating: "a", count: 64)
+        let kv = RecordingMemoryKV()
+        let metaV1 = try RecordingBackupCoding.encode(RecordingBackupMeta(id: id, title: "第一回", addedAt: Date(timeIntervalSince1970: 1_800_000_000), durationSeconds: 2, fileExtension: "wav"))
+        let metaV2 = try RecordingBackupCoding.encode(RecordingBackupMeta(id: id, title: "第一回（改）", addedAt: Date(timeIntervalSince1970: 1_800_000_000), durationSeconds: 2, fileExtension: "wav"))
+        await kv.seed("recordings/\(id)/meta.json", metaV1)
+        await kv.seed("recordings/\(id)/audio.wav", Data([1, 2, 3]))
+
+        let store = BookSyncRecordingBackup(transport: kv)
+        let first = try await store.list()
+        XCTAssertEqual(first.first?.meta.title, "第一回")
+        let firstReads = await kv.reads
+        XCTAssertEqual(firstReads, ["recordings/\(id)/meta.json"])
+
+        await kv.forgetReads()
+        let second = try await store.list()
+        XCTAssertEqual(second.first?.meta.title, "第一回")
+        let secondReads = await kv.reads
+        XCTAssertEqual(secondReads, [], "Unchanged meta.json ETag must be served from cache without another GET.")
+
+        await kv.seed("recordings/\(id)/meta.json", metaV2)
+        let third = try await store.list()
+        XCTAssertEqual(third.first?.meta.title, "第一回（改）")
+        let thirdReads = await kv.reads
+        XCTAssertEqual(thirdReads, ["recordings/\(id)/meta.json"], "A new ETag invalidates the cached meta entry.")
+
+        XCTAssertTrue(RecordingBackupError.tooLarge.errorDescription?.contains("250 MB") == true)
+
+        // Switching scope during an in-flight upload must clear activity so the new scope is not blocked.
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("lib"))
+        let added = try await library.importAudio(from: source)
+        let slowStore = HangingBackupStore()
+        let fastKV = RecordingMemoryKV()
+        let fastStore = BookSyncRecordingBackup(transport: fastKV)
+        let scope = Box("slow")
+        let backups = LocalPodcastBackups(library: library) {
+            scope.value == "slow" ? (slowStore, .iCloud, "slow") : (fastStore, .library, "fast")
+        }
+        backups.upload(added.id)
+        for _ in 0..<200 {
+            if await slowStore.started { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNotNil(backups.activity[added.id])
+
+        scope.value = "fast"
+        backups.upload(added.id)
+        try await settle(backups)
+        XCTAssertEqual(backups.status(added.id), .backedUp, "Switching scopes must allow uploading in the new scope right away.")
+        await slowStore.release()
+    }
+
     private static func silentWAV(seconds: Int) -> Data {
         let samples = seconds * 8_000
         var data = Data("RIFF".utf8)
@@ -427,10 +543,12 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
 private actor RecordingMemoryKV: HttpSyncKvTransport {
     var bodies: [String: Data] = [:]
     var writes: [String] = []
+    var reads: [String] = []
     private var failure: HttpSyncError?
     private var failingSuffix = ""
     func seed(_ key: String, _ data: Data) { bodies[key] = data }
     func forgetWrites() { writes = [] }
+    func forgetReads() { reads = [] }
     func fail(_ error: HttpSyncError?, onlyKeysEnding suffix: String = "") { failure = error; failingSuffix = suffix }
     private func check(_ key: String?) throws {
         guard let failure else { return }
@@ -446,6 +564,7 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
     }
     func get(key: String) async throws -> HttpSyncKvFetched? {
         try check(failingSuffix.isEmpty ? key : nil)
+        reads.append(key)
         return bodies[key].map { .init(body: $0, contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash($0)) }
     }
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
@@ -468,4 +587,55 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
 @MainActor private final class Box<Value> {
     var value: Value
     init(_ value: Value) { self.value = value }
+}
+
+private actor CancelRetryTestTranscriber: PodcastTranscribing {
+    nonisolated var isSupported: Bool { true }
+    var firstStarted = false
+    var attempts = 0
+    private var firstWaiter: CheckedContinuation<Void, Never>?
+    private var firstReleased = false
+
+    func isModelInstalled() async -> Bool { true }
+    func releaseFirst() {
+        firstReleased = true
+        firstWaiter?.resume()
+        firstWaiter = nil
+    }
+    func transcribe(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription {
+        attempts += 1
+        if attempts == 1 {
+            firstStarted = true
+            if !firstReleased {
+                await withCheckedContinuation { continuation in firstWaiter = continuation }
+            }
+            throw CancellationError()
+        }
+        return SpeechTranscription(lines: [.init(start: 0, end: 1.5, text: "再試行成功。", english: nil)], duration: 3)
+    }
+}
+
+private actor HangingBackupStore: RecordingBackupStore {
+    var started = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func release() {
+        released = true
+        waiter?.resume()
+        waiter = nil
+    }
+    func list() async throws -> [RecordingBackupEntry] { [] }
+    func upload(_ upload: RecordingBackupUpload, replacing existing: RecordingBackupEntry?,
+                progress: @escaping @Sendable (Double) -> Void) async throws {
+        started = true
+        if !released {
+            await withCheckedContinuation { continuation in waiter = continuation }
+        }
+        try Task.checkCancellation()
+    }
+    func download(_ entry: RecordingBackupEntry, audioTo destination: URL,
+                  progress: @escaping @Sendable (Double) -> Void) async throws -> Data? { nil }
+    func transcript(_ entry: RecordingBackupEntry) async throws -> Data? { nil }
+    func delete(_ id: String) async throws {}
 }
