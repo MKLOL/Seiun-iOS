@@ -1127,3 +1127,45 @@ The transcription pipeline itself was run only on macOS 27, against AIFF, M4A an
 a 17-second synthetic Japanese clip, with both speech modules. It has not been run on an iPhone
 or iPad, and not on a real podcast episode, so accuracy on natural speech, speed and memory on a
 long recording are unmeasured. Only the empty Podcasts screen was looked at.
+
+## 2026-12-18 — Backing recordings up to the library account or iCloud
+
+### What changed
+
+- A recording in Japanese Podcasts can be backed up with its transcript from its **More** menu,
+  and recordings backed up from another device are listed below the local ones to download.
+  The backup goes to the library account when a token is connected and to the reader's private
+  iCloud database otherwise. Nothing is sent until the reader asks for a particular recording.
+- `RecordingBackupStore` (`Features/Podcasts/Local/RecordingBackup.swift`) has two
+  implementations. `BookSyncRecordingBackup` writes `recordings/<id>/{audio.<ext>,
+  transcript.json,meta.json}` through the existing `/v1/kv` client, description last on upload
+  and first on removal. `ICloudRecordingBackup` keeps one `PodcastRecording` record with two
+  assets in a `PodcastRecordings` zone of the existing container.
+- `LocalPodcastBackups` drives uploads, downloads and removals and drops what it knows when
+  the reader connects, leaves or switches account. A copy that differs from its backup is
+  never overwritten in either direction without the reader choosing which to keep.
+- `PRIVACY.md`, the in-app privacy screen, the privacy manifest (audio data, linked, app
+  functionality) and the App Store worksheet now say that a backed-up recording leaves the
+  device. The hosted policy has to be republished to match.
+
+### Tests
+
+`PodcastTranscriptPlaybackTests`: a two-device round trip through an in-memory account (upload
+order, restore with the same id, no resend of unchanged audio, pulling a newer title and
+transcript, removal), and the listing rules with account switching and failure wording.
+`HttpSyncTransferTests/testRecordingBackupTransfersThroughTheRealSyncServer` runs the production
+client against `tools/sync-test-server`. Mutation check: listing a recording without its audio
+and resending unchanged audio each failed a test.
+
+### Verification
+
+Both podcast cases and the real-server case pass on the iPhone 18 Pro simulator (iOS 27.0), the
+latter against a locally started `sync_test_server.py`. The Podcasts tab UI case passes with the
+iCloud store in use on a simulator that is not signed in to iCloud.
+
+Not verified: the iCloud store against CloudKit at all (it needs a signed build and an iCloud
+account, and the `PodcastRecording` record type must be deployed to the production schema before
+a TestFlight build can save one); the production library server (only the test server's
+implementation of the contract, including the 512-byte key and per-PUT body limits); a
+recording larger than 64 MiB; the backup rows on screen with real data.
+

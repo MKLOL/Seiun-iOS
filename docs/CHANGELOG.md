@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Back up recordings**: a recording’s **More** menu can back it up with its transcript — to your library account when one is connected, otherwise to your own iCloud. Recordings backed up from another device are listed under the ones on this device and can be downloaded. Nothing is sent until you choose it for a recording.
 - **Japanese Podcasts**: the Podcasts tab is now there for everyone. Tap **+** to add a podcast episode or any Japanese recording from Files (MP3, M4A, M4B, WAV and others). It is transcribed on the device, then **Read along** highlights the line being spoken, starts playback from any line you tap, and looks up any word you tap. Transcription needs iOS 26 or later; older systems can still play the recordings. Lessons from a library account appear as a second source in the same tab.
 - **Settings → Diagnostics** shows what went wrong on this device: crash, hang and exit reports from iOS, times the app stopped while open, and reader pages that had to be loaded again. Nothing is sent anywhere; the report can be shared as a text file.
 - **Settings → Advanced → Storage Cleanup** finds and removes files left behind by imports, backups, restores and syncs that did not finish. Books, dictionaries, history and settings are never touched.

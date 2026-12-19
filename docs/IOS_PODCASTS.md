@@ -2,7 +2,7 @@
 
 ## Your own recordings (Japanese Podcasts)
 
-The Podcasts tab is shown to every reader and opens on **Japanese Podcasts**: recordings the reader adds from Files. Nothing in this part talks to a server. A library account that offers lessons adds a **My audio / Lessons** switch to the same tab; everything below this section describes those lessons.
+The Podcasts tab is shown to every reader and opens on **Japanese Podcasts**: recordings the reader adds from Files. Nothing in this part leaves the device until the reader backs a recording up (see *Backing recordings up* below). A library account that offers lessons adds a **My audio / Lessons** switch to the same tab; everything below this section describes those lessons.
 
 | Piece | File | What it does |
 | --- | --- | --- |
@@ -12,14 +12,33 @@ The Podcasts tab is shown to every reader and opens on **Japanese Podcasts**: re
 | Queue | `Features/Podcasts/Local/LocalPodcastTranscriptions.swift` | One transcription at a time, with progress, cancel and retry. Holds the screen awake while it works. After an import it starts by itself only if the speech model is already installed; otherwise the reader taps **Transcribe**, which downloads the model from Apple. |
 | Screen | `Features/Podcasts/Local/LocalPodcastsView.swift` | The list, the file picker, rename and delete. **Read along** opens the same transcript screen the lessons use. |
 
+| Backup | `Features/Podcasts/Local/LocalPodcastBackups.swift`, `RecordingBackup.swift` | Uploads, downloads and removes backups one recording at a time, through whichever `RecordingBackupStore` applies. |
+| Library account store | `Features/Podcasts/Local/BookSyncRecordingBackup.swift` | The book sync key/value API. |
+| iCloud store | `Features/Podcasts/Local/ICloudRecordingBackup.swift` | The reader's private CloudKit database. |
+
 Playback and the transcript screen are shared with the lessons through `PodcastMediaLibrary` (`Features/Podcasts/PodcastMediaLibrary.swift`), which both the server store and the local library adopt. The local library has its own `PodcastPlayback.local`; the two players hand the audio session to each other.
 
 Known limits:
 
 - Transcription runs only while the app is running. If iOS closes the app in the background, the recording shows **Transcribe** again and starts over.
 - Transcripts are Japanese only; there is no translation line.
-- Recordings and transcripts are not part of library-account backup or the `.suimanga` backup.
+- Recordings and transcripts are not part of the `.suimanga` backup, and a full library sync does not carry them: each recording is backed up on request.
+- Listening positions are not backed up.
 - The iOS simulator has no usable Japanese speech model, so the hosted tests use a scripted transcriber. To run the real model, set `TEST_RUNNER_HOSHI_SPEECH_FIXTURE` to a Japanese recording and run `PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines` on a device.
+
+### Backing recordings up
+
+A recording's **More** menu offers **Back up to your library** when a library token is connected and **Back up to iCloud** otherwise. Recordings that are in the backup and not on the device are listed in a section below the local ones, with **Download** and **Remove backup**. Opening the tab only lists the backup; nothing is uploaded until the reader asks for a particular recording.
+
+A restored recording keeps its id, so the same recording is recognised on every device. When the title or transcript on the device is not the one in the backup, the row says **Differs from the backup** and the menu offers both directions — **Update backup from this device** and **Use the backup’s title and transcript** — because nothing records which copy is newer. Audio never changes after import, so it is sent once and matched by size afterwards. Deleting a recording from the device leaves its backup.
+
+**Library account** (`BookSyncRecordingBackup`): three keys under `recordings/<id>/` on the same `/v1/kv` server the books use — `audio.<ext>`, `transcript.json` when there is one, and `meta.json` (`version`, `id`, `title`, `added_at`, `duration_seconds`, `file_extension`). `meta.json` is written last and deleted first, and a recording is listed only when both it and its audio are present, so an interrupted upload or removal is never offered to another device. Audio over 64 MiB goes up in parts and comes down through the background download session, like book archives. The other sync lanes filter by their own prefixes and ignore these keys. Android does not read them yet.
+
+**iCloud** (`ICloudRecordingBackup`): one `PodcastRecording` record per recording in the `PodcastRecordings` zone of the private database of the existing container, with `title`, `addedAt`, `durationSeconds`, `fileExtension`, `audioBytes`, `transcriptHash` and the `audio` and `transcript` assets. It counts against the reader's iCloud storage. A reader who is not signed in to iCloud sees no backup section and is told to sign in only when they ask for a backup. **Before a TestFlight or App Store build can save these records, the `PodcastRecording` record type has to exist in the container's production schema** (save one record from a development build, then deploy the schema in the CloudKit console).
+
+The two-device round trip, the listing rules, account switching and error wording are covered in `PodcastTranscriptPlaybackTests` against an in-memory account, and `HttpSyncTransferTests/testRecordingBackupTransfersThroughTheRealSyncServer` runs the production client against `tools/sync-test-server`. The iCloud store has no automated test: it needs a signed build on a device with an iCloud account.
+
+## Lessons from a library account
 
 The Podcasts tab uses the existing HTTP book-sync token and appears after `/v1/podcasts/access` validates it. A previously validated unchanged account can use saved lessons offline. Authentication rejection hides lessons and stops playback/downloads; files are retained until another account validates. Tokens remain in Keychain. Account markers, metadata, audio and positions live outside Books and are excluded from OS backup.
 

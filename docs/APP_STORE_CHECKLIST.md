@@ -33,7 +33,7 @@ The [privacy manifest](../PrivacyInfo.xcprivacy) and [public policy source](../P
 
 | Purpose | Declared data categories | Linked | Tracking |
 | --- | --- | --- | --- |
-| App functionality | User ID, device ID, other user content, photos or videos, search history, product interaction, other usage data | Yes | No |
+| App functionality | User ID, device ID, other user content, audio data, photos or videos, search history, product interaction, other usage data | Yes | No |
 | Optional analytics | Device ID, product interaction, other usage data, other diagnostic data | Yes | No |
 
 ## Private-feature review plan

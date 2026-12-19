@@ -118,7 +118,7 @@ struct PrivacyPolicyView: View {
         List {
             Section("Your library") {
                 Text("Sui Manga Reader stores your imported books, dictionaries and reading history on this device. The tutorial and its glossary work offline.")
-                Text("Recordings you add to Japanese Podcasts are kept and transcribed on this device. The first transcription has iOS download Apple’s Japanese speech model; your audio and its transcript are not sent anywhere.")
+                Text("Recordings you add to Japanese Podcasts are kept and transcribed on this device. The first transcription has iOS download Apple’s Japanese speech model; your audio and its transcript are not sent anywhere unless you back a recording up, which sends it to your library account or, without one, to your own iCloud.")
             }
             Section("iCloud reading statistics") {
                 Text("If you turn on iCloud in Statistics, reading totals are stored in your private iCloud account and merged across your devices. Records use a hashed book identifier and include dates, time zones, per-installation identifiers, reading time and reading counts. Your book pages, titles, looked-up words and credentials stay out of these records. You can turn off syncing in Statistics.")
