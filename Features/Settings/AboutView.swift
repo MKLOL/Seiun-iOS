@@ -116,6 +116,12 @@ struct AboutView: View {
                     url: "https://github.com/Manhhao/hoshidicts",
                     text: nil
                 )
+                LicenseRow(
+                    name: "VLCKit",
+                    license: "LGPLv2.1",
+                    url: "https://code.videolan.org/videolan/VLCKit",
+                    text: nil
+                )
             }
             
             Section("Attribution") {

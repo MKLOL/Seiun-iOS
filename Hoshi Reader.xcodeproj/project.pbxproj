@@ -25,6 +25,8 @@
 		90D100000000000000000004 /* dictionary-ranking in Resources */ = {isa = PBXBuildFile; fileRef = 90D100000000000000000005 /* dictionary-ranking */; };
 		90D100000000000000000006 /* statistics_merge_android.json in Resources */ = {isa = PBXBuildFile; fileRef = 90D100000000000000000007 /* statistics_merge_android.json */; };
 		A70000000000000000000001 /* Textual in Frameworks */ = {isa = PBXBuildFile; productRef = A70000000000000000000003 /* Textual */; };
+		B1DE00000000000000000001 /* ViewerCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1DE00000000000000000003 /* ViewerCore */; };
+		B1DE00000000000000000011 /* VLCKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1DE00000000000000000013 /* VLCKit */; };
 		B3E7A8FF06071C5FD895F987 /* SentenceReadingParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D128506B3FAFB12E351C99FE /* SentenceReadingParityTests.swift */; };
 		B92E41F755B2FAFDCA80AA7D /* AiRequestLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9466CAA7075C0723A644812 /* AiRequestLifetimeTests.swift */; };
 		BC2C8D960A382F100DF97409 /* TtuHistoryParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA74B19759C344B3F39854BB /* TtuHistoryParityTests.swift */; };
@@ -226,6 +228,8 @@
 				48568CD32F1EC9A400F9C126 /* EPUBKit in Frameworks */,
 				482B74F22F4664CB00398222 /* SwiftUIIntrospect in Frameworks */,
 				48BC0BDF2F5C316B00EDAC3F /* CHoshiDicts in Frameworks */,
+				B1DE00000000000000000001 /* ViewerCore in Frameworks */,
+				B1DE00000000000000000011 /* VLCKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -391,6 +395,8 @@
 				482B74F12F4664CB00398222 /* SwiftUIIntrospect */,
 				48BC0BDE2F5C316B00EDAC3F /* CHoshiDicts */,
 				A70000000000000000000003 /* Textual */,
+				B1DE00000000000000000003 /* ViewerCore */,
+				B1DE00000000000000000013 /* VLCKit */,
 			);
 			productName = "Sui Manga";
 			productReference = 48D95BC52F1BF4D80074AD70 /* Sui Manga.app */;
@@ -447,6 +453,8 @@
 				48A18AB92F465F1F00AC8514 /* XCRemoteSwiftPackageReference "SwiftUI-Introspect" */,
 				48BC0BDD2F5C316B00EDAC3F /* XCRemoteSwiftPackageReference "hoshidicts" */,
 				A70000000000000000000002 /* XCRemoteSwiftPackageReference "textual" */,
+				B1DE00000000000000000002 /* XCLocalSwiftPackageReference "ViewerCore" */,
+				B1DE00000000000000000012 /* XCRemoteSwiftPackageReference "vlckit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 48107AAE2F114021009E12D1;
@@ -972,6 +980,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/EPUBKit;
 		};
+		B1DE00000000000000000002 /* XCLocalSwiftPackageReference "ViewerCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/ViewerCore;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -1000,6 +1012,15 @@
 				minimumVersion = 0.5.0;
 			};
 		};
+		B1DE00000000000000000012 /* XCRemoteSwiftPackageReference "vlckit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/videolan/vlckit.git";
+			requirement = {
+				// The 4.0 alpha Hoshi Video plays with; VideoLAN has not published a stable 4.0.
+				kind = exactVersion;
+				version = "4.0.0-a22";
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1021,6 +1042,15 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A70000000000000000000002 /* XCRemoteSwiftPackageReference "textual" */;
 			productName = Textual;
+		};
+		B1DE00000000000000000003 /* ViewerCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ViewerCore;
+		};
+		B1DE00000000000000000013 /* VLCKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B1DE00000000000000000012 /* XCRemoteSwiftPackageReference "vlckit" */;
+			productName = VLCKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

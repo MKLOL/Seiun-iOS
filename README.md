@@ -51,6 +51,7 @@ If you're planning on contributing a feature or significant change, please open 
 | [hoshidicts](https://github.com/Manhhao/hoshidicts) | GPLv3 |
 | [EPUBKit](https://github.com/witekbobrowski/EPUBKit) | MIT |
 | [SwiftUI Introspect](https://github.com/siteline/swiftui-introspect) | MIT |
+| [VLCKit](https://code.videolan.org/videolan/VLCKit) | LGPLv2.1 |
 
 ## Attribution
 

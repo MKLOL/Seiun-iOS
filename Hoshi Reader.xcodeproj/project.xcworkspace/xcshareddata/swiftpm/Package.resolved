@@ -1,5 +1,5 @@
 {
-  "originHash" : "098fb138b1c26834208e23c2bad2fd8963d83f9bdd556899f0159ec820214e65",
+  "originHash" : "4b5db3287ce3744860e2e43a883dd5b26e9704ac62f19c4be54f968683979962",
   "pins" : [
     {
       "identity" : "aexml",
@@ -52,6 +52,15 @@
       "state" : {
         "revision" : "01b51875a5406eefc95f52a058cb059e7bc94dc4",
         "version" : "0.5.0"
+      }
+    },
+    {
+      "identity" : "vlckit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/videolan/vlckit.git",
+      "state" : {
+        "revision" : "5d3535a664e7815765a5cee40d9b22527d7299cc",
+        "version" : "4.0.0-a22"
       }
     },
     {
