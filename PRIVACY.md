@@ -1,8 +1,10 @@
 # Sui Manga Reader privacy policy
 
-Updated November 30, 2026. Contact the Sui Manga Reader maintainer at ristachedragos@gmail.com for support, privacy questions or data removal requests.
+Updated December 18, 2026. Contact the Sui Manga Reader maintainer at ristachedragos@gmail.com for support, privacy questions or data removal requests.
 
 **Your library.** Imported books, dictionaries, reading history and the built-in tutorial are stored on your device. The sample and its glossary work offline.
+
+**Japanese Podcasts.** Recordings you add are copied into the app and stay on your device. They are transcribed there with Apple’s on-device Japanese speech model, which iOS downloads from Apple the first time. Your audio and its transcript are not sent to Apple, to dragos.games or to anyone else.
 
 **iCloud reading statistics.** If you enable iCloud in Statistics, Sui Manga Reader uses your private iCloud database to merge daily and hourly reading counts and durations across devices. Records carry a hashed book identifier, dates, time zones and per-installation device identifiers. Book files, titles, device names, API keys, prompts, images and looked-up words are excluded. Turning off the feature stops future sync and removes its local cloud view. Turning it off does not delete your local reading history or records already in iCloud.
 

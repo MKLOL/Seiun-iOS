@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Japanese Podcasts**: the Podcasts tab is now there for everyone. Tap **+** to add a podcast episode or any Japanese recording from Files (MP3, M4A, M4B, WAV and others). It is transcribed on the device, then **Read along** highlights the line being spoken, starts playback from any line you tap, and looks up any word you tap. Transcription needs iOS 26 or later; older systems can still play the recordings. Lessons from a library account appear as a second source in the same tab.
 - **Settings → Diagnostics** shows what went wrong on this device: crash, hang and exit reports from iOS, times the app stopped while open, and reader pages that had to be loaded again. Nothing is sent anywhere; the report can be shared as a text file.
 - **Settings → Advanced → Storage Cleanup** finds and removes files left behind by imports, backups, restores and syncs that did not finish. Books, dictionaries, history and settings are never touched.
 - **Keep Screen On** in **Settings → App & reading** stops the screen dimming while a book or manga is open.

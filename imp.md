@@ -1089,3 +1089,41 @@ otherwise idle: 20 KV-server tests, **109** Python regressions, **350** hosted X
 8 UI cases, with no failures. Log: `build/claude-gap-gate.log`. None of this has been run on a
 device: the screens were not looked at, MetricKit has delivered no real report, and Keep Screen On
 was checked through the idle-timer flag, not by watching a screen stay lit.
+
+## 2026-12-18 — Japanese Podcasts from the reader's own audio
+
+Branch `claude/local-japanese-podcasts` (from `claude/android-gap-features`). Not merged, not
+installed on a device.
+
+### What changed
+
+- The Podcasts tab is shown to everyone and opens on **Japanese Podcasts**. A reader adds audio
+  from Files; it is copied into the app, transcribed on the device with Apple's Japanese speech
+  model, and read along in the existing transcript screen. Lessons from a library account remain
+  as a second source in the same tab.
+- `PodcastPlayback` and `PodcastTranscriptView` no longer reach into the server store's files.
+  They read through `PodcastMediaLibrary`, which the server store and the new
+  `LocalPodcastLibrary` both adopt.
+- New under `Features/Podcasts/Local/`: the library, `AppleJapaneseTranscriber`
+  (`SpeechAnalyzer`, iOS 26+), `SpeechLineSegmenter`, the transcription queue and the screen.
+  Details and limits are in `docs/IOS_PODCASTS.md`.
+- `NSSpeechRecognitionUsageDescription` added. `PRIVACY.md` and the in-app privacy screen say
+  recordings stay on the device; the hosted policy has to be republished to match.
+
+### Tests
+
+Five hosted cases in `PodcastTranscriptPlaybackTests` (sentence and pause splitting, closing
+marks and wrapping, import/persist/play/resume/delete, the transcription queue, and an opt-in
+run of the real speech model) and one UI case for the tab without a library account. Mutation
+check: dropping the late-punctuation merge and leaving a deleted recording's folder behind each
+failed its test.
+
+### Verification
+
+The podcast hosted suites pass on the iPhone 18 Pro simulator (iOS 27.0): 37 cases, one skipped
+because the simulator has no usable Japanese speech model. `PodcastTranscriptHTTPTests` needs the
+gate's local server and was not run; the full `tools/test_ios_parity.py` gate was not run.
+The transcription pipeline itself was run only on macOS 27, against AIFF, M4A and MP3 copies of
+a 17-second synthetic Japanese clip, with both speech modules. It has not been run on an iPhone
+or iPad, and not on a real podcast episode, so accuracy on natural speech, speed and memory on a
+long recording are unmeasured. Only the empty Podcasts screen was looked at.

@@ -1,5 +1,26 @@
 # iOS podcasts and clickable transcripts
 
+## Your own recordings (Japanese Podcasts)
+
+The Podcasts tab is shown to every reader and opens on **Japanese Podcasts**: recordings the reader adds from Files. Nothing in this part talks to a server. A library account that offers lessons adds a **My audio / Lessons** switch to the same tab; everything below this section describes those lessons.
+
+| Piece | File | What it does |
+| --- | --- | --- |
+| Library | `Features/Podcasts/Local/LocalPodcastLibrary.swift` | Copies each chosen file to `Application Support/LocalPodcasts/<id>/audio.<ext>`, with `transcript.json` beside it, and keeps `library.json` and `positions.json` at the root. These are the reader's only copies, so they stay in device backups. |
+| Transcriber | `Features/Podcasts/Local/JapaneseSpeechTranscriber.swift` | Runs Apple's `SpeechAnalyzer` on the file with `SpeechTranscriber` for `ja-JP`, or `DictationTranscriber` where the device cannot run it. Needs iOS 26: the older `SFSpeechRecognizer` stops after one minute of audio. |
+| Lines | `Features/Podcasts/Local/SpeechLineSegmenter.swift` | The recogniser stamps each character with its time. This makes one line per sentence, starts a new line after 1.2 seconds of silence, and wraps long unpunctuated runs. |
+| Queue | `Features/Podcasts/Local/LocalPodcastTranscriptions.swift` | One transcription at a time, with progress, cancel and retry. Holds the screen awake while it works. After an import it starts by itself only if the speech model is already installed; otherwise the reader taps **Transcribe**, which downloads the model from Apple. |
+| Screen | `Features/Podcasts/Local/LocalPodcastsView.swift` | The list, the file picker, rename and delete. **Read along** opens the same transcript screen the lessons use. |
+
+Playback and the transcript screen are shared with the lessons through `PodcastMediaLibrary` (`Features/Podcasts/PodcastMediaLibrary.swift`), which both the server store and the local library adopt. The local library has its own `PodcastPlayback.local`; the two players hand the audio session to each other.
+
+Known limits:
+
+- Transcription runs only while the app is running. If iOS closes the app in the background, the recording shows **Transcribe** again and starts over.
+- Transcripts are Japanese only; there is no translation line.
+- Recordings and transcripts are not part of library-account backup or the `.suimanga` backup.
+- The iOS simulator has no usable Japanese speech model, so the hosted tests use a scripted transcriber. To run the real model, set `TEST_RUNNER_HOSHI_SPEECH_FIXTURE` to a Japanese recording and run `PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines` on a device.
+
 The Podcasts tab uses the existing HTTP book-sync token and appears after `/v1/podcasts/access` validates it. A previously validated unchanged account can use saved lessons offline. Authentication rejection hides lessons and stops playback/downloads; files are retained until another account validates. Tokens remain in Keychain. Account markers, metadata, audio and positions live outside Books and are excluded from OS backup.
 
 The app follows Android through `0d6524f4`: server-provided shows, original-duration filters including unknown and hour-long episodes, preparation/retry and administrator errors, worker health, and progress that expires after 90 seconds including elapsed time on the device. Cached catalogues contain no live telemetry. Download metadata is kept separately so archived shows retain saved lessons.
