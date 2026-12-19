@@ -259,6 +259,158 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         for line in result.lines { print("SPEECH-LINE \(String(format: "%.2f–%.2f", line.start, line.end)) \(line.text)") }
     }
 
+    @MainActor private func settle(_ backups: LocalPodcastBackups) async throws {
+        for _ in 0..<500 where !backups.isIdle { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(backups.isIdle, "The backup did not finish.")
+    }
+
+    @MainActor func testRecordingBackupRoundTripsBetweenDevicesThroughTheLibraryAccount() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("朝の散歩.wav")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let phone = LocalPodcastLibrary(root: root.appendingPathComponent("phone"))
+        let tablet = LocalPodcastLibrary(root: root.appendingPathComponent("tablet"))
+        let phoneBackups = LocalPodcastBackups(library: phone) { (store, .library, "account") }
+        let tabletBackups = LocalPodcastBackups(library: tablet) { (store, .library, "account") }
+        let added = try await phone.importAudio(from: source)
+        try phone.saveTranscript(PodcastTranscript(episode: added.id, duration: 5, lines: [.init(start: 0, end: 2, text: "朝の散歩", english: nil)]), id: added.id)
+        let audio = "recordings/\(added.id)/audio.wav", transcript = "recordings/\(added.id)/transcript.json", meta = "recordings/\(added.id)/meta.json"
+
+        await phoneBackups.refresh()
+        XCTAssertEqual(phoneBackups.status(added.id), .notBackedUp)
+        let untouched = await kv.writes
+        XCTAssertEqual(untouched, [], "Nothing leaves the device before the reader asks.")
+        phoneBackups.upload(added.id)
+        try await settle(phoneBackups)
+        XCTAssertNil(phoneBackups.errors[added.id])
+        XCTAssertEqual(phoneBackups.status(added.id), .backedUp)
+        let firstWrites = await kv.writes
+        XCTAssertEqual(firstWrites, [audio, transcript, meta], "The description goes last, so a half-sent recording is never listed.")
+
+        await tabletBackups.refresh()
+        XCTAssertEqual(tabletBackups.remoteOnly.map(\.id), [added.id])
+        XCTAssertEqual(tabletBackups.remoteOnly.first?.audioBytes, Int64(Self.silentWAV(seconds: 5).count))
+        tabletBackups.download(added.id)
+        try await settle(tabletBackups)
+        XCTAssertNil(tabletBackups.errors[added.id])
+        XCTAssertEqual(tablet.episodes.map(\.id), [added.id], "A restored recording keeps its identity.")
+        XCTAssertEqual(tablet.episodes.first?.title, "朝の散歩")
+        XCTAssertEqual(tablet.transcript(added.id), phone.transcript(added.id))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(tablet.audioURL(added.id))), try Data(contentsOf: XCTUnwrap(phone.audioURL(added.id))))
+        XCTAssertEqual(tabletBackups.status(added.id), .backedUp)
+        XCTAssertTrue(tabletBackups.remoteOnly.isEmpty)
+        XCTAssertEqual(LocalPodcastLibrary(root: tablet.root).episodes.map(\.id), [added.id], "The restore survives a relaunch.")
+        tabletBackups.download(added.id)
+        XCTAssertTrue(tabletBackups.isIdle, "A recording already on the device is not fetched again.")
+
+        phone.rename(added.id, to: "散歩")
+        XCTAssertEqual(phoneBackups.status(added.id), .differs)
+        await kv.forgetWrites()
+        phoneBackups.upload(added.id)
+        try await settle(phoneBackups)
+        let secondWrites = await kv.writes
+        XCTAssertEqual(secondWrites, [meta], "Unchanged audio and transcript are not sent again.")
+        XCTAssertEqual(phoneBackups.status(added.id), .backedUp)
+
+        await tabletBackups.refresh()
+        XCTAssertEqual(tabletBackups.status(added.id), .differs)
+        XCTAssertTrue(tabletBackups.backupHasOtherCopy(added.id))
+        XCTAssertEqual(tablet.episodes.first?.title, "朝の散歩", "A differing backup never overwrites the device on its own.")
+        tabletBackups.useBackup(added.id)
+        try await settle(tabletBackups)
+        XCTAssertEqual(tablet.episodes.first?.title, "散歩")
+        XCTAssertEqual(tabletBackups.status(added.id), .backedUp)
+
+        tablet.removeTranscript(added.id)
+        XCTAssertEqual(tabletBackups.status(added.id), .differs)
+        tabletBackups.useBackup(added.id)
+        try await settle(tabletBackups)
+        XCTAssertEqual(tablet.transcript(added.id), phone.transcript(added.id), "A transcript made on one device reaches the other.")
+
+        phoneBackups.removeBackup(added.id)
+        try await settle(phoneBackups)
+        let remaining = await kv.bodies.count
+        XCTAssertEqual(remaining, 0)
+        let removals = await kv.writes.filter { $0.hasPrefix("delete ") }
+        XCTAssertEqual(removals.first, "delete " + meta, "The description goes first, so a half-removed recording is never listed.")
+        XCTAssertEqual(phoneBackups.status(added.id), .notBackedUp)
+        XCTAssertEqual(phone.episodes.map(\.id), [added.id], "Removing a backup keeps the copy on the device.")
+        XCTAssertNotNil(phone.transcript(added.id))
+    }
+
+    @MainActor func testRecordingBackupListsOnlyCompleteRecordingsAndReportsFailures() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("episode.wav")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Self.silentWAV(seconds: 5).write(to: source)
+        func id(_ digit: Character) -> String { String(repeating: digit, count: 64) }
+        func meta(_ id: String, fileExtension: String = "mp3") throws -> Data {
+            try RecordingBackupCoding.encode(RecordingBackupMeta(id: id, title: "録音", addedAt: Date(timeIntervalSince1970: 1_800_000_000), durationSeconds: 60, fileExtension: fileExtension))
+        }
+        let kv = RecordingMemoryKV()
+        await kv.seed("recordings/\(id("a"))/meta.json", try meta(id("a")))                       // audio never arrived
+        await kv.seed("recordings/\(id("b"))/meta.json", try meta(id("c")))                       // describes another recording
+        await kv.seed("recordings/\(id("b"))/audio.mp3", Data([1]))
+        await kv.seed("recordings/\(id("d"))/meta.json", Data("{".utf8))                          // not a description
+        await kv.seed("recordings/\(id("d"))/audio.mp3", Data([1]))
+        await kv.seed("recordings/\(id("e"))/meta.json", try meta(id("e"), fileExtension: "exe")) // not audio
+        await kv.seed("recordings/\(id("e"))/audio.exe", Data([1]))
+        await kv.seed("recordings/not-a-recording/meta.json", try meta(id("1")))
+        await kv.seed("recordings/\(id("2"))/meta.json", Data(count: BookSyncRecordingBackup.maximumMetaBytes + 1))
+        await kv.seed("recordings/\(id("2"))/audio.mp3", Data([1]))
+        await kv.seed("books/\(id("3"))/meta.json", try meta(id("3")))                            // another lane's key
+        await kv.seed("recordings/\(id("f"))/meta.json", try meta(id("f")))
+        await kv.seed("recordings/\(id("f"))/audio.mp3", Data([1, 2, 3]))
+        let listed = try await BookSyncRecordingBackup(transport: kv).list()
+        XCTAssertEqual(listed.map(\.id), [id("f")])
+        XCTAssertEqual(listed.first?.audioBytes, 3)
+        XCTAssertNil(listed.first?.transcriptHash)
+
+        let other = RecordingMemoryKV()
+        let account = Box("first")
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let backups = LocalPodcastBackups(library: library) {
+            (BookSyncRecordingBackup(transport: account.value == "first" ? kv : other), .library, account.value)
+        }
+        await backups.refresh()
+        XCTAssertEqual(backups.remoteOnly.map(\.id), [id("f")])
+        account.value = "second"
+        XCTAssertNotEqual(backups.scopeKey, "first")
+        await backups.refresh()
+        XCTAssertTrue(backups.remoteOnly.isEmpty, "Another account's recordings are not offered after switching.")
+
+        let added = try await library.importAudio(from: source)
+        await other.fail(HttpSyncError("https://library.invalid/secret refused", statusCode: 401))
+        backups.upload(added.id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[added.id], "Your library did not accept this device’s token.", "Server text is never shown.")
+        XCTAssertEqual(backups.status(added.id), .notBackedUp)
+        await backups.refresh()
+        XCTAssertEqual(backups.listError, "Your library did not accept this device’s token.")
+
+        await other.fail(HttpSyncError("gone"), onlyKeysEnding: "/meta.json")
+        backups.upload(added.id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[added.id], "Could not reach your library. Try again.")
+        await other.fail(nil)
+        let half = try await BookSyncRecordingBackup(transport: other).list()
+        XCTAssertEqual(half, [], "A recording whose upload stopped part-way is not offered to other devices.")
+        backups.upload(added.id)
+        try await settle(backups)
+        XCTAssertNil(backups.errors[added.id])
+        XCTAssertEqual(backups.status(added.id), .backedUp)
+        await backups.refresh()
+        XCTAssertNil(backups.listError)
+
+        library.delete(added.id)
+        XCTAssertEqual(backups.remoteOnly.map(\.id), [added.id], "Deleting from the device leaves the backup to download again.")
+    }
+
     private static func silentWAV(seconds: Int) -> Data {
         let samples = seconds * 8_000
         var data = Data("RIFF".utf8)
@@ -269,4 +421,51 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         data.append(Data("data".utf8)); u32(samples * 2); data.append(Data(count: samples * 2))
         return data
     }
+}
+
+/// A library account held in memory. Like the sync server, it reports each body's SHA-256.
+private actor RecordingMemoryKV: HttpSyncKvTransport {
+    var bodies: [String: Data] = [:]
+    var writes: [String] = []
+    private var failure: HttpSyncError?
+    private var failingSuffix = ""
+    func seed(_ key: String, _ data: Data) { bodies[key] = data }
+    func forgetWrites() { writes = [] }
+    func fail(_ error: HttpSyncError?, onlyKeysEnding suffix: String = "") { failure = error; failingSuffix = suffix }
+    private func check(_ key: String?) throws {
+        guard let failure else { return }
+        if failingSuffix.isEmpty || key?.hasSuffix(failingSuffix) == true { throw failure }
+    }
+    func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
+        try check(key)
+        bodies[key] = body; writes.append(key)
+        return .init(key: key, lastModified: "2026-12-18T00:00:00Z", etag: RecordingBackupCoding.hash(body), size: body.count)
+    }
+    func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
+        try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL))
+    }
+    func get(key: String) async throws -> HttpSyncKvFetched? {
+        try check(failingSuffix.isEmpty ? key : nil)
+        return bodies[key].map { .init(body: $0, contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash($0)) }
+    }
+    func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
+        try check(failingSuffix.isEmpty ? key : nil)
+        guard let body = bodies[key] else { return nil }
+        try body.write(to: targetURL)
+        return .init(contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash(body))
+    }
+    func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
+        try check(nil)
+        return .init(keys: bodies.filter { $0.key.hasPrefix(prefix ?? "") }
+            .map { .init(key: $0.key, lastModified: "", etag: RecordingBackupCoding.hash($0.value), size: $0.value.count) })
+    }
+    func delete(key: String) async throws {
+        try check(key)
+        bodies[key] = nil; writes.append("delete " + key)
+    }
+}
+
+@MainActor private final class Box<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
 }

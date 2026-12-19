@@ -20,6 +20,8 @@ struct LocalPodcastsView: View {
     @State private var renaming: LocalPodcastEpisode?
     @State private var newTitle = ""
     @State private var deleting: LocalPodcastEpisode?
+    @State private var backups = LocalPodcastBackups.shared
+    @State private var removingBackup: RecordingBackupEntry?
 
     var body: some View {
         NavigationStack {
@@ -42,12 +44,25 @@ struct LocalPodcastsView: View {
                 ForEach(library.episodes) { episode in
                     Section { row(episode) }
                 }
+                let waiting = backups.remoteOnly
+                if !waiting.isEmpty {
+                    Section {
+                        ForEach(waiting) { entry in backedUpRow(entry) }
+                    } header: {
+                        Text(backups.destination == .library ? "In your library" : "In iCloud")
+                    } footer: {
+                        Text("Backed up from another device. Download a recording to listen to it here.")
+                    }
+                }
+                if let listError = backups.listError {
+                    Section { Text(listError).font(.caption).foregroundStyle(.secondary) }
+                }
                 if !library.episodes.isEmpty, !transcriptions.isSupported {
                     Section { Text("Transcription needs iOS 26 or later. Recordings still play.").font(.caption).foregroundStyle(.secondary) }
                 }
             }
             .overlay {
-                if library.episodes.isEmpty, importing == 0 {
+                if library.episodes.isEmpty, importing == 0, backups.remoteOnly.isEmpty {
                     ContentUnavailableView {
                         Label("Add Japanese audio", systemImage: "waveform")
                     } description: {
@@ -75,6 +90,8 @@ struct LocalPodcastsView: View {
                 case .failure: importError = LocalPodcastError.unreadable.errorDescription
                 }
             }
+            .task(id: backups.scopeKey) { await backups.refresh() }
+            .refreshable { await backups.refresh() }
             .fullScreenCover(item: $transcriptEpisode) { episode in
                 NavigationStack { PodcastTranscriptView(episode: episode.episode, store: library, playback: playback) }
             }
@@ -87,7 +104,15 @@ struct LocalPodcastsView: View {
                 Button("Delete", role: .destructive) { if let deleting { delete(deleting) }; deleting = nil }
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: {
-                Text("The file you imported it from is not affected.")
+                Text(deleting.map { backups.remote[$0.id] != nil } == true
+                     ? "The file you imported it from is not affected, and its backup stays in \(backups.destination.name)."
+                     : "The file you imported it from is not affected.")
+            }
+            .confirmationDialog("Remove this backup?", isPresented: Binding(get: { removingBackup != nil }, set: { if !$0 { removingBackup = nil } }), titleVisibility: .visible) {
+                Button("Remove backup", role: .destructive) { if let removingBackup { backups.removeBackup(removingBackup.id) }; removingBackup = nil }
+                Button("Cancel", role: .cancel) { removingBackup = nil }
+            } message: {
+                Text("This recording is not on this device. Removing its backup deletes it from \(backups.destination.name).")
             }
         }
     }
@@ -122,13 +147,83 @@ struct LocalPodcastsView: View {
         }
         Button { playback.resumeOriginal(episode.episode) } label: { Label("Play", systemImage: "play.circle.fill") }
             .accessibilityIdentifier("local-podcast-play")
+        backupProgress(episode.id)
         Menu {
             Button { newTitle = episode.title; renaming = episode } label: { Label("Rename", systemImage: "pencil") }
+            backupActions(episode.id)
             if library.hasTranscript(episode.id), transcriptions.isSupported {
                 Button { library.removeTranscript(episode.id); transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
             }
             Button(role: .destructive) { deleting = episode } label: { Label("Delete", systemImage: "trash") }
         } label: { Label("More", systemImage: "ellipsis.circle") }
+    }
+
+    /// What the backup of a recording on this device is doing, or how it stands.
+    @ViewBuilder private func backupProgress(_ id: String) -> some View {
+        let place = backups.destination.name
+        switch backups.activity[id] {
+        case .uploading(let fraction):
+            ProgressView("Backing up to \(place) · \(Int(fraction * 100))%", value: fraction)
+            Button("Cancel") { backups.cancel(id) }
+        case .downloading:
+            ProgressView("Fetching the backup’s copy…")
+        case .removing:
+            ProgressView("Removing backup…")
+        case nil:
+            if let error = backups.errors[id] {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else {
+                switch backups.status(id) {
+                case .backedUp:
+                    Label("Backed up to \(place)", systemImage: "checkmark.icloud").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("local-podcast-backed-up")
+                case .differs:
+                    Label("Differs from the backup in \(place)", systemImage: "exclamationmark.icloud").font(.caption).foregroundStyle(.secondary)
+                case .notBackedUp:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func backupActions(_ id: String) -> some View {
+        if backups.activity[id] == nil {
+            switch backups.status(id) {
+            case .notBackedUp:
+                Button { backups.upload(id) } label: { Label("Back up to \(backups.destination.name)", systemImage: "icloud.and.arrow.up") }
+            case .differs:
+                Button { backups.upload(id) } label: { Label("Update backup from this device", systemImage: "icloud.and.arrow.up") }
+                if backups.backupHasOtherCopy(id) {
+                    Button { backups.useBackup(id) } label: { Label("Use the backup’s title and transcript", systemImage: "icloud.and.arrow.down") }
+                }
+                Button { backups.removeBackup(id) } label: { Label("Remove backup", systemImage: "icloud.slash") }
+            case .backedUp:
+                Button { backups.removeBackup(id) } label: { Label("Remove backup", systemImage: "icloud.slash") }
+            }
+        }
+    }
+
+    /// A recording that is in the backup and not on this device.
+    @ViewBuilder private func backedUpRow(_ entry: RecordingBackupEntry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(PodcastRules.display(entry.meta.title) ?? "Recording").font(.headline)
+            Text([StatisticsMath.duration(entry.meta.durationSeconds),
+                  ByteCountFormatter.string(fromByteCount: entry.audioBytes, countStyle: .file),
+                  entry.transcriptHash == nil ? nil : "Transcript"].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        switch backups.activity[entry.id] {
+        case .downloading(let fraction):
+            ProgressView("Downloading · \(Int(fraction * 100))%", value: fraction)
+            Button("Cancel") { backups.cancel(entry.id) }
+        case .removing:
+            ProgressView("Removing backup…")
+        case .uploading, nil:
+            if let error = backups.errors[entry.id] { Text(error).font(.caption).foregroundStyle(.red) }
+            Button { backups.download(entry.id) } label: { Label("Download", systemImage: "icloud.and.arrow.down") }
+                .accessibilityIdentifier("local-podcast-download")
+            Button(role: .destructive) { removingBackup = entry } label: { Label("Remove backup", systemImage: "trash") }
+        }
     }
 
     private func add(_ urls: [URL]) {

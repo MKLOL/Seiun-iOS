@@ -1,0 +1,88 @@
+import CryptoKit
+import Foundation
+
+/// What is written beside a backed-up recording so another device can list and restore it.
+nonisolated struct RecordingBackupMeta: Codable, Equatable, Sendable {
+    var version = 1
+    var id: String
+    var title: String
+    var addedAt: Date
+    var durationSeconds: Double
+    var fileExtension: String
+
+    /// Nothing from a backup is trusted before it names a recording this app could have made.
+    var isUsable: Bool {
+        version == 1 && PodcastRules.validID(id) && LocalPodcastLibrary.audioExtensions.contains(fileExtension)
+            && durationSeconds.isFinite && durationSeconds >= 0 && PodcastRules.display(title) != nil
+    }
+}
+
+/// A recording as its backup reports it.
+nonisolated struct RecordingBackupEntry: Equatable, Identifiable, Sendable {
+    var meta: RecordingBackupMeta
+    var audioBytes: Int64
+    /// `sha256:<hex>` of the transcript file; nil when the backup has no transcript.
+    var transcriptHash: String?
+    var id: String { meta.id }
+}
+
+nonisolated struct RecordingBackupUpload: Sendable {
+    var meta: RecordingBackupMeta
+    var audio: URL
+    var transcript: Data?
+}
+
+nonisolated enum RecordingBackupError: LocalizedError, Equatable {
+    case signedOut, unavailable, missing, invalid, storageFull
+    var errorDescription: String? {
+        switch self {
+        case .signedOut: "Sign in to iCloud in Settings to back up recordings."
+        case .unavailable: "The backup could not be reached. Try again."
+        case .missing: "This backup is no longer there."
+        case .invalid: "The backup is damaged and could not be restored."
+        case .storageFull: "There is not enough storage for this recording."
+        }
+    }
+}
+
+/// Somewhere the reader's recordings can be kept off the device: their library account, or
+/// their own iCloud when no account is connected.
+nonisolated protocol RecordingBackupStore: Sendable {
+    func list() async throws -> [RecordingBackupEntry]
+    /// `existing` is what the store already holds for this recording, so unchanged parts are
+    /// not sent again.
+    func upload(_ upload: RecordingBackupUpload, replacing existing: RecordingBackupEntry?,
+                progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Writes the audio to `destination` and returns the transcript, if the backup has one.
+    func download(_ entry: RecordingBackupEntry, audioTo destination: URL,
+                  progress: @escaping @Sendable (Double) -> Void) async throws -> Data?
+    /// The backup's transcript alone, for a device that already has the audio.
+    func transcript(_ entry: RecordingBackupEntry) async throws -> Data?
+    func delete(_ id: String) async throws
+}
+
+nonisolated enum RecordingBackupCoding {
+    static func hash(_ data: Data) -> String {
+        "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    static func encode(_ meta: RecordingBackupMeta) throws -> Data {
+        let encoder = PodcastRules.encoder(); encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(meta)
+    }
+    static func decode(_ data: Data) -> RecordingBackupMeta? {
+        let decoder = PodcastRules.decoder(); decoder.dateDecodingStrategy = .iso8601
+        guard let meta = try? decoder.decode(RecordingBackupMeta.self, from: data), meta.isUsable else { return nil }
+        return meta
+    }
+    static func contentType(_ fileExtension: String) -> String {
+        switch fileExtension {
+        case "mp3": "audio/mpeg"
+        case "m4a", "m4b": "audio/mp4"
+        case "aac": "audio/aac"
+        case "wav": "audio/wav"
+        case "aif", "aiff": "audio/aiff"
+        case "flac": "audio/flac"
+        default: "application/octet-stream"
+        }
+    }
+}

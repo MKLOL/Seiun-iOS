@@ -44,6 +44,8 @@ nonisolated enum LocalPodcastError: LocalizedError {
     let root: URL
     private(set) var episodes: [LocalPodcastEpisode] = []
     private(set) var revision = 0
+    /// Hashing a transcript for every list row would reread its file on each redraw.
+    @ObservationIgnored private var transcriptHashes: [String: (revision: Int, hash: String?)] = [:]
 
     init(root: URL? = nil) {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -153,6 +155,67 @@ nonisolated enum LocalPodcastError: LocalizedError {
     func removeTranscript(_ id: String) {
         guard let url = transcriptURL(id) else { return }
         try? FileManager.default.removeItem(at: url); revision += 1
+    }
+
+    // MARK: Backup
+
+    /// The transcript exactly as it is stored, so a backup and its restore hash the same.
+    func transcriptData(_ id: String) -> Data? {
+        transcriptURL(id).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    func transcriptHash(_ id: String) -> String? {
+        if let cached = transcriptHashes[id], cached.revision == revision { return cached.hash }
+        let hash = transcriptData(id).map(RecordingBackupCoding.hash)
+        transcriptHashes[id] = (revision, hash)
+        return hash
+    }
+
+    func backupMeta(_ id: String) -> RecordingBackupMeta? {
+        episodes.first { $0.id == id }.map {
+            RecordingBackupMeta(id: $0.id, title: $0.title, addedAt: $0.addedAt, durationSeconds: $0.durationSeconds, fileExtension: $0.fileExtension)
+        }
+    }
+
+    /// Installs a recording fetched from a backup under the id it was backed up with, so the
+    /// same recording is recognised on every device. `staged` is moved into the library.
+    @discardableResult func restore(_ meta: RecordingBackupMeta, audio staged: URL, transcript: Data?) throws -> LocalPodcastEpisode {
+        guard meta.isUsable, !episodes.contains(where: { $0.id == meta.id }), let directory = directory(meta.id) else { throw LocalPodcastError.storage }
+        do {
+            try? FileManager.default.removeItem(at: directory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: staged, to: directory.appendingPathComponent("audio." + meta.fileExtension))
+            // An unreadable transcript is left out; the recording can be transcribed again.
+            if let transcript, PodcastTranscript.parse(data: transcript, episodeID: meta.id) != nil, let url = transcriptURL(meta.id) {
+                try transcript.write(to: url, options: .atomic)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw LocalPodcastError.storage
+        }
+        let episode = LocalPodcastEpisode(id: meta.id, title: PodcastRules.display(meta.title) ?? "Recording", addedAt: meta.addedAt,
+                                          durationSeconds: meta.durationSeconds, fileExtension: meta.fileExtension)
+        episodes.append(episode)
+        episodes.sort { $0.addedAt > $1.addedAt }
+        do { try saveIndex() } catch {
+            episodes.removeAll { $0.id == meta.id }
+            try? FileManager.default.removeItem(at: directory)
+            throw LocalPodcastError.storage
+        }
+        revision += 1
+        return episode
+    }
+
+    /// Replaces this device's title and transcript with the backup's. A backup without a
+    /// transcript leaves the one on this device alone.
+    func applyBackup(_ meta: RecordingBackupMeta, transcript: Data?) throws {
+        guard meta.isUsable, let index = episodes.firstIndex(where: { $0.id == meta.id }) else { throw LocalPodcastError.storage }
+        if let transcript {
+            guard PodcastTranscript.parse(data: transcript, episodeID: meta.id) != nil, let url = transcriptURL(meta.id) else { throw LocalPodcastError.storage }
+            do { try transcript.write(to: url, options: .atomic) } catch { throw LocalPodcastError.storage }
+        }
+        if let title = PodcastRules.display(meta.title) { episodes[index].title = title }
+        try? saveIndex(); revision += 1
     }
 
     // MARK: PodcastMediaLibrary

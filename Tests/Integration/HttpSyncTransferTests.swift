@@ -324,6 +324,40 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: book.appendingPathComponent("bookmark.json"), encoding: .utf8), "bookmark")
         XCTAssertEqual(try String(contentsOf: book.appendingPathComponent("page.txt"), encoding: .utf8), "new page")
     }
+    /// The production client against the documented server: the keys are accepted, the listing
+    /// reports the transcript's hash the way the backup compares it, and bytes come back intact.
+    @MainActor func testRecordingBackupTransfersThroughTheRealSyncServer() async throws {
+        let (base, token) = try await connectToFixture()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = String((0..<64).map { _ in "0123456789abcdef".randomElement() ?? "0" })
+        let audio = root.appendingPathComponent("audio.mp3")
+        try Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) }).write(to: audio)
+        let transcript = try PodcastRules.encoder().encode(
+            PodcastTranscript(episode: id, duration: 5, lines: [.init(start: 0, end: 2, text: "朝の散歩", english: nil)]))
+        let meta = RecordingBackupMeta(id: id, title: "朝の散歩", addedAt: Date(timeIntervalSince1970: 1_800_000_000), durationSeconds: 5, fileExtension: "mp3")
+        let store = BookSyncRecordingBackup(config: HttpSyncConfig(baseURL: base, token: token))
+
+        try await store.upload(RecordingBackupUpload(meta: meta, audio: audio, transcript: transcript), replacing: nil) { _ in }
+        let listed = try await store.list().first { $0.id == id }
+        let entry = try XCTUnwrap(listed, "The server lists a backed-up recording.")
+        XCTAssertEqual(entry.meta, meta)
+        XCTAssertEqual(entry.audioBytes, 300_000)
+        XCTAssertEqual(entry.transcriptHash, RecordingBackupCoding.hash(transcript), "The server's ETag is the transcript's SHA-256.")
+
+        let restored = root.appendingPathComponent("restored.mp3")
+        let fetched = try await store.download(entry, audioTo: restored) { _ in }
+        XCTAssertEqual(fetched, transcript)
+        XCTAssertEqual(try Data(contentsOf: restored), try Data(contentsOf: audio))
+        let alone = try await store.transcript(entry)
+        XCTAssertEqual(alone, transcript)
+
+        try await store.delete(id)
+        let afterwards = try await store.list().contains { $0.id == id }
+        XCTAssertFalse(afterwards)
+    }
+
     @MainActor private func connectToFixture() async throws -> (String, String) {
         let env = ProcessInfo.processInfo.environment
         guard let base = env["HOSHI_KV_BASE_URL"], let token = env["HOSHI_KV_TOKEN"] else {

@@ -1,0 +1,177 @@
+import Foundation
+import Observation
+
+/// Backs up the reader's recordings and restores them on another device. Recordings go to the
+/// reader's library account when one is connected and to their own iCloud otherwise. Nothing
+/// is sent until the reader asks for a particular recording to be backed up.
+@Observable @MainActor final class LocalPodcastBackups {
+    static let shared = LocalPodcastBackups()
+
+    enum Destination: Equatable {
+        case library, iCloud
+        var name: String { self == .library ? "your library" : "iCloud" }
+    }
+    enum Activity: Equatable { case uploading(Double), downloading(Double), removing }
+    /// `differs`: the title or transcript here is not the one in the backup. Which is newer
+    /// is the reader's call, so nothing is overwritten in either direction without them.
+    enum Status: Equatable { case notBackedUp, backedUp, differs }
+    typealias Source = (store: any RecordingBackupStore, destination: Destination, scope: String)
+
+    /// What the backup holds, by recording id.
+    private(set) var remote: [String: RecordingBackupEntry] = [:]
+    private(set) var activity: [String: Activity] = [:]
+    private(set) var errors: [String: String] = [:]
+    private(set) var listError: String?
+    private let library: LocalPodcastLibrary
+    private let source: @MainActor () -> Source
+    private static let iCloud = ICloudRecordingBackup()
+    /// Whose backup `remote` describes. Connecting or leaving an account changes it.
+    private var scope: String?
+    private var tasks: [String: Task<Void, Never>] = [:]
+
+    init(library: LocalPodcastLibrary? = nil, source: (@MainActor () -> Source)? = nil) {
+        self.library = library ?? .shared
+        self.source = source ?? {
+            let config = HttpSyncSettingsStore.shared.currentConfig()
+            if config.isConfigured {
+                return (BookSyncRecordingBackup(config: config), .library, PodcastRules.account(baseURL: config.baseURL, token: config.token))
+            }
+            return (Self.iCloud, .iCloud, "icloud")
+        }
+    }
+
+    var destination: Destination { source().destination }
+    /// Changes when the reader connects, leaves or switches their library account.
+    var scopeKey: String { source().scope }
+    var isIdle: Bool { tasks.isEmpty }
+
+    /// Recordings that are in the backup and not on this device, newest first.
+    var remoteOnly: [RecordingBackupEntry] {
+        let local = Set(library.episodes.map(\.id))
+        return remote.values.filter { !local.contains($0.id) }.sorted { $0.meta.addedAt > $1.meta.addedAt }
+    }
+
+    func status(_ id: String) -> Status {
+        guard let entry = remote[id] else { return .notBackedUp }
+        guard let meta = library.backupMeta(id) else { return .backedUp }
+        return entry.meta.title == meta.title && entry.transcriptHash == library.transcriptHash(id) ? .backedUp : .differs
+    }
+
+    /// Whether taking the backup's copy would change anything here.
+    func backupHasOtherCopy(_ id: String) -> Bool {
+        guard let entry = remote[id], let meta = library.backupMeta(id) else { return false }
+        return entry.meta.title != meta.title || (entry.transcriptHash != nil && entry.transcriptHash != library.transcriptHash(id))
+    }
+
+    private func adopt(_ current: Source) {
+        guard scope != current.scope else { return }
+        for task in tasks.values { task.cancel() }
+        scope = current.scope; remote = [:]; errors = [:]; listError = nil
+    }
+
+    func refresh() async {
+        let current = source()
+        adopt(current)
+        do {
+            let entries = try await current.store.list()
+            guard source().scope == current.scope else { return }
+            remote = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            listError = nil
+        } catch is CancellationError {
+        } catch RecordingBackupError.signedOut {
+            // A reader who is not using iCloud simply has no backups; say so only when they ask for one.
+            guard source().scope == current.scope else { return }
+            remote = [:]; listError = nil
+        } catch {
+            guard source().scope == current.scope else { return }
+            listError = Self.message(error, current.destination)
+        }
+    }
+
+    func upload(_ id: String) {
+        let current = source()
+        adopt(current)
+        guard activity[id] == nil, let meta = library.backupMeta(id), let audio = library.audioURL(id) else { return }
+        let transcript = library.transcriptData(id), existing = remote[id]
+        let size = (try? audio.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        run(id, .uploading(0), current) { [self] in
+            try await current.store.upload(RecordingBackupUpload(meta: meta, audio: audio, transcript: transcript), replacing: existing) { fraction in
+                Task { @MainActor in self.report(id, .uploading(fraction)) }
+            }
+            guard source().scope == current.scope else { return }
+            remote[id] = RecordingBackupEntry(meta: meta, audioBytes: size, transcriptHash: transcript.map(RecordingBackupCoding.hash))
+        }
+    }
+
+    /// Fetches a recording that is in the backup and not on this device.
+    func download(_ id: String) {
+        let current = source()
+        adopt(current)
+        guard activity[id] == nil, let entry = remote[id], !library.episodes.contains(where: { $0.id == id }) else { return }
+        run(id, .downloading(0), current) { [self] in
+            let staged = FileManager.default.temporaryDirectory
+                .appendingPathComponent("recording-restore-" + UUID().uuidString + "." + entry.meta.fileExtension)
+            defer { try? FileManager.default.removeItem(at: staged) }
+            let transcript = try await current.store.download(entry, audioTo: staged) { fraction in
+                Task { @MainActor in self.report(id, .downloading(fraction)) }
+            }
+            try Task.checkCancellation()
+            try library.restore(entry.meta, audio: staged, transcript: transcript)
+        }
+    }
+
+    /// Takes the backup's title and transcript for a recording that is already on this device.
+    func useBackup(_ id: String) {
+        let current = source()
+        adopt(current)
+        guard activity[id] == nil, let entry = remote[id], library.backupMeta(id) != nil else { return }
+        run(id, .downloading(0), current) { [self] in
+            let transcript = try await current.store.transcript(entry)
+            try Task.checkCancellation()
+            try library.applyBackup(entry.meta, transcript: transcript)
+        }
+    }
+
+    /// Removes the backup only. A copy on this device stays.
+    func removeBackup(_ id: String) {
+        let current = source()
+        adopt(current)
+        guard activity[id] == nil, remote[id] != nil else { return }
+        run(id, .removing, current) { [self] in
+            try await current.store.delete(id)
+            guard source().scope == current.scope else { return }
+            remote[id] = nil
+        }
+    }
+
+    func cancel(_ id: String) { tasks[id]?.cancel() }
+
+    private func run(_ id: String, _ start: Activity, _ current: Source, _ work: @escaping @MainActor () async throws -> Void) {
+        errors[id] = nil
+        activity[id] = start
+        tasks[id] = Task {
+            do { try await work() }
+            catch is CancellationError {}
+            catch { if !Task.isCancelled, scope == current.scope { errors[id] = Self.message(error, current.destination) } }
+            activity[id] = nil
+            tasks[id] = nil
+        }
+    }
+
+    /// Progress hops to the main actor and can arrive after the transfer has finished.
+    private func report(_ id: String, _ update: Activity) {
+        switch (activity[id], update) {
+        case (.uploading, .uploading), (.downloading, .downloading): activity[id] = update
+        default: break
+        }
+    }
+
+    /// Transport errors can carry addresses and paths; only this app's own wording is shown.
+    private static func message(_ error: Error, _ destination: Destination) -> String {
+        if let error = error as? RecordingBackupError, let text = error.errorDescription { return text }
+        if let error = error as? LocalPodcastError, let text = error.errorDescription { return text }
+        if let error = error as? HttpSyncError, [401, 403].contains(error.statusCode ?? 0) { return "Your library did not accept this device’s token." }
+        if let error = error as? HttpSyncError, error.statusCode == 413 || error.statusCode == 507 { return RecordingBackupError.storageFull.errorDescription ?? "" }
+        return destination == .library ? "Could not reach your library. Try again." : "Could not reach iCloud. Try again."
+    }
+}
