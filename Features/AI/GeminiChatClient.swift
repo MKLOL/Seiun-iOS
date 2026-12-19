@@ -35,6 +35,13 @@ nonisolated struct GeminiChatClient {
         )
     }
 
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 90
+        return URLSession(configuration: config)
+    }()
+
     private func perform(apiKey: String, model: String, parts: [RequestPart]) async throws -> String {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
@@ -60,15 +67,14 @@ nonisolated struct GeminiChatClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 90
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession(configuration: config).data(for: request)
+            (data, response) = try await Self.session.data(for: request)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as URLError {
+            throw error
         } catch {
             throw GeminiError(message: error.localizedDescription)
         }

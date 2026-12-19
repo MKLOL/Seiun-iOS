@@ -160,7 +160,9 @@ final class MangaAiController {
             do {
                 let lookup = await Self.buildDictionaryLookup(query: trimmed)
                 guard self.isCurrentRequest(requestGeneration) else { return }
-                guard let apiKey = self.settings.authorizedKey(for: provider) else { throw CancellationError() }
+                guard let apiKey = self.settings.authorizedKey(for: provider) else {
+                    throw OpenAiError(message: "Set and allow your \(provider.displayName) API key in Settings → About → Private access → Translation provider.")
+                }
                 let response = try await CloudChat.complete(
                     provider: provider, apiKey: apiKey, model: model, prompt: prompt, bubbleText: trimmed
                 )
@@ -310,7 +312,9 @@ final class MangaAiController {
         task = Task {
             defer { self.finishRequest(generation: requestGeneration) }
             do {
-                guard let apiKey = self.settings.authorizedKey(for: provider) else { throw CancellationError() }
+                guard let apiKey = self.settings.authorizedKey(for: provider) else {
+                    throw OpenAiError(message: "Set and allow your \(provider.displayName) API key in Settings → About → Private access → Translation provider.")
+                }
                 let response = try await CloudChat.completeImage(
                     provider: provider, apiKey: apiKey, model: model, prompt: prompt, image: image
                 )

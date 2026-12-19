@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import os
 import SwiftUI
 import UIKit
 
@@ -17,7 +18,7 @@ final class AiChatRequest: Identifiable {
     @ObservationIgnored var worker: MangaAiController?
     @ObservationIgnored var retry: (() -> Void)?
     @ObservationIgnored var observers: [UUID: () -> Void] = [:]
-    @ObservationIgnored var lease: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored nonisolated let leaseLock = OSAllocatedUnfairLock(initialState: UIBackgroundTaskIdentifier.invalid)
     var isRunning: Bool { if case .loading = state { true } else { false } }
 
     init(key: String, bookKey: String, bubbleText: String) {
@@ -94,18 +95,30 @@ final class AiChatRequests {
     }
 
     private func beginLease(_ item: AiChatRequest) {
-        guard item.lease == .invalid else { return }
-        item.lease = UIApplication.shared.beginBackgroundTask(withName: "Translation") { [weak self, weak item] in
-            guard let item else { return }
-            // iOS can suspend the process after its allowance expires. Retain the task so
-            // returning to the app can complete it; a popup dismissal never cancels it.
-            self?.endLease(item)
+        let alreadyActive = item.leaseLock.withLock { $0 != .invalid }
+        guard !alreadyActive else { return }
+        let lock = item.leaseLock
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "Translation") {
+            // UIKit may invoke expiration handlers off the main thread; end the lease synchronously.
+            let expiredID = lock.withLock { current -> UIBackgroundTaskIdentifier in
+                let existing = current
+                current = .invalid
+                return existing
+            }
+            if expiredID != .invalid {
+                UIApplication.shared.endBackgroundTask(expiredID)
+            }
         }
+        lock.withLock { $0 = taskID }
     }
     private func endLease(_ item: AiChatRequest) {
-        guard item.lease != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(item.lease)
-        item.lease = .invalid
+        let taskID = item.leaseLock.withLock { current -> UIBackgroundTaskIdentifier in
+            let existing = current
+            current = .invalid
+            return existing
+        }
+        guard taskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(taskID)
     }
 }
 

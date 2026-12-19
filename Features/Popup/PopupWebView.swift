@@ -189,21 +189,27 @@ struct PopupWebView: UIViewRepresentable {
         // A WKUserScript supplies dictionary data outside the HTML parser and paints the
         // first definition as soon as the document is ready, before the navigation callback.
         let payload: [String: Any] = ["entries": lookupEntries, "styles": dictionaryStyles]
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            let initialRender = """
-            (() => {
-                if (typeof window.renderPopup !== "function") return;
-                const payload = \(String(decoding: data, as: UTF8.self));
-                window.dictionaryStyles = payload.styles;
-                window.lookupEntries = payload.entries;
-                window.entryCount = payload.entries.length;
-                window.renderPopup();
+        let payloadJSON = (try? JSONSerialization.data(withJSONObject: payload))
+            .map { String(decoding: $0, as: UTF8.self) } ?? #"{"entries":[],"styles":{}}"#
+        let initialRender = """
+        (() => {
+            try {
+                if (typeof window.renderPopup === "function") {
+                    const payload = \(payloadJSON);
+                    window.dictionaryStyles = payload.styles;
+                    window.lookupEntries = payload.entries;
+                    window.entryCount = payload.entries.length;
+                    window.renderPopup();
+                }
+            } finally {
                 webkit.messageHandlers.popupReady.postMessage("\(context.coordinator.id.uuidString)");
-            })();
-            """
-            config.userContentController.addUserScript(WKUserScript(source: initialRender,
-                injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        }
+            }
+        })();
+        """
+        config.userContentController.addUserScript(WKUserScript(source: initialRender,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        webView.navigationDelegate = context.coordinator
+        context.coordinator.webView = webView
         config.userContentController.add(context.coordinator, name: "popupReady")
         config.userContentController.add(context.coordinator, name: "textSelected")
         config.userContentController.add(context.coordinator, name: "tapOutside")
@@ -226,6 +232,7 @@ struct PopupWebView: UIViewRepresentable {
             context.coordinator.redirectGeneration += 1
             context.coordinator.wasLoaded = true
             let html = constructHtml(content: content)
+            context.coordinator.lastHTML = html
             webView.loadHTMLString(html, baseURL: nil)
         }
         
@@ -239,24 +246,49 @@ struct PopupWebView: UIViewRepresentable {
         coordinator.selectionTask?.cancel()
         coordinator.active = false
         coordinator.redirectGeneration += 1
+        webView.navigationDelegate = nil
+        coordinator.webView = nil
         Task {
             await WordAudioPlayer.shared.stop(id: coordinator.id)
         }
         pool.recycle(webView)
     }
     
-    class Coordinator: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
         var selectionTask: Task<Void, Never>?
         var redirectGeneration = 0
         var active = true
         var hasContent = false
         var parent: PopupWebView
+        weak var webView: WKWebView?
+        var lastHTML: String?
         var fontScale: Double?
         var wasLoaded: Bool = false
         var clearSelection: Bool = false
         let id = UUID()
+        private let recovery = LostPageRecovery()
         init(parent: PopupWebView) {
             self.parent = parent
+            super.init()
+            LostPageRecovery.observeBecomingVisible(self, selector: #selector(popupBecameVisible))
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard active else { return }
+            selectionTask?.cancel()
+            redirectGeneration += 1
+            hasContent = false
+            let visible = LostPageRecovery.isVisible(webView)
+            let reload = recovery.shouldReload(visible: visible)
+            DiagnosticsCollector.shared.pageProcessEnded("Dictionary popup", visible: visible, reloaded: reload)
+            guard reload, let html = lastHTML else { return }
+            webView.loadHTMLString(html, baseURL: nil)
+        }
+
+        @objc private func popupBecameVisible() {
+            guard active, let webView, LostPageRecovery.isVisible(webView), recovery.becameVisible(),
+                  let html = lastHTML else { return }
+            webView.loadHTMLString(html, baseURL: nil)
         }
 
         func applyTypography(_ webView: WKWebView) {

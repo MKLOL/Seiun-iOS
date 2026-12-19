@@ -161,10 +161,12 @@ struct AnkiView: View {
             allowedContentTypes: ["colpkg", "apkg"].map { UTType(filenameExtension: $0)! }
         ) { result in
             if case .success(let url) = result {
-                do {
-                    try ankiManager.importAnkiBackup(from: url)
-                } catch {
-                    ankiManager.errorMessage = error.localizedDescription
+                Task {
+                    do {
+                        try await ankiManager.importAnkiBackupAsync(from: url)
+                    } catch {
+                        ankiManager.errorMessage = error.localizedDescription
+                    }
                 }
             }
         }

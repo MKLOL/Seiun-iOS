@@ -104,7 +104,8 @@ class AnkiManager {
     }
     
     private func performFetch(retryCount: Int) {
-        guard let data = UIPasteboard.general.data(forPasteboardType: Self.pasteboardType) else {
+        guard let data = UIPasteboard.general.data(forPasteboardType: Self.pasteboardType),
+              !data.isEmpty else {
             if retryCount < 3 {
                 fetch(retryCount: retryCount + 1)
                 return
@@ -119,6 +120,7 @@ class AnkiManager {
             errorMessage = "Failed to decode Anki response:\n\n\(rawString)"
             return
         }
+        errorMessage = nil
         applyFetchedOptions(decks: response.decks.map(\.name),
                             noteTypes: response.notetypes.map { AnkiNoteType(name: $0.name, fields: $0.fields.map(\.name)) })
 
@@ -225,7 +227,9 @@ class AnkiManager {
         }
         
         let expression = content["expression"] ?? ""
-        let successURL = Self.successCallback + "?expression=" + (expression.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? expression)
+        var successComponents = URLComponents(string: Self.successCallback)
+        successComponents?.queryItems = [URLQueryItem(name: "expression", value: expression)]
+        let successURL = successComponents?.url?.absoluteString ?? Self.successCallback
         queryItems.append(URLQueryItem(name: "x-success", value: successURL))
         
         urlComponents?.queryItems = queryItems
@@ -294,7 +298,10 @@ class AnkiManager {
         var audio: [[String: Any]] = []
         if !audioFields.isEmpty, let audioURL = content["audio"],
            let url = URL(string: audioURL),
-           let audioData = try? await URLSession.shared.data(from: url).0 {
+           let (audioData, audioResponse) = try? await URLSession.shared.data(from: url),
+           let httpResponse = audioResponse as? HTTPURLResponse,
+           (200...299).contains(httpResponse.statusCode),
+           !audioData.isEmpty {
             audio.append([
                 "data": audioData.base64EncodedString(),
                 "filename": "sui_audio_\(audioData.sha1).mp3",
@@ -325,8 +332,8 @@ class AnkiManager {
            let dictionaryMedia = try? JSONDecoder().decode([DictionaryMedia].self, from: Data(json.utf8)) {
             for media in dictionaryMedia {
                 let mediaData = LookupEngine.shared.getMediaFile(dictName: media.dictionary, mediaPath: media.path)
-                let ext = media.path.split(separator: ".").last.map(String.init) ?? ""
-                let filename = "sui_dict_\(mediaData.sha1).\(ext)"
+                let ext = URL(fileURLWithPath: media.path).pathExtension
+                let filename = ext.isEmpty ? "sui_dict_\(mediaData.sha1)" : "sui_dict_\(mediaData.sha1).\(ext)"
                 fields = fields.mapValues { $0.replacingOccurrences(of: media.filename, with: filename) }
                 guard !mediaData.isEmpty else { return false }
                 do {
@@ -523,6 +530,20 @@ class AnkiManager {
     }
     
     func importAnkiBackup(from url: URL) throws {
+        let words = try Self.extractWordsFromBackup(url: url)
+        savedWords = words
+        try Self.saveWords(savedWords)
+    }
+
+    func importAnkiBackupAsync(from url: URL) async throws {
+        let words = try await Task.detached(priority: .userInitiated) {
+            try Self.extractWordsFromBackup(url: url)
+        }.value
+        savedWords = words
+        try Self.saveWords(savedWords)
+    }
+
+    private nonisolated static func extractWordsFromBackup(url: URL) throws -> Set<String> {
         let accessing = url.startAccessingSecurityScopedResource()
         defer {
             if accessing {
@@ -531,23 +552,24 @@ class AnkiManager {
         }
         
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent("anki-backup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         
-        SSZipArchive.unzipFile(
+        guard SSZipArchive.unzipFile(
             atPath: url.path(percentEncoded: false),
             toDestination: tempDir.path(percentEncoded: false)
-        )
+        ) else {
+            throw ColpkgError.invalidArchive
+        }
         
         let collection = try Data(contentsOf: tempDir.appendingPathComponent("collection.anki21b"))
         let sqliteData = try Self.decompressZstd(collection)
         
         let dbFile = tempDir.appendingPathComponent("collection.db")
-        try sqliteData.write(to: dbFile)
+        try sqliteData.write(to: dbFile, options: .atomic)
         
-        savedWords = try Self.extractExpressionField(from: dbFile)
-        try Self.saveWords(savedWords)
+        return try Self.extractExpressionField(from: dbFile)
     }
     
     private func loadWords() {
@@ -566,11 +588,11 @@ class AnkiManager {
     
     private static func saveWords(_ words: Set<String>) throws {
         let file = try BookStorage.getAppDirectory().appendingPathComponent(ankiWords)
-        try JSONEncoder().encode(words).write(to: file)
+        try JSONEncoder().encode(words).write(to: file, options: .atomic)
     }
     
-    private static func decompressZstd(_ data: Data) throws -> Data {
-        let dctx = ZSTD_createDCtx()!
+    private nonisolated static func decompressZstd(_ data: Data) throws -> Data {
+        guard let dctx = ZSTD_createDCtx() else { throw ColpkgError.zstd }
         defer { ZSTD_freeDCtx(dctx) }
         
         var result = Data()
@@ -581,38 +603,54 @@ class AnkiManager {
             let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: blockSize)
             defer { dst.deallocate() }
             
-            while input.pos < input.size {
+            while true {
                 var outBuf = ZSTD_outBuffer(dst: dst, size: blockSize, pos: 0)
                 let ret = ZSTD_decompressStream(dctx, &outBuf, &input)
                 guard ZSTD_isError(ret) == 0 else {
                     throw ColpkgError.zstd
                 }
-                result.append(dst, count: outBuf.pos)
+                if outBuf.pos > 0 {
+                    result.append(dst, count: outBuf.pos)
+                }
+                if ret == 0 && input.pos >= input.size {
+                    break
+                }
+                if input.pos >= input.size && outBuf.pos == 0 {
+                    throw ColpkgError.zstd
+                }
             }
         }
         return result
     }
     
-    private static func extractExpressionField(from url: URL) throws -> Set<String> {
+    private nonisolated static func extractExpressionField(from url: URL) throws -> Set<String> {
         var db: OpaquePointer?
-        sqlite3_open_v2(url.path(percentEncoded: false), &db, SQLITE_OPEN_READWRITE, nil)
-        sqlite3_exec(db, "PRAGMA journal_mode=OFF", nil, nil, nil)
+        let openStatus = sqlite3_open_v2(url.path(percentEncoded: false), &db, SQLITE_OPEN_READONLY, nil)
         defer { sqlite3_close(db) }
+        guard openStatus == SQLITE_OK, db != nil else {
+            throw ColpkgError.sqlite
+        }
         
         var stmt: OpaquePointer?
-        sqlite3_prepare_v2(db, "SELECT flds FROM notes", -1, &stmt, nil)
+        guard sqlite3_prepare_v2(db, "SELECT flds FROM notes", -1, &stmt, nil) == SQLITE_OK else {
+            throw ColpkgError.sqlite
+        }
         defer { sqlite3_finalize(stmt) }
         
         var words = Set<String>()
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let row = sqlite3_column_text(stmt, 0) else {
-                continue
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
+            if let row = sqlite3_column_text(stmt, 0) {
+                let word = String(cString: row).prefix(while: { $0 != "\u{1f}" })
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !word.isEmpty {
+                    words.insert(word)
+                }
             }
-            let word = String(cString: row).prefix(while: { $0 != "\u{1f}" })
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !word.isEmpty {
-                words.insert(word)
-            }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard stepResult == SQLITE_DONE else {
+            throw ColpkgError.sqlite
         }
         return words
     }
@@ -632,7 +670,8 @@ class AnkiManager {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        request.timeoutInterval = 10
+        let configuredTimeout = ankiConnectConfig?.timeout ?? 10
+        request.timeoutInterval = max(1, TimeInterval(configuredTimeout))
         
         let (data, response) = try await URLSession.shared.data(for: request)
         return try AnkiConnectResponse.result(data: data, response: response)
@@ -663,12 +702,16 @@ class AnkiManager {
         }
     }
     
-    enum ColpkgError: LocalizedError {
+    nonisolated enum ColpkgError: LocalizedError {
+        case invalidArchive
         case zstd
+        case sqlite
         
         var errorDescription: String? {
             switch self {
+            case .invalidArchive: "Failed to unpack Anki backup archive"
             case .zstd: "Failed to decompress database"
+            case .sqlite: "Failed to read notes from Anki database"
             }
         }
     }

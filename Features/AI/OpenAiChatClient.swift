@@ -69,6 +69,13 @@ nonisolated struct OpenAiChatClient {
 
     // MARK: - HTTP
 
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 90
+        return URLSession(configuration: config)
+    }()
+
     private nonisolated func perform(apiKey: String, body: Data) async throws -> String {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
@@ -78,15 +85,14 @@ nonisolated struct OpenAiChatClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = connectTimeout
-        config.timeoutIntervalForResource = readTimeout
-        let session = URLSession(configuration: config)
-
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await Self.session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError {
+            throw error
         } catch let error as OpenAiError {
             throw error
         } catch {

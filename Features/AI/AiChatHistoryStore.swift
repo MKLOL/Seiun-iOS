@@ -35,13 +35,20 @@ final class AiChatHistoryStore {
 
     /// The book's chat history, or an empty log if there is none yet / it cannot be read.
     func load(folder: String) -> AiChatLog {
+        loadWithStatus(folder: folder).log
+    }
+
+    private func loadWithStatus(folder: String) -> (log: AiChatLog, unreadable: Bool) {
         guard let url = logURL(folder: folder),
               FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
               let data = try? Data(contentsOf: url),
-              let log = try? JSONDecoder().decode(AiChatLog.self, from: data) else {
-            return AiChatLog()
+              !data.isEmpty else {
+            return (AiChatLog(), false)
         }
-        return log
+        if let log = try? JSONDecoder().decode(AiChatLog.self, from: data) {
+            return (log, false)
+        }
+        return (AiChatLog(), true)
     }
 
     /// Appends `entry` to the book's history (newest last) and returns the updated log plus whether
@@ -49,11 +56,13 @@ final class AiChatHistoryStore {
     /// response) is a no-op (`added == false`) that returns the existing log unchanged.
     @discardableResult
     func append(_ entry: AiChatEntry, folder: String) -> (log: AiChatLog, added: Bool) {
-        let existing = load(folder: folder)
+        let (existing, unreadable) = loadWithStatus(folder: folder)
         if existing.entries.contains(where: { Self.matchesEntry($0, entry) }) {
             return (existing, false)
         }
-        preserveUnreadableLog(folder: folder)
+        if unreadable {
+            preserveUnreadableLog(folder: folder)
+        }
         let updated = AiChatLog(entries: existing.entries + [entry])
         save(updated, folder: folder)
         return (updated, true)
@@ -62,8 +71,7 @@ final class AiChatHistoryStore {
     /// A log that exists but cannot be decoded reads as empty. Saving the new one-entry history
     /// over it would discard everything it still holds, so the file is kept beside the new log.
     private func preserveUnreadableLog(folder: String) {
-        guard let url = logURL(folder: folder), let data = try? Data(contentsOf: url), !data.isEmpty,
-              (try? JSONDecoder().decode(AiChatLog.self, from: data)) == nil else { return }
+        guard let url = logURL(folder: folder) else { return }
         let kept = url.deletingLastPathComponent().appendingPathComponent("\(FileNames.aiChatLog).unreadable")
         guard !FileManager.default.fileExists(atPath: kept.path(percentEncoded: false)) else { return }
         try? FileManager.default.copyItem(at: url, to: kept)

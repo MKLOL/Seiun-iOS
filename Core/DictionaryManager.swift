@@ -325,10 +325,11 @@ class DictionaryManager {
     }
     
     func importDictionary(from urls: [URL], type: DictionaryType) {
-        let destinationPath: String
+        guard !isImporting, !isUpdating else { return }
+        let destinationURL: URL
         do {
-            destinationPath = try Self.getDictionariesDirectory()
-                .appendingPathComponent(type.rawValue).path(percentEncoded: false)
+            destinationURL = try Self.getDictionariesDirectory()
+                .appendingPathComponent(type.rawValue)
         } catch {
             showError("Failed to import dictionary: \(error.localizedDescription)")
             return
@@ -346,21 +347,15 @@ class DictionaryManager {
                 }
                 
                 let current = url.lastPathComponent
-                guard url.startAccessingSecurityScopedResource() else {
-                    failed.append(current)
-                    continue
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
                 }
                 
-                defer { url.stopAccessingSecurityScopedResource() }
-                
-                let importResult = dictionary_importer.import(
-                    std.string(url.path(percentEncoded: false)),
-                    std.string(destinationPath)
-                )
-                
-                if importResult.success {
+                do {
+                    _ = try DictionaryDownloads.importArchive(at: url, to: destinationURL)
                     imported.append(current)
-                } else {
+                } catch {
                     failed.append(current)
                 }
             }
@@ -384,6 +379,7 @@ class DictionaryManager {
     }
     
     func updateDictionaries() {
+        guard !isImporting, !isUpdating else { return }
         let dictionaries = updatableDictionaries
         isUpdating = true
         Task.detached {
@@ -512,21 +508,21 @@ class DictionaryManager {
     func deleteDictionary(indexSet: IndexSet, type: DictionaryType) {
         switch type {
         case .term:
-            for index in indexSet {
+            for index in indexSet.reversed() where termDictionaries.indices.contains(index) {
                 let dictionary = termDictionaries[index]
                 try? BookStorage.delete(at: dictionary.path)
                 termDictionaries.remove(at: index)
                 updatableDictionaries.removeAll{ $0.0.index.title == dictionary.index.title }
             }
         case .frequency:
-            for index in indexSet {
+            for index in indexSet.reversed() where frequencyDictionaries.indices.contains(index) {
                 let dictionary = frequencyDictionaries[index]
                 try? BookStorage.delete(at: dictionary.path)
                 frequencyDictionaries.remove(at: index)
                 updatableDictionaries.removeAll{ $0.0.index.title == dictionary.index.title }
             }
         case .pitch:
-            for index in indexSet {
+            for index in indexSet.reversed() where pitchDictionaries.indices.contains(index) {
                 let dictionary = pitchDictionaries[index]
                 try? BookStorage.delete(at: dictionary.path)
                 pitchDictionaries.remove(at: index)

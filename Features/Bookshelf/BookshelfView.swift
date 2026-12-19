@@ -273,20 +273,22 @@ struct BookshelfView: View {
                 navigationPath = NavigationPath()
                 let ext = url.pathExtension.lowercased()
                 if ext == "colpkg" || ext == "apkg" {
-                    do {
-                        try AnkiManager.shared.importAnkiBackup(from: url)
-                    } catch {
-                        viewModel.errorMessage = error.localizedDescription
-                        viewModel.shouldShowError = true
+                    Task {
+                        do {
+                            try await AnkiManager.shared.importAnkiBackupAsync(from: url)
+                        } catch {
+                            viewModel.errorMessage = error.localizedDescription
+                            viewModel.shouldShowError = true
+                        }
+                        viewModel.clearInbox()
                     }
                 } else if ext == "cbz" || ext == "zip" {
                     viewModel.importMangaBundles(result: .success([url]))
                 } else {
                     viewModel.importBook(result: .success(url))
                 }
-                // Manga imports finish on a background worker. Its consumed Inbox file
-                // is removed after the worker releases it; EPUB/Anki remain synchronous.
-                if ext != "cbz" && ext != "zip" { viewModel.clearInbox() }
+                // Manga and Anki backup imports run on background workers and clear Inbox once done.
+                if ext != "cbz" && ext != "zip" && ext != "colpkg" && ext != "apkg" { viewModel.clearInbox() }
                 pendingImportURL = nil
             }
         }

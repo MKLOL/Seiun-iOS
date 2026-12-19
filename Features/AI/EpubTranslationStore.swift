@@ -133,6 +133,7 @@ nonisolated final class EpubTranslationStore: @unchecked Sendable {
         defer { lock.unlock() }
         guard generations[folder, default: 0] == generation else { return false }
         if let loaded { cache[folder] = loaded }
+        else { cache.removeValue(forKey: folder) }
         return loaded != nil
     }
 

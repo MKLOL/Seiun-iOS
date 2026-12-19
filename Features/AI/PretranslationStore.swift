@@ -61,6 +61,7 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
     /// Keyed by book folder name. A volume's blob is a few hundred KB, and the reader only ever has
     /// one book open, so caching the parsed form avoids re-reading on every bubble tap.
     private var cache: [String: Loaded?] = [:]
+    private var generations: [String: UInt64] = [:]
 
     private init() {}
 
@@ -72,13 +73,18 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
     func invalidate(root: URL) {
         lock.lock()
         defer { lock.unlock() }
-        cache.removeValue(forKey: root.lastPathComponent)
+        let folder = root.lastPathComponent
+        cache.removeValue(forKey: folder)
+        generations[folder, default: 0] &+= 1
     }
 
     func invalidateAll() {
         lock.lock()
         defer { lock.unlock() }
         cache.removeAll()
+        for folder in Array(generations.keys) {
+            generations[folder, default: 0] &+= 1
+        }
     }
 
     /// True when this book has any offline translations available.
@@ -147,7 +153,12 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
 
     private func load(folder: String) -> Loaded? {
         if let cached = cache[folder] { return cached }
+        let generation = generations[folder, default: 0]
+        lock.unlock()
         let loaded = readFromDisk(folder: folder)
+        lock.lock()
+        guard generations[folder, default: 0] == generation else { return loaded }
+        if let cached = cache[folder] { return cached }
         cache[folder] = loaded
         return loaded
     }

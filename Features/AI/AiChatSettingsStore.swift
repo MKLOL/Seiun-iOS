@@ -25,13 +25,19 @@ final class AiChatSettingsStore {
     /// Observation revision for Keychain-only state. Without this, pasting a provider key saves it
     /// successfully but views reading `isConfigured` do not know they need to refresh.
     private var apiKeyRevision = 0
+    @ObservationIgnored private var apiKeyCache: [String: String] = [:]
 
     /// API keys are stored per provider, each in its own Keychain slot — never in UserDefaults,
-    /// never synced. The settings screen edits the key for the selected model's provider. OpenAI
-    /// reuses its long-standing slot, so existing users keep their key.
+    /// never synced. Cached in memory so SwiftUI body passes don't hit Keychain XPC repeatedly.
     func apiKey(for provider: ChatProvider) -> String {
         _ = apiKeyRevision
-        return Keychain.get(provider.keychainKey) ?? ""
+        let slot = provider.keychainKey
+        if let cached = apiKeyCache[slot] {
+            return cached
+        }
+        let value = Keychain.get(slot) ?? ""
+        apiKeyCache[slot] = value
+        return value
     }
 
     @discardableResult
@@ -39,6 +45,7 @@ final class AiChatSettingsStore {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let saved = Keychain.set(trimmed.isEmpty ? nil : trimmed, for: provider.keychainKey)
         if saved {
+            apiKeyCache[provider.keychainKey] = trimmed
             apiKeyRevision &+= 1
             if trimmed.isEmpty { setSharingAllowed(false, for: provider) }
         }
@@ -182,11 +189,12 @@ final class AiChatSettingsStore {
                        imagePromptText newImagePrompt: String, remoteLastEditedAt: String) -> Bool {
         let remoteIsNewer = lastEditedAt == nil || compareRfc3339(remoteLastEditedAt, lastEditedAt) > 0
         guard remoteIsNewer else { return false }
-        model = newModel
+        let resolvedModel = ChatModelCatalog.replacementModelId(for: newModel)
+        model = resolvedModel
         promptText = newPrompt
         imagePromptText = newImagePrompt
         lastEditedAt = remoteLastEditedAt
-        defaults.set(newModel, forKey: Keys.model)
+        defaults.set(resolvedModel, forKey: Keys.model)
         defaults.set(newPrompt, forKey: Keys.promptText)
         defaults.set(newImagePrompt, forKey: Keys.imagePromptText)
         defaults.set(remoteLastEditedAt, forKey: Keys.lastEditedAt)

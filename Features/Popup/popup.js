@@ -246,9 +246,10 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     dictWrapper.setAttribute('data-dictionary', dictName);
     
     const dictStyle = window.dictionaryStyles?.[dictName] ?? '';
+    const escapedDictName = String(dictName).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     dictWrapper.appendChild(el('style', {
         textContent: `
-            [data-dictionary="${dictName}"] {
+            [data-dictionary="${escapedDictName}"] {
                 @media (prefers-color-scheme: light) { color: #000; }
                 @media (prefers-color-scheme: dark) { color: #fff; }
                 ${dictStyle}
