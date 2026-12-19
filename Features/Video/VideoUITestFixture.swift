@@ -64,6 +64,23 @@ struct VideoUITestFixture: View {
         } catch { failure = error.localizedDescription }
     }
 
+    /// Writes a clip into `folder` for a test to hand to the app the way Files would. The name
+    /// appears only once the file is whole. Opening it can start the app again with the same
+    /// environment, so a clip that is already there is left alone.
+    static func writeClipToOpen(in folder: String) {
+        let directory = URL(fileURLWithPath: folder, isDirectory: true)
+        let partial = directory.appendingPathComponent("partial.mp4"), finished = directory.appendingPathComponent("Opened Clip.mp4")
+        guard !FileManager.default.fileExists(atPath: finished.path) else { return }
+        Task {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try? FileManager.default.removeItem(at: partial)
+                try await VideoTestClip.write(to: partial, seconds: 20)
+                try FileManager.default.moveItem(at: partial, to: finished)
+            } catch { assertionFailure("Could not write the clip to open: \(error)") }
+        }
+    }
+
     private static func lookup() -> PodcastTranscriptLookup {
         PodcastTranscriptLookup { query, _, _ in
             guard query.hasPrefix("本") else { return LookupSnapshot(results: [], styles: [:]) }

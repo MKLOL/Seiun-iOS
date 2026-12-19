@@ -105,6 +105,43 @@ final class VideoPlayerUITests: XCTestCase {
         }
     }
 
+    /// A video handed over by Files opens in the Video tab and plays, in the ordinary app and its
+    /// real library. Removing it again leaves that library as it was found.
+    @MainActor func testAVideoOpenedFromFilesPlaysInTheVideoTab() throws {
+        continueAfterFailure = false
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("video-open-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_OPEN"] = folder.path
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.tabBars.buttons["Books"].waitForExistence(timeout: 30), app.debugDescription)
+        let clip = folder.appendingPathComponent("Opened Clip.mp4")
+        XCTAssertTrue(wait(60) { FileManager.default.fileExists(atPath: clip.path) }, "The app writes the clip this test opens.")
+
+        app.open(clip)
+        let surface = app.otherElements["video-surface"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 30), "An opened video starts in the player: \(app.debugDescription)")
+        assertPictureFillsItsPlace(surface, in: app, "after opening a file")
+        XCTAssertTrue(wait { app.buttons["video-play-pause"].label == "Pause" }, "An opened video plays.")
+        XCTAssertTrue(app.buttons["video-add-subtitles"].waitForExistence(timeout: 10), "With no subtitle file yet, the player offers to add one.")
+        capture(app, "video-opened-file")
+
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(wait { app.tabBars.buttons["Video"].isSelected }, "The list behind the player is the Video tab.")
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "video-row-", "Opened Clip")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(row.label.contains("No subtitles yet"), row.label)
+
+        row.press(forDuration: 1)
+        app.buttons["Remove…"].tap()
+        app.buttons["Delete the copy in this app"].tap()
+        XCTAssertTrue(wait(10) { !row.exists }, "The opened video can be removed again.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: clip.path), "Removing the app's copy leaves the file that was opened.")
+    }
+
     /// The tab is part of the ordinary app, and an empty library says how to fill it.
     @MainActor func testVideoTabOffersToAddAVideo() throws {
         continueAfterFailure = false

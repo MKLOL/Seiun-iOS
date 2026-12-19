@@ -93,6 +93,24 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(reopened.state(for: movie).delay.value, 1.5, "Its place and settings wait for it to be added again.")
     }
 
+    /// A video or subtitle file opened from Files goes to Video; books and manga do not.
+    func testOpenedVideoAndSubtitleFilesBelongToVideoAndBooksDoNot() throws {
+        for name in ["Episode 1.mkv", "clip.MP4", "film.mov", "a.webm", "Episode 1.ja.srt", "lines.ass", "lines.vtt"] {
+            XCTAssertTrue(VideoOpenedFile.accepts(URL(fileURLWithPath: "/tmp/" + name)), name)
+        }
+        for name in ["novel.epub", "manga.cbz", "manga.zip", "deck.colpkg", "notes.txt", "scan.pdf", "cover.jpg", "episode.mp3", "noextension"] {
+            XCTAssertFalse(VideoOpenedFile.accepts(URL(fileURLWithPath: "/tmp/" + name)), name)
+        }
+        // The app says so to the system, or Files never offers it for a video.
+        let documents = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]])
+        let types = documents.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }
+        for type in ["public.movie", "org.matroska.mkv", "org.subrip.srt", "org.idpf.epub-container"] {
+            XCTAssertTrue(types.contains(type), "\(type) is missing from \(types)")
+        }
+        let video = try XCTUnwrap(documents.first { ($0["LSItemContentTypes"] as? [String])?.contains("public.movie") == true })
+        XCTAssertEqual(video["LSHandlerRank"] as? String, "Alternate", "The app offers to open a video; it does not claim every video.")
+    }
+
     /// A tap looks up from the tapped character onward, without a reading written inline, and a
     /// speaker dash before the word is not taken for the text that precedes it.
     @MainActor func testSubtitleTapBuildsTheLookupFromTheTappedCharacter() throws {

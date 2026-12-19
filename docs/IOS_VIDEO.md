@@ -14,6 +14,8 @@ reader already has one.
   the drive** plays the file where it is and never deletes or moves it.
 - Add a folder: every video in it is added, and a subtitle file with the same name as a video is
   attached to it.
+- Open a video or subtitle file from Files, a share sheet or, on a Mac, Finder: it is added to
+  Video and starts playing. The app offers itself for these files without claiming them.
 - Subtitle files: SRT, ASS, SSA and WebVTT. Video: whatever VLC plays, including MKV and MP4.
 - Tap a word in the current subtitle to look it up. Tap the picture to pause or resume. Double tap
   the left or right half to jump back or forward.
@@ -36,6 +38,7 @@ reader already has one.
 | Player | `Features/Video/Player/VideoPlayerView.swift` | The screen: picture, subtitles, transport, settings sheets, and the dictionary card. |
 | Subtitle text | `Features/Video/Player/VideoSubtitleView.swift`, `VideoSubtitleTap.swift` | Draws a line with readings in a web view and turns a tap into the text to look up. |
 | Tab | `Features/Video/Library/VideoLibraryView.swift` | The list, the file pickers, search and removal. |
+| Opened files | `Features/Video/Library/VideoOpenedFile.swift`, `HoshiReader-Info.plist` | Decides whether a file handed to the app is for Video or for the bookshelf. The document types and the declarations for MKV, WebM, SRT, ASS and WebVTT are Hoshi Video's. |
 | Turning | `VideoOrientation` in `Features/Video/Player/VideoPlayerChrome.swift` | The app delegate asks it which way the device may turn: upright only on an iPhone unless a player is on screen, every way on an iPad. Leaving the player sideways turns the app upright again. |
 
 The file layout and `library.json` format are the ones Hoshi Video uses, so a library can be moved
@@ -53,7 +56,6 @@ Hoshi Video has these and the reader's Video tab does not:
   account or iCloud, like everything else.
 - The diagnostics recorder. `Diagnostics.record` calls remain in the code and do nothing until
   `Diagnostics.start` is called, which nothing does yet.
-- Opening a video from Files with **Open in**.
 - A native Mac app. The iPad app runs on Apple-silicon Macs as it is.
 
 ## Dependencies
@@ -84,7 +86,8 @@ No real video is needed. `VideoTestClip` (Debug only) writes a short grey H.264 
   word, and checks that the video pauses, the card opens, and closing it resumes. A second case
   turns the device and checks the picture again each way, then leaves the player sideways and
   checks that an iPhone's list is upright. A third opens the Video tab in the ordinary app and
-  checks the empty library. `HOSHI_UI_TESTING_VIDEO_SIZE=1920x1080` and
+  checks the empty library. A fourth hands the app a video file the way Files does, checks that
+  it plays in the Video tab, and removes it again. `HOSHI_UI_TESTING_VIDEO_SIZE=1920x1080` and
   `HOSHI_UI_TESTING_VIDEO_SECONDS` change the clip.
 - `tools/test_ios_parity.py` runs these with the rest of the UI gate.
 

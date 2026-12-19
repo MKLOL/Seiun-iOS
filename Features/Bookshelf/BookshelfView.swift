@@ -240,7 +240,7 @@ struct BookshelfView: View {
         .task(id: PodcastStore.shared.configID) { await PodcastStore.shared.monitorAccess() }
         .onChange(of: pendingTab) { _, tab in
             if let tab {
-                if [0, 1, 2, 4].contains(tab) {
+                if [0, 1, 2, 4, 5].contains(tab) {
                     readerWindow.dismiss()
                     selectedTab = tab
                 }
