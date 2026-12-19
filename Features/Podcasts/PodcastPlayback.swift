@@ -6,17 +6,18 @@ import Observation
     static let shared = PodcastPlayback()
     private(set) var episode: PodcastEpisode?
     private(set) var original = false
-    private let suppliedStore: PodcastStore?
-    private var store: PodcastStore { suppliedStore ?? .shared }
+    private let suppliedStore: (any PodcastMediaLibrary)?
+    private var store: any PodcastMediaLibrary { suppliedStore ?? PodcastStore.shared }
     private var lastSavedPosition: Double?
 
     static let speeds: [Float] = [0.75, 1, 1.25, 1.5, 2]
-    private static let speedKey = "podcastPlaybackSpeed"
+    private let speedKey: String?
 
-    init(store: PodcastStore? = nil) {
+    /// A player made for another library starts at 1× unless it names where its speed is kept.
+    init(store: (any PodcastMediaLibrary)? = nil, speedKey: String? = nil) {
         suppliedStore = store
-        // Only the app's own player remembers its speed; an injected one starts at 1×.
-        if store == nil, let saved = UserDefaults.standard.object(forKey: Self.speedKey) as? Float, Self.speeds.contains(saved) { speed = saved }
+        self.speedKey = speedKey ?? (store == nil ? "podcastPlaybackSpeed" : nil)
+        if let key = self.speedKey, let saved = UserDefaults.standard.object(forKey: key) as? Float, Self.speeds.contains(saved) { speed = saved }
     }
     private let audioOwner = UUID()
     private(set) var playing = false {
@@ -28,7 +29,7 @@ import Observation
     var speed: Float = 1 {
         didSet {
             if playing { player?.rate = speed }; updateNowPlaying()
-            if suppliedStore == nil, speed != oldValue { UserDefaults.standard.set(speed, forKey: Self.speedKey) }
+            if let speedKey, speed != oldValue { UserDefaults.standard.set(speed, forKey: speedKey) }
         }
     }
     private var player: AVPlayer?
@@ -61,12 +62,18 @@ import Observation
         seek(to: seconds)
         if !playing { toggle() }
     }
+    /// Continues the original recording from where the reader last stopped.
+    func resumeOriginal(_ episode: PodcastEpisode) {
+        prepareOriginal(episode)
+        guard isCurrent(episode, account: store.account, original: true), error == nil else { return }
+        if !playing { toggle() }
+    }
     private func load(_ episode: PodcastEpisode, original: Bool, autoplay: Bool) {
         guard store.enabled, let account = store.account,
-              let url = original ? store.files.originalAudio(account: account, id: episode.id) : store.files.audio(account: account, id: episode.id),
-              original ? store.isTranscriptDownloaded(episode.id) : store.isDownloaded(episode.id) else {
-            error = original ? "The downloaded transcript or original recording is missing. Download it again." : "The downloaded lesson is missing. Download it again."
-            store.revision += 1; return
+              let url = store.audioURL(account: account, id: episode.id, original: original),
+              store.hasMedia(episode.id, original: original) else {
+            error = store.missingMediaMessage(original: original)
+            store.mediaChanged(); return
         }
         stop()
         self.episode = episode; self.account = account; self.original = original; error = nil
@@ -83,7 +90,7 @@ import Observation
             let player = AVPlayer(playerItem: item)
             self.player = player
             duration = max(0, original ? (store.transcript(episode.id)?.duration ?? Double(episode.durationSeconds)) : (episode.lessonDurationSeconds ?? 0))
-            let saved = store.files.position(account: account, id: episode.id, original: original)
+            let saved = store.position(account: account, id: episode.id, original: original)
             position = saved < 0 || (duration > 0 && saved >= duration - 1) ? 0 : saved
             observer = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
                 Task { @MainActor in
@@ -194,7 +201,7 @@ import Observation
         guard let account, let episode else { return false }
         // Highlight at word cadence without rewriting positions.json five times per second.
         if periodic, let lastSavedPosition, abs(position - lastSavedPosition) < 5 { return false }
-        store.files.savePosition(position, account: account, id: episode.id, original: original)
+        store.savePosition(position, account: account, id: episode.id, original: original)
         lastSavedPosition = position
         return true
     }

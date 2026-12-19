@@ -2,7 +2,7 @@ import SwiftUI
 
 struct PodcastTranscriptView: View {
     let episode: PodcastEpisode
-    var store: PodcastStore = .shared
+    var store: any PodcastMediaLibrary = PodcastStore.shared
     var playback: PodcastPlayback = .shared
     @Environment(UserConfig.self) private var config
     @Environment(\.dismiss) private var dismiss
@@ -14,7 +14,7 @@ struct PodcastTranscriptView: View {
     @State private var selectionRevision = 0
     @State private var transcriptFrame = CGRect.zero
     @State private var lookup = PodcastTranscriptLookup()
-    init(episode: PodcastEpisode, store: PodcastStore = .shared, playback: PodcastPlayback = .shared,
+    init(episode: PodcastEpisode, store: any PodcastMediaLibrary = PodcastStore.shared, playback: PodcastPlayback = .shared,
          lookup: PodcastTranscriptLookup = PodcastTranscriptLookup()) {
         self.episode = episode; self.store = store; self.playback = playback
         _lookup = State(initialValue: lookup)
