@@ -1,0 +1,651 @@
+//
+//  VideoPlayerView.swift
+//  Hoshi Reader
+//
+//  Brought over from Hoshi Video's player, with the reader's own dictionary popup.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+import ViewerCore
+
+private enum VideoPlayerOptions: String, Identifiable {
+    case picture = "Picture & Zoom", subtitles = "Subtitle Settings"
+    var id: String { rawValue }
+}
+
+struct VideoPlayerView: View {
+    let movie: LocalMovie
+    let library: VideoLibraryStore
+    let playback: VideoPlaybackController
+    @Environment(UserConfig.self) private var config
+    @Environment(\.closeVideoPlayer) private var closePlayer
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var lookup: PodcastTranscriptLookup
+    @State private var lookupTask: Task<Void, Never>?
+    /// The cue whose word is being looked up. Set at the tap, before the dictionary answers.
+    @State private var selectedCueID: String?
+    @State private var resumeAfterPopup = false
+    @State private var popupResumeSession: UUID?
+    @State private var popupResumeSurface: UUID?
+    @State private var importingSubtitle = false
+    @State private var showingOptions: VideoPlayerOptions?
+    @State private var showingTranscript = false
+    @State private var controlsVisible = true
+    @State private var scrubbing = false
+    @State private var scrubTime = 0.0
+    @State private var subtitleHeight: CGFloat = 90
+    @State private var seekFeedback: Int?
+    @State private var seekFeedbackID = UUID()
+    @State private var playbackStateVisible = true
+    /// Frames, within the subtitle panel, of the text boxes on screen.
+    @State private var subtitleHitRegions: [CGRect] = []
+    @AppStorage(VideoDefaults.doubleTapSeekKey) private var doubleTapSeekSeconds = 5
+    @AppStorage(VideoDefaults.detectBarsKey) private var detectBarsAutomatically = true
+
+    nonisolated private static let coordinateSpace = "player"
+
+    init(movie: LocalMovie, library: VideoLibraryStore = .shared, playback: VideoPlaybackController = .shared,
+         lookup: PodcastTranscriptLookup = PodcastTranscriptLookup()) {
+        self.movie = movie; self.library = library; self.playback = playback
+        _lookup = State(initialValue: lookup)
+    }
+
+    private var lookupActive: Bool { selectedCueID != nil }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if controlsVisible { header }
+            GeometryReader { geometry in
+                // The whole frame is drawn so that only the chosen picture region is visible; bars
+                // encoded into the video fall outside the clipped container. Text overlays follow
+                // the visible picture horizontally and never participate in its sizing.
+                let layout = PictureLayout.fit(frame: playback.videoSize, crop: playback.crop, zoom: playback.zoom, in: geometry.size)
+                let fitted = layout.visible.size
+                let subtitleBounds = layout.subtitleBounds(in: geometry.size, includeBottomMargin: true)
+                let inset = min(playback.subtitleInset, max(0, subtitleBounds.height - 160))
+                ZStack(alignment: .topTrailing) {
+                    Color.black
+                    PictureViewport(layout: layout) {
+                        VideoSurface(playback: playback)
+                            .id(playback.videoSurfaceID)
+                            .accessibilityIdentifier("video-surface")
+                            .accessibilityValue(Text(verbatim: playback.hasVideo ? "Video rendered, picture \(Int(fitted.width.rounded()))x\(Int(fitted.height.rounded()))\(playback.videoTestStatus)" : "Waiting for video"))
+                    }
+                    .allowsHitTesting(false)
+                    if lookupActive {
+                        // Background taps dismiss the lookup, while subtitles and transport remain
+                        // interactive above and outside this picture-only target.
+                        Color.clear.contentShape(Rectangle())
+                            .accessibilityIdentifier("video-dismiss-popup").accessibilityLabel("Close dictionary")
+                            .onTapGesture { closeDictionary() }
+                    } else {
+                        // A tap on the picture pauses or resumes. Subtitles, the popup, and the
+                        // controls sit above this layer and keep their own taps.
+                        Color.clear.contentShape(Rectangle())
+                            .accessibilityIdentifier("video-tap-toggle")
+                            .accessibilityLabel(playback.intendsToPlay ? "Pause video" : "Play video")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { playback.toggle() }
+                            .gesture(pictureTapGesture(halfWidth: geometry.size.width / 2))
+                    }
+                    if let offset = seekFeedback {
+                        Label("\(abs(offset)) seconds", systemImage: offset < 0 ? "backward.fill" : "forward.fill")
+                            .font(.headline).padding(18)
+                            .background(.black.opacity(0.7), in: Capsule())
+                            .position(x: geometry.size.width * (offset < 0 ? 0.25 : 0.75), y: geometry.size.height * 0.4)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    Color.clear
+                        .frame(width: subtitleBounds.width, height: subtitleBounds.height)
+                        .allowsHitTesting(false)
+                        // Subtitles can use the lower letterbox without resizing the video.
+                        .overlay(alignment: .bottom) {
+                            ScrollView {
+                                subtitlePanel.fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity)
+                                    .background {
+                                        if lookupActive {
+                                            Color.clear.contentShape(Rectangle()).onTapGesture { closeDictionary() }
+                                        }
+                                    }
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { subtitleHeight = $0 }
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .frame(height: min(subtitleHeight, max(80, subtitleBounds.height - inset - 58)))
+                            .allowsHitTesting(playback.track == nil || !playback.displayedCues.isEmpty)
+                            .coordinateSpace(name: SubtitleHitRegionsKey.coordinateSpace)
+                            .onPreferenceChange(SubtitleHitRegionsKey.self) { subtitleHitRegions = $0 }
+                            .overlay { subtitleGutterTapTarget(halfWidth: geometry.size.width / 2) }
+                            .padding(.horizontal, sizeClass == .compact ? 8 : 20).padding(.bottom, inset)
+                        }
+                        .position(x: subtitleBounds.midX, y: subtitleBounds.midY)
+                    if playback.isOpening { ProgressView("Opening video…").frame(maxWidth: .infinity, maxHeight: .infinity) }
+                    expandButton.padding(12)
+                    if let notice = playback.pictureNotice {
+                        autoCropNotice(notice).padding(.top, 12).padding(.horizontal, 64)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if playbackStateVisible {
+                        // This shows the current state, rather than the transport button's action.
+                        // Briefly confirm each change, including while expanded; let taps pass through.
+                        Image(systemName: playback.isPlaying ? "play.fill" : "pause.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(width: 28, height: 28)
+                            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                            .accessibilityLabel("Playback state")
+                            .accessibilityValue(playback.isPlaying ? "Playing" : "Paused")
+                            .accessibilityIdentifier("video-playback-state")
+                            .transition(.opacity)
+                            .padding(12)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black).clipped()
+            // Keep hardware-keyboard shortcuts registered while the picture is expanded.
+            transport.opacity(controlsVisible ? 1 : 0)
+                .frame(height: controlsVisible ? nil : 0).clipped()
+                .allowsHitTesting(controlsVisible).accessibilityHidden(!controlsVisible)
+        }
+        // Everything around the picture, including the safe areas, is black: on OLED a lit grey
+        // strip under the video costs power and shows as a bar.
+        .background(Color.black).preferredColorScheme(.dark)
+        .overlay {
+            if !controlsVisible {
+                GeometryReader { geometry in
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        ZStack(alignment: .leading) {
+                            Color.white.opacity(0.12)
+                            Color.white.opacity(0.55)
+                                .frame(width: geometry.size.width * episodeProgress)
+                        }
+                        .frame(height: 2)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Video progress")
+                        .accessibilityValue("\(Int((episodeProgress * 100).rounded())) percent")
+                    }
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(false)
+            }
+        }
+        .statusBarHidden(!controlsVisible)
+        .videoPlayerSession(id: movie.id, currentID: { playback.movie?.id },
+                            open: {
+                                // One voice at a time: a podcast left playing stops for the video.
+                                PodcastPlayback.shared.pause()
+                                playback.open(movie, store: library)
+                            },
+                            close: { playback.close() })
+        .task(id: playback.isPlaying) {
+            // A new state cancels the previous delay. Clock ticks do not restart this task.
+            withAnimation(nil) { playbackStateVisible = true }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { playbackStateVisible = false }
+        }
+        .task(id: seekFeedbackID) {
+            guard seekFeedback != nil else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            seekFeedback = nil
+        }
+        .coordinateSpace(name: Self.coordinateSpace)
+        .overlay {
+            GeometryReader { geometry in
+                ZStack {
+                    NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
+                        screenSize: geometry.size, documentTitle: movie.title,
+                        onTextSelected: { await lookup.show($0, config: config) },
+                        onDismiss: closeDictionary, onCloseChildren: lookup.closeChildren)
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // iOS can discard the video renderer while the app is away: stop the decoder before
+            // suspension and come back paused on the same frame.
+            if phase == .active { playback.restoreAfterBackground() }
+            else if phase == .background { playback.suspendForBackground(); Diagnostics.flush() }
+        }
+        .onDisappear { lookupTask?.cancel(); lookup.dismiss() }
+        .sheet(item: $showingOptions) { options($0) }
+        .sheet(isPresented: $showingTranscript, onDismiss: resumeFromPopup) { transcript }
+        .fileImporter(isPresented: $importingSubtitle, allowedContentTypes: [.data, .plainText], allowsMultipleSelection: false) { result in
+            Task {
+                do { if let url = try result.get().first { try await library.attachSubtitle(url, to: movie.id); playback.reloadSubtitles() } }
+                catch { playback.error = error.localizedDescription }
+            }
+        }
+        .alert("Playback", isPresented: Binding(get: { playback.error != nil }, set: { if !$0 { playback.error = nil } })) {
+            Button("OK") { playback.error = nil }
+        } message: { Text(playback.error ?? "") }
+    }
+
+    private var episodeProgress: Double {
+        guard playback.duration > 0 else { return 0 }
+        return min(1, max(0, playback.time / playback.duration))
+    }
+
+    private var keyboardControlsEnabled: Bool {
+        playback.error == nil && showingOptions == nil && !showingTranscript && !importingSubtitle
+    }
+
+    // MARK: Lookup
+
+    private func lookUp(_ selected: SubtitleWordSelection, in cue: SubtitleCue) {
+        // Capture intent once: switching words while a card is open keeps the original intent.
+        if !lookupActive { rememberPlaybackIntent() }
+        Diagnostics.record("study.lookup_pressed", ["movie": .id(movie.id)])
+        selectedCueID = cue.id
+        // The card is placed clear of the word's whole line, so it never covers a reading above
+        // the word or the rest of a line that wraps.
+        let anchor = CGRect(x: selected.rect.minX, y: selected.line.minY, width: selected.rect.width, height: selected.line.height)
+        let selection = SelectionData(text: selected.tap.query, sentence: Furigana.stripInlineReadings(cue.text),
+                                      rect: selected.line.isEmpty ? selected.rect : anchor, precedingText: selected.tap.precedingText)
+        lookupTask?.cancel()
+        lookupTask = Task {
+            let found = await lookup.select(selection, line: 0, config: config, pause: playback.pause)
+            guard !Task.isCancelled, selectedCueID == cue.id else { return }
+            let word = found == nil ? nil : lookup.popups.first?.lookupResults.first.map(JapaneseTap.matched)
+            _ = await selected.highlight(selected.tap.endOffset(matched: word))
+        }
+    }
+
+    private func closeDictionary() {
+        lookupTask?.cancel(); lookup.dismiss()
+        selectedCueID = nil
+        resumeFromPopup()
+    }
+
+    private func rememberPlaybackIntent() {
+        // Intent, not the decoder's momentary state: a video still opening counts as playing.
+        resumeAfterPopup = playback.intendsToPlay
+        popupResumeSession = playback.playbackSessionID
+        popupResumeSurface = playback.videoSurfaceID
+    }
+
+    private func pauseForPanel() {
+        if lookupActive { lookupTask?.cancel(); lookup.dismiss(); selectedCueID = nil }
+        else { rememberPlaybackIntent() }
+        playback.pause()
+    }
+
+    private func resumeFromPopup() {
+        // A background recovery intentionally starts a new, paused session. An older
+        // popup must not revive its pre-background intent when it eventually closes.
+        if resumeAfterPopup && popupResumeSession == playback.playbackSessionID
+            && popupResumeSurface == playback.videoSurfaceID && !playback.intendsToPlay { playback.play() }
+        resumeAfterPopup = false; popupResumeSession = nil; popupResumeSurface = nil
+    }
+
+    // MARK: Picture
+
+    /// A single tap pauses or resumes; a double tap seeks by the configured interval, backward
+    /// from the left half of the picture and forward from the right. Locations are read in the
+    /// player space so the same gesture serves layers whose local origins differ.
+    private func pictureTapGesture(halfWidth: CGFloat) -> some Gesture {
+        SpatialTapGesture(count: 2, coordinateSpace: .named(Self.coordinateSpace))
+            .exclusively(before: SpatialTapGesture(count: 1))
+            .onEnded { gesture in
+                switch gesture {
+                case .first(let tap):
+                    let seconds = min(60, max(1, doubleTapSeekSeconds))
+                    let offset = tap.location.x < halfWidth ? -seconds : seconds
+                    playback.seek(playback.time + Double(offset))
+                    seekFeedback = offset; seekFeedbackID = UUID()
+                case .second: playback.toggle()
+                }
+            }
+    }
+
+    /// The subtitle row's web view and its scroll container span the whole picture width, so a
+    /// tap beside the text box would otherwise stop at them instead of reaching the picture's
+    /// tap layer. This target sits over the subtitle panel with the text boxes cut out, so those
+    /// keep their own taps while everything else beside them behaves like the picture.
+    @ViewBuilder private func subtitleGutterTapTarget(halfWidth: CGFloat) -> some View {
+        if !lookupActive && playback.track != nil && !playback.displayedCues.isEmpty {
+            Color.clear
+                .contentShape(PunchedRectangle(holes: subtitleHitRegions), eoFill: true)
+                .gesture(pictureTapGesture(halfWidth: halfWidth))
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// First-play detection changed the picture: say so where the viewer is looking, with the way
+    /// back. Undo keeps the encoded frame as their choice, so the video is never scanned again.
+    private func autoCropNotice(_ crop: PictureCrop) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "rectangle.dashed").foregroundStyle(.tint)
+            Text("Black bars removed on first play: picture cropped to \(Int((crop.width * 100).rounded()))% of the width, \(Int((crop.height * 100).rounded()))% of the height.")
+                .font(.footnote).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Button("Undo") { playback.setCrop(.full); playback.pictureNotice = nil }
+            Button("Adjust…") { playback.pictureNotice = nil; showingOptions = .picture }
+            Button { playback.pictureNotice = nil } label: { Image(systemName: "xmark").frame(width: 20, height: 20) }
+                .accessibilityLabel("Dismiss")
+        }
+        .buttonStyle(.bordered).controlSize(.small)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.18)))
+        .frame(maxWidth: 720)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("video-auto-crop-notice")
+        // Long enough to read; the Picture panel keeps the same information afterwards.
+        .task { try? await Task.sleep(for: .seconds(20)); if !Task.isCancelled { playback.pictureNotice = nil } }
+    }
+
+    private var expandButton: some View {
+        Button { controlsVisible.toggle() } label: {
+            Image(systemName: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "chevron.down")
+                .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(controlsVisible ? "Expand video" : "Show controls")
+        .accessibilityIdentifier("video-toggle-controls")
+    }
+
+    // MARK: Chrome
+
+    private var header: some View {
+        HStack(spacing: sizeClass == .compact ? 6 : 18) {
+            Button { closePlayer() } label: { Label("Videos", systemImage: "chevron.left").videoTouchTarget() }
+                .accessibilityIdentifier("video-back")
+            Text(movie.title).font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Button { pauseForPanel(); showingTranscript = true } label: {
+                Image(systemName: "list.bullet.rectangle").frame(width: VideoPlayerChrome.iconSize, height: VideoPlayerChrome.iconSize).videoTouchTarget()
+            }
+            .accessibilityLabel("Subtitle list").accessibilityIdentifier("video-subtitle-list").disabled(playback.track == nil)
+            VideoPlayerOptionsMenu(hasSubtitles: playback.track != nil,
+                audio: playback.audioChoices) { action in
+                    switch action {
+                    case .picture: showingOptions = .picture
+                    case .subtitles: showingOptions = .subtitles
+                    case .audio(let index): playback.setAudioTrack(index)
+                    }
+                }.equatable()
+        }
+        .padding(.horizontal, sizeClass == .compact ? 8 : 20).frame(height: VideoPlayerChrome.iconSize + 14)
+    }
+
+    private var subtitlePanel: some View {
+        VStack(alignment: .center, spacing: 8) {
+            if playback.track == nil {
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Add Japanese subtitles").font(.headline)
+                        Text("Choose an SRT, ASS, or WebVTT file to look up words.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Add subtitles…") { importingSubtitle = true }.buttonStyle(.bordered)
+                        .accessibilityIdentifier("video-add-subtitles")
+                }
+                .padding(.horizontal, 18).padding(.vertical, 10)
+                .background(.black.opacity(playback.subtitleOpacity), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                if lookup.missingWord {
+                    Text(DictionaryManager.shared.termDictionaries.contains(where: \.isEnabled)
+                         ? "No dictionary match for this word."
+                         : "No dictionary match. Install a dictionary in Settings to look up words.")
+                        .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.black.opacity(0.82), in: Capsule())
+                        .accessibilityIdentifier("video-no-match")
+                }
+                ForEach(playback.displayedCues) { cue in
+                    TappableSubtitle(text: cue.text, fontSize: playback.fontSize, showFurigana: playback.showFurigana,
+                                     readings: cue.readings ?? [], scanLength: config.scanLength,
+                                     isLookupActive: lookupActive, isSelectedCue: selectedCueID == cue.id,
+                                     boxOpacity: playback.subtitleOpacity, trailingWidth: 0,
+                                     onBackgroundTap: closeDictionary,
+                                     onTap: { lookUp($0, in: cue) }) { EmptyView() }
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .frame(maxWidth: 1100)
+        .opacity(playback.track != nil && playback.displayedCues.isEmpty ? 0 : 1)
+        .allowsHitTesting(playback.track == nil || !playback.displayedCues.isEmpty)
+    }
+
+    private var transport: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Text(TimeLabel.format(scrubbing ? scrubTime : playback.time)).monospacedDigit().frame(width: 56, alignment: .trailing)
+                    .accessibilityIdentifier("video-time")
+                Slider(value: Binding(get: { scrubbing ? scrubTime : playback.time }, set: { scrubTime = $0 }), in: 0...max(1, playback.duration)) { editing in
+                    if editing { scrubTime = playback.time; scrubbing = true }
+                    else { playback.seek(scrubTime); scrubbing = false }
+                }.accessibilityLabel("Video position")
+                Text(TimeLabel.format(playback.duration)).monospacedDigit().frame(width: 56, alignment: .leading)
+            }.font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: sizeClass == .compact ? 2 : 26) {
+                Button { showingOptions = .subtitles } label: {
+                    HStack(spacing: 6) { Text(String(format: "%+.1fs", playback.delay)).monospacedDigit(); Image(systemName: "captions.bubble") }.videoTouchTarget()
+                }
+                .font(.caption).accessibilityLabel("Subtitle delay").accessibilityIdentifier("video-subtitle-delay")
+                Spacer(minLength: 0)
+                Button { playback.adjacentCue(-1) } label: { Image(systemName: "backward.end").videoTouchTarget() }.accessibilityLabel("Previous subtitle")
+                Button { playback.seek(playback.time - 10) } label: { Image(systemName: "gobackward.10").videoTouchTarget() }.accessibilityLabel("Back 10 seconds")
+                Button {
+                    // Explicit playback replaces the card's earlier pause and resume intent.
+                    if lookupActive { lookupTask?.cancel(); lookup.dismiss(); selectedCueID = nil; resumeAfterPopup = false }
+                    playback.toggle()
+                } label: { Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").font(.title).frame(width: 46, height: 42).videoTouchTarget() }
+                    .accessibilityLabel(playback.isPlaying ? "Pause" : "Play").accessibilityIdentifier("video-play-pause")
+                    .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
+                Button { playback.seek(playback.time + 10) } label: { Image(systemName: "goforward.10").videoTouchTarget() }.accessibilityLabel("Forward 10 seconds")
+                Button { playback.adjacentCue(1) } label: { Image(systemName: "forward.end").videoTouchTarget() }.accessibilityLabel("Next subtitle")
+                Spacer(minLength: 0)
+                VideoSpeedMenu(speed: playback.speed, select: playback.setSpeed).equatable()
+            }.font(.title3)
+        }
+        .padding(.horizontal, sizeClass == .compact ? 10 : 24).padding(.top, 10).padding(.bottom, 14)
+        .background {
+            // Focus navigation consumes bare arrows before SwiftUI shortcuts. A priority key
+            // command handles them while the unobstructed player is active.
+            VideoPlayerKeyCommands(enabled: keyboardControlsEnabled && !lookupActive, seek: { direction in
+                playback.seek(playback.time + Double(direction * min(60, max(1, doubleTapSeekSeconds))))
+            }, previousSubtitle: playback.playPreviousSubtitle)
+                .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
+    // MARK: Panels
+
+    private func options(_ panel: VideoPlayerOptions) -> some View {
+        NavigationStack {
+            Form {
+                if panel == .picture { pictureOptions } else { subtitleOptions }
+            }
+            .navigationTitle(panel.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOptions = nil } } }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var subtitleOptions: some View {
+        Section {
+            HStack {
+                Button("Earlier −0.1s") { playback.setDelay(playback.delay - 0.1) }.accessibilityIdentifier("video-delay-earlier")
+                Spacer()
+                Text(String(format: "%+.1f s", playback.delay)).monospacedDigit().accessibilityIdentifier("video-delay-value")
+                Spacer()
+                Button("Later +0.1s") { playback.setDelay(playback.delay + 0.1) }.accessibilityIdentifier("video-delay-later")
+            }.buttonStyle(.bordered)
+            HStack {
+                Text("Offset in seconds")
+                Spacer()
+                TextField("Seconds", value: Binding(get: { playback.delay }, set: { playback.setDelay($0) }), format: .number)
+                    .labelsHidden().frame(width: 100).multilineTextAlignment(.trailing)
+                    .keyboardType(.numbersAndPunctuation)
+            }
+            Button("Reset subtitle delay") { playback.setDelay(0) }
+        } header: { Text("Subtitle timing") } footer: { Text("Positive values show subtitles later. Negative values show them earlier. Saved for this video.") }
+        Section {
+            Toggle("Keep subtitle until the next line", isOn: Binding(get: { playback.keepLastSubtitle }, set: { playback.setKeepLastSubtitle($0) }))
+        } header: { Text("Study") } footer: {
+            Text("Keep the last subtitle visible and tappable during gaps, until the next subtitle starts. Applies to every video.")
+        }
+        Section("Subtitle appearance") {
+            Toggle("Furigana", isOn: Binding(get: { playback.showFurigana }, set: { playback.setFurigana($0) }))
+                .accessibilityIdentifier("video-furigana")
+            LabeledContent("Text size", value: "\(Int(playback.fontSize)) pt")
+            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: 18...46, step: 1)
+                .accessibilityLabel("Text size").accessibilityValue("\(Int(playback.fontSize)) points")
+            LabeledContent("Height above bottom", value: "\(Int(playback.subtitleInset)) pt")
+            Slider(value: Binding(get: { playback.subtitleInset }, set: { playback.setSubtitleInset($0) }), in: 0...160, step: 1)
+                .accessibilityLabel("Height above bottom").accessibilityValue("\(Int(playback.subtitleInset)) points")
+            LabeledContent("Background opacity", value: "\(Int((playback.subtitleOpacity * 100).rounded()))%")
+            Slider(value: Binding(get: { playback.subtitleOpacity }, set: { playback.setSubtitleOpacity($0) }), in: 0...1, step: 0.05)
+                .accessibilityLabel("Background opacity").accessibilityValue("\(Int((playback.subtitleOpacity * 100).rounded()))%")
+            Button("Reset subtitle appearance") { playback.setFontSize(28); playback.setSubtitleInset(16); playback.setFurigana(true); playback.setSubtitleOpacity(0.58) }
+        }
+        Section {
+            Button("Add or replace Japanese subtitles…") { showingOptions = nil; importingSubtitle = true }
+        }
+    }
+
+    @ViewBuilder private var pictureOptions: some View {
+        Section {
+            let presets: [(String, PictureCrop, String)] = [
+                ("As encoded", .full, "video-crop-original"),
+                ("4:3", .aspect(4.0 / 3.0, frame: playback.videoSize), "video-crop-4-3"),
+                ("16:9", .aspect(16.0 / 9.0, frame: playback.videoSize), "video-crop-16-9")
+            ]
+            HStack {
+                ForEach(presets, id: \.2) { title, crop, identifier in
+                    let selected = playback.crop == crop && (crop != .full || identifier == "video-crop-original")
+                    Button { playback.setCrop(crop) } label: {
+                        HStack(spacing: 5) {
+                            Text(title)
+                            Image(systemName: "checkmark").opacity(selected ? 1 : 0).accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.bordered).tint(selected ? Color.accentColor : nil)
+                    .accessibilityValue(selected ? "Selected" : "")
+                    .accessibilityIdentifier(identifier)
+                }
+            }.disabled(!playback.hasVideo)
+            Button("Detect Black Bars", systemImage: "viewfinder") { Task { await playback.detectPictureCrop() } }
+                .buttonStyle(.bordered).disabled(!playback.hasVideo)
+            if let status = playback.pictureStatus { Text(status).font(.footnote).foregroundStyle(.secondary) }
+            Toggle("Detect black bars on first play", isOn: $detectBarsAutomatically)
+            LabeledContent("Zoom", value: "\(Int((playback.zoom * 100).rounded()))%")
+            Slider(value: Binding(get: { playback.zoom }, set: { playback.setZoom($0) }), in: 1...1.5, step: 0.01)
+                .accessibilityLabel("Zoom").accessibilityValue("\(Int((playback.zoom * 100).rounded()))%")
+            Button("Reset picture") { playback.setCrop(.full); playback.setZoom(1); playback.pictureStatus = nil }
+        } header: { Text("Picture") } footer: {
+            Text("Crop removes bars encoded into the video. Detect Black Bars uses the current frame. On first play the app samples a few frames from across the video by itself and saves the result here; it never replaces a choice you made.")
+        }
+    }
+
+    private var transcript: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                List(playback.track?.cues ?? []) { cue in
+                    Button {
+                        // Choosing a line replaces the intent captured when the list opened.
+                        resumeAfterPopup = false
+                        playback.seek(cue.start + playback.delay + 0.02); showingTranscript = false
+                    } label: {
+                        HStack(alignment: .top, spacing: 18) {
+                            Text(TimeLabel.format(cue.start + playback.delay)).font(.caption.monospacedDigit()).foregroundStyle(.tint).frame(width: 52)
+                            Text(Furigana.stripInlineReadings(cue.text)).foregroundStyle(.primary)
+                        }.padding(.vertical, 6)
+                    }.id(cue.id)
+                }.onAppear { if let cue = playback.displayedCues.first { proxy.scrollTo(cue.id, anchor: .center) } }
+            }
+            .navigationTitle("Subtitles")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingTranscript = false } } }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// A rectangle with rectangular holes. Hit-test it with the even-odd rule so points inside a hole
+/// fall through to whatever lies beneath.
+nonisolated private struct PunchedRectangle: Shape {
+    var holes: [CGRect]
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        for hole in Self.disjoint(holes, within: rect) { path.addRect(hole) }
+        return path
+    }
+
+    /// Under the even-odd rule two overlapping holes would cancel back into a tap target, and a
+    /// hole reaching past the band would turn its outside part into one. Clip to the band and
+    /// merge holes that overlap into their bounding rectangle until none do.
+    static func disjoint(_ holes: [CGRect], within rect: CGRect) -> [CGRect] {
+        var merged: [CGRect] = []
+        for hole in holes {
+            var next = hole.intersection(rect)
+            guard !next.isNull && !next.isEmpty else { continue }
+            while let index = merged.firstIndex(where: { $0.intersects(next) }) {
+                next = next.union(merged.remove(at: index))
+            }
+            merged.append(next)
+        }
+        return merged
+    }
+}
+
+private enum VideoPlayerMenuAction {
+    case picture, subtitles, audio(Int)
+}
+
+/// A running VLC clock invalidates the player view frequently. Rebuilding an open UIKit menu
+/// can restart its animation and move its hit targets. Only actual menu data should update it.
+private struct VideoPlayerOptionsMenu: View, Equatable {
+    let hasSubtitles: Bool
+    let audio: [VideoAudioChoice]
+    let action: (VideoPlayerMenuAction) -> Void
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        // The player subtree is replaced per video; its captured State bindings stay current.
+        // Closure identity must not invalidate an open menu.
+        lhs.hasSubtitles == rhs.hasSubtitles && lhs.audio == rhs.audio
+    }
+    var body: some View {
+        Menu {
+            Button("Picture & Zoom…", systemImage: "crop") { action(.picture) }
+                .accessibilityIdentifier("video-picture-options")
+            Button("Subtitle Settings…", systemImage: "captions.bubble") { action(.subtitles) }
+                .accessibilityIdentifier("video-subtitle-options")
+            Menu("Audio Track", systemImage: "speaker.wave.2") {
+                Picker("Audio Track", selection: Binding(get: { audio.first(where: \.selected)?.id ?? -1 }, set: { action(.audio($0)) })) {
+                    ForEach(audio) { track in Text(track.title).tag(track.id) }
+                }
+            }.disabled(audio.isEmpty)
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.title3)
+                .frame(width: VideoPlayerChrome.iconSize, height: VideoPlayerChrome.iconSize).videoTouchTarget()
+        }
+        .accessibilityLabel("Player options").accessibilityIdentifier("video-player-options")
+    }
+}
+
+/// The open speed menu must not restart its animation on each playback-clock update.
+private struct VideoSpeedMenu: View, Equatable {
+    let speed: Double
+    let select: (Double) -> Void
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.speed == rhs.speed }
+    var body: some View {
+        Menu {
+            Picker("Playback speed", selection: Binding(get: { speed }, set: { select($0) })) {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                    Text("\(rate.formatted())×").tag(rate)
+                }
+            }
+        } label: {
+            Text("\(speed.formatted())×").font(.subheadline.monospacedDigit()).videoTouchTarget()
+        }
+        .accessibilityLabel("Playback speed").accessibilityIdentifier("video-playback-speed")
+    }
+}

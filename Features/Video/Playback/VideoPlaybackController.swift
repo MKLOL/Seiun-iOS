@@ -1,0 +1,791 @@
+//
+//  VideoPlaybackController.swift
+//  Hoshi Reader
+//
+//  Brought over from Hoshi Video.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+
+import SwiftUI
+import VLCKit
+import AVFoundation
+import ViewerCore
+
+/// One audio track of the open video, as the player's menu lists it.
+nonisolated struct VideoAudioChoice: Identifiable, Equatable, Sendable {
+    let id: Int
+    let title: String
+    let selected: Bool
+}
+
+@MainActor @Observable
+final class VideoPlaybackController: NSObject {
+    static let shared = VideoPlaybackController()
+    #if DEBUG
+    private static let silentTestAudio = VideoDefaults.isTestRun
+    private static let silentTestLibrary: VLCLibrary = {
+        // Discard decoded audio before it reaches a device. A mute flag alone did not
+        // reliably silence test playback. `none` prevents fallback to a real output.
+        VLCLibrary(options: ["--quiet", "--aout=adummy,none"])
+    }()
+    #endif
+    private static let videoLibrary: VLCLibrary = {
+        // Raw VLC messages can include source and snapshot paths. Keep the app's
+        // typed Diagnostics active, but disable this unredacted console logger.
+        VLCLibrary(options: ["--quiet"])
+    }()
+    /// The library the player itself uses, so auxiliary decoding stays silent in test runs.
+    private static var activeLibrary: VLCLibrary {
+        #if DEBUG
+        if silentTestAudio { return silentTestLibrary }
+        #endif
+        return videoLibrary
+    }
+    private static func makePlayer() -> VLCMediaPlayer {
+        #if DEBUG
+        if silentTestAudio {
+            let player = VLCMediaPlayer(library: silentTestLibrary)
+            player.audio?.isMuted = true
+            return player
+        }
+        #endif
+        return VLCMediaPlayer(library: videoLibrary)
+    }
+    private var storedPlayer: VLCMediaPlayer?
+    private(set) var player: VLCMediaPlayer {
+        get {
+            if let storedPlayer { return storedPlayer }
+            let player = Self.makePlayer()
+            player.timeChangeUpdateInterval = 0.1
+            storedPlayer = player
+            return player
+        }
+        set { storedPlayer = newValue }
+    }
+    private(set) var time = 0.0
+    private(set) var duration = 0.0
+    private(set) var isPlaying = false
+    private(set) var isOpening = false
+    private(set) var hasVideo = false
+    private(set) var videoSize = CGSize.zero
+    // VLC output submissions are distinct from compositor-visible frames. Keep both decode
+    // and output counters so device logs can separate decoder stalls from rendering stalls.
+    /// Decoder counters feed diagnostics and the DEBUG test status only; no view observes them.
+    @ObservationIgnored private(set) var decodedPictures = 0
+    @ObservationIgnored private(set) var displayedPictures = 0
+    @ObservationIgnored private(set) var lostPictures = 0
+    @ObservationIgnored private(set) var latePictures = 0
+    @ObservationIgnored private(set) var decodedAudioBlocks = 0
+    var videoTestStatus: String {
+        #if DEBUG
+        if Self.silentTestAudio {
+            return ", decoded:\(decodedPictures) displayed:\(displayedPictures) lost:\(lostPictures) late:\(latePictures) audio:\(decodedAudioBlocks) session:\(sessionID.uuidString)"
+        }
+        #endif
+        return ""
+    }
+    var error: String? {
+        didSet { if error != nil && error != oldValue { logStatus("playback.error_shown", level: "error") } }
+    }
+    var track: SubtitleTrack? {
+        didSet {
+            previousSubtitleTarget = nil
+            subtitlePreparation?.cancel()
+            preparedFurigana.clear()
+            subtitlePreparation = track.map { track in
+                Task { [preparedFurigana] in await preparedFurigana.prepare(track.cues) }
+            }
+        }
+    }
+    @ObservationIgnored private let preparedFurigana = PreparedFurigana()
+    @ObservationIgnored private var subtitlePreparation: Task<Void, Never>?
+    func subtitleTokens(for cue: SubtitleCue) -> [RubyToken] { preparedFurigana.tokens(for: cue) }
+    var delay = 0.0
+    var speed = 1.0
+    var fontSize = 28.0
+    var showFurigana = true
+    var subtitleInset = 16.0
+    var subtitleOpacity = 0.58
+    /// Global display preference; movies never override it. Opening or closing leaves it alone.
+    var keepLastSubtitle = VideoDefaults.keepLastSubtitle
+    /// Visible part of the frame and an extra zoom, for bars encoded into the video itself.
+    private(set) var crop = PictureCrop.full
+    private(set) var zoom = 1.0
+    var pictureStatus: String?
+    /// Set when first-play detection cropped the picture; the player shows it until dismissed,
+    /// undone, adjusted, or the movie changes. A scan that finds no bars changes nothing and stays silent.
+    var pictureNotice: PictureCrop?
+    var movie: LocalMovie?
+    private var scopedURL: URL?
+    private var hasScope = false
+    private var externalAccess: ExternalVideoAccess?
+    private var externalUnavailable = false
+    @ObservationIgnored private var lastExternalCheck = 0.0
+    private var sessionID = UUID()
+    var playbackSessionID: UUID { sessionID }
+    private var openingTask: Task<Void, Never>?
+    private var pictureDetection: Task<Void, Never>?
+    private var store: VideoLibraryStore?
+    private var resumeTime: Double?
+    private var pendingSeek: PlaybackSeek?
+    // Subtitle playback keeps its chosen boundary until decoding reaches it, even if a seek lands early.
+    @ObservationIgnored private var previousSubtitleTarget: Double?
+    @ObservationIgnored private var lastSavedTime = -1.0
+    private var timer: Timer?
+    private var audioSelectionApplied = false
+    private var wantsPlayback = false
+    private var awaitingPlaybackStart = false
+    private var hasStarted = false
+    private var reportedPlaybackError = false
+    private var restartAfterStop = false
+    private var resumeQueuedAt = 0.0
+    @ObservationIgnored private var lastDiagnosticState = ""
+    @ObservationIgnored private var lastDiagnosticTick = 0.0
+    private var suspendedForBackground = false
+    var isBackgroundSuspended: Bool { suspendedForBackground }
+    /// The foreground decoder provides a paused preview only. Starting playback uses the
+    /// ordinary fresh-open path, so a decoder primed by a paused restore seek is never resumed.
+    private var needsFreshPlaybackAfterRecovery = false
+    /// A foreground recovery replaces the native container as well as VLC's decoder.
+    private(set) var videoSurfaceID = UUID()
+    /// Playback progress is written to the library index this often, and always on pause, close,
+    /// background, and end.
+    static let periodicSaveInterval = 30.0
+    /// The user's intent, which VLC may not have caught up with yet (opening, buffering, a pause
+    /// requested mid-open). Popups capture this rather than the decoder's momentary state.
+    var intendsToPlay: Bool { wantsPlayback }
+
+    override init() {
+        super.init()
+    }
+    var activeCues: [SubtitleCue] { track?.active(at: time, delay: delay) ?? [] }
+    /// Display extensions never change cue timing, translation keys, or listening statistics.
+    var displayedCues: [SubtitleCue] { track?.active(at: time, delay: delay, keepLast: keepLastSubtitle) ?? [] }
+    func open(_ movie: LocalMovie, store: VideoLibraryStore, autoplay: Bool = true, position: Double? = nil) {
+        Diagnostics.record("playback.open_requested", ["movie": .id(movie.id), "external": .flag(movie.isExternal)])
+        let retiringPlayer = player
+        let drawable = retiringPlayer.drawable
+        close()
+        // Each session gets its own VLC clock/state; events from a stopped movie
+        // cannot mutate the next movie's position or playback state.
+        player = Self.makePlayer()
+        player.timeChangeUpdateInterval = 0.1
+        player.drawable = drawable
+        self.movie = movie; self.store = store
+        sessionID = UUID()
+        lastDiagnosticState = ""; lastDiagnosticTick = 0
+        let openedSession = sessionID
+        let waitForOpenedPlayer: @MainActor @Sendable () async -> Void = { [openedPlayer = player] in
+            await Self.waitForStop(openedPlayer)
+        }
+        let state = store.state(for: movie)
+        duration = state.duration.value
+        time = position ?? (duration > 0 && state.position.value >= duration - 1 ? 0 : state.position.value)
+        delay = state.delay.value; speed = state.speed.value; fontSize = state.fontSize.value
+        showFurigana = state.furigana?.value ?? true
+        subtitleInset = state.subtitleInset?.value ?? 16
+        crop = state.crop?.value ?? .full; pictureStatus = nil; pictureNotice = nil
+        zoom = min(1.5, max(1, (state.zoom?.value ?? 1).isFinite ? state.zoom?.value ?? 1 : 1))
+        subtitleOpacity = min(1, max(0, (state.subtitleOpacity?.value ?? 0.58).isFinite ? state.subtitleOpacity?.value ?? 0.58 : 0.58))
+        lastSavedTime = time
+        detectPictureAutomatically(state: state, session: openedSession)
+        var warning: String?
+        do { track = try store.track(for: movie) }
+        catch { track = nil; warning = "The Japanese subtitles could not be read; playback continues without them. \(error.localizedDescription)" }
+        wantsPlayback = autoplay; awaitingPlaybackStart = true; isOpening = true
+        openingTask = Task { [self] in
+            guard sessionID == openedSession, !Task.isCancelled else { return }
+            do {
+                // Finish the prior audio/video teardown before activating a new session.
+                // The independent retirement task below owns its player/grants if this open
+                // is cancelled while waiting.
+                while ![VLCMediaPlayerState.stopped, .nothingSpecial].contains(retiringPlayer.state) {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                guard sessionID == openedSession, !Task.isCancelled else { return }
+                let url: URL
+                if movie.isExternal {
+                    let access = try await store.prepareExternalVideo(movie) { [weak self] completion in
+                        Task { @MainActor in
+                            if let self, self.sessionID == openedSession { self.externalVideoBecameUnavailable() }
+                            await waitForOpenedPlayer()
+                            completion()
+                        }
+                    }
+                    guard sessionID == openedSession, !Task.isCancelled, !externalUnavailable else { access.close(); return }
+                    externalAccess = access; url = access.url
+                } else {
+                    url = try store.resolve(movie)
+                    hasScope = url.startAccessingSecurityScopedResource()
+                }
+                scopedURL = url
+                logStatus("playback.source_resolved")
+                guard VideoLibraryStore.canRead(url) else {
+                    throw NSError(domain: "HoshiVideo", code: 1, userInfo: [NSLocalizedDescriptionKey: "The video is unavailable. Download it in Files/Dropbox, then open it again to reconnect it."])
+                }
+                resumeTime = time; lastSavedTime = time; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
+                media.addOption(":sub-track=-1")
+                media.addOption(":no-sub-autodetect-file")
+                player.media = media
+                isOpening = true; audioSelectionApplied = false
+                player.play()
+                logStatus("playback.decoder_start")
+                // Common modes keep subtitles, the clock, and periodic saves running while the user
+                // scrolls the transcript, holds a menu open, or resizes the window.
+                let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.tick() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                self.timer = timer
+                VideoPlayerChrome.idleDisabled(true)
+                if let warning { self.error = warning }
+            } catch {
+                Diagnostics.failure("playback.open_failed", error, ["session": .id(openedSession.uuidString)])
+                guard sessionID == openedSession, !Task.isCancelled else { return }
+                if movie.isExternal {
+                    externalVideoBecameUnavailable(message: (error as NSError).domain == "HoshiVideo" && (error as NSError).code == 3
+                                                  ? error.localizedDescription : ExternalVideoAccess.reconnectMessage)
+                } else { close(); self.error = error.localizedDescription }
+            }
+        }
+    }
+    /// A new picker grant for the same fingerprint reconnects the existing player and its saved state.
+    func refreshMovie(_ current: LocalMovie) {
+        guard let movie, current.id == movie.id else { return }
+        if externalUnavailable || current.bookmark != movie.bookmark || current.localVideoFile != movie.localVideoFile {
+            guard let store else { return }
+            let resume = externalUnavailable || intendsToPlay
+            open(current, store: store)
+            if !resume { pause() }
+        } else { reloadSubtitles() }
+    }
+    private func externalVideoBecameUnavailable(message: String = ExternalVideoAccess.reconnectMessage) {
+        guard movie?.isExternal == true, !externalUnavailable else { return }
+        logStatus("playback.external_unavailable", level: "error")
+        // Freeze the last good clock before VLC clears it during an I/O failure or forced unmount.
+        saveProgress(force: true)
+        externalUnavailable = true
+        previousSubtitleTarget = nil
+        wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
+        pendingSeek = nil; resumeTime = nil; restartAfterStop = false
+        player.stop(); timer?.invalidate(); timer = nil
+        error = message; VideoPlayerChrome.idleDisabled(false)
+    }
+    func reloadSubtitles() {
+        guard let movie, let store else { return }
+        do { track = try store.track(for: movie) }
+        catch { self.error = error.localizedDescription }
+    }
+    /// iPadOS can discard the video renderer while locked. Stop its decoder before suspension;
+    /// keep the movie, grant, chosen seek target, and open panels until a fresh foreground session.
+    func suspendForBackground() {
+        guard movie != nil, !suspendedForBackground else { return }
+        suspendedForBackground = true
+        previousSubtitleTarget = nil
+        pause()
+        openingTask?.cancel(); openingTask = nil
+        pictureDetection?.cancel(); pictureDetection = nil
+        player.stop()
+        logStatus("playback.background_suspended")
+    }
+    func restoreAfterBackground() {
+        guard suspendedForBackground, let movie, let store else { return }
+        let position = time
+        // open() retires the old player, retaining external access until its async stop finishes.
+        // A new UIView prevents a renderer from the old session covering the recovered picture.
+        videoSurfaceID = UUID()
+        open(store.movies.first(where: { $0.id == movie.id }) ?? movie,
+             store: store, autoplay: false, position: position)
+        needsFreshPlaybackAfterRecovery = true
+        logStatus("playback.foreground_restored")
+    }
+    private func tick() {
+        guard !suspendedForBackground, movie != nil, player.media != nil else { return }
+        let state = player.state
+        if movie?.isExternal == true {
+            let now = ProcessInfo.processInfo.systemUptime
+            let checkFile = now - lastExternalCheck >= 1
+            if checkFile { lastExternalCheck = now }
+            if state == .error || ((checkFile || state == .stopped) && scopedURL.map { !FileManager.default.fileExists(atPath: $0.path) } == true) {
+                externalVideoBecameUnavailable(); return
+            }
+            // A normal end is near the known duration. An early stop is an I/O interruption;
+            // do not replace the saved clock with VLC's reset-to-zero stopped clock.
+            if state == .stopped, hasStarted, !awaitingPlaybackStart, duration > 0, time < duration - 2 {
+                externalVideoBecameUnavailable(); return
+            }
+        }
+        // A seek issued while VLC was still stopping restarts the player once it has stopped.
+        if restartAfterStop, state == .stopped {
+            restartAfterStop = false; reportedPlaybackError = false; error = nil
+            player.play()
+        }
+        // Observation notifies on every assignment, so only actual changes are written back.
+        if state == .playing {
+            if !hasStarted { hasStarted = true }
+            if awaitingPlaybackStart { awaitingPlaybackStart = false }
+        } else if state == .paused {
+            if !hasStarted { hasStarted = true }
+            // Respect pauses initiated by the system (for example an audio interruption),
+            // while allowing an explicit play request to finish asynchronously.
+            if !awaitingPlaybackStart, wantsPlayback { wantsPlayback = false }
+            if !wantsPlayback, awaitingPlaybackStart { awaitingPlaybackStart = false }
+        }
+        // A settled pause: VLC is idle, so its picture, counters, length, and clock cannot change.
+        // Skipping those reads keeps the paused player (the usual dictionary lookup state) from
+        // spending main-thread time and SwiftUI updates ten times a second. Play, a seek, a
+        // queued resume, or a restart after stopping resumes full polling on the next tick.
+        let quiet = state == .paused && !wantsPlayback && !awaitingPlaybackStart && !restartAfterStop
+            && pendingSeek == nil && resumeTime == nil
+        if quiet {
+            if isPlaying { isPlaying = false }
+            if isOpening { isOpening = false }
+            // VLC creates its video output only when the first picture decodes, which can trail a
+            // paused restore's landed seek by a tick or two. Picture geometry, crop, and frame
+            // capture depend on these, so they are still learned while quiet, then left alone.
+            let videoOut = player.hasVideoOut
+            if hasVideo != videoOut { hasVideo = videoOut }
+            if hasVideo, videoSize == .zero { videoSize = player.videoSize }
+            if duration == 0 {
+                let length = Double(player.media?.length.intValue ?? 0) / 1000
+                if length > 0 { duration = length }
+            }
+        } else {
+            // A pause during opening must remain effective when VLC finishes opening.
+            if !wantsPlayback && player.isPlaying { player.pause() }
+            let playing = wantsPlayback && player.isPlaying
+            if isPlaying != playing { isPlaying = playing }
+            let opening = state == .opening || (awaitingPlaybackStart && wantsPlayback)
+            if isOpening != opening { isOpening = opening }
+            let videoOut = player.hasVideoOut
+            if hasVideo != videoOut { hasVideo = videoOut }
+            if hasVideo { let size = player.videoSize; if videoSize != size { videoSize = size } }
+            if let counters = player.media?.statistics {
+                decodedPictures = Int(clamping: counters.decodedVideo)
+                displayedPictures = Int(clamping: counters.displayedPictures)
+                lostPictures = Int(clamping: counters.lostPictures)
+                latePictures = Int(clamping: counters.latePictures)
+                decodedAudioBlocks = Int(clamping: counters.decodedAudio)
+            }
+            let length = Double(player.media?.length.intValue ?? 0) / 1000
+            if length > 0, duration != length { duration = length }
+        }
+        // A file whose length VLC never reports still gets its queued seek after a grace period.
+        if let resume = resumeTime, hasStarted, player.isSeekable, duration > 0 || ProcessInfo.processInfo.systemUptime - resumeQueuedAt > 3 {
+            resumeTime = nil
+            beginSeek(resume)
+            player.rate = Float(speed)
+            player.deselectAllTextTracks()
+        }
+        // The clock matters only while playing or landing a seek; a settled pause never adopts it.
+        if !quiet { observeClock(state: state) }
+        if !audioSelectionApplied, !quiet, !player.audioTracks.isEmpty, let movie, let store {
+            let saved = store.state(for: movie).audioTrack.value
+            if let index = Int(saved), index >= 0, index < player.audioTracks.count {
+                player.selectTrack(at: index, type: .audio)
+            }
+            audioSelectionApplied = true
+        }
+        if state == .error {
+            previousSubtitleTarget = nil
+            wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
+            VideoPlayerChrome.idleDisabled(false)
+            if !reportedPlaybackError {
+                reportedPlaybackError = true
+                error = "VLC could not play this video. Check that the complete file is downloaded and reopen it."
+            }
+        } else if state == .stopped, hasStarted, !awaitingPlaybackStart {
+            wantsPlayback = false; isPlaying = false; isOpening = false
+            VideoPlayerChrome.idleDisabled(false)
+            // Reaching the end is a user-visible milestone another device should see as watched.
+            saveProgress(force: true)
+        }
+        VideoPlayerChrome.idleDisabled(wantsPlayback && (isPlaying || isOpening))
+        if abs(time - lastSavedTime) >= Self.periodicSaveInterval { saveProgress() }
+        let signature = "\(state.rawValue)|\(isPlaying)|\(isOpening)|\(hasVideo)|\(videoSize)"
+        let now = ProcessInfo.processInfo.systemUptime
+        if signature != lastDiagnosticState {
+            lastDiagnosticState = signature; lastDiagnosticTick = now
+            logStatus("playback.state_changed")
+        } else if now - lastDiagnosticTick >= 5 {
+            lastDiagnosticTick = now; logStatus("playback.heartbeat")
+        }
+    }
+    private func observeClock(state: VLCMediaPlayerState) {
+        let clock = Double(player.time.intValue) / 1000
+        let observedClock = PlaybackSeek.validatedClock(clock, duration: duration)
+        if let seek = pendingSeek {
+            let now = ProcessInfo.processInfo.systemUptime
+            switch seek.sample(observedClock ?? .nan, at: now) {
+            case .waiting: break
+            case .landed(let position): pendingSeek = nil; acceptPlaybackClock(position); logStatus("playback.seek_landed")
+            case .timedOut:
+                logStatus("playback.seek_timeout", level: "warning")
+                pendingSeek = nil
+                previousSubtitleTarget = nil
+                if let observedClock { time = observedClock }
+                error = "VLC could not reach the requested position. Try seeking again."
+            }
+        } else if resumeTime == nil, hasStarted, !awaitingPlaybackStart, isPlaying, let observedClock {
+            // VLCKit's interpolated time can keep advancing after a paused seek. The
+            // decoder is still paused: adopting that clock scrolls subtitles and saves
+            // unwatched progress. Only playing output or an explicit seek may move time.
+            acceptPlaybackClock(observedClock)
+        }
+    }
+    private func acceptPlaybackClock(_ position: Double) {
+        time = position
+        if let target = previousSubtitleTarget, position >= target { previousSubtitleTarget = nil }
+    }
+    /// Correlates intent, actual VLC output, and the native drawable with presentation events.
+    /// No media names, paths, subtitles, or application secrets enter the record.
+    func logStatus(_ event: StaticString, level: StaticString = "info") {
+        var fields: [String: DiagnosticValue] = [
+            "session": .id(sessionID.uuidString), "movie_present": .flag(movie != nil),
+            "intent_play": .flag(wantsPlayback), "playing": .flag(isPlaying), "opening": .flag(isOpening),
+            "has_video": .flag(hasVideo), "time": .number(time), "duration": .number(duration),
+            "speed": .number(speed), "delay": .number(delay), "pending_seek": .flag(pendingSeek != nil || resumeTime != nil),
+            "video_width": .number(videoSize.width), "video_height": .number(videoSize.height),
+            "decoded_frames": .count(decodedPictures), "submitted_frames": .count(displayedPictures),
+            "lost_frames": .count(lostPictures), "late_frames": .count(latePictures),
+            "decoded_audio": .count(decodedAudioBlocks),
+            "subtitle_cues": .count(track?.cues.count ?? 0), "active_cues": .count(activeCues.count)]
+        if let movie { fields["movie"] = .id(movie.id); fields["external"] = .flag(movie.isExternal) }
+        if let player = storedPlayer {
+            fields["vlc_state"] = .count(player.state.rawValue)
+            fields["decoder_playing"] = .flag(player.isPlaying)
+            fields["audio_muted"] = .flag(player.audio?.isMuted ?? false)
+            fields["audio_tracks"] = .count(player.audioTracks.count)
+            if let view = player.drawable as? UIView {
+                fields["drawable_in_window"] = .flag(view.window != nil)
+                fields["drawable_hidden"] = .flag(view.isHidden)
+                fields["drawable_width"] = .number(view.bounds.width)
+                fields["drawable_height"] = .number(view.bounds.height)
+                fields["drawable_children"] = .count(view.subviews.count)
+            }
+        }
+        Diagnostics.record(event, fields, level: level)
+    }
+    func toggle() { if wantsPlayback { pause() } else { play() } }
+    func play() {
+        logStatus("playback.play_pressed")
+        guard !suspendedForBackground else { return }
+        if needsFreshPlaybackAfterRecovery, let movie, let store {
+            let position = time
+            videoSurfaceID = UUID()
+            open(store.movies.first(where: { $0.id == movie.id }) ?? movie,
+                 store: store, autoplay: true, position: position)
+            logStatus("playback.recovery_play_started")
+            return
+        }
+        if isOpening && player.media == nil { wantsPlayback = true; return }
+        if externalUnavailable, let movie, let store {
+            open(store.movies.first(where: { $0.id == movie.id }) ?? movie, store: store)
+            return
+        }
+        guard movie != nil, player.media != nil else { return }
+        pendingSeek?.includePlaybackRate(speed)
+        if player.state == .stopping {
+            // VLC ignores play while tearing the session down; restart once it has stopped.
+            wantsPlayback = true; awaitingPlaybackStart = true; restartAfterStop = true
+            if resumeTime == nil { time = 0; resumeTime = 0; resumeQueuedAt = ProcessInfo.processInfo.systemUptime }
+            return
+        }
+        if player.state == .stopped || player.state == .error {
+            // A seek queued from the end keeps its target; otherwise restart from the beginning.
+            if resumeTime == nil { time = 0; resumeTime = 0; resumeQueuedAt = ProcessInfo.processInfo.systemUptime }
+            pendingSeek = nil; restartAfterStop = false
+            awaitingPlaybackStart = true; audioSelectionApplied = false
+            reportedPlaybackError = false; error = nil
+        }
+        // Pronunciation playback switches the session to spoken audio that mixes with other apps.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        wantsPlayback = true; awaitingPlaybackStart = true
+        player.play(); VideoPlayerChrome.idleDisabled(true)
+    }
+    func pause() {
+        logStatus("playback.pause_requested")
+        wantsPlayback = false; player.pause(); isPlaying = false
+        saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
+    }
+    func seek(_ seconds: Double) {
+        previousSubtitleTarget = nil
+        Diagnostics.record("playback.seek_requested", ["session": .id(sessionID.uuidString), "from": .number(time), "target": .number(seconds)])
+        guard !externalUnavailable else { error = ExternalVideoAccess.reconnectMessage; return }
+        guard movie != nil else { return }
+        // Before VLC reports a length the target cannot be clamped; it is applied once it can.
+        let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
+        if player.media == nil {
+            if isOpening { time = target }
+            return
+        }
+        if player.state == .stopping {
+            // VLC is tearing the session down; park the target and restart once it has stopped.
+            // Like a seek from the stopped state, the restart shows the frame paused.
+            time = target; resumeTime = target; pendingSeek = nil; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
+            awaitingPlaybackStart = true; restartAfterStop = true; wantsPlayback = false
+        } else if player.state != .stopped, player.state != .error, player.isSeekable, duration > 0 {
+            resumeTime = nil; beginSeek(target)
+        } else {
+            // Queue scrubs made during opening or after reaching the end.
+            time = target; resumeTime = target; pendingSeek = nil; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
+            if player.state == .stopped || player.state == .error {
+                awaitingPlaybackStart = true; restartAfterStop = false
+                reportedPlaybackError = false; error = nil
+                player.play()
+            }
+        }
+    }
+    private func beginSeek(_ seconds: Double) {
+        let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
+        time = target
+        pendingSeek = PlaybackSeek(target: target, startedAt: ProcessInfo.processInfo.systemUptime,
+                                   sourceClock: Double(player.time.intValue) / 1000,
+                                   playbackRate: wantsPlayback ? speed : 0)
+        player.time = VLCTime(int: Int32(target * 1000))
+    }
+    func adjacentCue(_ direction: Int) {
+        guard let track else { return }
+        let current = time - delay
+        let cue = direction > 0 ? track.cues.first { $0.start > current + 0.1 } : track.cues.last { $0.start < current - 0.4 }
+        if let cue { seek(cue.start + delay + 0.02) }
+    }
+    func playPreviousSubtitle() {
+        guard !suspendedForBackground, !externalUnavailable,
+              let cue = track?.previousPlaybackCue(at: max(time, previousSubtitleTarget ?? time), delay: delay) else { return }
+        playSubtitle(cue)
+    }
+    /// Subtitle-targeted actions share the same seek/play order and early-landing cursor.
+    func playSubtitle(_ cue: SubtitleCue) {
+        guard !suspendedForBackground, !externalUnavailable else { return }
+        seek(cue.start + delay)
+        play()
+        previousSubtitleTarget = time
+    }
+    func setDelay(_ value: Double) {
+        previousSubtitleTarget = nil
+        delay = min(600, max(-600, value))
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.delay = store.stamp(delay) }
+    }
+    func setSpeed(_ value: Double) {
+        Diagnostics.record("playback.speed_changed", ["speed": .number(value)])
+        speed = value; player.rate = Float(value)
+        if wantsPlayback { pendingSeek?.includePlaybackRate(value) }
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.speed = store.stamp(value) }
+    }
+    func setFontSize(_ value: Double) {
+        fontSize = value
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.fontSize = store.stamp(value) }
+    }
+    func setFurigana(_ value: Bool) {
+        showFurigana = value
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.furigana = store.stamp(value) }
+    }
+    func setSubtitleInset(_ value: Double) {
+        subtitleInset = min(160, max(0, value))
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.subtitleInset = store.stamp(subtitleInset) }
+    }
+    func setSubtitleOpacity(_ value: Double) {
+        subtitleOpacity = min(1, max(0, value.isFinite ? value : 0.58))
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.subtitleOpacity = store.stamp(subtitleOpacity) }
+    }
+    func setKeepLastSubtitle(_ value: Bool) {
+        keepLastSubtitle = value
+        VideoDefaults.keepLastSubtitle = value
+    }
+    /// An automatic result is stamped so that a person's choice on any device outranks it.
+    func setCrop(_ value: PictureCrop, automatic: Bool = false) {
+        // Any choice, the user's or a finished first-play scan, ends a scan still sampling.
+        pictureDetection?.cancel()
+        crop = value
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.crop = automatic ? store.stampAutomatic(value) : store.stamp(value) }
+    }
+    func setZoom(_ value: Double) {
+        zoom = min(1.5, max(1, value.isFinite ? value : 1))
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.zoom = store.stamp(zoom) }
+    }
+    /// Scan the frame VLC is showing right now for encoded black borders and crop to the picture.
+    func detectPictureCrop() async {
+        guard let started = movie?.id, hasVideo else { pictureStatus = "Start the video first, then detect."; return }
+        // The user's own scan supersedes a first-play scan still sampling.
+        pictureDetection?.cancel()
+        let scan = await scanCurrentFrame()
+        // The user may have switched movies while VLC was writing the frame.
+        guard movie?.id == started else { return }
+        guard let scan else { pictureStatus = "Could not read a frame from the video."; return }
+        guard case .picture(let lit) = scan, let detected = PictureCrop.bars(across: [lit]) else {
+            pictureStatus = "No black bars found in this frame. Try a brighter scene."; return
+        }
+        setCrop(detected)
+        pictureStatus = "Cropped to the picture: \(Int((detected.width * 100).rounded()))% of the width, \(Int((detected.height * 100).rounded()))% of the height."
+    }
+    /// One 480-pixel-wide snapshot of the frame VLC is showing, scanned for its lit region. Nil
+    /// when VLC wrote no readable frame within three seconds.
+    private func scanCurrentFrame() async -> PictureScan? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hoshi-picture-\(UUID().uuidString).png")
+        // A snapshot VLC finishes after the wait is still removed.
+        defer { Task.detached { try? await Task.sleep(for: .seconds(5)); try? FileManager.default.removeItem(at: url) } }
+        player.saveVideoSnapshot(at: url.path, withWidth: 480, andHeight: 0)
+        // VLC writes the snapshot from its video thread; wait until the file decodes.
+        for _ in 0..<60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if FileManager.default.fileExists(atPath: url.path), let image = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetStatus(image) == .statusComplete {
+                return PictureBounds.scan(at: url)
+            }
+        }
+        return nil
+    }
+    /// First-play detection runs for real use only: tests keep the encoded picture.
+    private var automaticPictureDetectionEnabled: Bool {
+        #if DEBUG
+        if Self.silentTestAudio { return false }
+        #endif
+        return VideoDefaults.detectBarsAutomatically
+    }
+    /// The first time a movie plays on any device, look for bars encoded into its frames. Frames
+    /// at random positions across the whole file are decoded on a separate player once the
+    /// user's own picture is up, so an opening, a fade, or one dark scene cannot decide alone:
+    /// the picture is the union of what every lit frame shows, and a frame lit to the edges
+    /// means there are no bars. The result is saved like a manual choice: it applies once and
+    /// never overrides what the user picks, and a run that sees no lit frame leaves the next
+    /// open free to try again.
+    private func detectPictureAutomatically(state: MovieState, session: UUID) {
+        pictureDetection?.cancel()
+        guard automaticPictureDetectionEnabled, state.pictureNeverChosen else { return }
+        pictureDetection = Task { [weak self] in
+            var url: URL?
+            // A video that never comes up, a lost drive, or a failed open ends the wait as well.
+            for _ in 0..<240 where url == nil {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, self.sessionID == session, !Task.isCancelled, !self.externalUnavailable else { return }
+                if self.hasVideo, !self.isOpening { url = self.scopedURL }
+            }
+            guard let self, let url else { return }
+            let sampler = PictureSampler(url: url, library: SharedVLCLibrary(Self.activeLibrary), frame: self.videoSize)
+            var lit: [PictureCrop] = []
+            var attempts = 0
+            for position in (0..<6).map({ _ in Double.random(in: 0.1...0.9) }) where lit.count < 4 {
+                guard self.sessionID == session, !Task.isCancelled else { return }
+                attempts += 1
+                if case .picture(let region)? = await sampler.scan(at: position) { lit.append(region) }
+            }
+            guard self.sessionID == session, !Task.isCancelled, let movie = self.movie, let store = self.store,
+                  store.state(for: movie).pictureNeverChosen else { return }
+            guard !lit.isEmpty else { Diagnostics.record("picture.auto_detect_undecided", ["attempts": .count(attempts)]); return }
+            let bars = PictureCrop.bars(across: lit)
+            self.setCrop(bars ?? .full, automatic: true)
+            self.pictureNotice = bars
+            self.pictureStatus = bars.map { "Black bars detected on first play: cropped to \(Int(($0.width * 100).rounded()))% of the width, \(Int(($0.height * 100).rounded()))% of the height." }
+                ?? "No black bars found on first play; showing the frame as encoded."
+            Diagnostics.record("picture.auto_detected", ["samples": .count(lit.count), "attempts": .count(attempts), "bars": .flag(bars != nil),
+                                                         "width": .number(bars?.width ?? 1), "height": .number(bars?.height ?? 1)])
+            self.pictureDetection = nil
+        }
+    }
+    /// The view VLC renders the picture into.
+    func draw(in view: UIView) {
+        if player.drawable as? UIView !== view { player.drawable = view }
+    }
+    var audioChoices: [VideoAudioChoice] {
+        player.audioTracks.enumerated().map { VideoAudioChoice(id: $0.offset, title: $0.element.trackName, selected: $0.element.isSelected) }
+    }
+    func setAudioTrack(_ index: Int) {
+        Diagnostics.record("playback.audio_track_selected", ["index": .count(index)])
+        player.selectTrack(at: index, type: .audio)
+        guard let movie, let store else { return }
+        store.update(movie.id) { $0.audioTrack = store.stamp(String(index)) }
+    }
+    /// Periodic saves wait for a seek to land; leaving, pausing, or backgrounding must save the
+    /// target the user chose even while VLC is still confirming it.
+    func saveProgress(force: Bool = false) {
+        guard let movie, let store, force || (resumeTime == nil && pendingSeek == nil),
+              duration > 0 || time > 0, abs(time - lastSavedTime) > 0.05 else { return }
+        lastSavedTime = time
+        // Periodic saves ride along with the next sync; user-driven saves may ask for one.
+        store.update(movie.id, notifySync: force) { state in
+            state.position = store.stamp(time)
+            if duration > 0 { state.duration = store.stamp(duration) }
+        }
+        logStatus("playback.progress_saved")
+    }
+    private static func waitForStop(_ retiringPlayer: VLCMediaPlayer) async {
+        while ![VLCMediaPlayerState.stopped, .nothingSpecial].contains(retiringPlayer.state) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+    func close() {
+        if movie != nil { logStatus("playback.close_requested") }
+        openingTask?.cancel(); openingTask = nil
+        pictureDetection?.cancel(); pictureDetection = nil
+        saveProgress(force: true); timer?.invalidate(); timer = nil
+        let retiringPlayer = player
+        retiringPlayer.stop(); retiringPlayer.drawable = nil
+        let retiringAccess = externalAccess, retiringURL = scopedURL, retiringScope = hasScope
+        // Every VLC player, including copied videos, can emit callbacks after stop() returns.
+        // Retain its event handler and media until the actual stopped transition; releasing
+        // the local player immediately caused a use-after-free in track-selection callbacks.
+        Task { @MainActor in
+            await Self.waitForStop(retiringPlayer)
+            retiringPlayer.media = nil
+            retiringAccess?.close()
+            if retiringScope { retiringURL?.stopAccessingSecurityScopedResource() }
+        }
+        externalAccess = nil
+        scopedURL = nil; hasScope = false; isPlaying = false; hasVideo = false; isOpening = false
+        externalUnavailable = false; lastExternalCheck = 0; sessionID = UUID()
+        videoSize = .zero
+        decodedPictures = 0; displayedPictures = 0; lostPictures = 0; latePictures = 0; decodedAudioBlocks = 0
+        resumeTime = nil; pendingSeek = nil; track = nil; movie = nil; time = 0; duration = 0; error = nil
+        crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
+        wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; reportedPlaybackError = false; restartAfterStop = false
+        suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false
+        VideoPlayerChrome.idleDisabled(false)
+    }
+}
+
+/// VLC captures the drawable size before attaching its window view asynchronously. If SwiftUI
+/// fits the picture in between, autoresizing starts from that obsolete size and keeps an offset.
+/// Normalize the direct window view; its nested renderer still owns video aspect and placement.
+final class VLCVideoContainer: UIView {
+    private var loggedBounds = CGRect.null
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        Diagnostics.record("surface.window_changed", ["attached": .flag(window != nil), "width": .number(bounds.width), "height": .number(bounds.height)])
+    }
+    override func didAddSubview(_ subview: UIView) {
+        super.didAddSubview(subview)
+        subview.frame = bounds
+        Diagnostics.record("surface.renderer_attached", ["children": .count(subviews.count), "width": .number(bounds.width), "height": .number(bounds.height)])
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for subview in subviews where subview.frame != bounds { subview.frame = bounds }
+        if bounds != loggedBounds {
+            loggedBounds = bounds
+            Diagnostics.record("surface.layout", ["width": .number(bounds.width), "height": .number(bounds.height), "in_window": .flag(window != nil)])
+        }
+    }
+}
+
+struct VideoSurface: UIViewRepresentable {
+    let playback: VideoPlaybackController
+    func makeUIView(context: Context) -> UIView {
+        let view = VLCVideoContainer(); view.backgroundColor = .black
+        playback.draw(in: view)
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) { playback.draw(in: view) }
+    static func dismantleUIView(_ view: UIView, coordinator: ()) { }
+}
+

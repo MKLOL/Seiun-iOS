@@ -1,0 +1,162 @@
+//
+//  VideoLibraryView.swift
+//  Hoshi Reader
+//
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+import ViewerCore
+
+/// The Video tab. The library is read from disk the first time the tab is shown, not at launch.
+struct VideoTab: View {
+    var body: some View { VideoLibraryView() }
+}
+
+/// The reader's own videos: copies kept in the app, or links to files left where they are.
+struct VideoLibraryView: View {
+    var library: VideoLibraryStore = .shared
+    var playback: VideoPlaybackController = .shared
+    /// The dictionary each opened player looks words up in.
+    var makeLookup: () -> PodcastTranscriptLookup = { PodcastTranscriptLookup() }
+    @State private var importing = false
+    @State private var importFolder = false
+    @State private var importStorage: VideoStorage = .copy
+    @State private var selectedMovie: LocalMovie?
+    @State private var removing: LocalMovie?
+    @State private var search = ""
+
+    /// A player cannot be put on screen over a picker or an alert; a finished import waits.
+    private var canPresentPlayback: Bool { !importing && removing == nil && library.error == nil }
+
+    private var movies: [LocalMovie] {
+        library.movies.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
+            .sorted { library.state(for: $0).position.date > library.state(for: $1).position.date }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(movies) { movie in
+                    row(movie)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("Remove", systemImage: "trash", role: .destructive) { removing = movie }
+                        }
+                        .contextMenu {
+                            if movie.isExternal {
+                                Button("Reconnect video…", systemImage: "externaldrive") { beginImport(storage: .external) }
+                            }
+                            Button("Remove…", systemImage: "trash", role: .destructive) { removing = movie }
+                        }
+                }
+            }
+            .overlay {
+                if library.movies.isEmpty {
+                    ContentUnavailableView {
+                        Label("No videos", systemImage: "play.rectangle")
+                    } description: {
+                        Text("Add a video and its Japanese subtitles, then tap a word in a subtitle to look it up. MKV, MP4 and more; SRT, ASS and WebVTT.")
+                    } actions: {
+                        Button("Add video & subtitles…") { beginImport() }
+                            .buttonStyle(.borderedProminent).accessibilityIdentifier("video-add")
+                        Button("Play from a drive…") { beginImport(storage: .external) }
+                            .accessibilityIdentifier("video-add-external")
+                    }
+                } else if movies.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                }
+            }
+            .navigationTitle("Video")
+            .searchable(text: $search, prompt: "Find a video")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Section("Copy into the app") {
+                            Button("Add video & subtitles…", systemImage: "doc.badge.plus") { beginImport() }
+                            Button("Add a folder…", systemImage: "folder.badge.plus") { beginImport(folder: true) }
+                        }
+                        Section("Leave on the drive") {
+                            Button("Play from a drive…", systemImage: "externaldrive") { beginImport(storage: .external) }
+                            Button("Add a drive folder…", systemImage: "externaldrive.badge.plus") { beginImport(folder: true, storage: .external) }
+                        }
+                    } label: { Label("Add", systemImage: "plus") }
+                    .accessibilityIdentifier("video-add-menu")
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: importFolder ? [.folder] : [.data, .movie, .plainText], allowsMultipleSelection: true) { result in
+            switch result {
+            // Start the video just opened; a folder of several episodes stays in the list.
+            case .success(let urls):
+                Diagnostics.record("picker.selection_returned", ["count": .count(urls.count), "folder": .flag(importFolder)])
+                let storage = importStorage
+                Task { await library.importURLs(urls, openForPlayback: true, storage: storage) }
+            case .failure(let error):
+                Diagnostics.failure("picker.failed", error); library.error = error.localizedDescription
+            }
+        }
+        .onChange(of: library.requestedPlayback?.id, initial: true) { _, _ in presentRequestedPlayback() }
+        .onChange(of: canPresentPlayback) { _, ready in if ready { presentRequestedPlayback() } }
+        .videoPlayerPresentation(item: $selectedMovie) { movie in
+            VideoPlayerView(movie: movie, library: library, playback: playback, lookup: makeLookup())
+        }
+        .overlay {
+            if let status = library.importStatus {
+                VStack(spacing: 16) { ProgressView(); Text(status).lineLimit(3) }
+                    .padding(30).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            }
+        }
+        .confirmationDialog(removing.map { "Remove “\($0.title)”?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { movie in
+            Button(movie.isExternal ? "Remove from the list" : "Delete the copy in this app", role: .destructive) { library.remove(movie) }
+        } message: { movie in
+            Text(movie.isExternal
+                 ? "The video stays on its drive. Your place in it is kept in case you add it again."
+                 : "The copy this app made is deleted; the file you added it from is not touched. Your place in it is kept in case you add it again.")
+        }
+        .alert("Video", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
+            Button("OK") { library.error = nil }
+        } message: { Text(library.error ?? "") }
+    }
+
+    private func beginImport(folder: Bool = false, storage: VideoStorage = .copy) {
+        Diagnostics.record("picker.open_requested", ["folder": .flag(folder), "external": .flag(storage == .external)])
+        importFolder = folder; importStorage = storage; importing = true
+    }
+
+    private func presentRequestedPlayback() {
+        // A completed import can arrive under another picker or alert. Keep it until that closes,
+        // instead of starting a player that UIKit cannot put on screen.
+        guard let request = library.requestedPlayback, canPresentPlayback else { return }
+        library.requestedPlayback = nil
+        if selectedMovie?.id == request.movie.id, playback.movie?.id == request.movie.id {
+            // Attaching subtitles to the video that is playing keeps its session and its pause.
+            playback.refreshMovie(request.movie)
+        }
+        selectedMovie = request.movie
+    }
+
+    private func row(_ movie: LocalMovie) -> some View {
+        let state = library.state(for: movie)
+        return Button { selectedMovie = movie } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(movie.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                HStack(spacing: 12) {
+                    Label(movie.subtitleFile == nil ? "No subtitles yet" : "Japanese subtitles", systemImage: "captions.bubble")
+                    if movie.isExternal { Label("On a drive", systemImage: "externaldrive") }
+                    Spacer(minLength: 0)
+                    Text(state.duration.value > 0
+                         ? "\(TimeLabel.format(state.position.value)) / \(TimeLabel.format(state.duration.value))"
+                         : TimeLabel.format(state.position.value))
+                        .monospacedDigit()
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                ProgressView(value: min(1, state.position.value / max(1, state.duration.value)))
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 4)
+        }
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("video-row-\(movie.id)")
+    }
+}

@@ -138,6 +138,9 @@ struct BookshelfView: View {
             Tab("Podcasts", systemImage: "headphones", value: 4) {
                 PodcastsTab().environment(\.horizontalSizeClass, contentSizeClass)
             }
+            Tab("Video", systemImage: "play.rectangle", value: 5) {
+                VideoTab().environment(\.horizontalSizeClass, contentSizeClass)
+            }
             Tab("Settings", systemImage: "gearshape", value: 2) {
                 NavigationStack {
                     List {

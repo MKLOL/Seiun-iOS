@@ -1,0 +1,172 @@
+//
+//  VideoSubtitleView.swift
+//  Hoshi Reader
+//
+//  Brought over from Hoshi Video.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+
+import SwiftUI
+import WebKit
+import ViewerCore
+
+/// A tapped word, where it sits in the player, and how to mark the part a dictionary matched:
+/// `highlight` takes the UTF-16 offset in the cue at which the match ends.
+struct SubtitleWordSelection {
+    let tap: VideoSubtitleTap
+    var rect: CGRect
+    /// The whole line the word is in, readings included, in the same space as `rect`.
+    var line = CGRect.zero
+    let highlight: @MainActor (Int) async -> Bool
+}
+
+/// Frames of the parts of a subtitle row that own taps: the text box and its trailing control. The
+/// row itself spans the whole picture width, so the player uses these to treat taps beside them as
+/// taps on the picture. They are measured in the panel's own coordinate space, which the player
+/// names on the subtitle panel: a frame taken in an outer space went stale when the panel grew
+/// and moved for a taller cue, while a position inside the panel does not depend on where it sits.
+nonisolated struct SubtitleHitRegionsKey: PreferenceKey {
+    static let coordinateSpace = "subtitle-panel"
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+/// A subtitle line whose translucent box hugs the rendered text. The web view keeps the full row
+/// width so line wrapping never depends on the box; it reports the text's own size and the box,
+/// margins, and trailing control are laid out around that measurement.
+struct TappableSubtitle<Trailing: View>: View {
+    let text: String
+    let fontSize: Double
+    var showFurigana = true
+    var readings: [SubtitleReading] = []
+    var scanLength = 32
+    var isLookupActive = false
+    var isSelectedCue = false
+    var boxOpacity = 0.58
+    var trailingWidth: CGFloat = 65
+    var onBackgroundTap: () -> Void = {}
+    var onTap: (SubtitleWordSelection) -> Void
+    @ViewBuilder var trailing: () -> Trailing
+    @State private var size = CGSize(width: 0, height: 70)
+    @State private var frame: CGRect = .zero
+    @State private var rowFrame: CGRect = .zero
+    @State private var boxFrame: CGRect = .zero
+    @State private var trailingFrame: CGRect = .zero
+    private let horizontalMargin: CGFloat = 16, verticalMargin: CGFloat = 6, gap: CGFloat = 10
+    var body: some View {
+        let boxWidth = size.width > 0 ? size.width + 2 * horizontalMargin : nil
+        SubtitleWebContent(text: text, fontSize: fontSize, showFurigana: showFurigana, readings: readings, scanLength: scanLength, isLookupActive: isLookupActive, isSelectedCue: isSelectedCue, size: $size, onBackgroundTap: onBackgroundTap) { selection in
+            var positioned = selection
+            positioned.rect = selection.rect.offsetBy(dx: frame.minX, dy: frame.minY)
+            positioned.line = frame
+            onTap(positioned)
+        }
+            .frame(height: size.height)
+            .frame(maxWidth: .infinity)
+            // The identifier belongs to the text only; the trailing control keeps its own.
+            .accessibilityIdentifier("current-subtitle")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("player")) } action: { frame = $0 }
+            .padding(.vertical, verticalMargin)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { rowFrame = $0 }
+            // Nothing is drawn until the text has been measured: an unconstrained frame would flash a full-row band.
+            .background {
+                if let boxWidth {
+                    RoundedRectangle(cornerRadius: 12).fill(.black.opacity(boxOpacity)).frame(width: boxWidth)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { boxFrame = $0 }
+                }
+            }
+            .overlay {
+                if let boxWidth {
+                    // Measure inside the offset: a modifier outside it would report the un-offset frame.
+                    trailing()
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { trailingFrame = $0 }
+                        .offset(x: boxWidth / 2 + gap + trailingWidth / 2)
+                }
+            }
+            // Until the text is measured the whole row keeps its taps, so a tap on text that has
+            // just appeared cannot be taken for a tap beside it.
+            .preference(key: SubtitleHitRegionsKey.self, value: boxWidth == nil ? [rowFrame] : [boxFrame, trailingFrame])
+    }
+}
+
+private struct SubtitleWebContent: UIViewRepresentable {
+    let text: String
+    let fontSize: Double
+    let showFurigana: Bool
+    let readings: [SubtitleReading]
+    let scanLength: Int
+    let isLookupActive: Bool
+    let isSelectedCue: Bool
+    @Binding var size: CGSize
+    var onBackgroundTap: () -> Void
+    var onTap: (SubtitleWordSelection) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        // Subtitle size belongs to Subtitle Settings. Keep fast taps and pinches
+        // from magnifying this embedded text surface independently of the picture.
+        config.ignoresViewportScaleLimits = false
+        config.userContentController.add(context.coordinator, name: "lookup")
+        config.userContentController.add(context.coordinator, name: "size")
+        config.userContentController.add(context.coordinator, name: "backgroundTap")
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false; view.backgroundColor = .clear
+        view.scrollView.isScrollEnabled = false
+        view.scrollView.pinchGestureRecognizer?.isEnabled = false
+        context.coordinator.webView = view
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        let signature = "\(text)|\(fontSize)|\(showFurigana)|\(readings)"
+        // Clear the highlight once when the popup closes, not on every 100 ms clock update.
+        if context.coordinator.selectedCue != isSelectedCue {
+            context.coordinator.selectedCue = isSelectedCue
+            if !isSelectedCue { view.evaluateJavaScript("document.querySelectorAll('.selected').forEach(e=>e.classList.remove('selected'))") }
+        }
+        guard context.coordinator.signature != signature else { return }
+        context.coordinator.signature = signature
+        let content = Furigana.html(Furigana.tokens(text, readings: readings), showReadings: showFurigana, interactive: true) {
+            !JapaneseTap.scan($0, limit: 1).isEmpty
+        }
+        view.loadHTMLString("""
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
+        *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
+        #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:2.05;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - 32px);margin:0 auto;user-select:none;-webkit-user-select:none}
+        ruby{ruby-position:over}rt{font-size:0.45em;font-weight:400;color:#c5cad5;user-select:none}span{cursor:pointer}.selected{color:#efba6b;background:rgba(239,186,107,.16);border-radius:3px}
+        </style></head><body><div id="subtitle">\(content)</div><script>
+        const root=document.getElementById('subtitle');
+        \(Furigana.subtitleTapScript)
+        const report=()=>{const r=root.getBoundingClientRect();webkit.messageHandlers.size.postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});};
+        new ResizeObserver(report).observe(root);report();
+        </script></body></html>
+        """, baseURL: nil)
+    }
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { view.configuration.userContentController.removeAllScriptMessageHandlers() }
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var parent: SubtitleWebContent
+        var signature = ""
+        var selectedCue = false
+        weak var webView: WKWebView?
+        init(parent: SubtitleWebContent) { self.parent = parent }
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame else { return }
+            if message.name == "backgroundTap" {
+                if parent.isLookupActive { parent.onBackgroundTap() }
+            } else if message.name == "size", let body = message.body as? [String: Any], let width = body["width"] as? Double, let height = body["height"] as? Double, width.isFinite, height.isFinite {
+                let size = CGSize(width: max(0, min(10000, width)), height: max(36, min(10000, height)))
+                if abs(parent.size.width - size.width) > 1 || abs(parent.size.height - size.height) > 1 { parent.size = size }
+            } else if message.name == "lookup", let body = message.body as? [String: Any], let request = body["request"] as? Int, let offset = body["offset"] as? Int,
+                      let x = body["x"] as? Double, let y = body["y"] as? Double, let width = body["width"] as? Double, let height = body["height"] as? Double, [x, y, width, height].allSatisfy(\.isFinite) {
+                guard let tap = VideoSubtitleTap(text: parent.text, offset: offset, scanLength: parent.scanLength) else { return }
+                let signature = self.signature
+                parent.onTap(SubtitleWordSelection(tap: tap, rect: CGRect(x: x, y: y, width: width, height: height),
+                                                   highlight: { [weak self] end in
+                    guard let self, self.signature == signature, let webView else { return false }
+                    return (try? await webView.callAsyncJavaScript("return await window.highlightMatchedWord(request, offset, end)",
+                        arguments: ["request": request, "offset": offset, "end": end], in: nil, contentWorld: .page) as? Bool) == true
+                }))
+            }
+        }
+    }
+}

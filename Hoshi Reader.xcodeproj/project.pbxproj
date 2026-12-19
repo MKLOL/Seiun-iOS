@@ -38,6 +38,7 @@
 		CFF8B660D1C5B8356965A0EE /* ReaderPreferencesParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3687A10FCC7BC8CDB166EAAE /* ReaderPreferencesParityTests.swift */; };
 		FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */; };
 		FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */; };
+		B1DE00000000000000000021 /* VideoPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DE00000000000000000121 /* VideoPlaybackTests.swift */; };
 		FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000103 /* RecentParitySafetyTests.swift */; };
 		FACE00000000000000000004 /* StatisticsDayParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000104 /* StatisticsDayParityTests.swift */; };
 		FACE00000000000000000005 /* HttpSyncTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000105 /* HttpSyncTransferTests.swift */; };
@@ -45,6 +46,7 @@
 		FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */; };
 		FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000108 /* MangaReadabilityParityTests.swift */; };
 		FACE00000000000000000009 /* PodcastTranscriptUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000109 /* PodcastTranscriptUITests.swift */; };
+		B1DE00000000000000000031 /* VideoPlayerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DE00000000000000000131 /* VideoPlayerUITests.swift */; };
 		FACE0000000000000000000A /* JapaneseFuriganaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE0000000000000000010A /* JapaneseFuriganaTests.swift */; };
 		FACE0000000000000000000B /* SentenceFontResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE0000000000000000010B /* SentenceFontResolverTests.swift */; };
 		FACE0000000000000000000C /* PodcastTranscriptAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE0000000000000000010C /* PodcastTranscriptAppearanceTests.swift */; };
@@ -108,6 +110,7 @@
 		F9466CAA7075C0723A644812 /* AiRequestLifetimeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AiRequestLifetimeTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptDataTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptPlaybackTests.swift; sourceTree = "<group>"; };
+		B1DE00000000000000000121 /* VideoPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlaybackTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000103 /* RecentParitySafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentParitySafetyTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000104 /* StatisticsDayParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsDayParityTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000105 /* HttpSyncTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HttpSyncTransferTests.swift; sourceTree = "<group>"; };
@@ -115,6 +118,7 @@
 		FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptHTTPTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000108 /* MangaReadabilityParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaReadabilityParityTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000109 /* PodcastTranscriptUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptUITests.swift; sourceTree = "<group>"; };
+		B1DE00000000000000000131 /* VideoPlayerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerUITests.swift; sourceTree = "<group>"; };
 		FACE0000000000000000010A /* JapaneseFuriganaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JapaneseFuriganaTests.swift; sourceTree = "<group>"; };
 		FACE0000000000000000010B /* SentenceFontResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SentenceFontResolverTests.swift; sourceTree = "<group>"; };
 		FACE0000000000000000010C /* PodcastTranscriptAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptAppearanceTests.swift; sourceTree = "<group>"; };
@@ -299,6 +303,7 @@
 			isa = PBXGroup;
 			children = (
 				FACE00000000000000000109 /* PodcastTranscriptUITests.swift */,
+				B1DE00000000000000000131 /* VideoPlayerUITests.swift */,
 				FACE0000000000000000010E /* StatisticsSyncUITests.swift */,
 				2AF5ED25EC2EA0F07E55F9EC /* CloudMangaDownloadUITests.swift */,
 				D709BE0160C18E9C202E7877 /* ZoomPopupUITests.swift */,
@@ -312,6 +317,7 @@
 			children = (
 				FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */,
 				FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */,
+				B1DE00000000000000000121 /* VideoPlaybackTests.swift */,
 				FACE00000000000000000103 /* RecentParitySafetyTests.swift */,
 				FACE00000000000000000104 /* StatisticsDayParityTests.swift */,
 				FACE00000000000000000105 /* HttpSyncTransferTests.swift */,
@@ -566,6 +572,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FACE00000000000000000009 /* PodcastTranscriptUITests.swift in Sources */,
+				B1DE00000000000000000031 /* VideoPlayerUITests.swift in Sources */,
 				FACE0000000000000000000E /* StatisticsSyncUITests.swift in Sources */,
 				3B33989DCC07AAFB7EE38493 /* CloudMangaDownloadUITests.swift in Sources */,
 				5784FD089920275CA0864F51 /* ZoomPopupUITests.swift in Sources */,
@@ -579,6 +586,7 @@
 			files = (
 				FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */,
 				FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */,
+				B1DE00000000000000000021 /* VideoPlaybackTests.swift in Sources */,
 				FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */,
 				FACE00000000000000000004 /* StatisticsDayParityTests.swift in Sources */,
 				FACE00000000000000000005 /* HttpSyncTransferTests.swift in Sources */,

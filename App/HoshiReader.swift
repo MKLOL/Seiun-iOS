@@ -76,6 +76,8 @@ struct SuiMangaApp: App {
                     PodcastTranscriptUITestFixture()
                 } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_STATISTICS"] == "1" {
                     StatisticsUITestFixture()
+                } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO"] == "1" {
+                    VideoUITestFixture()
                 } else { bookshelf }
                 #else
                 bookshelf

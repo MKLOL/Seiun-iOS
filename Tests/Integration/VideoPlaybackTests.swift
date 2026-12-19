@@ -1,0 +1,130 @@
+import XCTest
+import UIKit
+import ViewerCore
+@testable import Sui_Manga
+
+nonisolated final class VideoPlaybackTests: XCTestCase {
+    private static let subtitles = """
+    1
+    00:00:00,200 --> 00:00:02,800
+    猫が好きです。
+
+    2
+    00:00:03,400 --> 00:00:05,600
+    － 学校(がっこう)へ行く
+    """
+
+    /// A new video and its subtitle file, added together, play through VLC inside the app: the
+    /// clock runs, the line on screen follows it, a pause holds, a seek lands, and what was set
+    /// for the video is still there when the library is read again.
+    @MainActor func testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("Source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let video = source.appendingPathComponent("Test Clip.mp4")
+        try await VideoTestClip.write(to: video, seconds: 8)
+        let subtitle = source.appendingPathComponent("Test Clip.srt")
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
+        let root = folder.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = VideoLibraryStore(directory: root, defaults: defaults)
+        let added = await library.importURLs([video, subtitle], openForPlayback: true)
+        XCTAssertNil(library.error)
+        let movie = try XCTUnwrap(library.movies.first)
+        XCTAssertEqual(added?.id, movie.id)
+        XCTAssertEqual(movie.title, "Test Clip")
+        XCTAssertFalse(movie.isExternal, "A plain add keeps its own copy.")
+        XCTAssertNotNil(movie.subtitleFile, "The subtitle file chosen with the video belongs to it.")
+        XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id, "The video just added is the one to open.")
+        XCTAssertEqual(try library.track(for: movie)?.cues.map(\.text), ["猫が好きです。", "－ 学校(がっこう)へ行く"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.appendingPathComponent("Test Clip.mp4").path),
+                      "Adding a video never moves or deletes the file it came from.")
+
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow), "The hosted app has a window to draw into.")
+        let surface = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        try await Self.wait(60, "playback to start") { playback.isPlaying && playback.time > 0.6 }
+        XCTAssertNil(playback.error)
+        XCTAssertEqual(playback.duration, 8, accuracy: 1)
+        XCTAssertEqual(playback.track?.cues.count, 2)
+        try await Self.wait(20, "the first line to be on screen") { playback.activeCues.first?.text == "猫が好きです。" || playback.time > 2.8 }
+        XCTAssertLessThan(playback.time, 2.8, "The first line was reached while it was being spoken.")
+
+        playback.pause()
+        XCTAssertFalse(playback.intendsToPlay)
+        let paused = playback.time
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(playback.time, paused, accuracy: 0.15, "A paused video does not move on.")
+
+        playback.seek(4.2)
+        try await Self.wait(30, "the seek to land") { abs(playback.time - 4.2) < 0.7 && !playback.isOpening }
+        XCTAssertFalse(playback.intendsToPlay, "Seeking while paused stays paused.")
+        XCTAssertEqual(playback.activeCues.first?.text, "－ 学校(がっこう)へ行く")
+
+        playback.setDelay(1.5)
+        XCTAssertEqual(playback.activeCues.first?.text, "猫が好きです。", "A positive delay shows each line later.")
+        playback.setSpeed(1.25)
+        playback.close()
+        let state = library.state(for: movie)
+        XCTAssertEqual(state.position.value, 4.2, accuracy: 0.7)
+        XCTAssertEqual(state.delay.value, 1.5)
+        XCTAssertEqual(state.speed.value, 1.25)
+
+        let reopened = VideoLibraryStore(directory: root, defaults: defaults)
+        XCTAssertEqual(reopened.movies.map(\.id), [movie.id])
+        XCTAssertEqual(reopened.state(for: movie).delay.value, 1.5)
+        XCTAssertEqual(reopened.writer, library.writer, "One device keeps one identity for its saved choices.")
+
+        reopened.remove(movie)
+        XCTAssertTrue(reopened.movies.isEmpty)
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Media").path)) ?? [], [],
+                       "Removing a video deletes the copy the app made.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path), "The file it was added from is not touched.")
+        XCTAssertEqual(reopened.state(for: movie).delay.value, 1.5, "Its place and settings wait for it to be added again.")
+    }
+
+    /// A tap looks up from the tapped character onward, without a reading written inline, and a
+    /// speaker dash before the word is not taken for the text that precedes it.
+    @MainActor func testSubtitleTapBuildsTheLookupFromTheTappedCharacter() throws {
+        let line = "－ 学校(がっこう)へ行く"
+        let offset = (line as NSString).range(of: "学").location
+        let tap = try XCTUnwrap(VideoSubtitleTap(text: line, offset: offset, scanLength: 16))
+        XCTAssertEqual(tap.query, "学校へ行く")
+        XCTAssertEqual(tap.precedingText, "", "A speaker dash is not a word before this one.")
+        XCTAssertEqual(tap.endOffset(matched: nil), offset + 1, "Without a match the tapped character alone is marked.")
+        XCTAssertEqual(tap.endOffset(matched: "学校"), offset + 2, "A reading that follows the match is not part of it.")
+        XCTAssertEqual(tap.endOffset(matched: "学校へ"), offset + ("学校(がっこう)へ" as NSString).length,
+                       "A reading inside the match is marked with it, as the line is written.")
+
+        let later = try XCTUnwrap(VideoSubtitleTap(text: "猫が好きです。", offset: 2, scanLength: 16))
+        XCTAssertEqual(later.query, "好きです")
+        XCTAssertFalse(later.precedingText.isEmpty, "The words before a tap tell a particle from a word start.")
+        XCTAssertNil(VideoSubtitleTap(text: "猫が好きです。", offset: 99, scanLength: 16))
+        XCTAssertNil(VideoSubtitleTap(text: "...", offset: 0, scanLength: 16), "Punctuation is nothing to look up.")
+    }
+
+    private static func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("VideoPlaybackTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @MainActor private static func wait(_ seconds: Double, _ what: String, file: StaticString = #filePath, line: UInt = #line,
+                                        until condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            guard Date() < deadline else { XCTFail("Timed out waiting for \(what).", file: file, line: line); throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+}
