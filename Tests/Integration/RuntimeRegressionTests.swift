@@ -4,6 +4,21 @@ import WebKit
 @testable import Sui_Manga
 
 nonisolated final class RuntimeRegressionTests: XCTestCase {
+    func testSeiunDisplayNamePreservesInstallationLinksAndBackupFormat() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Seiun")
+        XCTAssertEqual(info["CFBundleName"] as? String, "Seiun")
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.ristache.sui")
+        let links = try XCTUnwrap(info["CFBundleURLTypes"] as? [[String: Any]])
+        XCTAssertTrue(links.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains("suimanga") == true })
+
+        let exports = try XCTUnwrap(info["UTExportedTypeDeclarations"] as? [[String: Any]])
+        let backup = try XCTUnwrap(exports.first { $0["UTTypeIdentifier"] as? String == "com.ristache.sui.backup" })
+        XCTAssertEqual(backup["UTTypeDescription"] as? String, "Seiun Backup")
+        let tags = try XCTUnwrap(backup["UTTypeTagSpecification"] as? [String: Any])
+        XCTAssertEqual(tags["public.filename-extension"] as? String, "suimanga")
+    }
+
     @MainActor func testPronunciationStartsLocalAndMigratesOnlyTheBundledService() throws {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: "audioSources")
@@ -98,7 +113,9 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         }
         let captured = DiagnosticsLog.capturedCrashes(in: directory)
         XCTAssertEqual(captured.map(\.time), (2..<7).reversed().map { start.addingTimeInterval(Double($0)) })
-        XCTAssertTrue(try XCTUnwrap(captured.first).text.contains("Reason: index 6 beyond bounds\n\n0 CoreFoundation\n1 Hoshi Reader"))
+        let crash = try XCTUnwrap(captured.first)
+        XCTAssertTrue(crash.text.hasPrefix("Captured Seiun crash\n"))
+        XCTAssertTrue(crash.text.contains("Reason: index 6 beyond bounds\n\n0 CoreFoundation\n1 Hoshi Reader"))
 
         let app = DiagnosticsReport.App(bundle: "com.example.hoshi", version: "1.0 (1)", system: "27.0.0", device: "iPad14,1")
         XCTAssertTrue(DiagnosticsReport(app: app).text.contains("Nothing has been recorded."))
@@ -106,12 +123,15 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
             DiagnosticEvent(kind: .pageProcess, time: start, version: "1.0 (1)", title: "Manga page process ended", details: ["On screen: yes"]),
             DiagnosticEvent(kind: .crash, time: start, version: "1.0 (1)", title: "EXC_CRASH (SIGABRT)", details: ["iOS: 27.0"], trace: long)])
         XCTAssertEqual(report.sections.map { String($0.prefix(while: { $0 != "\n" })) },
-                       ["Sui Manga Reader Diagnostics", "Captured Crash 1", "Crash 1", "Page Restart 1"])
+                       ["Seiun Diagnostics", "Captured Crash 1", "Crash 1", "Page Restart 1"])
         XCTAssertTrue(report.sections[0].hasSuffix("Bundle: com.example.hoshi\nVersion: 1.0 (1)\niOS: 27.0.0\nDevice: iPad14,1"))
         XCTAssertTrue(report.sections[2].contains("Time: 2027-01-15T08:00:00Z\nVersion: 1.0 (1)\nEXC_CRASH (SIGABRT)\niOS: 27.0\nTrace:\naaaa"))
         XCTAssertTrue(report.sections[2].contains("[trace truncated"))
         XCTAssertFalse(report.text.contains("Nothing has been recorded."))
-        XCTAssertEqual(DiagnosticsReport.fileName(now: start), "sui-manga-diagnostics-20270115-080000.txt")
+        let filename = DiagnosticsReport.fileName(now: start)
+        XCTAssertEqual(filename, "seiun-diagnostics-20270115-080000.txt")
+        XCTAssertTrue(StorageCleanup.isAppTemporary(filename))
+        XCTAssertTrue(StorageCleanup.isAppTemporary("sui-manga-diagnostics-20270115-080000.txt"))
     }
 
     /// Storage Cleanup offers only files the app is known to leave behind, never one written

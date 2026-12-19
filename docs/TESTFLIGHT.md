@@ -1,8 +1,8 @@
-# Shipping Sui Manga to TestFlight
+# Shipping Seiun to TestFlight
 
 ## Apple account setup
 
-Use a paid Apple Developer team with access to the app record for `com.ristache.sui`. Choose the app name in App Store Connect and associate the app ID with the private CloudKit container `iCloud.com.ristache.sui`. Deploy the container schema for TestFlight. The [App Store checklist](APP_STORE_CHECKLIST.md) covers rights, listing materials and device acceptance. See Apple’s [app record instructions](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/) and [CloudKit deployment guide](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema).
+Use a paid Apple Developer team with access to the app record for `com.ristache.sui`. Confirm **Seiun – Japanese Immersion** in App Store Connect and associate the app ID with the private CloudKit container `iCloud.com.ristache.sui`. Deploy the container schema for TestFlight. The [App Store checklist](APP_STORE_CHECKLIST.md) covers rights, listing materials and device acceptance. See Apple’s [app record instructions](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/) and [CloudKit deployment guide](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema).
 
 Configure automatic signing for the team's Xcode account or a team API key with provisioning access. Set `TEAM_ID` in the ignored `.shipenv` file alongside `ship.sh`, or in the shell environment. To upload, configure one of these credential pairs there.
 

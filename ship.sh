@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Sui Manga and push a new build to TestFlight.
+# Build Seiun and push a new build to TestFlight.
 #
 # One-time setup: create .shipenv next to this script (it is gitignored):
 #
@@ -126,7 +126,7 @@ if [[ -z "${VIRTUAL_ENV:-}" && -x build/parity-python/bin/python ]]; then
 fi
 bash tools/prepare-hoshi-core.sh
 "$GATE_PYTHON" tools/test_ios_parity.py
-echo "==> Sui Manga ${MARKETING} (${BUILD_NUM})  team ${TEAM_ID}"
+echo "==> Seiun ${MARKETING} (${BUILD_NUM})  team ${TEAM_ID}"
 
 # --- archive -----------------------------------------------------------------
 rm -rf "$ARCHIVE"

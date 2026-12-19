@@ -46,7 +46,7 @@ else
     [[ "$1" == -exportArchive ]]
     if [[ "${FAIL_STAGE:-}" == export ]]; then exit 1; fi
     mkdir -p build/testflight/export
-    touch 'build/testflight/export/Sui Manga.ipa'
+    touch 'build/testflight/export/Seiun.ipa'
     echo export >> calls
 fi
 """)

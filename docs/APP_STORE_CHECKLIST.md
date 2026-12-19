@@ -1,4 +1,6 @@
-# Sui Manga Reader App Store submission
+# Seiun – Japanese Immersion
+
+## App Store submission
 
 Release candidate 1.2.0 (12) · iOS 18 or later · iPhone and iPad · `com.ristache.sui`
 
@@ -15,8 +17,8 @@ Release candidate 1.2.0 (12) · iOS 18 or later · iPhone and iPad · `com.rista
 
 | Field | English listing |
 | --- | --- |
-| Name | Sui Manga Reader *(owner to confirm final name)* |
-| Subtitle | Japanese Manga, Podcasts & Video |
+| Name | Seiun – Japanese Immersion |
+| Subtitle | Manga, Books, Podcasts & Video |
 | Primary category | Books |
 | Keywords | Japanese,manga,podcast,video,subtitles,dictionary,reader,Mokuro,furigana,offline,EPUB,kanji |
 | Support URL | https://dragos.games/sui-manga |
@@ -70,4 +72,4 @@ The Video tab ([how it works](IOS_VIDEO.md)) is in the source but has not been t
 5. From **Podcasts**, tap **+** and choose the supplied Japanese sample recording, then **Transcribe** and **Read along**. Tap a line to play from it and tap a word to look it up. Lock the screen to confirm playback continues: this is the public feature that uses the background audio mode. Supply a short recording you own for this step; it is not in the repository yet.
 6. From **Video**, tap **+** → **Add video & subtitles…** and choose the supplied sample video and Japanese `.srt` file (or open the video directly from Files). Confirm playback starts, tap a word in the subtitle to pause and open its dictionary card, close the card to resume, and rotate an iPhone sideways for full-screen playback. Supply a short video and Japanese subtitle file you own for this step; neither is in the repository yet.
 
-Version 1.2.0 uses the Android 彗漫画 icon. The iOS app handles its own dictionary search. Online pronunciation uses sources supplied by the reader. This release ships a single app bundle.
+The app appears as **Seiun** on the Home Screen. Its name comes from 星雲, Japanese for “nebula”. The iOS app handles its own dictionary search. Online pronunciation uses sources supplied by the reader. This release ships a single app bundle.

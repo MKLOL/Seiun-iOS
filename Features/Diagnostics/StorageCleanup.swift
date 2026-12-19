@@ -53,7 +53,7 @@ nonisolated struct StorageCleanup: Sendable {
             category(.imports, "Interrupted imports",
                      "Manga and dictionaries that were only partly unpacked.", imports, idle: Self.idle),
             category(.received, "Files received from other apps",
-                     "Copies iOS made of files opened in Sui Manga Reader, left behind after their import.",
+                     "Copies iOS made of files opened in Seiun, left behind after their import.",
                      children(of: received), idle: Self.receivedIdle)
         ].compactMap { $0 }
     }
@@ -71,7 +71,8 @@ nonisolated struct StorageCleanup: Sendable {
     /// Names the app gives its own files in the temporary directory. WebKit and iOS keep files
     /// there too, and those are not the app's to remove.
     static func isAppTemporary(_ name: String) -> Bool {
-        let prefixes = ["hoshi-restore-", "hoshi-sync-stage-", "hoshi-sync-upload-", "hoshi-diagnostics-", "sui-manga-diagnostics-",
+        let prefixes = ["hoshi-restore-", "hoshi-sync-stage-", "hoshi-sync-upload-",
+                        "hoshi-diagnostics-", "sui-manga-diagnostics-", "seiun-diagnostics-",
                         "hoshi-picture-", "recording-restore-", "recording-backup-",
                         "NewsImport-", "MokuroImport-", "sasayaki-", "podcast-"]
         if prefixes.contains(where: name.hasPrefix) || name.hasSuffix(".hoshi") || name.hasSuffix(".suimanga") { return true }

@@ -88,7 +88,7 @@
 		3687A10FCC7BC8CDB166EAAE /* ReaderPreferencesParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReaderPreferencesParityTests.swift; sourceTree = "<group>"; };
 		48568A462F1E7F5C00F9C126 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		48C8125E2F5F47C000127630 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
-		48D95BC52F1BF4D80074AD70 /* Sui Manga.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Sui Manga.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		48D95BC52F1BF4D80074AD70 /* Seiun.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Seiun.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		5EE6364803C44F1297A0F86A /* StatisticsParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StatisticsParityTests.swift; sourceTree = "<group>"; };
 		5FF6364803C44F1297A0F86B /* PodcastParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PodcastParityTests.swift; sourceTree = "<group>"; };
 		5FF6364803C44F1297A0F86C /* UsageParityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UsageParityTests.swift; sourceTree = "<group>"; };
@@ -277,7 +277,7 @@
 				48568A7B2F1E926300F9C126 /* Models */,
 				48568A7D2F1E926300F9C126 /* Util */,
 				48568A462F1E7F5C00F9C126 /* Assets.xcassets */,
-				48D95BC52F1BF4D80074AD70 /* Sui Manga.app */,
+				48D95BC52F1BF4D80074AD70 /* Seiun.app */,
 				FD3BCB23D1FB45B1866D45D1 /* Version.xcconfig */,
 				48C8125E2F5F47C000127630 /* PrivacyInfo.xcprivacy */,
 				937B9310E9D6E712C5243510 /* UITests */,
@@ -400,8 +400,8 @@
 				B1DE00000000000000000003 /* ViewerCore */,
 				B1DE00000000000000000013 /* VLCKit */,
 			);
-			productName = "Sui Manga";
-			productReference = 48D95BC52F1BF4D80074AD70 /* Sui Manga.app */;
+			productName = "Seiun";
+			productReference = 48D95BC52F1BF4D80074AD70 /* Seiun.app */;
 			productType = "com.apple.product-type.application";
 		};
 		8EC4C6A0FF73A14FAB0DD522 /* HoshiReaderUITests */ = {
@@ -670,7 +670,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Sui Manga.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Sui Manga";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Seiun.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Seiun";
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -817,13 +817,13 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "HoshiReader-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Sui Manga Reader";
+				INFOPLIST_KEY_CFBundleDisplayName = Seiun;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Allow Sui Manga to send flashcards to AnkiConnect on your local network.";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Allow Sui Manga to save images to your photo library.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Sui Manga transcribes recordings you add on this device so you can read along.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Allow Seiun to send flashcards to AnkiConnect on your local network.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Allow Seiun to save images to your photo library.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Seiun transcribes recordings on this device so you can read along.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -837,7 +837,8 @@
 				LIBRARY_SEARCH_PATHS = "$(inherited)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(TARGET_TEMP_DIR)/libhoshi_core.a");
 				PRODUCT_BUNDLE_IDENTIFIER = com.ristache.sui;
-				PRODUCT_NAME = "Sui Manga";
+				PRODUCT_MODULE_NAME = Sui_Manga;
+				PRODUCT_NAME = Seiun;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -862,13 +863,13 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "HoshiReader-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Sui Manga Reader";
+				INFOPLIST_KEY_CFBundleDisplayName = Seiun;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Allow Sui Manga to send flashcards to AnkiConnect on your local network.";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Allow Sui Manga to save images to your photo library.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Sui Manga transcribes recordings you add on this device so you can read along.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Allow Seiun to send flashcards to AnkiConnect on your local network.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Allow Seiun to save images to your photo library.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Seiun transcribes recordings on this device so you can read along.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -882,7 +883,8 @@
 				LIBRARY_SEARCH_PATHS = "$(inherited)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(TARGET_TEMP_DIR)/libhoshi_core.a");
 				PRODUCT_BUNDLE_IDENTIFIER = com.ristache.sui;
-				PRODUCT_NAME = "Sui Manga";
+				PRODUCT_MODULE_NAME = Sui_Manga;
+				PRODUCT_NAME = Seiun;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -930,7 +932,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Sui Manga.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Sui Manga";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Seiun.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Seiun";
 			};
 			name = Debug;
 		};

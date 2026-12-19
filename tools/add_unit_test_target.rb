@@ -18,7 +18,7 @@ unless test_target
   test_target.add_dependency(app)
   test_target.build_configurations.each do |config|
     s = config.build_settings
-    s['TEST_HOST'] = '$(BUILT_PRODUCTS_DIR)/Sui Manga.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Sui Manga'
+    s['TEST_HOST'] = '$(BUILT_PRODUCTS_DIR)/Seiun.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Seiun'
     s['BUNDLE_LOADER'] = '$(TEST_HOST)'
     s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.ristache.sui.tests'
     s['PRODUCT_NAME'] = '$(TARGET_NAME)'

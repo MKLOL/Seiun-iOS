@@ -23,7 +23,7 @@ struct FirstLaunchSetupView: View {
                 .padding(padding)
                 .frame(maxWidth: .infinity)
             }
-            .navigationTitle("Welcome to Sui Manga Reader")
+            .navigationTitle("Welcome to Seiun")
             .navigationBarTitleDisplayMode(.inline)
         }
         .interactiveDismissDisabled()
@@ -117,7 +117,7 @@ struct PrivacyPolicyView: View {
     var body: some View {
         List {
             Section("Your library") {
-                Text("Sui Manga Reader stores your imported books, dictionaries and reading history on this device. The tutorial and its glossary work offline.")
+                Text("Seiun stores your imported books, dictionaries and reading history on this device. The tutorial and its glossary work offline.")
                 Text("Recordings you add to Japanese Podcasts are kept and transcribed on this device. The first transcription has iOS download Apple’s Japanese speech model; your audio and its transcript are not sent anywhere unless you back a recording up, which sends it to your library account or, without one, to your own iCloud.")
                 Text("Videos and subtitle files you add to Video stay on this device and are not sent anywhere.")
             }
@@ -131,7 +131,7 @@ struct PrivacyPolicyView: View {
             }
             Section("Usage reporting and diagnostics") {
                 Text("Optional usage reporting sends a random installation identifier, app and device details and aggregate settings and counts to dragos.games. Reports exclude titles and reading text. The server expires inactive installation records and old activity after 400 days. Turn reporting off in Advanced to stop sending and clear the local identifier.")
-                Text("Diagnostics stay on your device unless you share them. Sui Manga Reader does not use advertising or cross-app tracking.")
+                Text("Diagnostics stay on your device unless you share them. Seiun does not use advertising or cross-app tracking.")
             }
             Section("Privacy contact") {
                 Text("Email ristachedragos@gmail.com for privacy questions or to request deletion of hosted data. Leave tokens and API keys out of the message.")

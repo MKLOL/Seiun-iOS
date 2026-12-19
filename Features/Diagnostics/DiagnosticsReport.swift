@@ -48,7 +48,7 @@ nonisolated struct DiagnosticsReport: Sendable {
 
     /// The header, then one block per record, newest first within each group.
     var sections: [String] {
-        var sections = [(["Sui Manga Reader Diagnostics"] + app.header).joined(separator: "\n")]
+        var sections = [(["Seiun Diagnostics"] + app.header).joined(separator: "\n")]
         for (index, crash) in capturedCrashes.enumerated() {
             sections.append(["Captured Crash \(index + 1)", "Time: \(Self.stamp(crash.time))", "Trace:", Self.bounded(crash.text)].joined(separator: "\n"))
         }
@@ -74,7 +74,7 @@ nonisolated struct DiagnosticsReport: Sendable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "sui-manga-diagnostics-\(formatter.string(from: now)).txt"
+        return "seiun-diagnostics-\(formatter.string(from: now)).txt"
     }
 
     static func stamp(_ date: Date) -> String { date.formatted(.iso8601) }

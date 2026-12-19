@@ -160,6 +160,7 @@ extension BookshelfNavigationUITests {
         app.launch()
         let dictionaryStep = app.buttons["dictionary-setup-continue"]
         XCTAssertTrue(dictionaryStep.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["Welcome to Seiun"].exists)
         XCTAssertTrue(app.staticTexts["Set up your dictionaries"].exists)
         dictionaryStep.tap()
         let start = app.buttons["read-tutorial-manga"]
