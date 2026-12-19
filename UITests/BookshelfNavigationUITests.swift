@@ -135,6 +135,23 @@ final class BookshelfNavigationUITests: XCTestCase {
 }
 
 extension BookshelfNavigationUITests {
+    @MainActor func testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = "http://localhost"
+        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
+        app.launch()
+        let podcasts = app.tabBars.buttons["Podcasts"]
+        XCTAssertTrue(podcasts.waitForExistence(timeout: 15), app.debugDescription)
+        podcasts.tap()
+        XCTAssertTrue(app.navigationBars["Japanese Podcasts"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["local-podcast-add-empty"].exists, "An empty list says how to add a recording.")
+        XCTAssertTrue(app.buttons["local-podcast-add"].exists)
+        XCTAssertFalse(app.segmentedControls["podcast-source"].exists, "Lessons belong to a library account.")
+        capture(app, "japanese-podcasts-empty")
+    }
+
     @MainActor func testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden() {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
