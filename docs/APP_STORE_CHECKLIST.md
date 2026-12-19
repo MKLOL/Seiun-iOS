@@ -48,7 +48,7 @@ The Video tab ([how it works](IOS_VIDEO.md)) is in the source but has not been t
 
 - [ ] **VLCKit licence.** VLCKit is LGPL-2.1 and is linked as a separate dynamic framework. About and the README name it. Confirm that the notice, the pinned version (`4.0.0-a22`) and VideoLAN's published source meet the licence for a store binary, together with the release clearance above.
 - [ ] **A pre-release player.** VideoLAN has not published a stable VLCKit 4.0. Decide whether an alpha is acceptable in a store release, and play real files on a device before deciding.
-- [ ] **Download size.** VLCKit adds about 100 MB to a simulator Debug build. Measure the thinned size of a release archive.
+- [ ] **Download size.** VLCKit is 47 MB of a 107 MB unsigned Release build for a device. Read the compressed download size App Store Connect reports for an uploaded build.
 - [ ] **Privacy manifest.** VLCKit ships no privacy manifest. Upload a build and read App Store Connect's reply for required-reason API warnings; anything it names has to be declared in the app's own manifest.
 - [ ] **Review sample.** Supply a short video you own and a Japanese subtitle file for it, and add a Video step to the review notes.
 - [ ] **Listing.** The description, keywords and screenshots do not mention video yet.

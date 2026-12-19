@@ -21,6 +21,8 @@ reader already has one.
 - Per video, remembered between launches: position, subtitle delay (positive is later), playback
   speed, subtitle size, furigana, height and background, picture crop and zoom, audio track.
 - With a keyboard: space plays and pauses, the arrow keys seek, **B** replays the previous line.
+- Turn an iPhone sideways and the picture takes the whole screen; the button in the corner brings
+  the controls back. The rest of the app stays upright on an iPhone, as before.
 
 ## Pieces
 
@@ -34,6 +36,7 @@ reader already has one.
 | Player | `Features/Video/Player/VideoPlayerView.swift` | The screen: picture, subtitles, transport, settings sheets, and the dictionary card. |
 | Subtitle text | `Features/Video/Player/VideoSubtitleView.swift`, `VideoSubtitleTap.swift` | Draws a line with readings in a web view and turns a tap into the text to look up. |
 | Tab | `Features/Video/Library/VideoLibraryView.swift` | The list, the file pickers, search and removal. |
+| Turning | `VideoOrientation` in `Features/Video/Player/VideoPlayerChrome.swift` | The app delegate asks it which way the device may turn: upright only on an iPhone unless a player is on screen, every way on an iPad. Leaving the player sideways turns the app upright again. |
 
 The file layout and `library.json` format are the ones Hoshi Video uses, so a library can be moved
 across later without conversion.
@@ -56,8 +59,9 @@ Hoshi Video has these and the reader's Video tab does not:
 ## Dependencies
 
 - **VLCKit** `4.0.0-a22` (LGPL-2.1), from VideoLAN's Swift package. VideoLAN has not published a
-  stable 4.0; this is the version Hoshi Video ships, pinned exactly. It is a dynamic framework of
-  about 100 MB in a simulator Debug build and carries no privacy manifest of its own.
+  stable 4.0; this is the version Hoshi Video ships, pinned exactly. It is a dynamic framework:
+  47 MB of the 107 MB unsigned Release build for a device, before the App Store compresses it. It
+  carries no privacy manifest of its own.
 - **Subtitle readers.** `ViewerCore/Subtitles.swift` reads SRT, ASS, SSA and WebVTT itself. It
   came over with the core, with its tests. The player depends on details of what it returns:
   WebVTT `<ruby>` boundaries and inline readings such as `学校(がっこう)` are kept as offsets so a
@@ -77,8 +81,12 @@ No real video is needed. `VideoTestClip` (Debug only) writes a short grey H.264 
   saved delay and speed, reopening, and removal that deletes the copy and leaves the source.
 - `UITests/VideoPlayerUITests.swift` with `HOSHI_UI_TESTING_VIDEO=1`: opens the player, checks in
   a screenshot that the lit picture fills exactly the place the layout gives it, taps a subtitle
-  word, and checks that the video pauses, the card opens, and closing it resumes.
-  `HOSHI_UI_TESTING_VIDEO_SIZE=1920x1080` and `HOSHI_UI_TESTING_VIDEO_SECONDS` change the clip.
+  word, and checks that the video pauses, the card opens, and closing it resumes. A second case
+  turns the device and checks the picture again each way, then leaves the player sideways and
+  checks that an iPhone's list is upright. A third opens the Video tab in the ordinary app and
+  checks the empty library. `HOSHI_UI_TESTING_VIDEO_SIZE=1920x1080` and
+  `HOSHI_UI_TESTING_VIDEO_SECONDS` change the clip.
+- `tools/test_ios_parity.py` runs these with the rest of the UI gate.
 
 Test playback is silent: VLC is given its dummy audio output.
 
@@ -92,4 +100,6 @@ Test playback is silent: VLC is given its dummy audio output.
 - A generated clip at 5 frames a second with reordered frames showed no picture for about four
   seconds: VLC dropped the frames as late. Ordinary video did not show this.
 - The video pauses when the app goes to the background and comes back at the same place.
-- Not checked on a device or on a Mac.
+- With the controls shown on a sideways iPhone the picture is small: title, picture and transport
+  are stacked, as on an iPad. The controls do not hide by themselves.
+- Not run on a device or on a Mac. The Release build for a device compiles and links.

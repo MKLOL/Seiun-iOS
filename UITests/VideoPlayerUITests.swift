@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class VideoPlayerUITests: XCTestCase {
     /// A generated clip plays in the player, a tapped subtitle word pauses it and opens the
@@ -20,19 +21,9 @@ final class VideoPlayerUITests: XCTestCase {
 
         let surface = app.otherElements["video-surface"]
         XCTAssertTrue(surface.waitForExistence(timeout: 20), app.debugDescription)
-        XCTAssertTrue(wait(30) { (surface.value as? String)?.hasPrefix("Video rendered") == true }, "VLC never drew a frame: \(String(describing: surface.value))")
         let play = app.buttons["video-play-pause"]
         XCTAssertTrue(wait { play.label == "Pause" }, "An opened video starts playing.")
-        // The clip is plain grey on a black player. Look at the pixels: VLC can report a picture
-        // while nothing reaches the screen, or draw it at another size than the layout believes.
-        var seen = "no screenshot"
-        XCTAssertTrue(wait(10) {
-            guard let lit = litArea(around: surface.frame, in: app) else { return false }
-            seen = "lit \(lit), surface \(surface.frame), \(String(describing: surface.value))"
-            return abs(lit.minX - surface.frame.minX) < 2 && abs(lit.maxX - surface.frame.maxX) < 2
-                && abs(lit.minY - surface.frame.minY) < 2 && abs(lit.maxY - surface.frame.maxY) < 2
-        }, "The picture does not fill its place on screen: \(seen)")
-        XCTAssertEqual(surface.frame.width / surface.frame.height, 16.0 / 9.0, accuracy: 0.02, "The clip keeps its shape.")
+        assertPictureFillsItsPlace(surface, in: app, "when the video opens")
 
         let subtitle = app.webViews["current-subtitle"]
         XCTAssertTrue(subtitle.waitForExistence(timeout: 15), app.debugDescription)
@@ -61,6 +52,57 @@ final class VideoPlayerUITests: XCTestCase {
         app.buttons["Done"].tap()
         app.buttons["video-back"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Leaving the player returns to the list.")
+    }
+
+    /// Turning the device resizes the picture. VLC attaches its own view to the surface late, and
+    /// one that keeps its old size shows the picture shifted or cut off while the layout is right.
+    @MainActor func testPictureFillsItsPlaceAfterTurningTheDevice() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
+        row.tap()
+        let surface = app.otherElements["video-surface"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 20), app.debugDescription)
+        assertPictureFillsItsPlace(surface, in: app, "upright")
+        let upright = surface.frame, phone = app.frame.width < 600
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { app.frame.width > app.frame.height }, "The player turns with the device.")
+        XCTAssertTrue(wait { surface.frame.width > upright.width + 1 }, "A wider screen gives a larger picture: \(surface.frame)")
+        assertPictureFillsItsPlace(surface, in: app, "on its side")
+        XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10), "Subtitles stay on screen: \(app.debugDescription)")
+        capture(app, "video-landscape")
+        let play = app.buttons["video-play-pause"]
+        if !play.isHittable {
+            // A phone on its side gives the screen to the picture; one button brings the controls back.
+            app.buttons["video-toggle-controls"].tap()
+            XCTAssertTrue(wait { play.isHittable }, "The controls come back: \(app.debugDescription)")
+            assertPictureFillsItsPlace(surface, in: app, "on its side with the controls shown")
+            capture(app, "video-landscape-controls")
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(wait { app.frame.height > app.frame.width })
+        assertPictureFillsItsPlace(surface, in: app, "upright again")
+
+        // Only the player turns on an iPhone. Left sideways, the rest of the app comes back upright.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { app.frame.width > app.frame.height })
+        if !app.buttons["video-back"].isHittable { app.buttons["video-toggle-controls"].tap() }
+        XCTAssertTrue(wait { app.buttons["video-back"].isHittable }, app.debugDescription)
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Leaving the player returns to the list.")
+        if phone {
+            XCTAssertTrue(wait(10) { app.frame.height > app.frame.width }, "The list is upright on a phone held sideways: \(app.frame)")
+            capture(app, "video-list-after-landscape")
+        }
     }
 
     /// The tab is part of the ordinary app, and an empty library says how to fill it.
@@ -93,12 +135,35 @@ final class VideoPlayerUITests: XCTestCase {
         return condition()
     }
 
+    /// The clip is plain grey on a black player. Look at the pixels: VLC can report a picture
+    /// while nothing reaches the screen, or draw it at another size than the layout believes.
+    @MainActor private func assertPictureFillsItsPlace(_ surface: XCUIElement, in app: XCUIApplication, _ when: String,
+                                                       file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(wait(30) { (surface.value as? String)?.hasPrefix("Video rendered") == true },
+                      "VLC never drew a frame \(when): \(String(describing: surface.value))", file: file, line: line)
+        var seen = "no screenshot"
+        XCTAssertTrue(wait(10) {
+            let frame = surface.frame
+            guard let lit = litArea(around: frame, in: app) else { return false }
+            seen = "lit \(lit), surface \(frame), \(String(describing: surface.value))"
+            return abs(lit.minX - frame.minX) < 2 && abs(lit.maxX - frame.maxX) < 2
+                && abs(lit.minY - frame.minY) < 2 && abs(lit.maxY - frame.maxY) < 2
+        }, "The picture does not fill its place on screen \(when): \(seen)", file: file, line: line)
+        XCTAssertEqual(surface.frame.width / surface.frame.height, 16.0 / 9.0, accuracy: 0.02, "The clip keeps its shape \(when).", file: file, line: line)
+    }
+
     /// The lit rectangle on screen, in points, found along the row and the column through the
     /// middle of `frame`. Everything around the picture is black.
     @MainActor private func litArea(around frame: CGRect, in app: XCUIApplication) -> CGRect? {
-        let window = app.windows.firstMatch.frame
-        guard let image = XCUIScreen.main.screenshot().image.cgImage, window.width > 0, frame.width > 1, frame.height > 1 else { return nil }
-        let scale = CGFloat(image.width) / window.width
+        let window = app.windows.firstMatch
+        let bounds = window.frame, shot = window.screenshot().image
+        guard bounds.width > 0, frame.width > 1, frame.height > 1, shot.size.width > 0 else { return nil }
+        // A screenshot of a turned device carries its turn as metadata. Redraw it the way it is seen.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = shot.scale; format.opaque = true
+        let seenImage = UIGraphicsImageRenderer(size: shot.size, format: format).image { _ in shot.draw(in: CGRect(origin: .zero, size: shot.size)) }
+        guard let image = seenImage.cgImage else { return nil }
+        let scale = CGFloat(image.width) / bounds.width
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
             guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
@@ -112,12 +177,14 @@ final class VideoPlayerUITests: XCTestCase {
             let offset = (y * image.width + x) * 4
             return max(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 60
         }
-        let row = min(image.height - 1, max(0, Int(frame.midY * scale))), column = min(image.width - 1, max(0, Int(frame.midX * scale)))
-        // Stay near the picture: the header above and the subtitles below are lit too.
-        let top = max(0, Int((frame.minY - 20) * scale)), bottom = min(image.height, Int((frame.maxY + 20) * scale))
+        let local = frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        let row = min(image.height - 1, max(0, Int(local.midY * scale))), column = min(image.width - 1, max(0, Int(local.midX * scale)))
+        // Stay near the picture: the header above and the controls below are lit too.
+        let top = max(0, Int((local.minY - 6) * scale)), bottom = min(image.height, Int((local.maxY + 6) * scale))
         let columns = (0..<image.width).filter { lit($0, row) }, rows = (top..<bottom).filter { lit(column, $0) }
         guard let left = columns.first, let right = columns.last, let first = rows.first, let last = rows.last else { return nil }
-        return CGRect(x: CGFloat(left) / scale, y: CGFloat(first) / scale, width: CGFloat(right - left + 1) / scale, height: CGFloat(last - first + 1) / scale)
+        return CGRect(x: bounds.minX + CGFloat(left) / scale, y: bounds.minY + CGFloat(first) / scale,
+                      width: CGFloat(right - left + 1) / scale, height: CGFloat(last - first + 1) / scale)
     }
 
     @MainActor private func capture(_ app: XCUIApplication, _ name: String) {

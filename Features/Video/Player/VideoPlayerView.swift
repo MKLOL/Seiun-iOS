@@ -23,6 +23,7 @@ struct VideoPlayerView: View {
     @Environment(\.closeVideoPlayer) private var closePlayer
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var lookup: PodcastTranscriptLookup
     @State private var lookupTask: Task<Void, Never>?
     /// The cue whose word is being looked up. Set at the tap, before the dictionary answers.
@@ -177,6 +178,9 @@ struct VideoPlayerView: View {
             }
         }
         .statusBarHidden(!controlsVisible)
+        // A phone on its side has no room for the picture between the title and the transport.
+        // The picture takes the screen; the corner button brings the controls back.
+        .onChange(of: heightClass, initial: true) { _, height in controlsVisible = height != .compact }
         .videoPlayerSession(id: movie.id, currentID: { playback.movie?.id },
                             open: {
                                 // One voice at a time: a podcast left playing stops for the video.

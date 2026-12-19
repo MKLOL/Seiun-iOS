@@ -195,6 +195,11 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return config
     }
 
+    /// Upright only on an iPhone, except while a video is playing.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        VideoOrientation.allowed
+    }
+
     func application(_ application: UIApplication,
                      handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {

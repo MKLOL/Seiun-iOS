@@ -28,6 +28,37 @@ enum VideoPlayerChrome {
     }
 }
 
+/// The app stays upright on an iPhone. A video is the one thing worth turning the phone for, so
+/// the player lifts that while it is on screen. An iPad already turns freely.
+@MainActor enum VideoOrientation {
+    /// A replacement player can appear before the one it replaces disappears, so this counts.
+    private static var players = 0
+
+    /// What the app delegate tells UIKit this device may turn to.
+    static var allowed: UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        return players > 0 ? .allButUpsideDown : .portrait
+    }
+
+    static func playerAppeared() { players += 1; if players == 1 { apply() } }
+    static func playerDisappeared() { players = max(0, players - 1); if players == 0 { apply() } }
+
+    private static func apply() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                var controller = window.rootViewController
+                while let current = controller {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = current.presentedViewController
+                }
+            }
+            // Leaving the player sideways puts the rest of the app upright again.
+            if players == 0 { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in } }
+        }
+    }
+}
+
 /// Player key commands take priority over focus navigation, but never over editing or an open
 /// panel. The player enables this only while those are closed.
 struct VideoPlayerKeyCommands: UIViewRepresentable {
@@ -101,6 +132,8 @@ extension View {
     func videoPlayerPresentation<Item: Identifiable, Content: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content) -> some View {
         fullScreenCover(item: item) { value in
             content(value).id(value.id).environment(\.closeVideoPlayer, { item.wrappedValue = nil })
+                .onAppear { VideoOrientation.playerAppeared() }
+                .onDisappear { VideoOrientation.playerDisappeared() }
         }
     }
 }
