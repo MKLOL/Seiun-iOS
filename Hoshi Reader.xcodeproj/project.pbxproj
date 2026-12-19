@@ -828,7 +828,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Allow Sui Manga to send flashcards to AnkiConnect on your local network.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Allow Sui Manga to save images to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Allow Sui Manga to save images to your photo library.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Sui Manga transcribes recordings you add on this device so you can read along.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -873,7 +873,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Allow Sui Manga to send flashcards to AnkiConnect on your local network.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Allow Sui Manga to save images to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Allow Sui Manga to save images to your photo library.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Sui Manga transcribes recordings you add on this device so you can read along.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

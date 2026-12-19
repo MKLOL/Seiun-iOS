@@ -24,9 +24,6 @@ struct AboutView: View {
                     Text("\(version)")
                         .foregroundStyle(.secondary)
                 }
-                .contentShape(Rectangle())
-                .onLongPressGesture { showPrivateAccess = true }
-                .accessibilityAction(named: "Private settings") { showPrivateAccess = true }
             }
 
             Section {

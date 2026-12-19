@@ -155,13 +155,15 @@
 		</dict>
 		<dict>
 			<!-- MokuroBookParser and HttpSyncReconciler read modificationDate/size of
-			     files inside the app's own Books container for cache invalidation and
-			     sync reconciliation, so C617.1: metadata of files inside the app container. -->
+			     files inside the app's own container (C617.1). VideoMediaImporter and
+			     VLCKit also stat user-selected video/subtitle files outside the container
+			     that the reader explicitly granted access to via the document picker (3B52.1). -->
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>C617.1</string>
+				<string>3B52.1</string>
 			</array>
 		</dict>
 		<dict>

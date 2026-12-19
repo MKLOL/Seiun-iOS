@@ -6,7 +6,7 @@
 ![Platform](https://img.shields.io/badge/platform-iOS-lightgrey)
 ![License](https://img.shields.io/github/license/Manhhao/Hoshi-Reader)
 
-Sui Manga Reader is a Japanese manga and EPUB reader. Its welcome screen offers JMdict English definitions and Jiten word frequencies for offline lookup. The included three-page comic, *The Bookmark Cat*, teaches bubble selection, copying, word lookup and importing Mokuro manga. Choose a folder, ZIP or CBZ with page images and their matching `.mokuro` text file. The sample and its glossary work offline.
+Sui Manga Reader is a Japanese immersion app for manga, EPUBs, podcasts, and video. Its welcome screen offers JMdict English definitions and Jiten word frequencies for offline lookup. The included three-page comic, *The Bookmark Cat*, teaches bubble selection, copying, word lookup and importing Mokuro manga. Choose a folder, ZIP or CBZ with page images and their matching `.mokuro` text file. The sample and its glossary work offline.
 
 The iOS app is based on [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader). See the [App Store checklist](docs/APP_STORE_CHECKLIST.md) for the release scope and remaining signing and submission work.
 
@@ -20,6 +20,7 @@ The iOS app is based on [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader).
 - **Audio support** for Yomitan online and **local audio** sources made for Ankiconnect Android
 - **AnkiMobile integration** with one-click mining
 - Support for all core handlebars used by [Lapis](https://github.com/donkuri/lapis)
+- **Japanese Podcasts** with on-device transcription (iOS 26+), clickable furigana transcripts, background playback, and optional iCloud or library backup ([how it works](docs/IOS_PODCASTS.md))
 - **Video** with tappable Japanese subtitles, for your own files ([how it works](docs/IOS_VIDEO.md))
 - **Optional iCloud reading statistics**
 - **Reading statistics**
