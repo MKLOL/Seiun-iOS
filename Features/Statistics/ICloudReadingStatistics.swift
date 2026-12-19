@@ -21,6 +21,7 @@ import Foundation
     private var generation = 0
     private var retries = 0
     private var nextNetworkAttempt = Date.distantPast
+    private var pendingAuthorization = false
     private var observers: [NSObjectProtocol] = []
 
     init(defaults: UserDefaults = .standard,
@@ -48,10 +49,12 @@ import Foundation
         nextNetworkAttempt = .distantPast
         if value {
             enabled = true
+            pendingAuthorization = true
             synchronize(authorize: true)
         } else {
             defaults.removeObject(forKey: Self.accountKey)
             enabled = false
+            pendingAuthorization = false
             message = ""
             publish([:])
         }
@@ -59,7 +62,7 @@ import Foundation
 
     func onForeground() {
         foreground = true
-        if enabled && running == nil { synchronize() }
+        if enabled && running == nil { synchronize(authorize: pendingAuthorization) }
     }
 
     func onBackground() {
@@ -71,7 +74,7 @@ import Foundation
     private func accountMayHaveChanged() {
         cancel()
         publish([:])
-        if enabled && foreground { synchronize() }
+        if enabled && foreground { synchronize(authorize: pendingAuthorization) }
     }
 
     private func cancel() {
@@ -137,6 +140,7 @@ import Foundation
                 try validate(current)
                 if authorize {
                     defaults.set(id, forKey: Self.accountKey)
+                    pendingAuthorization = false
                 } else if id != account {
                     throw ICloudStatisticsError.accountChanged
                 }
@@ -172,14 +176,15 @@ import Foundation
                 if (error as? ICloudStatisticsError) == .signedOut { publish([:]) }
                 if account == nil || (error as? ICloudStatisticsError) == .accountChanged {
                     enabled = false
+                    pendingAuthorization = false
                     defaults.removeObject(forKey: Self.accountKey)
                     publish([:])
                 }
                 message = error.localizedDescription
                 retries = min(retries + 1, 6)
                 let requestedDelay = (error as? CKError)?.retryAfterSeconds ?? 0
-                nextNetworkAttempt = Date.now.addingTimeInterval(requestedDelay)
                 wait = max(requestedDelay, pow(2.0, Double(retries)) * 5)
+                nextNetworkAttempt = Date.now.addingTimeInterval(wait)
             }
         }
         return running

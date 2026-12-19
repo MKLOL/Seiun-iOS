@@ -149,7 +149,7 @@ import CryptoKit
             for unit in units.sorted(by: { $0.key < $1.key }) {
                 try checkCurrent()
                 guard unit.finished || flush || now.timeIntervalSince(lastPush) >= 120, !blocked(unit.key, metas[unit.key]?.etag) else { continue }
-                let parsed = Self.parse(unit.key)!
+                guard let parsed = Self.parse(unit.key) else { continue }
                 // Merge every server copy for the month before a compaction or restore can replace it.
                 let unread = (ownKeysByMonth[parsed.month] ?? []).contains { key in
                     guard parsed.day == nil || key == unit.key, let meta = metas[key] else { return false }

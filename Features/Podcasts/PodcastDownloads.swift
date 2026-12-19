@@ -15,7 +15,17 @@ import Foundation
     private var forcedErrors: [Int: String] = [:]
     private var epochs = PodcastDownloadEpochs()
     private var progressThrottles: [Int: HttpSyncProgressThrottle] = [:]
-    var backgroundCompletion: (() -> Void)?
+    private var backgroundCompletions: [() -> Void] = []
+
+    func registerBackgroundCompletion(_ completion: @escaping () -> Void) {
+        backgroundCompletions.append(completion)
+    }
+
+    func finishedEvents() {
+        let completions = backgroundCompletions
+        backgroundCompletions = []
+        for completion in completions { completion() }
+    }
 
     func restore() {
         _ = session
@@ -154,6 +164,6 @@ nonisolated private final class PodcastDownloadDelegate: NSObject, URLSessionDow
         if let error { MainActor.assumeIsolated { PodcastDownloads.shared.failed(task: task, error: error) } }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        MainActor.assumeIsolated { let completion = PodcastDownloads.shared.backgroundCompletion; PodcastDownloads.shared.backgroundCompletion = nil; completion?() }
+        MainActor.assumeIsolated { PodcastDownloads.shared.finishedEvents() }
     }
 }

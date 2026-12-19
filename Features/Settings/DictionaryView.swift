@@ -33,7 +33,7 @@ struct DictionaryView: View {
                 Button("Download Recommended Dictionaries") {
                     showDownloadConfirmation = true
                 }
-                .disabled(dictionaryManager.isImporting)
+                .disabled(dictionaryManager.isImporting || dictionaryManager.isUpdating)
                 .alert("Download Dictionaries", isPresented: $showDownloadConfirmation) {
                     Button("Download") {
                         dictionaryManager.importRecommendedDictionaries()
@@ -46,6 +46,7 @@ struct DictionaryView: View {
                     Button("Update Dictionaries") {
                         showUpdateConfirmation = true
                     }
+                    .disabled(dictionaryManager.isImporting || dictionaryManager.isUpdating)
                     .alert("Update Dictionaries", isPresented: $showUpdateConfirmation) {
                         Button("Update") {
                             dictionaryManager.updateDictionaries()

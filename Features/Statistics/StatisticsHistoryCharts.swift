@@ -39,7 +39,11 @@ struct ReadingHeatmap: View {
                 HStack(spacing: 6) {
                     Color.clear.frame(width: labelWidth, height: 1)
                     ZStack(alignment: .leading) {
-                        ForEach(months(start: start), id: \.week) { Text($0.name).fixedSize().offset(x: CGFloat($0.week) * step) }
+                        ForEach(months(start: start), id: \.week) {
+                            Text($0.name)
+                                .fixedSize()
+                                .offset(x: min(CGFloat($0.week) * step, max(0, step * 16 - 28)))
+                        }
                     }
                     .frame(width: step * 16, alignment: .leading)
                 }

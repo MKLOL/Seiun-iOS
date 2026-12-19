@@ -133,6 +133,33 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
             XCTAssertFalse(backupMatches(folder, staging: unrelated, fileManager: .default), "an unrelated archive over \(folder)")
         }
     }
+
+    func testRecoverInterruptedBackupRestoresMissingFolderAndCleansOrphans() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Crash after moving Books aside, before replacement moved into place.
+        let movedBooks = root.appendingPathComponent(".hoshi-restore-Books-1111", isDirectory: true)
+        try FileManager.default.createDirectory(at: movedBooks, withIntermediateDirectories: true)
+        try Data("saved".utf8).write(to: movedBooks.appendingPathComponent("book.txt"))
+
+        // Crash after replacement Dictionaries moved into place, leaving moved-aside orphan.
+        let liveDicts = root.appendingPathComponent("Dictionaries", isDirectory: true)
+        let movedDicts = root.appendingPathComponent(".hoshi-restore-Dictionaries-2222", isDirectory: true)
+        try FileManager.default.createDirectory(at: liveDicts, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: movedDicts, withIntermediateDirectories: true)
+        try Data("new".utf8).write(to: liveDicts.appendingPathComponent("dict.txt"))
+        try Data("old".utf8).write(to: movedDicts.appendingPathComponent("old.txt"))
+
+        recoverInterruptedBackupRestores(in: root)
+
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Books/book.txt"), encoding: .utf8), "saved")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movedBooks.path))
+        XCTAssertEqual(try String(contentsOf: liveDicts.appendingPathComponent("dict.txt"), encoding: .utf8), "new")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movedDicts.path))
+        XCTAssertTrue(StorageCleanup.isAppTemporary("sui-dictionary-123"))
+    }
 }
 
 nonisolated final class BookshelfUsabilityTests: XCTestCase {

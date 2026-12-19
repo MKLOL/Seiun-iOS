@@ -29,6 +29,9 @@ struct SuiMangaApp: App {
         HttpSyncBackgroundDownloads.shared.restore()
         RetiredDriveSync.removeLeftovers()
         BookStorage.migrateFromDocuments()
+        if let appDirectory = try? BookStorage.getAppDirectory() {
+            recoverInterruptedBackupRestores(in: appDirectory)
+        }
         if let books = try? BookStorage.getBooksDirectory() {
             HttpSyncPayloadCodec().recoverInterruptedReplacements(booksDirectory: books)
             // A manga import the app was closed during leaves its whole staged volume behind.
@@ -237,12 +240,12 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // `UIApplicationDelegate` is `@MainActor`, so this runs on the main actor — the manager's
         // (main-actor) handler store is reachable directly.
         if identifier == PodcastDownloads.identifier {
-            PodcastDownloads.shared.backgroundCompletion = completionHandler
+            PodcastDownloads.shared.registerBackgroundCompletion(completionHandler)
             PodcastDownloads.shared.restore()
             return
         }
         if identifier == HttpSyncBackgroundDownloads.identifier {
-            HttpSyncBackgroundDownloads.shared.backgroundCompletion = completionHandler
+            HttpSyncBackgroundDownloads.shared.registerBackgroundCompletion(completionHandler)
             HttpSyncBackgroundDownloads.shared.restore()
             return
         }

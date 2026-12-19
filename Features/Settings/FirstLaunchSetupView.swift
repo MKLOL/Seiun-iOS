@@ -42,7 +42,12 @@ struct FirstLaunchSetupView: View {
         Label("Jiten shows how common each word is.", systemImage: "chart.bar")
         if dictionaries.hasRecommendedDictionaries {
             Label("Both dictionaries are installed.", systemImage: "checkmark.circle.fill")
-            Button("Continue to tutorial") { showingTutorial = true }
+            Button {
+                showingTutorial = true
+            } label: {
+                Text("Continue to tutorial")
+                    .frame(maxWidth: .infinity)
+            }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("dictionary-setup-continue")
@@ -67,7 +72,7 @@ struct FirstLaunchSetupView: View {
                 .controlSize(.large)
                 .accessibilityIdentifier("dictionary-setup-download")
             }
-            Button(dictionaries.isImporting ? "Continue to tutorial" : "Continue without downloading") {
+            Button(dictionaries.isImporting || dictionaries.isUpdating ? "Continue to tutorial" : "Continue without downloading") {
                 showingTutorial = true
             }
             .frame(maxWidth: .infinity)

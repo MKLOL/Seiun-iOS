@@ -85,6 +85,15 @@ final class HttpSyncSettingsStore {
     /// The Keychain value, read once. Sync compares the account dozens of times per five-second
     /// poll, and each Keychain read blocks the main thread; only this store writes the token.
     @ObservationIgnored private var cachedToken: String?
+    /// True when the last Keychain read failed (e.g., background wake before first unlock).
+    @ObservationIgnored private var keychainLocked = false
+
+    /// Whether the token cannot currently be read from the Keychain (e.g., device still locked
+    /// after reboot). Callers must not cancel or discard background transfers while locked.
+    var isKeychainLocked: Bool {
+        _ = token
+        return keychainLocked
+    }
 
     /// Bearer token sent in the `Authorization` header. Stored in the Keychain, NOT UserDefaults.
     var token: String {
@@ -93,10 +102,12 @@ final class HttpSyncSettingsStore {
             if let cachedToken { return cachedToken }
             do {
                 let stored = try Keychain.read(credentialKey) ?? ""
+                keychainLocked = false
                 cachedToken = stored
                 return stored
             } catch {
                 // A background launch before the first unlock must not cache a signed-out state.
+                keychainLocked = true
                 return ""
             }
         }
@@ -104,6 +115,7 @@ final class HttpSyncSettingsStore {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let changed = token != trimmed
             if Keychain.set(trimmed.isEmpty ? nil : trimmed, for: credentialKey) {
+                keychainLocked = false
                 cachedToken = trimmed
                 tokenRevision &+= 1
                 if changed { connectionGeneration &+= 1; lastSyncedAt = nil }

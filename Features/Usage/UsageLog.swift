@@ -99,7 +99,7 @@ nonisolated final class UsageLog: @unchecked Sendable {
                     let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
                     let result = try files.filter { $0.pathExtension == "ndjson" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file -> DayFile? in
                         let day = file.deletingPathExtension().lastPathComponent
-                        guard ReadingDay.parse(day) != nil else { return nil }
+                        guard day.count == 10, ReadingDay.isDay(day) else { return nil }
                         let values = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
                         return DayFile(day: day, file: file, stamp: "\(day):\(values.fileSize ?? 0):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)")
                     }

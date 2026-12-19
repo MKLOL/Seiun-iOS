@@ -23,11 +23,19 @@ import CryptoKit
         var cancelling = false
     }
     private var pending: [Int: Pending] = [:]
-    var backgroundCompletion: (() -> Void)?
+    private var backgroundCompletions: [() -> Void] = []
+
+    func registerBackgroundCompletion(_ completion: @escaping () -> Void) {
+        backgroundCompletions.append(completion)
+    }
 
     func restore() {
+        // Reattach the background URLSession synchronously during launch / background wake.
+        _ = session
         Task {
             let tasks = await session.allTasks
+            // Before first unlock the Keychain is unavailable; never cancel active tasks as disconnected.
+            guard !HttpSyncSettingsStore.shared.isKeychainLocked else { return }
             let active = HttpSyncSettingsStore.shared.currentConfig()
             for task in tasks {
                 let record = HttpSyncDownloadRecord(description: task.taskDescription)
@@ -101,6 +109,10 @@ import CryptoKit
         guard let record = HttpSyncDownloadRecord(description: task.taskDescription) else { return }
         guard pending[task.taskIdentifier]?.cancelling != true else { return }
         // An in-flight or restored transfer can complete after its owner disconnects.
+        if HttpSyncSettingsStore.shared.isKeychainLocked {
+            finish(taskID: task.taskIdentifier, result: .failure(CocoaError(.fileReadNoPermission)))
+            return
+        }
         guard record.belongs(to: HttpSyncSettingsStore.shared.currentConfig()) else {
             finish(taskID: task.taskIdentifier, result: .failure(CancellationError()))
             return
@@ -115,6 +127,10 @@ import CryptoKit
                 throw HttpSyncError("The sync server redirected the book download to a different URL.")
             }
             guard (200...299).contains(response.statusCode) else {
+                // Drop stale resume data on 4xx (e.g. HTTP 416 Range Not Satisfiable) so retries start cleanly.
+                if (400...499).contains(response.statusCode) {
+                    try? record.saveResumeData(nil)
+                }
                 throw HttpSyncDownloadHTTPError(response: response)
             }
             let fetched = HttpSyncKvFileFetched(contentType: response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream",
@@ -137,9 +153,9 @@ import CryptoKit
     }
 
     func finishedEvents() {
-        let completion = backgroundCompletion
-        backgroundCompletion = nil
-        completion?()
+        let completions = backgroundCompletions
+        backgroundCompletions = []
+        for completion in completions { completion() }
         // If the process was relaunched, no old Swift continuation exists. The verified archive
         // stays in the cache and the next reconcile installs it without fetching it again.
         HttpSyncManager.shared.syncInBackground()

@@ -61,13 +61,17 @@ public enum ArchiveExtractor {
 
         guard let enumerator = fileManager.enumerator(
             at: destination,
-            includingPropertiesForKeys: nil,
+            includingPropertiesForKeys: [.isSymbolicLinkKey],
             options: []
         ) else {
             return
         }
 
         for case let fileURL as URL in enumerator {
+            if let values = try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true {
+                throw ExtractionError.pathTraversal(entry: fileURL.lastPathComponent)
+            }
             let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
             if resolved != rootPath && !resolved.hasPrefix(prefix) {
                 throw ExtractionError.pathTraversal(entry: fileURL.lastPathComponent)

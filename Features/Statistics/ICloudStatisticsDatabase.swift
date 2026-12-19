@@ -44,6 +44,13 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
     let container = CKContainer(identifier: containerID)
     private var database: CKDatabase { container.privateCloudDatabase }
 
+    private func withConfiguredDatabase<T>(_ body: @Sendable (CKDatabase) async throws -> T) async throws -> T {
+        let config = CKOperation.Configuration()
+        config.qualityOfService = .userInitiated
+        config.allowsCellularAccess = true
+        return try await database.configuredWith(configuration: config, body: body)
+    }
+
     func account() async throws -> String {
         switch try await container.accountStatus() {
         case .available: break
@@ -54,9 +61,11 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
     }
 
     func prepareZone() async throws {
-        do { _ = try await database.recordZone(for: Self.zoneID) }
-        catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
-            _ = try await database.save(CKRecordZone(zoneID: Self.zoneID))
+        try await withConfiguredDatabase { db in
+            do { _ = try await db.recordZone(for: Self.zoneID) }
+            catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
+                _ = try await db.save(CKRecordZone(zoneID: Self.zoneID))
+            }
         }
     }
 
@@ -71,10 +80,14 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
         var cache = old
         var token = try? old.token.flatMap { try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0) }
         if token == nil { cache = ICloudStatisticsCache() }
+        var recreatedZone = false
         while true {
             try Task.checkCancellation()
             do {
-                let changes = try await database.recordZoneChanges(inZoneWith: Self.zoneID, since: token, resultsLimit: 200)
+                let currentToken = token
+                let changes = try await withConfiguredDatabase { db in
+                    try await db.recordZoneChanges(inZoneWith: Self.zoneID, since: currentToken, resultsLimit: 200)
+                }
                 for (id, result) in changes.modificationResultsByID {
                     let record = try result.get().record
                     if record.recordType == Self.type { cache.days[id.recordName] = try day(record) }
@@ -88,6 +101,11 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
             } catch let error as CKError where error.code == .changeTokenExpired && token != nil {
                 cache = ICloudStatisticsCache()
                 token = nil
+            } catch let error as CKError where (error.code == .zoneNotFound || error.code == .userDeletedZone) && !recreatedZone {
+                recreatedZone = true
+                cache = ICloudStatisticsCache()
+                token = nil
+                try await prepareZone()
             }
         }
     }
@@ -100,36 +118,83 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
         }
         for start in stride(from: 0, to: pending.count, by: 50) {
             try Task.checkCancellation()
-            let chunk = pending[start..<min(start + 50, pending.count)]
-            let ids = chunk.map { CKRecord.ID(recordName: $0.key, zoneID: Self.zoneID) }
-            let fetched = try await database.records(for: ids)
-            var updates: [CKRecord] = []
-            for (row, id) in zip(chunk, ids) {
-                guard let result = fetched[id] else { throw ICloudStatisticsError.invalidData }
-                let record: CKRecord
-                var merged = row
-                switch result {
-                case .success(let fetchedRecord):
-                    record = fetchedRecord
-                    let remote = try day(record)
-                    merged = remote.merging(row)
-                    if merged == remote { continue }
-                case .failure(let error):
-                    guard (error as? CKError)?.code == .unknownItem else { throw error }
-                    record = CKRecord(recordType: Self.type, recordID: id)
-                }
-                record["payload"] = try JSONEncoder().encode(merged) as NSData
-                updates.append(record)
-            }
-            guard !updates.isEmpty else { continue }
-            guard try await account() == expectedAccount else { throw ICloudStatisticsError.accountChanged }
-            try Task.checkCancellation()
-            let saved = try await database.modifyRecords(saving: updates, deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: false)
-            for record in updates {
-                guard let result = saved.saveResults[record.recordID] else { throw ICloudStatisticsError.invalidData }
-                _ = try result.get()
+            let chunk = Array(pending[start..<min(start + 50, pending.count)])
+            if try await pushBatch(chunk, account: expectedAccount, attempt: 0) {
                 savedChanges = true
             }
+        }
+        return savedChanges
+    }
+
+    private func pushBatch(_ rows: [ICloudStatisticsDay], account expectedAccount: String, attempt: Int) async throws -> Bool {
+        guard !rows.isEmpty else { return false }
+        try Task.checkCancellation()
+        let ids = rows.map { CKRecord.ID(recordName: $0.key, zoneID: Self.zoneID) }
+        let fetched: [CKRecord.ID: Result<CKRecord, any Error>]
+        do {
+            fetched = try await withConfiguredDatabase { db in
+                try await db.records(for: ids)
+            }
+        } catch let error as CKError where error.code == .limitExceeded && rows.count > 1 {
+            let mid = rows.count / 2
+            let left = try await pushBatch(Array(rows[..<mid]), account: expectedAccount, attempt: attempt)
+            let right = try await pushBatch(Array(rows[mid...]), account: expectedAccount, attempt: attempt)
+            return left || right
+        }
+
+        var updates: [(row: ICloudStatisticsDay, record: CKRecord)] = []
+        for (row, id) in zip(rows, ids) {
+            guard let result = fetched[id] else { throw ICloudStatisticsError.invalidData }
+            let record: CKRecord
+            var merged = row
+            switch result {
+            case .success(let fetchedRecord):
+                record = fetchedRecord
+                let remote = try day(record)
+                merged = remote.merging(row)
+                if merged == remote { continue }
+            case .failure(let error):
+                guard (error as? CKError)?.code == .unknownItem else { throw error }
+                record = CKRecord(recordType: Self.type, recordID: id)
+            }
+            record["payload"] = try JSONEncoder().encode(merged) as NSData
+            updates.append((row, record))
+        }
+        guard !updates.isEmpty else { return false }
+        guard try await account() == expectedAccount else { throw ICloudStatisticsError.accountChanged }
+        try Task.checkCancellation()
+
+        let recordsToSave = updates.map(\.record)
+        let saved: (saveResults: [CKRecord.ID: Result<CKRecord, any Error>], deleteResults: [CKRecord.ID: Result<Void, any Error>])
+        do {
+            saved = try await withConfiguredDatabase { db in
+                try await db.modifyRecords(saving: recordsToSave, deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: false)
+            }
+        } catch let error as CKError where error.code == .limitExceeded && updates.count > 1 {
+            let subset = updates.map(\.row)
+            let mid = subset.count / 2
+            let left = try await pushBatch(Array(subset[..<mid]), account: expectedAccount, attempt: attempt)
+            let right = try await pushBatch(Array(subset[mid...]), account: expectedAccount, attempt: attempt)
+            return left || right
+        }
+
+        var savedChanges = false
+        var conflictedRows: [ICloudStatisticsDay] = []
+        var firstConflictError: Error?
+        for (row, record) in updates {
+            guard let result = saved.saveResults[record.recordID] else { throw ICloudStatisticsError.invalidData }
+            do {
+                _ = try result.get()
+                savedChanges = true
+            } catch let error as CKError where error.code == .serverRecordChanged {
+                conflictedRows.append(row)
+                if firstConflictError == nil { firstConflictError = error }
+            }
+        }
+        if !conflictedRows.isEmpty {
+            guard attempt < 3 else { throw firstConflictError ?? ICloudStatisticsError.unavailable }
+            let retried = try await pushBatch(conflictedRows, account: expectedAccount, attempt: attempt + 1)
+            savedChanges = savedChanges || retried
         }
         return savedChanges
     }

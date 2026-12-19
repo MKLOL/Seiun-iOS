@@ -637,7 +637,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 var payload: [String: Any] = ["histories": histories]
                 if winner.goalHistory?.isEmpty != false, winner.updatedAt > 1 {
                     let clock = Date(timeIntervalSince1970: Double(winner.updatedAt) / 1000)
-                    let zone = TimeZone(identifier: winner.timeZone ?? "America/New_York") ?? TimeZone(identifier: "America/New_York")!
+                    let zone = StatisticsZone.zone(winner.timeZone) ?? StatisticsZone.legacyZone
                     let calendar = StatisticsZone.calendar(zone: zone)
                     payload["day"] = ReadingDay.key(ReadingDay.date(at: clock, resetHour: winner.dayResetHour, calendar: calendar), calendar: calendar)
                     payload["minutes"] = winner.streakMinimumMinutes

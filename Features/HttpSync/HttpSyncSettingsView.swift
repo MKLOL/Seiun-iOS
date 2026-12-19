@@ -26,6 +26,8 @@ struct HttpSyncSettingsView: View {
                     Button("Disconnect this device", role: .destructive) {
                         do {
                             try store.disconnect()
+                            manager.cancelSync()
+                            HttpSyncBackgroundDownloads.shared.restore()
                             accessError = nil
                         } catch { accessError = error.localizedDescription }
                     }

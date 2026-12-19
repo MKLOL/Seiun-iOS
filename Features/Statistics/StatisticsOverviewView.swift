@@ -110,6 +110,7 @@ private struct StreakSections: View {
     let calendar: Calendar
     /// The goal while the slider moves; saving (and syncing) happens when it is released.
     @State private var draftGoal: Double?
+    @State private var isEditingGoal = false
     @AppStorage(StatisticsPreferencesStore.historyKey) private var goalHistory = ""
     @AppStorage(ReadingDay.goalKey) private var goal = 10
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -170,13 +171,26 @@ private struct StreakSections: View {
                 }
                 .accessibilityHidden(true)
                 // Rounded here rather than with `step:`, which draws a tick mark for every minute.
-                Slider(value: Binding(get: { draftGoal ?? Double(goalMinutes) }, set: { draftGoal = $0.rounded() }), in: 1...Double(maximumMinutes)) {
+                Slider(value: Binding(
+                    get: { draftGoal ?? Double(goalMinutes) },
+                    set: { value in
+                        let rounded = value.rounded()
+                        if isEditingGoal {
+                            draftGoal = rounded
+                        } else {
+                            // VoiceOver adjustable gestures do not invoke `onEditingChanged`.
+                            draftGoal = nil
+                            StatisticsPreferencesStore.choose(goal: Int(rounded))
+                        }
+                    }
+                ), in: 1...Double(maximumMinutes)) {
                     Text("Daily goal")
                 } minimumValueLabel: {
                     if !large { Text("1 min").font(.caption).foregroundStyle(.secondary) }
                 } maximumValueLabel: {
                     if !large { Text("\(maximumMinutes) min").font(.caption).foregroundStyle(.secondary) }
                 } onEditingChanged: { editing in
+                    isEditingGoal = editing
                     if !editing, let draftGoal { StatisticsPreferencesStore.choose(goal: Int(draftGoal)); self.draftGoal = nil }
                 }
                 .accessibilityValue(Self.minutes(shownGoal))

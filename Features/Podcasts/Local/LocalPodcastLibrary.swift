@@ -168,7 +168,18 @@ nonisolated enum LocalPodcastError: LocalizedError {
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         do {
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: source, to: destination)
+            var coordinationError: NSError?
+            var copyError: Error?
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { coordinatedURL in
+                do {
+                    try FileManager.default.copyItem(at: coordinatedURL, to: destination)
+                } catch {
+                    copyError = error
+                }
+            }
+            if let coordinationError { throw coordinationError }
+            if let copyError { throw copyError }
         } catch let error as CocoaError where [.fileReadNoPermission, .fileReadNoSuchFile, .fileReadUnknown].contains(error.code) {
             throw LocalPodcastError.unreadable
         } catch { throw LocalPodcastError.storage }
@@ -190,9 +201,15 @@ nonisolated enum LocalPodcastError: LocalizedError {
     }
 
     func delete(_ id: String) {
-        guard let directory = directory(id) else { return }
+        guard !writesBlocked, let directory = directory(id) else { return }
+        let previous = episodes
         episodes.removeAll { $0.id == id }
-        try? saveIndex()
+        do {
+            try saveIndex()
+        } catch {
+            episodes = previous
+            return
+        }
         try? FileManager.default.removeItem(at: directory)
         var rows = positions; rows[id] = nil; positions = rows
         revision += 1
@@ -270,13 +287,29 @@ nonisolated enum LocalPodcastError: LocalizedError {
     /// Replaces this device's title and transcript with the backup's. A backup without a
     /// transcript leaves the one on this device alone.
     func applyBackup(_ meta: RecordingBackupMeta, transcript: Data?) throws {
-        guard meta.isUsable, let index = episodes.firstIndex(where: { $0.id == meta.id }) else { throw LocalPodcastError.storage }
+        guard !writesBlocked, meta.isUsable, let index = episodes.firstIndex(where: { $0.id == meta.id }) else { throw LocalPodcastError.storage }
+        let validatedTranscript: (url: URL, data: Data)?
         if let transcript {
-            guard PodcastTranscript.parse(data: transcript, episodeID: meta.id) != nil, let url = transcriptURL(meta.id) else { throw LocalPodcastError.storage }
-            do { try transcript.write(to: url, options: .atomic) } catch { throw LocalPodcastError.storage }
+            guard PodcastTranscript.parse(data: transcript, episodeID: meta.id) != nil, let url = transcriptURL(meta.id) else {
+                throw LocalPodcastError.storage
+            }
+            validatedTranscript = (url, transcript)
+        } else {
+            validatedTranscript = nil
         }
+        let previousTitle = episodes[index].title
         if let title = PodcastRules.display(meta.title) { episodes[index].title = title }
-        try? saveIndex(); revision += 1
+        do {
+            try saveIndex()
+            if let validatedTranscript {
+                try validatedTranscript.data.write(to: validatedTranscript.url, options: .atomic)
+            }
+        } catch {
+            episodes[index].title = previousTitle
+            try? saveIndex()
+            throw LocalPodcastError.storage
+        }
+        revision += 1
     }
 
     // MARK: PodcastMediaLibrary

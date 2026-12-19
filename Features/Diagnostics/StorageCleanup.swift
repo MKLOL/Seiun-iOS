@@ -74,6 +74,7 @@ nonisolated struct StorageCleanup: Sendable {
         let prefixes = ["hoshi-restore-", "hoshi-sync-stage-", "hoshi-sync-upload-",
                         "hoshi-diagnostics-", "sui-manga-diagnostics-", "seiun-diagnostics-",
                         "hoshi-picture-", "recording-restore-", "recording-backup-",
+                        "sui-dictionary-",
                         "NewsImport-", "MokuroImport-", "sasayaki-", "podcast-"]
         if prefixes.contains(where: name.hasPrefix) || name.hasSuffix(".hoshi") || name.hasSuffix(".suimanga") { return true }
         // Import copies and unpacked Anki packages are named by a bare UUID.

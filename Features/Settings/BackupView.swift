@@ -6,6 +6,7 @@
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
 
+import EPUBKit
 import SwiftUI
 import UniformTypeIdentifiers
 import ZipArchive
@@ -19,6 +20,7 @@ struct BackupView: View {
     @State private var loadingString = ""
     @State private var operation: Task<Void, Never>?
     @State private var pendingRestore: URL?
+    @State private var alertTitle = "Not restored"
     @State private var restoreFailure: String?
     
     var body: some View {
@@ -80,12 +82,13 @@ struct BackupView: View {
                  ? "The books, bookmarks and reading history on this device will be replaced by “\(url.lastPathComponent)”."
                  : "The dictionaries on this device will be replaced by “\(url.lastPathComponent)”.")
         }
-        .alert("Not restored", isPresented: Binding(get: { restoreFailure != nil }, set: { if !$0 { restoreFailure = nil } })) {
+        .alert(alertTitle, isPresented: Binding(get: { restoreFailure != nil }, set: { if !$0 { restoreFailure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(restoreFailure ?? "")
         }
         .disabled(isLoading)
+        .navigationBarBackButtonHidden(isLoading)
         .overlay {
             if isLoading {
                 LoadingOverlay(loadingString)
@@ -104,27 +107,41 @@ struct BackupView: View {
         loadingString = "Archiving..."
         guard let directory = try? BookStorage.getAppDirectory().appendingPathComponent(folder) else {
             isLoading = false
+            alertTitle = "Backup failed"
+            restoreFailure = "Could not locate the \(folder.lowercased()) folder."
             return
         }
         operation?.cancel()
         operation = Task.detached {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: directory.path(percentEncoded: false)) else {
+                await MainActor.run {
+                    isLoading = false
+                    alertTitle = "Nothing to back up"
+                    restoreFailure = "There are no \(folder.lowercased()) on this device yet."
+                }
+                return
+            }
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
             let archiveName = "\(folder)_\(formatter.string(from: Date())).suimanga"
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(archiveName)
+            let tempURL = fm.temporaryDirectory.appendingPathComponent(archiveName)
             guard SSZipArchive.createZipFile(
                 atPath: tempURL.path(percentEncoded: false),
                 withContentsOfDirectory: directory.path(percentEncoded: false)
             ) else {
+                try? fm.removeItem(at: tempURL)
                 await MainActor.run {
                     isLoading = false
+                    alertTitle = "Backup failed"
+                    restoreFailure = "Could not create the backup archive. Check available storage and try again."
                 }
                 return
             }
             
-            guard !Task.isCancelled else { try? FileManager.default.removeItem(at: tempURL); return }
+            guard !Task.isCancelled else { try? fm.removeItem(at: tempURL); return }
             await MainActor.run {
-                guard !Task.isCancelled else { try? FileManager.default.removeItem(at: tempURL); return }
+                guard !Task.isCancelled else { try? fm.removeItem(at: tempURL); return }
                 exportURL = tempURL
                 isLoading = false
                 isExporting = true
@@ -140,24 +157,42 @@ struct BackupView: View {
     }
     
     private func restoreFolder(from url: URL, to folder: String) {
-        guard url.startAccessingSecurityScopedResource() else { return }
+        if folder == "Books", HttpSyncActiveBooks.hasAny {
+            alertTitle = "Not restored"
+            restoreFailure = "Close any open book before restoring a backup."
+            return
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
         isLoading = true
         loadingString = "Restoring..."
         guard let destination = try? BookStorage.getAppDirectory().appendingPathComponent(folder) else {
             isLoading = false
-            url.stopAccessingSecurityScopedResource()
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            alertTitle = "Not restored"
+            restoreFailure = "Could not locate the \(folder.lowercased()) folder."
             return
+        }
+        let suspendSync = folder == "Books"
+        if suspendSync {
+            HttpSyncManager.shared.cancelSync()
+            HttpSyncManager.shared.suspendPolling()
         }
         operation?.cancel()
         operation = Task.detached {
-            defer { url.stopAccessingSecurityScopedResource() }
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let fm = FileManager.default
             // Unzip into a temp staging dir FIRST and only swap it into place if it fully succeeds.
             // The old code deleted the live library before unzipping and ignored the unzip result, so
             // a corrupt/truncated archive (or a disk-full mid-unzip) wiped everything with no recovery.
             let staging = fm.temporaryDirectory.appendingPathComponent("hoshi-restore-\(UUID().uuidString)", isDirectory: true)
             defer { try? fm.removeItem(at: staging) }
-            let ok = SSZipArchive.unzipFile(atPath: url.path(percentEncoded: false), toDestination: staging.path(percentEncoded: false))
+            let ok: Bool
+            do {
+                try ArchiveExtractor.unzip(url, to: staging)
+                ok = true
+            } catch {
+                ok = false
+            }
             // Require at least one NON-hidden entry: a corrupt archive that only yields junk like
             // `.DS_Store` / `__MACOSX` must not count as a successful extraction (it would still
             // replace the live library with effectively-empty content).
@@ -169,6 +204,13 @@ struct BackupView: View {
                 // Both kinds of backup share one file type. A dictionary backup restored as
                 // books would replace the whole library with dictionary folders.
                 if backupMatches(folder, staging: staging, fileManager: fm) {
+                    if folder == "Books" {
+                        // Strip transient HTTP sync caches from restored backups so stale sync
+                        // bookkeeping from another install never conflicts with this device.
+                        for name in staged where name.hasPrefix(".http_sync") {
+                            try? fm.removeItem(at: staging.appendingPathComponent(name))
+                        }
+                    }
                     do {
                         try replaceRestoredFolder(staging: staging, destination: destination, fileManager: fm)
                         restored = true
@@ -188,11 +230,18 @@ struct BackupView: View {
             }
             await MainActor.run {
                 isLoading = false
+                alertTitle = "Not restored"
                 restoreFailure = failure
                 if restored {
                     DictionaryManager.shared.loadDictionaries()
                     DictionaryManager.shared.rebuildLookupQuery()
                     NotificationCenter.default.post(name: .hoshiLibraryChanged, object: nil)
+                    if folder == "Books" {
+                        NotificationCenter.default.post(name: .readingStatisticsChanged, object: destination)
+                    }
+                }
+                if suspendSync {
+                    HttpSyncManager.shared.resumePolling()
                 }
             }
         }
@@ -245,4 +294,24 @@ nonisolated private func restoreMovedDestination(_ movedDestination: URL?, to de
         try? fm.removeItem(at: destination)
     }
     try? fm.moveItem(at: movedDestination, to: destination)
+}
+
+/// Recovers any `Books` or `Dictionaries` folder that was moved aside just before a crash during
+/// backup restore, or removes leftover moved-aside copies when the replacement succeeded.
+nonisolated func recoverInterruptedBackupRestores(in appDirectory: URL, fileManager fm: FileManager = .default) {
+    guard let entries = try? fm.contentsOfDirectory(at: appDirectory, includingPropertiesForKeys: nil) else { return }
+    for folder in ["Books", "Dictionaries"] {
+        let prefix = ".hoshi-restore-\(folder)-"
+        let movedAside = entries
+            .filter { $0.lastPathComponent.hasPrefix(prefix) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !movedAside.isEmpty else { continue }
+        let destination = appDirectory.appendingPathComponent(folder, isDirectory: true)
+        if !fm.fileExists(atPath: destination.path(percentEncoded: false)), let newest = movedAside.last {
+            try? fm.moveItem(at: newest, to: destination)
+            for leftover in movedAside.dropLast() { try? fm.removeItem(at: leftover) }
+        } else {
+            for leftover in movedAside { try? fm.removeItem(at: leftover) }
+        }
+    }
 }
