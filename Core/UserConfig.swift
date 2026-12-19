@@ -303,7 +303,9 @@ class UserConfig {
         didSet {
             UserDefaults.standard.set(enableLocalAudio, forKey: "enableLocalAudio")
             if enableLocalAudio {
-                audioSources.insert(UserConfig.localAudioSource, at: 0)
+                if !audioSources.contains(where: { $0.url == LocalFileServer.localAudioURL }) {
+                    audioSources.insert(UserConfig.localAudioSource, at: 0)
+                }
             } else {
                 audioSources.removeAll { $0.url == LocalFileServer.localAudioURL }
             }

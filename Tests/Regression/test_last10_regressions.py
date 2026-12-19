@@ -975,8 +975,10 @@ assertEqual(
 
     def test_ipad_dictionary_popup_gets_taller_floor(self):
         popup = read("Features/Popup/PopupView.swift")
+        support = read("Features/Settings/CardPreviewSupport.swift")
         self.assertIn("preferTallPopup", popup)
-        self.assertIn("UIDevice.current.userInterfaceIdiom == .pad", popup)
+        self.assertIn("PopupCardGeometry.isExpandedCanvas(size: screenSize)", popup)
+        self.assertIn("min(size.width, size.height) >= 600", support)
         self.assertIn("screenSize.height * 0.32", popup)
         self.assertIn("screenSize.height * 0.42", popup)
         self.assertIn("return max(1, min(max(spaceAbove, spaceBelow) - screenBorderPadding, cappedMaxHeight))", popup)

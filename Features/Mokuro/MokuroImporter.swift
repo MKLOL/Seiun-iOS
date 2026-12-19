@@ -174,12 +174,13 @@ nonisolated struct MokuroImporter {
         var plannedSources: [String: URL] = [:]
         var takenBasenames: Set<String> = []
         var rewrittenPages = pageObjects
+        var cachedStagingFiles: [URL]?
 
         for (idx, page) in pageObjects.enumerated() {
             guard let imgPath = (page["img_path"] as? String)?.nonBlank else {
                 throw MokuroImportError.missingImage("(page \(idx) has no img_path)")
             }
-            guard let sourceImage = locatePageImage(staging: staging, sourceRoot: sourceRoot, imgPath: imgPath) else {
+            guard let sourceImage = locatePageImage(staging: staging, sourceRoot: sourceRoot, imgPath: imgPath, cachedStagingFiles: &cachedStagingFiles) else {
                 throw MokuroImportError.missingImage(imgPath)
             }
             let basename = uniqueBasename(sourceImage.lastPathComponent, taken: takenBasenames)
@@ -312,7 +313,7 @@ nonisolated struct MokuroImporter {
     /// directory. Resolution therefore falls back from the strict interpretation to matching
     /// the `img_path` tail, then a unique basename, anywhere under the staging tree. Every
     /// candidate comes from a walk over `staging`, so results stay inside it (no traversal).
-    private static func locatePageImage(staging: URL, sourceRoot: URL, imgPath: String) -> URL? {
+    private static func locatePageImage(staging: URL, sourceRoot: URL, imgPath: String, cachedStagingFiles: inout [URL]?) -> URL? {
         // 1. Strict: img_path relative to the .mokuro file's own directory.
         if let strict = resolveWithin(base: sourceRoot, relativePath: imgPath),
            isFile(strict) {
@@ -326,7 +327,14 @@ nonisolated struct MokuroImporter {
         let trimmed = normalized.hasPrefix("/") ? String(normalized.drop { $0 == "/" }) : normalized
         guard !trimmed.isEmpty else { return nil }
 
-        let allStagingFiles = allFiles(in: staging)
+        let allStagingFiles: [URL]
+        if let cached = cachedStagingFiles {
+            allStagingFiles = cached
+        } else {
+            let walked = allFiles(in: staging)
+            cachedStagingFiles = walked
+            allStagingFiles = walked
+        }
 
         // 2. Common mokuro layout: images in a sibling folder — match the img_path tail.
         if let tailMatch = allStagingFiles.first(where: { fileURL in

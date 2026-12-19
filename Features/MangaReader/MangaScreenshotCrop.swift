@@ -189,7 +189,7 @@ private nonisolated func downsample(_ image: CGImage, scale: Double) -> CGImage?
     let targetWidth = max(mangaScreenshotCropMinSizePx, Int((Double(image.width) * scale).rounded()))
     let targetHeight = max(mangaScreenshotCropMinSizePx, Int((Double(image.height) * scale).rounded()))
     if targetWidth == image.width && targetHeight == image.height { return image }
-    let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
     guard let context = CGContext(
         data: nil,
         width: targetWidth,

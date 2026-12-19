@@ -258,44 +258,54 @@ struct ReaderWebView: UIViewRepresentable {
                     webView.alpha = 0
                     webView.loadFileURL(url, allowingReadAccessTo: readAccessRoot)
                 case .restoreProgress(let progress):
+                    guard context.coordinator.currentURL != nil else { continue }
                     context.coordinator.pendingProgress = progress
                     context.coordinator.pendingFragment = nil
                     context.coordinator.shouldSyncProgressAfterRestore = false
                     webView.evaluateJavaScript("window.hoshiReader.restoreProgress(\(progress))") { _, _ in }
                 case .jumpToFragment(let fragment):
+                    guard context.coordinator.currentURL != nil else { continue }
                     context.coordinator.jumpToFragment(fragment)
                 case .clearSelection:
+                    guard context.coordinator.currentURL != nil else { continue }
                     context.coordinator.clearSelection()
                 case .updateTextColor(let hex):
+                    guard context.coordinator.currentURL != nil else { continue }
                     if let hex {
                         webView.evaluateJavaScript("document.documentElement.style.setProperty('--hoshi-text-color', '\(hex)')") { _, _ in }
                     } else {
                         webView.evaluateJavaScript("document.documentElement.style.removeProperty('--hoshi-text-color')") { _, _ in }
                     }
                 case .updateSasayakiColors(let textHex, let backgroundHex):
+                    guard context.coordinator.currentURL != nil else { continue }
                     webView.evaluateJavaScript("""
                         document.documentElement.style.setProperty('--hoshi-sasayaki-text-color', '\(textHex)');
                         document.documentElement.style.setProperty('--hoshi-sasayaki-background-color', '\(backgroundHex)');
                     """) { _, _ in }
                 case .applySasayakiCues(let cues, let completion):
+                    guard context.coordinator.currentURL != nil else { completion?(); continue }
                     webView.evaluateJavaScript("window.hoshiReader.applySasayakiCues(\(cues))") { _, _ in completion?() }
                 case .highlightSasayakiCue(let id, let reveal):
+                    guard context.coordinator.currentURL != nil else { continue }
                     let revealFlag = reveal ? "true" : "false"
                     let cue = context.coordinator.javaScriptStringLiteral(id)
-                    webView.evaluateJavaScript("window.hoshiReader.highlightSasayakiCue(\(cue), \(revealFlag))") { result, _ in
+                    let coordinator = context.coordinator
+                    webView.evaluateJavaScript("window.hoshiReader.highlightSasayakiCue(\(cue), \(revealFlag))") { [weak coordinator] result, _ in
+                        guard let coordinator, !coordinator.isDismantled else { return }
                         if let progress = result as? Double {
-                            onPageTurn()
-                            onSaveBookmark(progress)
+                            coordinator.parent.onPageTurn()
+                            coordinator.parent.onSaveBookmark(progress)
                         }
                     }
                 case .clearSasayakiCue:
+                    guard context.coordinator.currentURL != nil else { continue }
                     webView.evaluateJavaScript("window.hoshiReader.clearSasayakiCue()") { _, _ in }
                 case .removeHighlight(let id):
+                    guard context.coordinator.currentURL != nil else { continue }
                     let literal = context.coordinator.javaScriptStringLiteral(id)
                     webView.evaluateJavaScript("window.hoshiHighlights.removeHighlight(\(literal))") { _, _ in }
                 }
             }
-            return
         }
         
         if context.coordinator.currentURL == nil, let url = bridge.chapterURL {
@@ -311,7 +321,12 @@ struct ReaderWebView: UIViewRepresentable {
     }
     
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.isDismantled = true
         coordinator.selectionTask?.cancel()
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.scrollView.delegate = nil
+        coordinator.webView = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "textSelected")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "restoreCompleted")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "selectionState")
@@ -320,6 +335,7 @@ struct ReaderWebView: UIViewRepresentable {
     }
     
     class Coordinator: NSObject, WKNavigationDelegate, UIGestureRecognizerDelegate, WKScriptMessageHandler {
+        var isDismantled = false
         var selectionTask: Task<Void, Never>?
         var parent: ReaderWebView
         weak var webView: WKWebView?
@@ -353,9 +369,14 @@ struct ReaderWebView: UIViewRepresentable {
                 return
             }
             if message.name == "imageTapped" {
-                // Only a picture stored in the book can be opened; one drawn from inline data has no file.
+                // Only a picture stored inside this book's directory can be opened/shared.
                 if let src = message.body as? String, let url = URL(string: src), url.isFileURL {
-                    parent.onImageTapped(url)
+                    let target = url.standardizedFileURL.resolvingSymlinksInPath()
+                    let root = parent.readAccessRoot.standardizedFileURL.resolvingSymlinksInPath()
+                    let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+                    if target.path.hasPrefix(rootPrefix) {
+                        parent.onImageTapped(target)
+                    }
                 }
                 return
             }
@@ -819,7 +840,7 @@ struct ReaderWebView: UIViewRepresentable {
             let script = paginationScript(direction: direction)
             
             webView.evaluateJavaScript(script) { [weak self] result, _ in
-                guard let self = self else { return }
+                guard let self, !self.isDismantled else { return }
                 
                 switch result as? String {
                 case "scrolled":
@@ -867,7 +888,8 @@ struct ReaderWebView: UIViewRepresentable {
             
             let script = "window.hoshiSelection.selectText(\(point.x), \(point.y), \(maxLength))"
             
-            webView.evaluateJavaScript(script) { result, _ in
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                guard let self, !self.isDismantled else { return }
                 if result is NSNull || result == nil {
                     self.parent.onTapOutside()
                 }
@@ -876,7 +898,7 @@ struct ReaderWebView: UIViewRepresentable {
         
         func saveBookmark() {
             fetchCurrentProgress { [weak self] progress in
-                guard let self else { return }
+                guard let self, !self.isDismantled else { return }
                 self.parent.onSaveBookmark(progress)
             }
         }

@@ -119,6 +119,7 @@ window.hoshiReader = {
         var walker = this.createWalker();
         var totalChars = 0;
         var exploredChars = 0;
+        var range = document.createRange();
         var node;
         
         while (node = walker.nextNode()) {
@@ -126,7 +127,6 @@ window.hoshiReader = {
             totalChars += nodeLen;
             
             if (nodeLen > 0) {
-                var range = document.createRange();
                 range.selectNodeContents(node);
                 var rect = range.getBoundingClientRect();
                 if (vertical ? (rect.left > window.innerWidth) : (rect.bottom < 0)) {
@@ -361,6 +361,11 @@ window.hoshiReader = {
     async restoreProgress(progress) {
         await document.fonts.ready;
         if (progress <= 0) {
+            window.scrollTo(0, 0);
+            if (document.scrollingElement) {
+                document.scrollingElement.scrollLeft = 0;
+                document.scrollingElement.scrollTop = 0;
+            }
             this.notifyRestoreComplete();
             return;
         }

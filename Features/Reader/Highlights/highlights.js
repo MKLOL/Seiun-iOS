@@ -11,15 +11,54 @@ window.hoshiHighlights = {
     
     createHighlight(color, id) {
         const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0) {
+            return null;
+        }
         const range = selection.getRangeAt(0);
         
-        const startPrefix = range.startContainer.textContent.substring(0, range.startOffset);
-        const endPrefix = range.endContainer.textContent.substring(0, range.endOffset);
+        const resolveEndpoint = (container, offset, isEnd) => {
+            if (container.nodeType === Node.TEXT_NODE && window.hoshiReader.nodeStartRawOffsets.has(container)) {
+                return { node: container, offset };
+            }
+            const walker = window.hoshiReader.createWalker();
+            let firstInside = null;
+            let lastInside = null;
+            let node;
+            while ((node = walker.nextNode())) {
+                if (range.intersectsNode(node)) {
+                    if (!firstInside) firstInside = node;
+                    lastInside = node;
+                }
+            }
+            if (isEnd && lastInside) {
+                return { node: lastInside, offset: lastInside.textContent.length };
+            }
+            if (!isEnd && firstInside) {
+                return { node: firstInside, offset: 0 };
+            }
+            return null;
+        };
         
-        const start = window.hoshiReader.nodeStartOffsets.get(range.startContainer) + window.hoshiReader.countChars(startPrefix);
-        const rawStart = window.hoshiReader.nodeStartRawOffsets.get(range.startContainer) + window.hoshiReader.countRawChars(startPrefix);
-        const rawEnd = window.hoshiReader.nodeStartRawOffsets.get(range.endContainer) + window.hoshiReader.countRawChars(endPrefix);
-        if (rawEnd <= rawStart) {
+        const startPos = resolveEndpoint(range.startContainer, range.startOffset, false);
+        const endPos = resolveEndpoint(range.endContainer, range.endOffset, true);
+        if (!startPos || !endPos) {
+            return null;
+        }
+        
+        const startPrefix = startPos.node.textContent.substring(0, startPos.offset);
+        const endPrefix = endPos.node.textContent.substring(0, endPos.offset);
+        
+        const baseStart = window.hoshiReader.nodeStartOffsets.get(startPos.node);
+        const baseRawStart = window.hoshiReader.nodeStartRawOffsets.get(startPos.node);
+        const baseRawEnd = window.hoshiReader.nodeStartRawOffsets.get(endPos.node);
+        if (typeof baseStart !== 'number' || typeof baseRawStart !== 'number' || typeof baseRawEnd !== 'number') {
+            return null;
+        }
+        
+        const start = baseStart + window.hoshiReader.countChars(startPrefix);
+        const rawStart = baseRawStart + window.hoshiReader.countRawChars(startPrefix);
+        const rawEnd = baseRawEnd + window.hoshiReader.countRawChars(endPrefix);
+        if (!Number.isFinite(start) || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) {
             return null;
         }
         

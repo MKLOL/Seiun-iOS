@@ -325,6 +325,7 @@ class ReaderViewModel {
     func updateProgress(_ progress: Double) {
         guard !sentenceModeActive else { return }
         currentProgress = progress
+        bridge.updateProgress(progress)
     }
     
     func saveBookmark(progress: Double) {
@@ -614,13 +615,13 @@ class ReaderViewModel {
     }
     
     func navigateBackwards() {
-        let target = backHistory.removeLast()
+        guard let target = backHistory.popLast() else { return }
         forwardHistory.append(currentPosition)
         navigate(to: target)
     }
     
     func navigateForwards() {
-        let target = forwardHistory.removeLast()
+        guard let target = forwardHistory.popLast() else { return }
         backHistory.append(currentPosition)
         navigate(to: target)
     }
@@ -824,7 +825,7 @@ class ReaderViewModel {
                     spineCount: spineCount
                 )
             }.value
-            guard loaded, let self, self.showSentenceTranslations else { return }
+            guard loaded, let self, !self.hasFinished, !self.sentenceModeActive, self.showSentenceTranslations else { return }
             self.loadCurrentChapter()
         }
     }

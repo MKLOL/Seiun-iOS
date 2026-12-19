@@ -44,9 +44,18 @@ extension EnvironmentValues {
 @MainActor
 final class ReaderWindow {
     private weak var hostController: UIViewController?
+    private var isDismissing = false
+    private var pendingPresentation: (() -> Void)?
     private(set) var lifetime: ReaderWindowLifetime?
     
     func present<Content: View>(@ViewBuilder content: () -> Content, onDismiss: @escaping () -> Void) {
+        if isDismissing {
+            let builtView = AnyView(content())
+            pendingPresentation = { [weak self] in
+                self?.present(content: { builtView }, onDismiss: onDismiss)
+            }
+            return
+        }
         guard hostController == nil,
               let presenter = topPresenter() else { return }
         
@@ -75,26 +84,32 @@ final class ReaderWindow {
     }
     
     func dismiss(onDismiss: (() -> Void)? = nil) {
-        guard let host = hostController else { return }
+        pendingPresentation = nil
+        guard let host = hostController, !isDismissing else { return }
+        isDismissing = true
         self.hostController = nil
         ScreenAwake.readerClosed()
         lifetime?.close()
         lifetime = nil
         UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .curveEaseIn]) {
             host.view.alpha = 0
-        } completion: { _ in
+        } completion: { [weak self] _ in
             // Dismiss the whole reader stack even if the host is presenting sentence mode.
             (host.presentingViewController ?? host).dismiss(animated: false) {
                 WebViewPreloader.shared.warmup()
                 onDismiss?()
+                guard let self else { return }
+                self.isDismissing = false
+                if let pending = self.pendingPresentation {
+                    self.pendingPresentation = nil
+                    pending()
+                }
             }
         }
     }
     
     private func topPresenter() -> UIViewController? {
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first,
-              let root = window.rootViewController else { return nil }
+        guard let root = UIApplication.activeKeyWindow?.rootViewController else { return nil }
         var top = root
         while let presented = top.presentedViewController {
             top = presented

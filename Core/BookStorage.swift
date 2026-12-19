@@ -271,12 +271,12 @@ struct BookStorage {
         )
         
         for url in contents {
-            let resources = try url.resourceValues(forKeys: [.isDirectoryKey])
-            guard resources.isDirectory == true else {
+            guard let resources = try? url.resourceValues(forKeys: [.isDirectoryKey]),
+                  resources.isDirectory == true else {
                 continue
             }
             
-            if let book = try decodeRemembered(BookMetadata.self, from: url.appendingPathComponent(FileNames.metadata)) {
+            if let book = try? decodeRemembered(BookMetadata.self, from: url.appendingPathComponent(FileNames.metadata)) {
                 books.append(book)
                 roots.append(url)
             }

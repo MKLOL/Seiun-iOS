@@ -8,6 +8,7 @@
 
 import CoreText
 import Foundation
+import os
 
 class FontManager {
     static let shared = FontManager()
@@ -89,6 +90,7 @@ class FontManager {
         }
         
         await withCheckedContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
             DispatchQueue.global(qos: .userInitiated).async {
                 let descriptor = CTFontDescriptorCreateWithAttributes(
                     [kCTFontNameAttribute: postScriptName] as CFDictionary
@@ -101,8 +103,15 @@ class FontManager {
                     guard state == .didFinish || state == .didFailWithError else {
                         return true
                     }
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        continuation.resume()
+                    let shouldResume = resumed.withLock { already in
+                        if already { return false }
+                        already = true
+                        return true
+                    }
+                    if shouldResume {
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            continuation.resume()
+                        }
                     }
                     return false
                 }

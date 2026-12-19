@@ -602,16 +602,28 @@ class BookshelfViewModel {
         
         let booksDir = try BookStorage.getBooksDirectory()
         let targetFolder = booksDir.appendingPathComponent(safeTitle)
+        let metadataPath = targetFolder.appendingPathComponent(FileNames.metadata).path(percentEncoded: false)
         
-        if FileManager.default.fileExists(atPath: targetFolder.path(percentEncoded: false)) {
+        if FileManager.default.fileExists(atPath: metadataPath) {
             return
+        }
+        if FileManager.default.fileExists(atPath: targetFolder.path(percentEncoded: false)) {
+            // Remove an incomplete directory left behind by a previously failed import.
+            try? BookStorage.delete(at: targetFolder)
         }
         
         let destinationPath = "Books/\(safeTitle).epub"
         let localURL = try BookStorage.copyFile(from: tempURL, to: destinationPath)
         let bookFolder = localURL.deletingPathExtension()
         
-        let document = try BookStorage.loadEpub(localURL)
+        let document: EPUBDocument
+        do {
+            document = try BookStorage.loadEpub(localURL)
+        } catch {
+            try? BookStorage.delete(at: localURL)
+            try? BookStorage.delete(at: bookFolder)
+            throw error
+        }
         
         try finalizeImport(localURL: localURL, bookFolder: bookFolder, document: document)
     }

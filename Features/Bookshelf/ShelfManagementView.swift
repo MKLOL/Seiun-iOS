@@ -29,8 +29,9 @@ struct ShelfManagementView: View {
                         Text(shelf.name)
                     }
                     .onDelete { indexSet in
-                        for index in indexSet {
-                            viewModel.deleteShelf(name: viewModel.shelves[index].name)
+                        let names = indexSet.compactMap { viewModel.shelves.indices.contains($0) ? viewModel.shelves[$0].name : nil }
+                        for name in names {
+                            viewModel.deleteShelf(name: name)
                         }
                     }
                     .onMove { source, destination in
