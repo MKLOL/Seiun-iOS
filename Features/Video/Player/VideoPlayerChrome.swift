@@ -22,9 +22,9 @@ extension EnvironmentValues {
 enum VideoPlayerChrome {
     static let iconSize: CGFloat = 44
 
-    static func idleDisabled(_ disabled: Bool) {
-        // Called every playback tick; only an actual change reaches UIKit.
-        if UIApplication.shared.isIdleTimerDisabled != disabled { UIApplication.shared.isIdleTimerDisabled = disabled }
+    @MainActor static func idleDisabled(_ disabled: Bool) {
+        // Share the idle timer with reading and transcription so pausing video never dims under them.
+        ScreenAwake.set(.video, disabled)
     }
 }
 

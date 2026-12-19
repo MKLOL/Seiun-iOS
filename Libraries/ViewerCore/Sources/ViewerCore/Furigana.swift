@@ -52,16 +52,27 @@ public enum Furigana {
     static let kanji = #"一-龯\x{3400}-\x{4DBF}\x{F900}-\x{FAFF}\x{20000}-\x{2FFFF}々〆ヵヶ"#
     /// Inline readings such as 漢字(かんじ), 円谷光彦(つぶらや みつひこ), or a bare （ね）, removed before dictionary lookup.
     public static let inlineReadingPattern = #"[(（][ぁ-ゖァ-ヺー]+(?:[ 　][ぁ-ゖァ-ヺー]+)*[)）]"#
+    private static let inlineReadingRegex = try! NSRegularExpression(pattern: inlineReadingPattern)
+    private static let inlineKanjiReadingRegex = try! NSRegularExpression(pattern: "([\(kanji)]+)[(（]([ぁ-ゖァ-ヺー]+(?:[ 　][ぁ-ゖァ-ヺー]+)*)[)）]")
+    private static let honorificCompounds = ["お父さん": "おとうさん", "お母さん": "おかあさん", "お兄さん": "おにいさん", "お姉さん": "おねえさん", "お祖父さん": "おじいさん", "お祖母さん": "おばあさん", "お父様": "おとうさま", "お母様": "おかあさま", "お兄ちゃん": "おにいちゃん", "お姉ちゃん": "おねえちゃん"]
+    private static let honorificCompoundsRegex = try! NSRegularExpression(
+        pattern: honorificCompounds.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
+    )
+    private static let kanjiRegex = try! NSRegularExpression(pattern: "[\(kanji)]")
+    private static let segmentSplitRegex = try! NSRegularExpression(pattern: "[\(kanji)]+|[ぁ-ゖァ-ヺー]+")
+    private static let kanjiOnlyRegex = try! NSRegularExpression(pattern: "^[\(kanji)]+$")
+    private static let readingSpaceRegex = try! NSRegularExpression(pattern: "[ 　]")
+
     public static func stripInlineReadings(_ text: String) -> String {
-        text.replacingOccurrences(of: inlineReadingPattern, with: "", options: .regularExpression)
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return inlineReadingRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
     }
     /// Map a match length measured on the stripped text back onto the original UTF-16 extent,
     /// so highlighting covers the same visible characters the dictionary matched.
     public static func originalExtent(matchedUTF16 length: Int, in suffix: String) -> Int {
         let string = suffix as NSString
-        let regex = try! NSRegularExpression(pattern: inlineReadingPattern)
         var remaining = max(0, length), cursor = 0
-        for match in regex.matches(in: suffix, range: NSRange(location: 0, length: string.length)) {
+        for match in inlineReadingRegex.matches(in: suffix, range: NSRange(location: 0, length: string.length)) {
             let plain = match.range.location - cursor
             if plain >= remaining { break }
             remaining -= plain
@@ -83,15 +94,15 @@ public enum Furigana {
             if cursor < string.length { result += tokens(string.substring(from: cursor)).map { RubyToken(surface: $0.surface, reading: $0.reading, offset: $0.offset + cursor, isAutomaticReading: $0.isAutomaticReading) } }
             return result
         }
-        let pattern = try! NSRegularExpression(pattern: "([\(kanji)]+)[(（]([ぁ-ゖァ-ヺー]+(?:[ 　][ぁ-ゖァ-ヺー]+)*)[)）]")
-        let matches = pattern.matches(in: input, range: NSRange(location: 0, length: string.length))
+        let matches = inlineKanjiReadingRegex.matches(in: input, range: NSRange(location: 0, length: string.length))
         var output: [RubyToken] = [], cursor = 0
         for match in matches {
             if match.range.location > cursor {
                 output += tokenize(string.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), base: cursor)
             }
             // A spaced reading such as つぶらや みつひこ annotates the whole name as one ruby.
-            let reading = string.substring(with: match.range(at: 2)).replacingOccurrences(of: "[ 　]", with: "", options: .regularExpression)
+            let rawReading = string.substring(with: match.range(at: 2))
+            let reading = readingSpaceRegex.stringByReplacingMatches(in: rawReading, range: NSRange(location: 0, length: (rawReading as NSString).length), withTemplate: "")
             output.append(RubyToken(surface: string.substring(with: match.range(at: 1)), reading: reading, offset: match.range.location))
             cursor = NSMaxRange(match.range)
         }
@@ -101,17 +112,14 @@ public enum Furigana {
     private static func tokenize(_ input: String, base: Int) -> [RubyToken] {
         // The system tokenizer splits these familiar honorific compounds into お/父/さん and
         // supplies the standalone reading ちち. Preserve the full expression's reading.
-        let compounds = ["お父さん": "おとうさん", "お母さん": "おかあさん", "お兄さん": "おにいさん", "お姉さん": "おねえさん", "お祖父さん": "おじいさん", "お祖母さん": "おばあさん", "お父様": "おとうさま", "お母様": "おかあさま", "お兄ちゃん": "おにいちゃん", "お姉ちゃん": "おねえちゃん"]
-        let pattern = compounds.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
-        let regex = try! NSRegularExpression(pattern: pattern)
         let source = input as NSString
-        let matches = regex.matches(in: input, range: NSRange(location: 0, length: source.length))
+        let matches = honorificCompoundsRegex.matches(in: input, range: NSRange(location: 0, length: source.length))
         guard !matches.isEmpty else { return systemTokens(input, base: base) }
         var tokens: [RubyToken] = [], cursor = 0
         for match in matches {
             if match.range.location > cursor { tokens += systemTokens(source.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), base: base + cursor) }
             let surface = source.substring(with: match.range)
-            tokens.append(RubyToken(surface: surface, reading: compounds[surface], offset: base + match.range.location, isAutomaticReading: true))
+            tokens.append(RubyToken(surface: surface, reading: honorificCompounds[surface], offset: base + match.range.location, isAutomaticReading: true))
             cursor = NSMaxRange(match.range)
         }
         if cursor < source.length { tokens += systemTokens(source.substring(from: cursor), base: base + cursor) }
@@ -129,7 +137,7 @@ public enum Furigana {
             if range.location > cursor { output.append(RubyToken(surface: string.substring(with: NSRange(location: cursor, length: range.location - cursor)), reading: nil, offset: base + cursor)) }
             let surface = string.substring(with: range)
             let latin = CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String
-            let hasKanji = surface.range(of: "[\(kanji)]", options: .regularExpression) != nil
+            let hasKanji = kanjiRegex.firstMatch(in: surface, range: NSRange(location: 0, length: (surface as NSString).length)) != nil
             let reading = hasKanji ? latin?.applyingTransform(.latinToHiragana, reverse: false)?.replacingOccurrences(of: " ", with: "") : nil
             output.append(RubyToken(surface: surface, reading: reading, offset: base + range.location, isAutomaticReading: true))
             cursor = NSMaxRange(range)
@@ -143,9 +151,8 @@ public enum Furigana {
     public static func displaySegments(for token: RubyToken) -> [RubyToken] {
         guard token.isAutomaticReading, let reading = token.reading,
               token.surface.count <= 128, reading.count <= 128 else { return [token] }
-        let pattern = try! NSRegularExpression(pattern: "[\(kanji)]+|[ぁ-ゖァ-ヺー]+")
         let source = token.surface as NSString
-        let matches = pattern.matches(in: token.surface, range: NSRange(location: 0, length: source.length))
+        let matches = segmentSplitRegex.matches(in: token.surface, range: NSRange(location: 0, length: source.length))
         let surfaces = matches.map { source.substring(with: $0.range) }
         guard surfaces.joined() == token.surface, surfaces.count > 1 else { return [token] }
         func kana(_ value: String) -> [Character] {
@@ -153,7 +160,7 @@ public enum Furigana {
         }
         let sounds = kana(reading)
         let anchors: [[Character]?] = surfaces.map {
-            $0.range(of: "^[\(kanji)]+$", options: .regularExpression) != nil ? nil : kana($0)
+            kanjiOnlyRegex.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil ? nil : kana($0)
         }
         // Memoize suffixes and retain at most two solutions: only uniqueness matters.
         var memo: [Int: [[String]]] = [:]

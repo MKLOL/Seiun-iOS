@@ -183,8 +183,7 @@ struct VideoPlayerView: View {
         .onChange(of: heightClass, initial: true) { _, height in controlsVisible = height != .compact }
         .videoPlayerSession(id: movie.id, currentID: { playback.movie?.id },
                             open: {
-                                // One voice at a time: a podcast left playing stops for the video.
-                                PodcastPlayback.shared.pause()
+                                // LongFormAudioCoordinator pauses any active podcast or audiobook when video opens.
                                 playback.open(movie, store: library)
                             },
                             close: { playback.close() })
@@ -403,7 +402,8 @@ struct VideoPlayerView: View {
                 }
                 ForEach(playback.displayedCues) { cue in
                     TappableSubtitle(text: cue.text, fontSize: playback.fontSize, showFurigana: playback.showFurigana,
-                                     readings: cue.readings ?? [], scanLength: config.scanLength,
+                                     readings: cue.readings ?? [], tokens: playback.subtitleTokens(for: cue),
+                                     scanLength: config.scanLength,
                                      isLookupActive: lookupActive, isSelectedCue: selectedCueID == cue.id,
                                      boxOpacity: playback.subtitleOpacity, trailingWidth: 0,
                                      onBackgroundTap: closeDictionary,

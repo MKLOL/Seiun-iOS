@@ -39,6 +39,7 @@ struct TappableSubtitle<Trailing: View>: View {
     let fontSize: Double
     var showFurigana = true
     var readings: [SubtitleReading] = []
+    var tokens: [RubyToken]? = nil
     var scanLength = 32
     var isLookupActive = false
     var isSelectedCue = false
@@ -55,7 +56,7 @@ struct TappableSubtitle<Trailing: View>: View {
     private let horizontalMargin: CGFloat = 16, verticalMargin: CGFloat = 6, gap: CGFloat = 10
     var body: some View {
         let boxWidth = size.width > 0 ? size.width + 2 * horizontalMargin : nil
-        SubtitleWebContent(text: text, fontSize: fontSize, showFurigana: showFurigana, readings: readings, scanLength: scanLength, isLookupActive: isLookupActive, isSelectedCue: isSelectedCue, size: $size, onBackgroundTap: onBackgroundTap) { selection in
+        SubtitleWebContent(text: text, fontSize: fontSize, showFurigana: showFurigana, readings: readings, tokens: tokens, scanLength: scanLength, isLookupActive: isLookupActive, isSelectedCue: isSelectedCue, size: $size, onBackgroundTap: onBackgroundTap) { selection in
             var positioned = selection
             positioned.rect = selection.rect.offsetBy(dx: frame.minX, dy: frame.minY)
             positioned.line = frame
@@ -94,6 +95,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
     let fontSize: Double
     let showFurigana: Bool
     let readings: [SubtitleReading]
+    let tokens: [RubyToken]?
     let scanLength: Int
     let isLookupActive: Bool
     let isSelectedCue: Bool
@@ -126,7 +128,8 @@ private struct SubtitleWebContent: UIViewRepresentable {
         }
         guard context.coordinator.signature != signature else { return }
         context.coordinator.signature = signature
-        let content = Furigana.html(Furigana.tokens(text, readings: readings), showReadings: showFurigana, interactive: true) {
+        let resolvedTokens = tokens ?? Furigana.tokens(text, readings: readings)
+        let content = Furigana.html(resolvedTokens, showReadings: showFurigana, interactive: true) {
             !JapaneseTap.scan($0, limit: 1).isEmpty
         }
         view.loadHTMLString("""

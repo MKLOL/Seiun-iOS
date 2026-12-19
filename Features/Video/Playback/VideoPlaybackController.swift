@@ -122,6 +122,7 @@ final class VideoPlaybackController: NSObject {
     private var externalUnavailable = false
     @ObservationIgnored private var lastExternalCheck = 0.0
     private var sessionID = UUID()
+    private let audioOwner = UUID()
     var playbackSessionID: UUID { sessionID }
     private var openingTask: Task<Void, Never>?
     private var pictureDetection: Task<Void, Never>?
@@ -193,6 +194,9 @@ final class VideoPlaybackController: NSObject {
         do { track = try store.track(for: movie) }
         catch { track = nil; warning = "The Japanese subtitles could not be read; playback continues without them. \(error.localizedDescription)" }
         wantsPlayback = autoplay; awaitingPlaybackStart = true; isOpening = true
+        if autoplay {
+            LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
+        }
         openingTask = Task { [self] in
             guard sessionID == openedSession, !Task.isCancelled else { return }
             do {
@@ -224,6 +228,9 @@ final class VideoPlaybackController: NSObject {
                     throw NSError(domain: "HoshiVideo", code: 1, userInfo: [NSLocalizedDescriptionKey: "The video is unavailable. Download it in Files/Dropbox, then open it again to reconnect it."])
                 }
                 resumeTime = time; lastSavedTime = time; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
+                if wantsPlayback {
+                    LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
+                }
                 try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
                 try? AVAudioSession.sharedInstance().setActive(true)
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
@@ -272,6 +279,7 @@ final class VideoPlaybackController: NSObject {
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
         pendingSeek = nil; resumeTime = nil; restartAfterStop = false
         player.stop(); timer?.invalidate(); timer = nil
+        LongFormAudioCoordinator.shared.end(owner: audioOwner)
         error = message; VideoPlayerChrome.idleDisabled(false)
     }
     func reloadSubtitles() {
@@ -286,6 +294,7 @@ final class VideoPlaybackController: NSObject {
         suspendedForBackground = true
         previousSubtitleTarget = nil
         pause()
+        timer?.invalidate(); timer = nil
         openingTask?.cancel(); openingTask = nil
         pictureDetection?.cancel(); pictureDetection = nil
         player.stop()
@@ -331,7 +340,10 @@ final class VideoPlaybackController: NSObject {
             if !hasStarted { hasStarted = true }
             // Respect pauses initiated by the system (for example an audio interruption),
             // while allowing an explicit play request to finish asynchronously.
-            if !awaitingPlaybackStart, wantsPlayback { wantsPlayback = false }
+            if !awaitingPlaybackStart, wantsPlayback {
+                wantsPlayback = false
+                LongFormAudioCoordinator.shared.end(owner: audioOwner)
+            }
             if !wantsPlayback, awaitingPlaybackStart { awaitingPlaybackStart = false }
         }
         // A settled pause: VLC is idle, so its picture, counters, length, and clock cannot change.
@@ -392,6 +404,7 @@ final class VideoPlaybackController: NSObject {
         if state == .error {
             previousSubtitleTarget = nil
             wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
+            LongFormAudioCoordinator.shared.end(owner: audioOwner)
             VideoPlayerChrome.idleDisabled(false)
             if !reportedPlaybackError {
                 reportedPlaybackError = true
@@ -399,6 +412,7 @@ final class VideoPlaybackController: NSObject {
             }
         } else if state == .stopped, hasStarted, !awaitingPlaybackStart {
             wantsPlayback = false; isPlaying = false; isOpening = false
+            LongFormAudioCoordinator.shared.end(owner: audioOwner)
             VideoPlayerChrome.idleDisabled(false)
             // Reaching the end is a user-visible milestone another device should see as watched.
             saveProgress(force: true)
@@ -481,7 +495,11 @@ final class VideoPlaybackController: NSObject {
             logStatus("playback.recovery_play_started")
             return
         }
-        if isOpening && player.media == nil { wantsPlayback = true; return }
+        if isOpening && player.media == nil {
+            LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
+            wantsPlayback = true
+            return
+        }
         if externalUnavailable, let movie, let store {
             open(store.movies.first(where: { $0.id == movie.id }) ?? movie, store: store)
             return
@@ -501,14 +519,17 @@ final class VideoPlaybackController: NSObject {
             awaitingPlaybackStart = true; audioSelectionApplied = false
             reportedPlaybackError = false; error = nil
         }
-        // Pronunciation playback switches the session to spoken audio that mixes with other apps.
+        // Pronunciation playback switches the session to spoken audio and may deactivate it while paused.
+        LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         wantsPlayback = true; awaitingPlaybackStart = true
         player.play(); VideoPlayerChrome.idleDisabled(true)
     }
     func pause() {
         logStatus("playback.pause_requested")
         wantsPlayback = false; player.pause(); isPlaying = false
+        LongFormAudioCoordinator.shared.end(owner: audioOwner)
         saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
     }
     func seek(_ seconds: Double) {
@@ -750,6 +771,7 @@ final class VideoPlaybackController: NSObject {
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; reportedPlaybackError = false; restartAfterStop = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false
+        LongFormAudioCoordinator.shared.end(owner: audioOwner)
         VideoPlayerChrome.idleDisabled(false)
     }
 }

@@ -131,6 +131,57 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(VideoSubtitleTap(text: "...", offset: 0, scanLength: 16), "Punctuation is nothing to look up.")
     }
 
+    /// Video shares the idle timer with transcription and reading so pausing video cannot dim the screen under them.
+    @MainActor func testVideoIdleTimerSharesOwnershipWithScreenAwake() {
+        ScreenAwake.reset()
+        defer { ScreenAwake.reset() }
+        ScreenAwake.set(.transcription, true)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        VideoPlayerChrome.idleDisabled(true)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        VideoPlayerChrome.idleDisabled(false)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled, "Releasing video must keep the screen awake while transcription runs.")
+        ScreenAwake.set(.transcription, false)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    /// Video coordinates audio ownership through LongFormAudioCoordinator with podcasts and audiobooks.
+    @MainActor func testVideoCoordinatesAudioOwnershipWithOtherPlayers() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("Source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let video = source.appendingPathComponent("Handoff.mp4")
+        try await VideoTestClip.write(to: video, seconds: 4)
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-audio-tests-\(UUID().uuidString)"))
+        let root = folder.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = VideoLibraryStore(directory: root, defaults: defaults)
+        let imported = await library.importURLs([video])
+        let movie = try XCTUnwrap(imported)
+
+        let otherOwner = UUID()
+        var otherPaused = false
+        LongFormAudioCoordinator.shared.begin(owner: otherOwner) { otherPaused = true }
+        defer { LongFormAudioCoordinator.shared.end(owner: otherOwner) }
+
+        let playback = VideoPlaybackController()
+        defer { playback.close() }
+        playback.open(movie, store: library, autoplay: true)
+        XCTAssertTrue(otherPaused, "Opening a video pauses any active podcast or audiobook.")
+        XCTAssertTrue(LongFormAudioCoordinator.shared.isActive)
+
+        let incomingOwner = UUID()
+        defer { LongFormAudioCoordinator.shared.end(owner: incomingOwner) }
+        LongFormAudioCoordinator.shared.begin(owner: incomingOwner) {}
+        XCTAssertFalse(playback.intendsToPlay, "Another audio source taking over pauses the video.")
+
+        playback.close()
+        LongFormAudioCoordinator.shared.end(owner: incomingOwner)
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+    }
+
     private static func folder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("VideoPlaybackTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
