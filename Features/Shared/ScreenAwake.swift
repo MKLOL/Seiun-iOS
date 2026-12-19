@@ -10,7 +10,7 @@ import UIKit
 /// The one owner of the idle timer. The screen stays on while any reason holds it, so one
 /// feature letting go cannot dim the screen under another.
 @MainActor enum ScreenAwake {
-    enum Reason: Hashable { case reading, audiobook, diagnostics }
+    enum Reason: Hashable { case reading, audiobook, diagnostics, transcription }
     static let settingKey = "keepScreenOnWhileReading"
     private static var reasons: Set<Reason> = []
     private static var openReaders = 0

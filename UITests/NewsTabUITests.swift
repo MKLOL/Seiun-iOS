@@ -12,7 +12,7 @@ final class PrivateLibraryNavigationUITests: XCTestCase {
         let settings = app.tabBars.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         XCTAssertFalse(app.tabBars.buttons["News"].exists)
-        XCTAssertFalse(app.tabBars.buttons["Podcasts"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Podcasts"].exists, "Everyone can add their own recordings.")
         settings.tap()
         XCTAssertTrue(app.buttons["Reader tutorial"].exists)
         XCTAssertFalse(app.buttons["Private library"].exists)

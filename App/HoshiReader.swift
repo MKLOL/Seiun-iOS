@@ -167,8 +167,7 @@ struct SuiMangaApp: App {
                 let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 pendingLookup = components?.queryItems?.first(where: { $0.name == "text" })?.value ?? ""
             } else if url.host == "podcasts" {
-                if HttpSyncSettingsStore.shared.isConfigured && PodcastStore.shared.enabled { pendingTab = 4 }
-
+                pendingTab = 4
             }
         } else if url.isFileURL {
             pendingImportURL = url

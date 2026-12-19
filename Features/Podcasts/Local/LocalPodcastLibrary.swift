@@ -1,0 +1,189 @@
+import AVFoundation
+import CryptoKit
+import Foundation
+import Observation
+
+/// An audio file the reader added themselves. Nothing here comes from a server.
+nonisolated struct LocalPodcastEpisode: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var title: String
+    var addedAt: Date
+    var durationSeconds: Double
+    /// Kept so the player and decoder see the container the file really has.
+    var fileExtension: String
+
+    /// The shape the shared player and transcript screen work with.
+    var episode: PodcastEpisode {
+        PodcastEpisode(id: id, title: title, publishedAt: "", durationSeconds: Int(durationSeconds.rounded()),
+                       status: "ready", transcript: true)
+    }
+}
+
+nonisolated enum LocalPodcastError: LocalizedError {
+    case notAudio, unreadable, storage
+    var errorDescription: String? {
+        switch self {
+        case .notAudio: "That file is not audio this device can play."
+        case .unreadable: "Could not read the file. Check that it has finished downloading in Files."
+        case .storage: "Could not save the recording. Check the available storage and try again."
+        }
+    }
+}
+
+/// The reader's own recordings and the transcripts made from them on this device.
+///
+/// Layout under `root`: `library.json` lists the episodes, `positions.json` holds where each
+/// one stopped, and `<id>/` holds `audio.<ext>` and, once transcribed, `transcript.json`.
+/// Unlike the server library these files are the reader's only copy, so they stay in backups.
+@Observable @MainActor final class LocalPodcastLibrary: PodcastMediaLibrary {
+    static let shared = LocalPodcastLibrary()
+    /// One owner: the device itself.
+    nonisolated static let deviceAccount = String(repeating: "0", count: 64)
+    nonisolated static let audioExtensions: Set<String> = ["mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "caf", "flac"]
+
+    let root: URL
+    private(set) var episodes: [LocalPodcastEpisode] = []
+    private(set) var revision = 0
+
+    init(root: URL? = nil) {
+        self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LocalPodcasts", isDirectory: true)
+        if let data = try? Data(contentsOf: indexURL),
+           let saved = try? Self.decoder.decode([LocalPodcastEpisode].self, from: data) {
+            episodes = saved.filter { PodcastRules.validID($0.id) }
+        }
+    }
+
+    private static var encoder: JSONEncoder {
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]; return encoder
+    }
+    private static var decoder: JSONDecoder {
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601; return decoder
+    }
+    private var indexURL: URL { root.appendingPathComponent("library.json") }
+    private var positionsURL: URL { root.appendingPathComponent("positions.json") }
+    private func directory(_ id: String) -> URL? {
+        PodcastRules.validID(id) ? root.appendingPathComponent(id, isDirectory: true) : nil
+    }
+    private func transcriptURL(_ id: String) -> URL? { directory(id)?.appendingPathComponent("transcript.json") }
+    func audioURL(_ id: String) -> URL? {
+        guard let episode = episodes.first(where: { $0.id == id }) else { return nil }
+        return directory(id)?.appendingPathComponent("audio." + episode.fileExtension)
+    }
+    private func saveIndex() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Self.encoder.encode(episodes).write(to: indexURL, options: .atomic)
+    }
+
+    // MARK: Adding and removing
+
+    /// Copies the chosen file into the library. The original stays where the reader keeps it.
+    @discardableResult func importAudio(from source: URL) async throws -> LocalPodcastEpisode {
+        let fileExtension = source.pathExtension.lowercased()
+        guard Self.audioExtensions.contains(fileExtension) else { throw LocalPodcastError.notAudio }
+        let id = SHA256.hash(data: Data(UUID().uuidString.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard let directory = directory(id) else { throw LocalPodcastError.storage }
+        let destination = directory.appendingPathComponent("audio." + fileExtension)
+        do {
+            let details = try await Self.copyAndInspect(source: source, destination: destination)
+            let fallback = source.deletingPathExtension().lastPathComponent
+            let episode = LocalPodcastEpisode(id: id, title: PodcastRules.display(details.title) ?? PodcastRules.display(fallback) ?? "Recording",
+                                              addedAt: Date(), durationSeconds: details.duration, fileExtension: fileExtension)
+            episodes.insert(episode, at: 0)
+            do { try saveIndex() } catch { episodes.removeAll { $0.id == id }; throw LocalPodcastError.storage }
+            revision += 1
+            return episode
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    /// A long recording is hundreds of megabytes; copying and probing it stay off the main actor.
+    @concurrent private static func copyAndInspect(source: URL, destination: URL) async throws -> (title: String?, duration: Double) {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        do {
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: source, to: destination)
+        } catch let error as CocoaError where [.fileReadNoPermission, .fileReadNoSuchFile, .fileReadUnknown].contains(error.code) {
+            throw LocalPodcastError.unreadable
+        } catch { throw LocalPodcastError.storage }
+        let asset = AVURLAsset(url: destination)
+        guard let playable = try? await asset.load(.isPlayable), playable,
+              let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0 else {
+            throw LocalPodcastError.notAudio
+        }
+        let metadata = (try? await asset.load(.commonMetadata)) ?? []
+        let item = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierTitle).first
+        let title: String? = if let item { try? await item.load(.stringValue) } else { nil }
+        return (title, duration)
+    }
+
+    func rename(_ id: String, to title: String) {
+        guard let index = episodes.firstIndex(where: { $0.id == id }), let title = PodcastRules.display(title) else { return }
+        episodes[index].title = title
+        try? saveIndex(); revision += 1
+    }
+
+    func delete(_ id: String) {
+        guard let directory = directory(id) else { return }
+        episodes.removeAll { $0.id == id }
+        try? saveIndex()
+        try? FileManager.default.removeItem(at: directory)
+        var rows = positions; rows[id] = nil; positions = rows
+        revision += 1
+    }
+
+    // MARK: Transcripts
+
+    func hasTranscript(_ id: String) -> Bool {
+        _ = revision
+        guard let url = transcriptURL(id) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func saveTranscript(_ transcript: PodcastTranscript, id: String) throws {
+        guard episodes.contains(where: { $0.id == id }), let url = transcriptURL(id),
+              let valid = transcript.validated(episodeID: id) else { throw LocalPodcastError.storage }
+        do { try PodcastRules.encoder().encode(valid).write(to: url, options: .atomic) } catch { throw LocalPodcastError.storage }
+        revision += 1
+    }
+
+    func removeTranscript(_ id: String) {
+        guard let url = transcriptURL(id) else { return }
+        try? FileManager.default.removeItem(at: url); revision += 1
+    }
+
+    // MARK: PodcastMediaLibrary
+
+    var enabled: Bool { true }
+    var account: String? { Self.deviceAccount }
+    func mediaChanged() { revision += 1 }
+    /// A local episode has one recording; there is no separately generated lesson.
+    func audioURL(account: String, id: String, original: Bool) -> URL? {
+        account == Self.deviceAccount ? audioURL(id) : nil
+    }
+    func hasMedia(_ id: String, original: Bool) -> Bool {
+        _ = revision
+        guard let url = audioURL(id) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+    func transcript(_ id: String) -> PodcastTranscript? {
+        guard let url = transcriptURL(id), let data = try? Data(contentsOf: url) else { return nil }
+        return PodcastTranscript.parse(data: data, episodeID: id)
+    }
+    private var positions: [String: Double] {
+        get { (try? Data(contentsOf: positionsURL)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:] }
+        set {
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(newValue) { try? data.write(to: positionsURL, options: .atomic) }
+        }
+    }
+    func position(account: String, id: String, original: Bool) -> Double { positions[id] ?? 0 }
+    func savePosition(_ value: Double, account: String, id: String, original: Bool) {
+        guard value.isFinite, value >= 0, episodes.contains(where: { $0.id == id }) else { return }
+        var rows = positions; rows[id] = value; positions = rows
+    }
+    func missingMediaMessage(original: Bool) -> String { "This recording is no longer on the device. Add it again." }
+}

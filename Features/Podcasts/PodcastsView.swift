@@ -76,7 +76,10 @@ struct PodcastsView: View {
                 NavigationStack { PodcastTranscriptView(episode: episode) }
             }
             .refreshable { await store.refresh() }
-            .toolbar { if store.loading { ProgressView() } }
+            .toolbar {
+                PodcastSourcePicker()
+                if store.loading { ToolbarItem(placement: .primaryAction) { ProgressView() } }
+            }
             // A full-screen transcript covers this list without making it disappear; the listing
             // is not polled underneath it.
             .task(id: appeared && scenePhase == .active && transcriptEpisode == nil) {

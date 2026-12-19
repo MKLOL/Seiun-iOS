@@ -85,6 +85,161 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.position, 30)
     }
 
+    // MARK: The reader's own recordings
+
+    private static func characters(_ text: String, from start: Double, step: Double = 0.1) -> [TimedSpeechToken] {
+        text.enumerated().map { index, character in
+            TimedSpeechToken(text: String(character), start: start + Double(index) * step, end: start + Double(index + 1) * step)
+        }
+    }
+
+    func testSpeechIsSplitIntoSentencesAndAtPauses() {
+        let spoken = Self.characters("こんにちは、皆さん。今日は本を読みます。", from: 0)
+        let afterPause = Self.characters("それでは", from: 10)
+        let lines = SpeechLineSegmenter.lines(from: spoken + afterPause)
+        XCTAssertEqual(lines.map(\.text), ["こんにちは、皆さん。", "今日は本を読みます。", "それでは"])
+        XCTAssertEqual(lines[0].start, 0, accuracy: 0.001)
+        XCTAssertEqual(lines[0].end, 1.0, accuracy: 0.001)
+        XCTAssertEqual(lines[1].start, 1.0, accuracy: 0.001, "A line starts when its first character is spoken.")
+        XCTAssertEqual(lines[2].start, 10, accuracy: 0.001)
+        XCTAssertNotNil(PodcastTranscript(episode: String(repeating: "a", count: 64), duration: 11, lines: lines)
+            .validated(episodeID: String(repeating: "a", count: 64)), "Segmented lines must satisfy the transcript the player reads.")
+    }
+
+    func testSpeechKeepsClosingMarksAndWrapsUnpunctuatedRuns() {
+        let quoted = SpeechLineSegmenter.lines(from: Self.characters("「行こう。」と言った。", from: 0))
+        XCTAssertEqual(quoted.map(\.text), ["「行こう。」", "と言った。"], "A closing bracket stays with the sentence it closes.")
+        let doubled = SpeechLineSegmenter.lines(from: Self.characters("本当？！はい。", from: 0))
+        XCTAssertEqual(doubled.map(\.text), ["本当？！", "はい。"])
+        // A full stop the recogniser reports only after a silence still belongs to the sentence before it.
+        let late = Self.characters("読みます", from: 0) + [TimedSpeechToken(text: "。", start: 5, end: 5.1)]
+        XCTAssertEqual(SpeechLineSegmenter.lines(from: late).map(\.text), ["読みます。"])
+        let run = String(repeating: "あ", count: SpeechLineSegmenter.softCharacterLimit) + "、" + String(repeating: "い", count: 10)
+        XCTAssertEqual(SpeechLineSegmenter.lines(from: Self.characters(run, from: 0, step: 0.01)).count, 2, "A long run wraps at a comma.")
+        let endless = String(repeating: "う", count: SpeechLineSegmenter.hardCharacterLimit * 2 + 5)
+        let wrapped = SpeechLineSegmenter.lines(from: Self.characters(endless, from: 0, step: 0.01))
+        XCTAssertEqual(wrapped.map(\.text.count), [SpeechLineSegmenter.hardCharacterLimit, SpeechLineSegmenter.hardCharacterLimit, 5])
+        XCTAssertTrue(SpeechLineSegmenter.lines(from: [TimedSpeechToken(text: "あ", start: .nan, end: 1)]).isEmpty)
+    }
+
+    @MainActor func testImportedRecordingPersistsPlaysResumesAndDeletes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("incoming/第一話 朝の散歩.wav")
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.silentWAV(seconds: 60).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+
+        let added = try await library.importAudio(from: source)
+        XCTAssertEqual(added.title, "第一話 朝の散歩")
+        XCTAssertEqual(added.durationSeconds, 60, accuracy: 0.5)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "Importing copies; the reader's file stays.")
+        XCTAssertTrue(library.hasMedia(added.id, original: true))
+        XCTAssertFalse(library.hasTranscript(added.id))
+
+        let transcript = PodcastTranscript(episode: added.id, duration: 60, lines: [.init(start: 0, end: 20, text: "朝の散歩", english: nil)])
+        try library.saveTranscript(transcript, id: added.id)
+        library.rename(added.id, to: "  朝の散歩  ")
+        let reopened = LocalPodcastLibrary(root: library.root)
+        XCTAssertEqual(reopened.episodes.map(\.title), ["朝の散歩"])
+        XCTAssertEqual(reopened.transcript(added.id), transcript)
+
+        let playback = PodcastPlayback(store: reopened)
+        defer { playback.stop() }
+        let episode = try XCTUnwrap(reopened.episodes.first).episode
+        playback.playOriginal(episode, from: 30)
+        XCTAssertNil(playback.error)
+        XCTAssertTrue(playback.playing)
+        XCTAssertEqual(playback.position, 30)
+        playback.stop()
+        playback.resumeOriginal(episode)
+        XCTAssertTrue(playback.playing)
+        XCTAssertEqual(playback.position, 30, "A recording continues from where it stopped.")
+        playback.stop()
+
+        reopened.delete(added.id)
+        XCTAssertTrue(reopened.episodes.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.root.appendingPathComponent(added.id).path))
+        XCTAssertEqual(reopened.position(account: LocalPodcastLibrary.deviceAccount, id: added.id, original: true), 0)
+        playback.prepareOriginal(episode)
+        XCTAssertNotNil(playback.error, "A deleted recording reports that it is gone instead of playing nothing.")
+
+        let notes = root.appendingPathComponent("incoming/notes.txt")
+        try Data("text".utf8).write(to: notes)
+        do { _ = try await reopened.importAudio(from: notes); XCTFail("A text file is not a recording.") }
+        catch { XCTAssertEqual(error as? LocalPodcastError, .notAudio) }
+        let broken = root.appendingPathComponent("incoming/broken.mp3")
+        try Data("not audio".utf8).write(to: broken)
+        do { _ = try await reopened.importAudio(from: broken); XCTFail("Unplayable bytes are not a recording.") }
+        catch { XCTAssertEqual(error as? LocalPodcastError, .notAudio) }
+        XCTAssertTrue(reopened.episodes.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: reopened.root.path).allSatisfy { $0.hasSuffix(".json") },
+                      "A rejected file leaves no recording folder behind.")
+    }
+
+    private struct ScriptedTranscriber: PodcastTranscribing {
+        var isSupported = true
+        var installed = true
+        var outcome: Result<SpeechTranscription, SpeechTranscriptionError>?
+        func isModelInstalled() async -> Bool { installed }
+        func transcribe(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription {
+            progress(.transcribing(0.5))
+            guard let outcome else { try await Task.sleep(for: .seconds(600)); throw CancellationError() }
+            return try outcome.get()
+        }
+    }
+
+    @MainActor private func settle(_ queue: LocalPodcastTranscriptions) async throws {
+        for _ in 0..<500 where !queue.isIdle { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(queue.isIdle, "The transcription queue did not finish.")
+    }
+
+    @MainActor func testTranscriptionQueueSavesTranscriptsReportsFailuresAndCancels() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("episode.wav")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let first = try await library.importAudio(from: source), second = try await library.importAudio(from: source)
+        XCTAssertNotEqual(first.id, second.id, "The same file added twice is two recordings.")
+        let lines = [PodcastTranscriptLine(start: 0, end: 2, text: "おはよう。", english: nil)]
+
+        let working = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome: .success(.init(lines: lines, duration: 5))))
+        working.start(first.id); working.start(first.id); working.start(second.id)
+        XCTAssertTrue(working.isBusy(first.id)); XCTAssertEqual(working.states[second.id], .waiting)
+        try await settle(working)
+        XCTAssertEqual(working.completed, 2, "A repeated request does not transcribe twice.")
+        XCTAssertEqual(library.transcript(first.id)?.lines, lines)
+        XCTAssertEqual(library.transcript(second.id)?.lines, lines)
+        XCTAssertTrue(working.states.isEmpty)
+
+        library.removeTranscript(first.id)
+        let failing = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome: .failure(.noSpeech)))
+        failing.start(first.id)
+        try await settle(failing)
+        XCTAssertEqual(failing.states[first.id], .failed("No speech was recognised in this recording."))
+        XCTAssertFalse(library.hasTranscript(first.id))
+        failing.start(first.id)
+        XCTAssertTrue(failing.isBusy(first.id), "A failed recording can be tried again.")
+        try await settle(failing)
+
+        let stalled = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome: nil))
+        stalled.start(first.id)
+        try await Task.sleep(for: .milliseconds(50))
+        stalled.cancel(first.id)
+        try await settle(stalled)
+        XCTAssertNil(stalled.states[first.id])
+        XCTAssertFalse(library.hasTranscript(first.id), "A cancelled transcription saves nothing.")
+
+        let needsDownload = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(installed: false, outcome: .success(.init(lines: lines, duration: 5))))
+        await needsDownload.startIfModelInstalled(first.id)
+        XCTAssertTrue(needsDownload.isIdle, "Fetching the speech model waits for the reader to ask.")
+        let unsupported = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(isSupported: false, outcome: nil))
+        unsupported.start(first.id)
+        XCTAssertTrue(unsupported.isIdle)
+    }
+
     private static func silentWAV(seconds: Int) -> Data {
         let samples = seconds * 8_000
         var data = Data("RIFF".utf8)

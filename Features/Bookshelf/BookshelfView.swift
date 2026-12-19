@@ -134,10 +134,9 @@ struct BookshelfView: View {
                 .environment(\.horizontalSizeClass, contentSizeClass)
             }
             
-            if privateLibrary.isConfigured && PodcastStore.shared.enabled {
-                Tab("Podcasts", systemImage: "headphones", value: 4) {
-                    PodcastsView().environment(\.horizontalSizeClass, contentSizeClass)
-                }
+            // Everyone can add their own recordings; a library account may add lessons.
+            Tab("Podcasts", systemImage: "headphones", value: 4) {
+                PodcastsTab().environment(\.horizontalSizeClass, contentSizeClass)
             }
             Tab("Settings", systemImage: "gearshape", value: 2) {
                 NavigationStack {
@@ -236,11 +235,9 @@ struct BookshelfView: View {
             if config.isConfigured { HttpSyncManager.shared.syncInBackground() }
         }
         .task(id: PodcastStore.shared.configID) { await PodcastStore.shared.monitorAccess() }
-        .onChange(of: PodcastStore.shared.enabled) { _, enabled in if !enabled && selectedTab == 4 { selectedTab = 0 } }
-
         .onChange(of: pendingTab) { _, tab in
             if let tab {
-                if [0, 1, 2].contains(tab) || (tab == 4 && privateLibrary.isConfigured && PodcastStore.shared.enabled) {
+                if [0, 1, 2, 4].contains(tab) {
                     readerWindow.dismiss()
                     selectedTab = tab
                 }
