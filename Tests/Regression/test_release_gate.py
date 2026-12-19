@@ -103,8 +103,9 @@ class ReleaseGateTests(unittest.TestCase):
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations]' passed"
         without_import = success
         without_low_lookup = success + "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions]' passed"
-        success = without_low_lookup + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide]' passed"
-        for log, status, expected in [(without_import, 0, 1), (without_low_lookup, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
+        without_video = without_low_lookup + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide]' passed"
+        success = without_video + "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoPlaysAndASubtitleWordOpensTheDictionary]' passed"
+        for log, status, expected in [(without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
             with self.subTest(status=status, log=log), tempfile.TemporaryDirectory() as directory:
                 calls = []
                 def run(command, **kwargs):
@@ -135,6 +136,7 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertIn("-only-testing:HoshiReaderUITests/StatisticsSyncUITests", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/CloudMangaDownloadUITests", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/BookshelfNavigationUITests", calls[4])
+                self.assertIn("-only-testing:HoshiReaderUITests/VideoPlayerUITests", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide", calls[4])

@@ -136,14 +136,19 @@ struct VideoLibraryView: View {
         selectedMovie = request.movie
     }
 
+    /// A list gives a `Label` a wide icon column; in a caption line the icon sits next to its text.
+    private func note(_ text: String, systemImage: String) -> some View {
+        HStack(spacing: 4) { Image(systemName: systemImage); Text(text) }.accessibilityElement(children: .combine)
+    }
+
     private func row(_ movie: LocalMovie) -> some View {
         let state = library.state(for: movie)
         return Button { selectedMovie = movie } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(movie.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 12) {
-                    Label(movie.subtitleFile == nil ? "No subtitles yet" : "Japanese subtitles", systemImage: "captions.bubble")
-                    if movie.isExternal { Label("On a drive", systemImage: "externaldrive") }
+                    note(movie.subtitleFile == nil ? "No subtitles yet" : "Japanese subtitles", systemImage: "captions.bubble")
+                    if movie.isExternal { note("On a drive", systemImage: "externaldrive") }
                     Spacer(minLength: 0)
                     Text(state.duration.value > 0
                          ? "\(TimeLabel.format(state.position.value)) / \(TimeLabel.format(state.duration.value))"

@@ -63,6 +63,27 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Leaving the player returns to the list.")
     }
 
+    /// The tab is part of the ordinary app, and an empty library says how to fill it.
+    @MainActor func testVideoTabOffersToAddAVideo() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launch()
+        let tab = app.tabBars.buttons["Video"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 30), app.debugDescription)
+        tab.tap()
+        XCTAssertTrue(app.navigationBars["Video"].waitForExistence(timeout: 10), app.debugDescription)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-"))
+        try XCTSkipIf(rows.count > 0, "This simulator already holds videos; the empty library is checked on a fresh install.")
+        XCTAssertTrue(app.buttons["video-add"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["video-add-external"].exists)
+        capture(app, "video-empty")
+        app.buttons["video-add-menu"].tap()
+        XCTAssertTrue(app.buttons["Add a folder…"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Play from a drive…"].exists)
+        capture(app, "video-add-menu")
+    }
+
     @MainActor private func wait(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

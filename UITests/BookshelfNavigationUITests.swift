@@ -76,7 +76,7 @@ final class BookshelfNavigationUITests: XCTestCase {
                 (app.frame.width > app.frame.height) == expectedLandscape
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
-            for title in ["Books", "Dictionary", "Podcasts", "Settings"] {
+            for title in ["Books", "Dictionary", "Podcasts", "Video", "Settings"] {
                 let tab = app.tabBars.buttons[title]
                 XCTAssertTrue(tab.isHittable, "\(title) requires overflow: \(app.debugDescription)")
                 tab.tap()
