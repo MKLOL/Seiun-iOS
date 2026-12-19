@@ -636,10 +636,10 @@ final class ZoomPopupUITests: XCTestCase {
         field.typeText(fixtureToken)
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["Disconnect this device"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.tabBars.buttons["Podcasts"].waitForExistence(timeout: 15))
         app.buttons["Disconnect this device"].tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.tabBars.buttons["Podcasts"].exists)
+        // Podcasts is everyone's tab now: leaving the library does not take it away.
+        XCTAssertTrue(app.tabBars.buttons["Podcasts"].exists)
     }
 
     func testUltraThinActionButtonsStayVisibleAndTappable() throws {

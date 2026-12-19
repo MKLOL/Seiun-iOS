@@ -156,6 +156,12 @@ class IosSyncIntegration(unittest.TestCase):
                 env["TEST_RUNNER_HOSHI_TEST_LIVE_DICTIONARIES"] = "1"
             else:
                 command.append(f"-skip-testing:{TEST_BUNDLE}/DefaultDictionaryLiveTests")
+            # Apple's Japanese speech model does not run on a simulator. Its test is for a device
+            # with a recording supplied; left in, it would skip here.
+            if os.environ.get("HOSHI_SPEECH_FIXTURE"):
+                env["TEST_RUNNER_HOSHI_SPEECH_FIXTURE"] = os.environ["HOSHI_SPEECH_FIXTURE"]
+            else:
+                command.append(f"-skip-testing:{TEST_BUNDLE}/PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines")
             started = time.time()
             log = ROOT / "build" / "ios-sync-integration.log"
             log.parent.mkdir(parents=True, exist_ok=True)
