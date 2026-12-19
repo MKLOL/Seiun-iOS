@@ -578,7 +578,6 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         let config = UserConfig()
-        config.enableSync = false // TTU is unrelated to the configured HTTP transport under test.
         let host = UIHostingController(rootView: AnyView(BookshelfView(pendingImportURL: .constant(nil),
             pendingLookup: .constant(nil),
             pendingTab: .constant(nil), pendingTutorialBook: .constant(nil)).environment(config)))

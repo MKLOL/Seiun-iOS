@@ -295,9 +295,6 @@ struct BookshelfView: View {
             Text(viewModel.successMessage)
         }
         .overlay {
-            if viewModel.isSyncing {
-                LoadingOverlay("Syncing...")
-            }
             if viewModel.isDownloading {
                 LoadingOverlay("Downloading EPUB...")
             }

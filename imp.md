@@ -1169,3 +1169,44 @@ a TestFlight build can save one); the production library server (only the test s
 implementation of the contract, including the 512-byte key and per-PUT body limits); a
 recording larger than 64 MiB; the backup rows on screen with real data.
 
+## 2026-12-18 — News and Google Drive sync removed
+
+### What changed
+
+- `Features/News/` (screens, article extraction, the in-app pre-translation writer),
+  `tools/news`, the `hoshi-news` agent skill, `NewsPipelineTests` and `NewsTabUITests` are
+  deleted. Nothing in the app opened News any more. `Notification.Name.hoshiLibraryChanged`,
+  which News happened to define and book sync, backup restore and two tabs use, now lives in
+  `Features/Shared/LibraryChanged.swift`.
+- ッツ/Google Drive sync is deleted: `Features/Sync/` (OAuth, Drive client, `SyncManager`,
+  token storage, the import coordinator), `Features/Settings/SyncView.swift`, the per-book
+  **Sync** menu, the reader's import-on-open and export-on-turn, the Sasayaki and Statistics
+  sync toggles, and seven `UserConfig` settings. `UserConfig` had forced `enableSync` off at
+  every launch and no screen linked to `SyncView`, so none of it could run.
+- `RetiredDriveSync.removeLeftovers()` runs at launch until it has succeeded once: it deletes
+  the Drive access token, refresh token and client ID from the Keychain and the feature's
+  saved settings.
+- Kept on purpose: `ImportedReadingBaseline` and the `hoshi:ttu` statistics rows (history
+  imported earlier, and rows Android still produces, arrive through the library account),
+  `ReadingPositionRepository.importExplicit` and its `ttuImport` action (part of the reading
+  position format, exercised by `Tests/Fixtures/reading-position-harness.swift`), the
+  `driveSyncEnabled` field of the usage report (now always false), and the ッツ Reader
+  acknowledgement, because the statistics model derives from it.
+- What still moves a reader's data off the device: the library account (book sync and
+  everything that rides on it) and iCloud (reading statistics, recording backups).
+
+### Tests
+
+`FirstLaunchSetupTests/testRetiredDriveSyncLeftoversAreRemovedOnceTheKeychainAllowsIt` is new.
+Two `TtuHistoryParityTests` cases that tested `SyncManager` and the import coordinator went
+with them; the cases for imported statistics stay.
+
+### Verification
+
+The whole hosted unit bundle passes on the iPhone 18 Pro simulator (iOS 27.0) against a locally
+started `sync_test_server.py` loaded with `Tests/Fixtures/sync-corpus.json`: 448 cases, one
+skipped (no speech model on the simulator), none failed. `Tests/Regression` passes except
+`test_sync_integration`, which picks a simulator by name and was replaced by that manual run on
+a known simulator. Not run: `tools/test_ios_parity.py`, and nothing was installed on a device.
+The feed cache in `Application Support/News` on a device that used News is left where it is.
+

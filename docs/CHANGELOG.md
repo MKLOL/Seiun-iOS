@@ -35,6 +35,11 @@
 - Podcasts remember the playback speed. Headsets and remotes that send a single play/pause command control podcast playback.
 - Restoring a backup asks for confirmation, naming the file, before it replaces anything.
 
+### Removed
+
+- **ッツ / Google Drive sync.** The app no longer signs in to Google Drive or exchanges progress, statistics and audiobook positions with ッツ Reader. Its setup screen had already been taken out of Settings. On the first launch after updating, any Google tokens and client ID it had stored are deleted from the device. Reading history that was imported from ッツ earlier is kept. Your library account and iCloud are now the two ways to move data between devices.
+- **News.** The article reader, its saved-article pre-translation and the publishing tool are gone. Articles you had saved stay in the library as ordinary books.
+
 ### Changed
 
 - Statistics is redesigned. Today leads with your reading time and shows activity as tiles (manga counts only when you read manga), an hour-by-hour chart of the reading day coloured by book, the day's sessions and wrapping chips of words you looked up more than once. The streak shows a flame, today's progress toward the goal and what is left to keep it, and notes a new record. The goal is saved when you let go of the slider; reading day settings show this device’s time zone. The heatmap has month labels and a Less/More legend, weekdays and devices read as labelled rows, and each book shows when it was last read. Trend charts show units, a legend and the selected day's values, tap to select without stealing scrolls, and activity keeps the local date where it was recorded. Reading time includes seconds, such as "2h 14m 39s" or "45s", empty statistics show a clear message instead of zero charts, and large text sizes stack instead of truncating.

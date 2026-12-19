@@ -99,14 +99,6 @@ struct StatisticsOverviewView: View {
         } footer: {
             Text("Your private iCloud account stores reading times, page and character counts, and book identifiers that match your history across devices. Import a book on this device to see its title.")
         }
-        if config.enableSync {
-            Section("ッツ Sync") {
-                Toggle("Sync statistics", isOn: $config.statisticsEnableSync)
-                Picker("Sync behaviour", selection: $config.statisticsSyncMode) {
-                    ForEach(StatisticsSyncMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-            }
-        }
     }
 }
 

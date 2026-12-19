@@ -1,3 +1,12 @@
+# December 18: News and Google Drive sync removed from iOS
+
+The iOS app no longer has the News feature (`Features/News/`, `tools/news`, the in-app
+pre-translation writer) or ッツ/Google Drive sync (`Features/Sync/`). Rows below that record
+porting them describe the app as it was then. Android keeps both; these are now intended
+differences, not gaps. Books that were saved from News stay in the library as ordinary books.
+The library account (book sync) and iCloud are the only ways the iOS app moves a reader's data
+between devices.
+
 # November 10 feature-surface audit
 
 The audits below follow Android commits from September 2026 on, so features older than that were never compared. This pass compared what each app offers instead: every label in Android's `app/src/main/res/values/strings.xml` at `3e95b0fd` was looked for in the iOS sources, and every name in `ReaderPreferencesProtocol.validValue` was checked against the fields `ReaderPreferencesStore` applies. A setting iOS accepted over sync and then ignored counted as missing.

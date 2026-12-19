@@ -44,7 +44,3 @@ You will see a few additional controls when you open a popup. These will only sh
 ## Mining
 
 Audio from the audiobook can be added to Anki cards using the `{sasayaki-audio}` handlebar. This will try to expand the cue to the sentence, which may work better or worse depending on how the cues are laid out in the `.srt` file.
-
-## Syncing to ッツ
-
-If you have ッツ Sync set up, enable the option in settings to sync playback positions with [ttu-whispersync](https://github.com/Renji-XD/ttu-whispersync).

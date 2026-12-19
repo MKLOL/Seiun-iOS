@@ -623,18 +623,6 @@ struct ReaderView: View {
             viewModel.closePopups()
         }
         .overlay {
-            if viewModel.isSyncing {
-                ZStack {
-                    Color.clear
-                        .contentShape(Rectangle())
-                    
-                    ProgressView()
-                        .controlSize(.regular)
-                        .tint(.secondary)
-                }
-            }
-        }
-        .overlay {
             if let url = imageURL {
                 FullscreenImageView(url: url, backgroundColor: readerBackgroundColor) {
                     imageURL = nil
@@ -732,7 +720,7 @@ struct ReaderView: View {
         }
         .task {
             viewModel.start()
-            await viewModel.syncOnOpen()
+            viewModel.loadOnOpen()
         }
         .onChange(of: readerTextColor) { _, hex in viewModel.bridge.send(.updateTextColor(hex)) }
         .onChange(of: sasayakiTextColor) { _, _ in updateSasayakiColors() }

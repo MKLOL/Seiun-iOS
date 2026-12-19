@@ -59,6 +59,24 @@ enum Keychain {
     }
 }
 
+/// Google Drive sync was removed from the app. Its OAuth tokens, client ID and saved choices
+/// must not stay on the device after the feature that used them is gone.
+enum RetiredDriveSync {
+    static let accounts = ["accessToken", "refreshToken", "clientId"]
+    static let settings = ["GoogleDriveHandler.rootFolderId", "GoogleDriveHandler.titleToFolderId", "TokenStorage.didClear",
+                           "enableSync", "syncMode", "enableAutoSync", "googleClientId",
+                           "statisticsEnableSync", "statisticsSyncMode", "sasayakiEnableSync"]
+    private static let doneKey = "retiredDriveSync.removed"
+
+    /// Runs until it has succeeded once: the Keychain can be locked when the app is launched
+    /// in the background before the first unlock.
+    static func removeLeftovers(defaults: UserDefaults = .standard, remove: (String) -> Bool = { Keychain.set(nil, for: $0) }) {
+        guard !defaults.bool(forKey: doneKey) else { return }
+        for key in settings { defaults.removeObject(forKey: key) }
+        if accounts.map(remove).allSatisfy({ $0 }) { defaults.set(true, forKey: doneKey) }
+    }
+}
+
 /// Account identifiers for Keychain-stored secrets.
 enum SecretKeys {
     static let openAIApiKey = "moe.antimony.hoshi.openai_api_key"

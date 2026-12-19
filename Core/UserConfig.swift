@@ -9,11 +9,6 @@
 import Foundation
 import SwiftUI
 
-enum SyncMode: String, CaseIterable, Codable {
-    case auto = "Auto"
-    case manual = "Manual"
-}
-
 enum AudioPlaybackMode: String, CaseIterable, Codable {
     case interrupt = "interrupt"
     case duck = "duck"
@@ -91,22 +86,6 @@ class UserConfig {
     
     var compactPitchAccents: Bool {
         didSet { UserDefaults.standard.set(compactPitchAccents, forKey: "compactPitchAccents") }
-    }
-    
-    var enableSync: Bool {
-        didSet { UserDefaults.standard.set(enableSync, forKey: "enableSync") }
-    }
-    
-    var syncMode: SyncMode {
-        didSet { UserDefaults.standard.set(syncMode.rawValue, forKey: "syncMode") }
-    }
-    
-    var enableAutoSync: Bool {
-        didSet { UserDefaults.standard.set(enableAutoSync, forKey: "enableAutoSync") }
-    }
-    
-    var googleClientId: String {
-        didSet { UserDefaults.standard.set(googleClientId, forKey: "googleClientId") }
     }
     
     var theme: Themes {
@@ -357,14 +336,6 @@ class UserConfig {
         didSet { UserDefaults.standard.set(enableStatistics, forKey: "enableStatistics") }
     }
     
-    var statisticsEnableSync: Bool {
-        didSet { UserDefaults.standard.set(statisticsEnableSync, forKey: "statisticsEnableSync") }
-    }
-    
-    var statisticsSyncMode: StatisticsSyncMode {
-        didSet { UserDefaults.standard.set(statisticsSyncMode.rawValue, forKey: "statisticsSyncMode") }
-    }
-    
     var statisticsAutostartMode: StatisticsAutostartMode {
         didSet { UserDefaults.standard.set(statisticsAutostartMode.rawValue, forKey: "statisticsAutostartMode") }
     }
@@ -379,10 +350,6 @@ class UserConfig {
     
     var sasayakiAutoPause: Bool {
         didSet { UserDefaults.standard.set(sasayakiAutoPause, forKey: "sasayakiAutoPause"); ReaderPreferencesStore.shared.localDidChange(self) }
-    }
-    
-    var sasayakiEnableSync: Bool {
-        didSet { UserDefaults.standard.set(sasayakiEnableSync, forKey: "sasayakiEnableSync") }
     }
     
     var sasayakiTextColor: Color {
@@ -421,12 +388,6 @@ class UserConfig {
         self.harmonicFrequency = defaults.object(forKey: "harmonicFrequency") as? Bool ?? false
         self.deduplicatePitchAccents = defaults.object(forKey: "deduplicatePitchAccents") as? Bool ?? false
         self.compactPitchAccents = defaults.object(forKey: "compactPitchAccents") as? Bool ?? true
-        
-        self.enableSync = false
-        self.syncMode = defaults.string(forKey: "syncMode")
-            .flatMap(SyncMode.init) ?? .auto
-        self.enableAutoSync = defaults.object(forKey: "enableAutoSync") as? Bool ?? false
-        self.googleClientId = defaults.object(forKey: "googleClientId") as? String ?? ""
         
         self.theme = defaults.string(forKey: "theme")
             .flatMap(Themes.init) ?? .system
@@ -506,15 +467,11 @@ class UserConfig {
         self.customCSS = defaults.string(forKey: "customCSS") ?? ""
         
         self.enableStatistics = true
-        self.statisticsEnableSync = defaults.object(forKey: "statisticsEnableSync") as? Bool ?? false
-        self.statisticsSyncMode = defaults.string(forKey: "statisticsSyncMode")
-            .flatMap(StatisticsSyncMode.init) ?? .merge
         self.statisticsAutostartMode = .on
         
         self.enableSasayaki = defaults.object(forKey: "enableSasayaki") as? Bool ?? false
         self.sasayakiAutoScroll = defaults.object(forKey: "sasayakiAutoScroll") as? Bool ?? true
         self.sasayakiAutoPause = defaults.object(forKey: "sasayakiAutoPause") as? Bool ?? true
-        self.sasayakiEnableSync = defaults.object(forKey: "sasayakiEnableSync") as? Bool ?? false
         self.sasayakiTextColor = UserConfig.loadColor(key: "sasayakiTextColor") ?? Color(.sRGB, red: 0, green: 0, blue: 0)
         self.sasayakiBackgroundColor = UserConfig.loadColor(key: "sasayakiBackgroundColor") ?? Color(.sRGB, red: 0.53, green: 0.81, blue: 0.98, opacity: 0.4)
         self.sasayakiDarkTextColor = UserConfig.loadColor(key: "sasayakiDarkTextColor") ?? Color(.sRGB, red: 1, green: 1, blue: 1)

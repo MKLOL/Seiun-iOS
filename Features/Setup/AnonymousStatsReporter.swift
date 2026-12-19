@@ -229,7 +229,8 @@ final class AnonymousStatsReporter {
         payload.cloudOnlyCount = HttpSyncCloudBooks.shared.records.count
         payload.httpSyncEnabled = HttpSyncSettingsStore.shared.isConfigured
         let defaults = UserDefaults.standard
-        payload.driveSyncEnabled = defaults.bool(forKey: "enableSync")
+        // This app has no Google Drive sync; the report format it shares with Android keeps the field.
+        payload.driveSyncEnabled = false
         payload.readerContinuous = defaults.object(forKey: "continuousMode") as? Bool ?? false
         payload.readerVertical = defaults.object(forKey: "verticalWriting") as? Bool ?? true
         return payload

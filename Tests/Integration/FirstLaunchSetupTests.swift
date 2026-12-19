@@ -5,6 +5,28 @@ import CxxStdlib
 @testable import Sui_Manga
 
 nonisolated final class FirstLaunchSetupTests: XCTestCase {
+    /// Google Drive sync is gone; its OAuth tokens and saved choices must not outlive it.
+    @MainActor func testRetiredDriveSyncLeftoversAreRemovedOnceTheKeychainAllowsIt() throws {
+        let suite = "retired-drive-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("client", forKey: "googleClientId")
+        defaults.set(true, forKey: "enableAutoSync")
+        defaults.set("background", forKey: "httpSync.syncMode")
+        var asked: [String] = []
+        RetiredDriveSync.removeLeftovers(defaults: defaults) { asked.append($0); return $0 != "refreshToken" }
+        XCTAssertEqual(asked, ["accessToken", "refreshToken", "clientId"])
+        XCTAssertNil(defaults.object(forKey: "googleClientId"))
+        XCTAssertNil(defaults.object(forKey: "enableAutoSync"))
+        asked = []
+        RetiredDriveSync.removeLeftovers(defaults: defaults) { asked.append($0); return true }
+        XCTAssertEqual(asked, ["accessToken", "refreshToken", "clientId"], "A locked Keychain is tried again on the next launch.")
+        asked = []
+        RetiredDriveSync.removeLeftovers(defaults: defaults) { asked.append($0); return true }
+        XCTAssertEqual(asked, [], "Once removed, the Keychain is left alone.")
+        XCTAssertEqual(defaults.string(forKey: "httpSync.syncMode"), "background", "The library account's own settings are untouched.")
+    }
+
     @MainActor func testWelcomeCanBeSkippedAndReopened() throws {
         try withSetup { defaults, _ in
             let setup = FirstLaunchSetup(defaults: defaults)

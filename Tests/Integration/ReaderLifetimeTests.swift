@@ -12,7 +12,6 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         let book = BookMetadata(title: "Loader lifetime", cover: nil, folder: root.lastPathComponent,
             lastAccess: .now, contentType: .epub, syncId: UUID().uuidString.lowercased())
         let config = UserConfig()
-        config.enableSync = false
         config.statisticsAutostartMode = .on
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
@@ -64,8 +63,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         defer { defaults.set(previous, forKey: "statisticsAutostartMode") }
         defaults.set(StatisticsAutostartMode.pageturn.rawValue, forKey: "statisticsAutostartMode")
         let model = ReaderViewModel(book: book, document: document, rootURL: root,
-            enableStatistics: true, autostartStatistics: false, autoSyncEnabled: false, syncStats: false,
-            statsSyncMode: .merge, syncAudioBook: false, showSentenceTranslations: false,
+            enableStatistics: true, autostartStatistics: false, showSentenceTranslations: false,
             statisticsAutostartMode: .off, usageLog: log)
         let unused = await log.read().events
         XCTAssertTrue(unused.isEmpty)

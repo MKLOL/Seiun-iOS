@@ -91,7 +91,7 @@ nonisolated final class SentenceReadingParityTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("sasayaki-state-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let player = SasayakiPlayer(rootURL: root, bridge: WebViewBridge(), loadChapter: { _, _ in }, getCurrentIndex: { 0 }, onPlayback: {})
+        let player = SasayakiPlayer(rootURL: root, bridge: WebViewBridge(), loadChapter: { _, _ in }, getCurrentIndex: { 0 })
         player.player = AVPlayer()
         player.isPlaying = true
         player.currentTime = 42

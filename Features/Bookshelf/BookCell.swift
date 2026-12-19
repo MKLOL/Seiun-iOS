@@ -66,31 +66,6 @@ struct BookCell: View {
                 }
             }
             
-            if book.resolvedContentType == .epub && userConfig.enableSync {
-                if userConfig.syncMode == .manual {
-                    Menu {
-                        Button {
-                            viewModel.syncBook(book: book, direction: .importFromTtu, syncStats: userConfig.enableSync && userConfig.statisticsEnableSync, statsSyncMode: userConfig.statisticsSyncMode, syncAudioBook: userConfig.enableSasayaki && userConfig.sasayakiEnableSync)
-                        } label: {
-                            Label("Import", systemImage: "arrow.down")
-                        }
-                        Button {
-                            viewModel.syncBook(book: book, direction: .exportToTtu, syncStats: userConfig.enableSync && userConfig.statisticsEnableSync, statsSyncMode: userConfig.statisticsSyncMode, syncAudioBook: userConfig.enableSasayaki && userConfig.sasayakiEnableSync)
-                        } label: {
-                            Label("Export", systemImage: "arrow.up")
-                        }
-                    } label: {
-                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                } else {
-                    Button {
-                        viewModel.syncBook(book: book, direction: nil, syncStats: userConfig.enableSync && userConfig.statisticsEnableSync, statsSyncMode: userConfig.statisticsSyncMode, syncAudioBook: userConfig.enableSasayaki && userConfig.sasayakiEnableSync)
-                    } label: {
-                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-            }
-            
             if book.resolvedContentType == .epub && userConfig.enableSasayaki {
                 Button {
                     onMatch()

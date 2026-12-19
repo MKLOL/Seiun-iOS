@@ -167,11 +167,9 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
         }
     }
 
-    @MainActor func testMangaRejectsEPUBOnlyActionsBeforeSyncOrReadingSubtitles() async {
+    @MainActor func testMangaRejectsEPUBOnlyActionsBeforeReadingSubtitles() async {
         let shelf = BookshelfViewModel()
         let manga = BookMetadata(title: "Manga", cover: nil, folder: nil, lastAccess: .now, contentType: .mokuro)
-        shelf.syncBook(book: manga, syncStats: true, statsSyncMode: .merge, syncAudioBook: true)
-        XCTAssertFalse(shelf.isSyncing)
         do {
             _ = try await shelf.runSasayakiMatch(book: manga,
                 srtURL: URL(fileURLWithPath: "/nonexistent/subtitles.srt"), searchWindow: 100)

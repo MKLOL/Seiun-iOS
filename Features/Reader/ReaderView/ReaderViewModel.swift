@@ -83,10 +83,6 @@ class ReaderLoaderViewModel {
         readerModel = ReaderViewModel(book: book, document: doc, rootURL: root,
             enableStatistics: userConfig.enableStatistics,
             autostartStatistics: userConfig.statisticsAutostartMode == .on,
-            autoSyncEnabled: userConfig.enableSync && userConfig.enableAutoSync,
-            syncStats: userConfig.enableSync && userConfig.statisticsEnableSync,
-            statsSyncMode: userConfig.statisticsSyncMode,
-            syncAudioBook: userConfig.enableSasayaki && userConfig.sasayakiEnableSync,
             showSentenceTranslations: userConfig.readerShowSentenceTranslations && AiChatSettingsStore.shared.canTranslate,
             statisticsAutostartMode: userConfig.statisticsAutostartMode, usageLog: usageLog)
         self.document = doc
@@ -105,7 +101,6 @@ class ReaderViewModel {
     private var sentenceCharacter: Int?
     private var positionSession: ReadingPositionSession?
     private var pendingPageTurn = false
-    private var importRegistration: UUID?
     var activeSheet: ActiveSheet?
     var isLoading = true
     var bookInfo: BookInfo
@@ -124,7 +119,7 @@ class ReaderViewModel {
     var lastCount: Int = 0
     private var readingTracker: MangaStatisticsTracker?
     private var statisticsTask: Task<Void, Never>?
-    private var didSyncOnOpen = false
+    private var didLoadOnOpen = false
     private var hasStarted = false
     private var hasFinished = false
     private let usageLog: UsageLog
@@ -140,17 +135,8 @@ class ReaderViewModel {
     var sasayakiPlayer: SasayakiPlayer!
     var wasPaused = false
     
-    // sync
-    let autoSyncEnabled: Bool
-    let syncStats: Bool
-    let statsSyncMode: StatisticsSyncMode
-    let syncAudioBook: Bool
     /// Reader setting: show a translate button after each pre-translated sentence.
     var showSentenceTranslations: Bool
-    var isSyncing = false
-    private var pendingAutoExport = false
-    private var debounceTask: Task<Void, Never>?
-    private var exportTask: Task<Void, Never>?
     
     // highlights
     var highlights: [Highlight] = []
@@ -168,10 +154,6 @@ class ReaderViewModel {
         rootURL: URL,
         enableStatistics: Bool,
         autostartStatistics: Bool,
-        autoSyncEnabled: Bool,
-        syncStats: Bool,
-        statsSyncMode: StatisticsSyncMode,
-        syncAudioBook: Bool,
         showSentenceTranslations: Bool,
         statisticsAutostartMode: StatisticsAutostartMode? = nil,
         usageLog: UsageLog = .shared
@@ -182,10 +164,6 @@ class ReaderViewModel {
         self.enableStatistics = enableStatistics
         self.autostartStatistics = autostartStatistics
         self.statisticsAutostartMode = statisticsAutostartMode ?? (autostartStatistics ? .on : .off)
-        self.autoSyncEnabled = autoSyncEnabled
-        self.syncStats = syncStats
-        self.statsSyncMode = statsSyncMode
-        self.syncAudioBook = syncAudioBook
         self.showSentenceTranslations = showSentenceTranslations
         self.usageLog = usageLog
         
@@ -213,10 +191,6 @@ class ReaderViewModel {
             },
             getCurrentIndex: { [weak self] in
                 self?.index ?? 0
-            },
-            onPlayback: { [weak self] in
-                guard self?.syncAudioBook == true else { return }
-                self?.scheduleAutoExport()
             }
         )
     }
@@ -239,10 +213,6 @@ class ReaderViewModel {
             }
             resetTrackingBaseline()
         }
-        importRegistration = ReadingImportCoordinator.shared.register(root: rootURL,
-            before: { [weak self] in self?.persistReadingTime() },
-            after: { [weak self] in self?.reloadAfterTtuImport() })
-
         preloadSentenceTranslationsAndReloadIfNeeded()
     }
     
@@ -327,24 +297,9 @@ class ReaderViewModel {
         try sasayakiPlayer.importAudio(from: url)
     }
     
-    func syncOnOpen() async {
-        guard !didSyncOnOpen, !hasFinished else { return }
-        didSyncOnOpen = true
-        if autoSyncEnabled {
-            let result = try? await SyncManager.shared.syncBook(
-                book: book,
-                direction: nil,
-                syncStats: syncStats,
-                statsSyncMode: statsSyncMode,
-                syncAudioBook: syncAudioBook,
-                importOnly: true
-            )
-            
-            if case .imported = result {
-                reloadAfterImport()
-            }
-        }
-        guard !hasFinished else { return }
+    func loadOnOpen() {
+        guard !didLoadOnOpen, !hasFinished else { return }
+        didLoadOnOpen = true
         loadCurrentChapter()
         resetTrackingBaseline()
     }
@@ -359,33 +314,12 @@ class ReaderViewModel {
         // Playback can start from the lock screen while the bookmarks are pulled.
         guard !audiobookDrivesPosition else { return }
         reloadAfterHttpBookmark()
-        guard autoSyncEnabled, !isSyncing else { return }
-        isSyncing = true
-        defer { isSyncing = false }
-        
-        let result = try? await SyncManager.shared.syncBook(
-            book: book,
-            direction: nil,
-            syncStats: syncStats,
-            statsSyncMode: statsSyncMode,
-            syncAudioBook: syncAudioBook,
-            importOnly: true
-        )
-        
-        if case .imported = result {
-            reloadAfterImport()
-            loadCurrentChapter()
-            resetTrackingBaseline()
-        }
     }
     
     func flushAutoSync() async {
-        debounceTask?.cancel()
-        debounceTask = nil
         async let statistics: Void = HttpStatisticsLane.shared.refresh()
         await HttpSyncManager.shared.flushBookmarkSync()
         await statistics
-        await runAutoExport(direction: .exportToTtu)
     }
     
     func updateProgress(_ progress: Double) {
@@ -725,7 +659,6 @@ class ReaderViewModel {
         } else {
             try? BookStorage.save(bookmark, inside: rootURL, as: FileNames.bookmark)
         }
-        scheduleAutoExport()
         HttpSyncManager.shared.onPageTurnPersisted(book: book)
     }
 
@@ -754,20 +687,6 @@ class ReaderViewModel {
         }
     }
     
-    private func reloadAfterImport() {
-        if let bookmark = BookStorage.loadBookmark(root: rootURL) {
-            index = bookmark.chapterIndex
-            currentProgress = bookmark.progress
-            sentenceCharacter = nil
-        }
-        if enableStatistics {
-            loadStatistics()
-        }
-        if syncAudioBook {
-            sasayakiPlayer.reloadPlayback()
-        }
-    }
-
     func reloadAfterHttpBookmark() {
         if let id = syncId(for: book) { positionSession = ReadingPositionRepository.shared.open(bookId: id, root: rootURL) }
         guard let bookmark = positionSession?.initialBookmark ?? BookStorage.loadBookmark(root: rootURL) else { return }
@@ -782,60 +701,9 @@ class ReaderViewModel {
         resetTrackingBaseline()
     }
 
-    func reloadAfterTtuImport() {
-        // The import coordinator already flushed the live tracker before replacing disk rows.
-        // Rebuilding directly avoids saving the retired in-memory rows over the import.
-        if enableStatistics {
-            readingTracker = MangaStatisticsTracker(title: document.title ?? "",
-                initialStatistics: ReadingStatisticsStore.reading(root: rootURL), enabled: true, device: .current)
-            if isTracking { readingTracker?.start(currentPage: currentCharacter) }
-        }
-        reloadAfterHttpBookmark()
-        if syncAudioBook { sasayakiPlayer.reloadPlayback() }
-    }
-
     isolated deinit {
         statisticsTask?.cancel()
         usage?.close()
-        if let importRegistration { ReadingImportCoordinator.shared.unregister(importRegistration) }
-    }
-    
-    private func scheduleAutoExport() {
-        guard autoSyncEnabled else { return }
-        pendingAutoExport = true
-        guard debounceTask == nil else { return }
-        debounceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(30))
-            } catch {
-                return
-            }
-            self?.debounceTask = nil
-            await self?.runAutoExport(direction: .exportToTtu)
-        }
-    }
-    
-    private func runAutoExport(direction: SyncDirection?) async {
-        if let existing = exportTask {
-            await existing.value
-        }
-        
-        guard pendingAutoExport else { return }
-        pendingAutoExport = false
-        
-        let task = Task { [weak self] in
-            guard let self else { return }
-            _ = try? await SyncManager.shared.syncBook(
-                book: self.book,
-                direction: direction,
-                syncStats: self.syncStats,
-                statsSyncMode: self.statsSyncMode,
-                syncAudioBook: self.syncAudioBook
-            )
-        }
-        exportTask = task
-        await task.value
-        exportTask = nil
     }
     
     private func resolveSpineDestination(for url: URL) -> (spineIndex: Int, fragment: String?)? {
@@ -877,7 +745,6 @@ class ReaderViewModel {
         if let rows = readingTracker?.statisticsForPersistence() {
             try? ReadingStatisticsStore.save(rows, root: rootURL, origin: statisticsOrigin)
         }
-        scheduleAutoExport()
     }
 
     private func loadStatistics() {

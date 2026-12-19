@@ -26,7 +26,6 @@ class BookshelfViewModel {
     var errorMessage: String = ""
     var shouldShowSuccess: Bool = false
     var successMessage: String = ""
-    var isSyncing: Bool = false
     var isDownloading: Bool = false
     var importBooksProgress: String?
     
@@ -480,42 +479,6 @@ class BookshelfViewModel {
             } catch {
                 showError(message: "Download failed: \(error.localizedDescription)")
             }
-        }
-    }
-    
-    func syncBook(book: BookMetadata, direction: SyncDirection? = nil, syncStats: Bool, statsSyncMode: StatisticsSyncMode, syncAudioBook: Bool) {
-        guard book.resolvedContentType == .epub else { return }
-        isSyncing = true
-        Task {
-            defer {
-                isSyncing = false
-            }
-            do {
-                let result = try await SyncManager.shared.syncBook(
-                    book: book,
-                    direction: direction,
-                    syncStats: syncStats,
-                    statsSyncMode: statsSyncMode,
-                    syncAudioBook: syncAudioBook
-                )
-                handleSyncResult(result)
-            } catch {
-                showError(message: "Sync failed: \(error.localizedDescription)")
-            }
-        }
-    }
-    
-    private func handleSyncResult(_ result: SyncResult) {
-        switch result {
-        case .synced(let title):
-            showSuccess(message: "\(title) is already synced")
-        case .imported(let title, let characterCount):
-            loadBookProgress()
-            showSuccess(message: "Synced \(title) from ッツ\n\(characterCount) characters")
-        case .exported(let title, let characterCount):
-            showSuccess(message: "Synced \(title) to ッツ\n\(characterCount) characters")
-        case .skipped:
-            break
         }
     }
     

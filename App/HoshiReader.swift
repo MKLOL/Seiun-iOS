@@ -27,7 +27,7 @@ struct SuiMangaApp: App {
     init() {
         DiagnosticsCollector.shared.start()
         HttpSyncBackgroundDownloads.shared.restore()
-        TokenStorage.clearOldKeys()
+        RetiredDriveSync.removeLeftovers()
         BookStorage.migrateFromDocuments()
         if let books = try? BookStorage.getBooksDirectory() {
             HttpSyncPayloadCodec().recoverInterruptedReplacements(booksDirectory: books)

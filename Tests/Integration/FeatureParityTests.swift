@@ -111,8 +111,7 @@ nonisolated final class FeatureParityTests: XCTestCase {
         let book = BookMetadata(title: "Lifetime fixture", cover: nil, folder: root.lastPathComponent,
                                 lastAccess: .now, contentType: .epub, syncId: UUID().uuidString)
         let model = ReaderViewModel(book: book, document: document, rootURL: root,
-            enableStatistics: true, autostartStatistics: true, autoSyncEnabled: false, syncStats: false,
-            statsSyncMode: .merge, syncAudioBook: false, showSentenceTranslations: false, usageLog: log)
+            enableStatistics: true, autostartStatistics: true, showSentenceTranslations: false, usageLog: log)
         let syncId = try XCTUnwrap(syncId(for: book))
         HttpSyncActiveBooks.open(syncId)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
