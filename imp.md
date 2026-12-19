@@ -1236,8 +1236,7 @@ not installed on a device.
 - `library.json` and the folder layout under `Application Support/HoshiVideo` are unchanged
   from Hoshi Video, to allow a later move of an existing library.
 - Left out for now, listed in `docs/IOS_VIDEO.md`: statistics and streak, translation, Anki
-  screenshot and sentence audio, sync, the diagnostics recorder, **Open in**, a native Mac
-  target. The statistics hooks and the debug fault-injection flags were cut from the playback
+  screenshot and sentence audio, sync, the diagnostics recorder, a native Mac target. The statistics hooks and the debug fault-injection flags were cut from the playback
   controller and have to be put back by comparing with the original when statistics are done.
 - `ViewerCore` lost what the reader must not or need not carry: the hand-written Markdown
   table parser (`SafeMarkdown`, `TranslationBlocks`), the OpenAI client, and the study ledger,
@@ -1249,6 +1248,10 @@ not installed on a device.
   player is on screen and asks for upright again when the last one closes. `Info.plist` is
   unchanged, so launch stays upright. Sideways, a phone's player hides its controls and the
   picture takes the screen.
+- A video or subtitle file opened from Files, a share sheet or Finder is routed to Video
+  (`VideoOpenedFile`, `handleURL` in `App/HoshiReader.swift`) and copied in; anything else
+  still goes to the bookshelf import. `HoshiReader-Info.plist` gains Hoshi Video's document
+  type, at `Alternate` rank, and its type declarations.
 - `tools/test_ios_parity.py` runs `VideoPlayerUITests` and requires the player case.
 - The gate had been failing since Japanese Podcasts were added and nobody had run it: the
   speech-model test skips on a simulator and the gate allows no skips. It is now left out
@@ -1259,8 +1262,8 @@ not installed on a device.
 ### Verification
 
 - `python tools/test_ios_parity.py` passes on the iPhone simulator it creates and deletes: the
-  hosted bundle (449 cases, none failed, none skipped; the live-dictionary and speech-model
-  cases are left out), `Tests/Regression` (106) and the UI gate (15 cases, three of them
+  hosted bundle (450 cases, none failed, none skipped; the live-dictionary and speech-model
+  cases are left out), `Tests/Regression` (106) and the UI gate (16 cases, four of them
   Video). It needs the `regex` module, which was installed in a throwaway virtual environment.
 - The Video UI cases and the every-tab case also pass on a newly created iPad mini simulator,
   in both orientations.
