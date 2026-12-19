@@ -102,8 +102,11 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         override var canBecomeFirstResponder: Bool { enabled }
         override func didMoveToWindow() { super.didMoveToWindow(); updateFocus() }
         func updateFocus() {
-            if enabled, window?.isKeyWindow == true, !menuIsActive, !isFirstResponder { becomeFirstResponder() }
-            else if !enabled, isFirstResponder { resignFirstResponder() }
+            if enabled {
+                if !isFirstResponder, window?.isKeyWindow == true, !menuIsActive { becomeFirstResponder() }
+            } else if isFirstResponder {
+                resignFirstResponder()
+            }
         }
         private var menuIsActive: Bool {
             // SwiftUI's native menus do not set the player's sheet bindings. UIKit's

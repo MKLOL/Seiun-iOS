@@ -291,7 +291,7 @@ struct BookStorage {
         return resolved
     }
     
-    static func loadEpub(_ path: URL) throws -> EPUBDocument {
+    nonisolated static func loadEpub(_ path: URL) throws -> EPUBDocument {
         let parser = EPUBParser()
         do {
             return try parser.parse(documentAt: path)

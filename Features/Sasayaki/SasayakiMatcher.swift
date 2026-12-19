@@ -9,7 +9,7 @@
 import EPUBKit
 import Foundation
 
-struct SasayakiMatcher {
+nonisolated struct SasayakiMatcher {
     private struct Chapter {
         let chapterIndex: Int
         let start: Int
@@ -78,14 +78,14 @@ struct SasayakiMatcher {
             }
             
             let chars = Array(text)
-            guard let index = findText(source: source, text: chars, start: cursor, end: min(source.count, cursor + searchWindow)) else {
+            guard let index = findText(source: source, text: chars, start: cursor, end: min(source.count, cursor + searchWindow + chars.count)) else {
                 unmatched += 1
                 continue
             }
             
             let end = index + chars.count
-            let range = chapters.first(where: { index >= $0.start && index < $0.end })!
-            guard end <= range.end else {
+            guard let range = chapters.first(where: { index >= $0.start && index < $0.end }),
+                  end <= range.end else {
                 unmatched += 1
                 continue
             }

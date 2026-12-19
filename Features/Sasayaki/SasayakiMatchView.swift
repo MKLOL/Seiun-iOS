@@ -20,6 +20,7 @@ struct SasayakiMatchView: View {
     @State private var searchWindow: Double = 200
     @State private var isMatching = false
     @State private var match: SasayakiMatchData?
+    @State private var errorMessage: String?
     
     var body: some View {
         NavigationStack {
@@ -58,6 +59,13 @@ struct SasayakiMatchView: View {
                         }
                     }
                     .disabled(fileURL == nil || isMatching)
+                }
+                
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                    }
                 }
                 
                 if let match {
@@ -103,13 +111,18 @@ struct SasayakiMatchView: View {
         }
         
         isMatching = true
+        errorMessage = nil
         Task { @MainActor in
             defer { isMatching = false }
-            match = try? await viewModel.runSasayakiMatch(
-                book: book,
-                srtURL: fileURL,
-                searchWindow: Int(searchWindow)
-            )
+            do {
+                match = try await viewModel.runSasayakiMatch(
+                    book: book,
+                    srtURL: fileURL,
+                    searchWindow: Int(searchWindow)
+                )
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

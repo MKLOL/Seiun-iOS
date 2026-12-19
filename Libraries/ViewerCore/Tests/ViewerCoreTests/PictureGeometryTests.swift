@@ -93,6 +93,11 @@ final class PictureGeometryTests: XCTestCase {
         XCTAssertNil(PictureCrop.bars(across: [PictureCrop(x: 1.0 / 192, y: 0, width: 191.0 / 192, height: 1)]), "one-pixel padding is not a bar")
         XCTAssertNil(PictureCrop.bars(across: []), "no lit frame decides nothing")
         XCTAssertEqual(PictureCrop.bars(across: [lit]), PictureCrop.detect(width: 192, height: 108, luma: pillars))
+        // Tiny centered credits must not shrink the crop below a sensible minimum extent.
+        XCTAssertNil(PictureCrop.bars(across: [PictureCrop(x: 0.4, y: 0.4, width: 0.2, height: 0.2)]))
+        // Non-finite crops never produce NaN frames.
+        let badCrop = PictureCrop(x: .nan, y: 0, width: 1, height: 1)
+        XCTAssertEqual(PictureLayout.fit(frame: canvas, crop: badCrop, zoom: 1, in: CGSize(width: 400, height: 300)).visible, CGRect(x: 0, y: 0, width: 400, height: 300))
     }
 
     func testPictureNeverChosenUntilAnyDeviceStampsACrop() throws {

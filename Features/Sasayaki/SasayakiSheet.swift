@@ -127,7 +127,9 @@ struct SasayakiSheet: View {
     }
     
     private static func formatTime(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded(.down))
+        guard seconds.isFinite else { return "00:00:00" }
+        let clamped = max(0, min(seconds, Double(Int.max / 2)))
+        let total = Int(clamped.rounded(.down))
         return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 }

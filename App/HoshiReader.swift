@@ -49,7 +49,10 @@ struct SuiMangaApp: App {
             UserDefaults.standard.set(3, forKey: ReadingDay.resetKey)
             UserDefaults.standard.set(10, forKey: ReadingDay.goalKey)
         }
-        if let folder = fixtures["HOSHI_UI_TESTING_VIDEO_OPEN"] { VideoUITestFixture.writeClipToOpen(in: folder) }
+        if let folder = fixtures["HOSHI_UI_TESTING_VIDEO_OPEN"] {
+            if fixtures["HOSHI_UI_TESTING_SYNC_TOKEN"] == nil { HttpSyncSettingsStore.shared.token = "" }
+            VideoUITestFixture.writeClipToOpen(in: folder)
+        }
         // Other UI scenarios run without sync, whatever an earlier scenario configured.
         if fixtures["HOSHI_UI_TESTING_PODCAST"] == "1" { HttpSyncSettingsStore.shared.token = "" }
         // CloudMangaDownloadUITests: the gate's local sync server, as a pasted shared token would.

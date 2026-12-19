@@ -477,7 +477,9 @@ final class VideoLibraryStore {
         let id = imported.id
         Diagnostics.record("import.video_copied", ["movie": .id(id)])
         if let index = movies.firstIndex(where: { $0.id == id }) {
-            movies[index].localVideoFile = imported.filename; persist(); return movies[index]
+            movies[index].localVideoFile = imported.filename
+            movies[index].bookmark = Data()
+            persist(); return movies[index]
         }
         let movie = LocalMovie(id: id, title: url.deletingPathExtension().lastPathComponent, bookmark: Data(), localVideoFile: imported.filename, addedAt: Date())
         movies.append(movie)

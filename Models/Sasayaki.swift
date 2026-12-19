@@ -8,14 +8,14 @@
 
 import Foundation
 
-struct SasayakiCue: Hashable {
+nonisolated struct SasayakiCue: Hashable, Sendable {
     let id: String
     let startTime: Double
     let endTime: Double
     let text: String
 }
 
-struct SasayakiMatch: Codable, Identifiable, Hashable {
+nonisolated struct SasayakiMatch: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let startTime: Double
     let endTime: Double
@@ -25,13 +25,13 @@ struct SasayakiMatch: Codable, Identifiable, Hashable {
     let length: Int
 }
 
-struct SasayakiCueRange: Encodable {
+nonisolated struct SasayakiCueRange: Encodable, Sendable {
     let id: String
     let start: Int
     let length: Int
 }
 
-struct SasayakiMatchData: Codable {
+nonisolated struct SasayakiMatchData: Codable, Sendable {
     let matches: [SasayakiMatch]
     let unmatched: Int
 }

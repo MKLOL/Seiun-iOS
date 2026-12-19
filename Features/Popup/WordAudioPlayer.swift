@@ -11,7 +11,9 @@ import AVFoundation
 import os
 
 /// AVPlayers in the same app share an audio session; taking Now Playing ownership alone
-/// does not pause the previous player. Keep one long-form source audible at a time.
+/// does not pause the previous player. Keep one long-form source audible at a time, and
+/// serialize all AVAudioSession IPC off the main thread on one queue to prevent UI hangs
+/// and activation/deactivation races.
 @MainActor final class LongFormAudioCoordinator {
     static let shared = LongFormAudioCoordinator()
     private var owner: UUID?
@@ -21,16 +23,86 @@ import os
         var generation: UInt64 = 0
     }
     private nonisolated static let audioState = OSAllocatedUnfairLock(initialState: AudioState())
-    private nonisolated static let deactivationQueue = DispatchQueue(label: "com.ristache.sui.audio-session", qos: .userInitiated)
+    private nonisolated static let sessionQueue = DispatchQueue(label: "com.ristache.sui.audio-session", qos: .userInitiated)
     var isActive: Bool { owner != nil }
     nonisolated static var isAudioActive: Bool { audioState.withLock { $0.active } }
+
+    /// Activates the shared audio session off the main thread on the same serial queue used for
+    /// deactivation. When `forLongForm` is false (word pronunciation), an active long-form
+    /// player's category is preserved so Now Playing controls stay intact.
+    nonisolated static func activateAudio(
+        category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        options: AVAudioSession.CategoryOptions = [],
+        forLongForm: Bool = true
+    ) async throws {
+        let generation: UInt64 = audioState.withLock { state in
+            state.generation &+= 1
+            return state.generation
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            sessionQueue.async {
+                let isCurrent = audioState.withLock { state in
+                    forLongForm ? (state.active && state.generation == generation) : (state.generation == generation)
+                }
+                guard isCurrent else {
+                    continuation.resume()
+                    return
+                }
+                do {
+                    if forLongForm || !isAudioActive {
+                        let session = AVAudioSession.sharedInstance()
+                        try session.setCategory(category, mode: mode, options: options)
+                        try session.setActive(true, options: [])
+                    }
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    nonisolated static func activateAudio(
+        category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        options: AVAudioSession.CategoryOptions = [],
+        forLongForm: Bool = true,
+        completion: (@MainActor @Sendable (Error?) -> Void)? = nil
+    ) {
+        let generation: UInt64 = audioState.withLock { state in
+            state.generation &+= 1
+            return state.generation
+        }
+        sessionQueue.async {
+            let isCurrent = audioState.withLock { state in
+                forLongForm ? (state.active && state.generation == generation) : (state.generation == generation)
+            }
+            guard isCurrent else { return }
+            do {
+                if forLongForm || !isAudioActive {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(category, mode: mode, options: options)
+                    try session.setActive(true, options: [])
+                }
+                if let completion {
+                    Task { @MainActor in completion(nil) }
+                }
+            } catch {
+                if let completion {
+                    Task { @MainActor in completion(error) }
+                }
+            }
+        }
+    }
+
     nonisolated static func deactivateAudioIfInactive() {
         let generation: UInt64? = audioState.withLock { state in
             state.active ? nil : state.generation
         }
         guard let generation else { return }
         // Run AVAudioSession IPC off the main thread and outside the lock so it never stalls UI or causes priority inversion.
-        deactivationQueue.async {
+        sessionQueue.async {
             let stillInactive = audioState.withLock { state in
                 !state.active && state.generation == generation
             }
@@ -65,6 +137,7 @@ actor WordAudioPlayer {
     private var playToEndObserver: NSObjectProtocol?
     private var failedToEndObserver: NSObjectProtocol?
     private var id: UUID?
+    private var playToken: UInt64 = 0
     
     private init() {}
     
@@ -72,25 +145,29 @@ actor WordAudioPlayer {
         if let id, id != self.id {
             return
         }
-        cleanupPlayback()
+        cleanupPlayback(token: playToken)
     }
     
-    func play(urlString: String, requestedMode: AudioPlaybackMode, id: UUID) {
+    func play(urlString: String, requestedMode: AudioPlaybackMode, id: UUID) async {
         guard let url = URL(string: urlString) else {
             return
         }
         
         stopPlayer()
-        let session = AVAudioSession.sharedInstance()
+        playToken &+= 1
+        let token = playToken
         
         do {
-            try session.setCategory(.playback, mode: .spokenAudio, options: categoryOptions(for: requestedMode))
-            if !LongFormAudioCoordinator.isAudioActive {
-                try session.setActive(true, options: [])
-            }
+            try await LongFormAudioCoordinator.activateAudio(
+                category: .playback,
+                mode: .spokenAudio,
+                options: categoryOptions(for: requestedMode),
+                forLongForm: false
+            )
         } catch {
             return
         }
+        guard playToken == token else { return }
         
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
@@ -104,7 +181,7 @@ actor WordAudioPlayer {
         ) { [weak self] _ in
             guard let self else { return }
             Task {
-                await self.cleanupPlayback()
+                await self.cleanupPlayback(token: token)
             }
         }
         
@@ -115,14 +192,15 @@ actor WordAudioPlayer {
         ) { [weak self] _ in
             guard let self else { return }
             Task {
-                await self.cleanupPlayback()
+                await self.cleanupPlayback(token: token)
             }
         }
         
         player.play()
     }
     
-    private func cleanupPlayback() {
+    private func cleanupPlayback(token: UInt64) {
+        guard playToken == token else { return }
         stopPlayer()
         LongFormAudioCoordinator.deactivateAudioIfInactive()
     }

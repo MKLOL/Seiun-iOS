@@ -32,7 +32,12 @@ struct VideoLibraryView: View {
 
     private var movies: [LocalMovie] {
         library.movies.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
-            .sorted { library.state(for: $0).position.date > library.state(for: $1).position.date }
+            .sorted { lhs, rhs in
+                let leftDate = library.state(for: lhs).position.date
+                let rightDate = library.state(for: rhs).position.date
+                if leftDate != rightDate { return leftDate > rightDate }
+                return lhs.addedAt > rhs.addedAt
+            }
     }
 
     var body: some View {

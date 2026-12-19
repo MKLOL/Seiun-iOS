@@ -36,8 +36,6 @@ struct VideoPlayerView: View {
     @State private var showingOptions: VideoPlayerOptions?
     @State private var showingTranscript = false
     @State private var controlsVisible = true
-    @State private var scrubbing = false
-    @State private var scrubTime = 0.0
     @State private var subtitleHeight: CGFloat = 90
     @State private var seekFeedback: Int?
     @State private var seekFeedbackID = UUID()
@@ -71,7 +69,7 @@ struct VideoPlayerView: View {
                 ZStack(alignment: .topTrailing) {
                     Color.black
                     PictureViewport(layout: layout) {
-                        VideoSurface(playback: playback)
+                        VideoSurface(playback: playback, surfaceID: playback.videoSurfaceID)
                             .id(playback.videoSurfaceID)
                             .accessibilityIdentifier("video-surface")
                             .accessibilityValue(Text(verbatim: playback.hasVideo ? "Video rendered, picture \(Int(fitted.width.rounded()))x\(Int(fitted.height.rounded()))\(playback.videoTestStatus)" : "Waiting for video"))
@@ -163,22 +161,7 @@ struct VideoPlayerView: View {
         .background(Color.black).preferredColorScheme(.dark)
         .overlay {
             if !controlsVisible {
-                GeometryReader { geometry in
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        ZStack(alignment: .leading) {
-                            Color.white.opacity(0.12)
-                            Color.white.opacity(0.55)
-                                .frame(width: geometry.size.width * episodeProgress)
-                        }
-                        .frame(height: 2)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Video progress")
-                        .accessibilityValue("\(Int((episodeProgress * 100).rounded())) percent")
-                    }
-                }
-                .ignoresSafeArea(.container, edges: .bottom)
-                .allowsHitTesting(false)
+                VideoBottomProgressBar(playback: playback)
             }
         }
         .statusBarHidden(!controlsVisible)
@@ -246,11 +229,6 @@ struct VideoPlayerView: View {
         .alert("Playback", isPresented: Binding(get: { playback.error != nil }, set: { if !$0 { playback.error = nil } })) {
             Button("OK") { playback.error = nil }
         } message: { Text(playback.error ?? "") }
-    }
-
-    private var episodeProgress: Double {
-        guard playback.duration > 0 else { return 0 }
-        return min(1, max(0, playback.time / playback.duration))
     }
 
     private var keyboardControlsEnabled: Bool {
@@ -463,15 +441,7 @@ struct VideoPlayerView: View {
 
     private var transport: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 12) {
-                Text(TimeLabel.format(scrubbing ? scrubTime : playback.time)).monospacedDigit().frame(width: 56, alignment: .trailing)
-                    .accessibilityIdentifier("video-time")
-                Slider(value: Binding(get: { scrubbing ? scrubTime : playback.time }, set: { scrubTime = $0 }), in: 0...max(1, playback.duration)) { editing in
-                    if editing { scrubTime = playback.time; scrubbing = true }
-                    else { playback.seek(scrubTime); scrubbing = false }
-                }.accessibilityLabel("Video position")
-                Text(TimeLabel.format(playback.duration)).monospacedDigit().frame(width: 56, alignment: .leading)
-            }.font(.caption).foregroundStyle(.secondary)
+            VideoElapsedScrubber(playback: playback)
             HStack(spacing: sizeClass == .compact ? 2 : 26) {
                 Button { showingOptions = .subtitles } label: {
                     HStack(spacing: 6) { Text(String(format: "%+.1fs", playback.delay)).monospacedDigit(); Image(systemName: "captions.bubble") }.videoTouchTarget()
@@ -698,5 +668,59 @@ private struct VideoSpeedMenu: View, Equatable {
             Text("\(speed.formatted())×").font(.subheadline.monospacedDigit()).videoTouchTarget()
         }
         .accessibilityLabel("Playback speed").accessibilityIdentifier("video-playback-speed")
+    }
+}
+
+/// Isolated so 10 Hz clock ticks only redraw the scrubber and time labels rather than the entire player tree.
+private struct VideoElapsedScrubber: View {
+    let playback: VideoPlaybackController
+    @State private var scrubbing = false
+    @State private var scrubTime = 0.0
+
+    var body: some View {
+        let ceiling = max(1, playback.duration)
+        HStack(spacing: 12) {
+            Text(TimeLabel.format(scrubbing ? scrubTime : playback.time)).monospacedDigit().frame(width: 56, alignment: .trailing)
+                .accessibilityIdentifier("video-time")
+            Slider(value: Binding(get: {
+                let raw = scrubbing ? scrubTime : playback.time
+                return min(ceiling, max(0, raw.isFinite ? raw : 0))
+            }, set: { value in
+                if scrubbing { scrubTime = value } else { playback.seek(value) }
+            }), in: 0...ceiling) { editing in
+                if editing { scrubTime = playback.time; scrubbing = true }
+                else { playback.seek(scrubTime); scrubbing = false }
+            }.accessibilityLabel("Video position")
+            Text(TimeLabel.format(playback.duration)).monospacedDigit().frame(width: 56, alignment: .leading)
+        }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+/// Isolated bottom 2pt progress strip shown while controls are collapsed.
+private struct VideoBottomProgressBar: View {
+    let playback: VideoPlaybackController
+
+    private var episodeProgress: Double {
+        guard playback.duration > 0 else { return 0 }
+        return min(1, max(0, playback.time / playback.duration))
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                ZStack(alignment: .leading) {
+                    Color.white.opacity(0.12)
+                    Color.white.opacity(0.55)
+                        .frame(width: geometry.size.width * episodeProgress)
+                }
+                .frame(height: 2)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Video progress")
+                .accessibilityValue("\(Int((episodeProgress * 100).rounded())) percent")
+            }
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .allowsHitTesting(false)
     }
 }

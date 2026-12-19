@@ -8,7 +8,7 @@
 
 import Foundation
 
-struct SasayakiParser {
+nonisolated struct SasayakiParser {
     static func parseCues(from data: Data) -> [SasayakiCue] {
         /*
          1
@@ -21,15 +21,20 @@ struct SasayakiParser {
          */
         String(decoding: data, as: UTF8.self)
             .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n\n")
             .enumerated()
             .compactMap { index, block in
-                let lines = block.components(separatedBy: "\n")
-                guard lines.count >= 3, lines[1].contains("-->") else {
+                let lines = block
+                    .components(separatedBy: "\n")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                guard let timingLineIndex = lines.firstIndex(where: { $0.contains("-->") }),
+                      timingLineIndex + 1 < lines.count else {
                     return nil
                 }
                 
-                let times = lines[1].components(separatedBy: "-->")
+                let times = lines[timingLineIndex].components(separatedBy: "-->")
                 // A malformed/non-standard subtitle (bad or missing timestamps) must be skipped,
                 // not crash the import. parseTimestamp returns nil on anything unparseable.
                 guard times.count >= 2,
@@ -37,7 +42,7 @@ struct SasayakiParser {
                       let endTime = parseTimestamp(times[1]), endTime > startTime else {
                     return nil
                 }
-                let text = lines[2].trimmingCharacters(in: .whitespaces)
+                let text = lines[(timingLineIndex + 1)...].joined(separator: "\n")
                 return SasayakiCue(
                     id: String(index),
                     startTime: startTime,

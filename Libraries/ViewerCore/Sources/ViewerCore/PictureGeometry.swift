@@ -73,6 +73,7 @@ public struct PictureCrop: Codable, Sendable, Equatable {
             maxX = max(maxX, region.x + region.width); maxY = max(maxY, region.y + region.height)
         }
         let union = PictureCrop(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        guard union.width >= 0.4, union.height >= 0.4 else { return nil }
         return (1 - union.width) + (1 - union.height) >= minimumFraction ? union : nil
     }
 }
@@ -100,10 +101,12 @@ public struct PictureLayout: Equatable, Sendable {
 
     public static func fit(frame: CGSize, crop: PictureCrop, zoom: Double, in container: CGSize) -> PictureLayout {
         let all = CGRect(origin: .zero, size: container)
-        guard frame.width > 0, frame.height > 0, container.width > 0, container.height > 0 else { return PictureLayout(surface: all, visible: all) }
+        guard frame.width > 0, frame.height > 0, container.width > 0, container.height > 0,
+              crop.x.isFinite, crop.y.isFinite, crop.width.isFinite, crop.height.isFinite else { return PictureLayout(surface: all, visible: all) }
         let region = crop.zoomed(zoom).rect(in: frame)
         guard region.width > 0, region.height > 0 else { return PictureLayout(surface: all, visible: all) }
         let scale = min(container.width / region.width, container.height / region.height)
+        guard scale.isFinite, scale > 0 else { return PictureLayout(surface: all, visible: all) }
         let visibleSize = CGSize(width: region.width * scale, height: region.height * scale)
         let visible = CGRect(x: (container.width - visibleSize.width) / 2, y: (container.height - visibleSize.height) / 2, width: visibleSize.width, height: visibleSize.height)
         let surface = CGRect(x: visible.minX - region.minX * scale, y: visible.minY - region.minY * scale, width: frame.width * scale, height: frame.height * scale)

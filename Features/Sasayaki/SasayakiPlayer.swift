@@ -143,10 +143,10 @@ class SasayakiPlayer {
         guard hasMatch, !isPlaying else { return }
         isRestoring = true
         playback = BookStorage.loadSasayakiPlayback(root: rootURL) ?? SasayakiPlaybackData(lastPosition: 0)
-        currentTime = playback.lastPosition
+        currentTime = playback.lastPosition.isFinite ? max(0, playback.lastPosition) : 0
         delay = playback.delay
         rate = playback.rate
-        lastUpdate = Int(currentTime.rounded(.down))
+        lastUpdate = Int(min(currentTime, Double(Int.max / 2)).rounded(.down))
         isRestoring = false
         // A player that is already loaded would otherwise resume from its old place and save
         // that over the position that was just imported.
@@ -157,10 +157,16 @@ class SasayakiPlayer {
     }
     
     func importAudio(from url: URL) throws {
-        _ = url.startAccessingSecurityScopedResource()
+        let accessed = url.startAccessingSecurityScopedResource()
         teardown()
         
-        let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bookmark: Data
+        do {
+            bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        } catch {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            throw error
+        }
         playback.audioBookmark = bookmark
         savePlayback()
         
@@ -296,9 +302,7 @@ class SasayakiPlayer {
             center.changePlaybackPositionCommand.removeTarget(nil)
         }
         nowPlayingSession = nil
-        if !LongFormAudioCoordinator.shared.isActive {
-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        }
+        LongFormAudioCoordinator.deactivateAudioIfInactive()
         
         if let url = audioURL {
             url.stopAccessingSecurityScopedResource()
@@ -357,42 +361,50 @@ class SasayakiPlayer {
         LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pausePlayback() }
         setupNowPlayingSession()
         nowPlayingSession?.becomeActiveIfPossible()
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
-        try? session.setActive(true)
-        player.play()
         isPlaying = true
         hasPlayedOnce = true
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio) { [weak self] error in
+            guard let self, self.isPlaying, self.player === player else { return }
+            if let error {
+                self.errorMessage = error.localizedDescription
+                self.pausePlayback()
+                return
+            }
+            player.play()
+        }
     }
     
     private func pausePlayback() {
         guard let player else { return }
         player.pause()
         isPlaying = false
+        LongFormAudioCoordinator.deactivateAudioIfInactive()
     }
     
     private func tick(_ seconds: Double) {
-        currentTime = seconds
+        guard seconds.isFinite else { return }
+        let clamped = max(0, seconds)
+        currentTime = clamped
         
         if let duration = player?.currentItem?.duration.seconds, duration.isFinite, duration > 0 {
             self.duration = duration
         }
         
-        if let stopTime = stopPlaybackTime, seconds >= stopTime {
+        if let stopTime = stopPlaybackTime, clamped >= stopTime {
             stopPlaybackTime = nil
             if isPlaying {
                 pausePlayback()
             }
         }
         
-        let second = Int(seconds.rounded(.down))
+        let second = Int(min(clamped, Double(Int.max / 2)).rounded(.down))
         if second != lastUpdate {
             lastUpdate = second
-            playback.lastPosition = seconds
+            playback.lastPosition = clamped
             savePlayback()
         }
         
-        updateCue(for: seconds)
+        updateCue(for: clamped)
     }
     
     private func seek(seconds: Double, startPlayback: Bool = false, updateCue: Bool = true, stopPlaybackTime: Double? = nil) {
@@ -476,6 +488,7 @@ class SasayakiPlayer {
         var isStale = false
         guard let url = try? URL(resolvingBookmarkData: bookmark, relativeTo: nil, bookmarkDataIsStale: &isStale) else { return }
         guard url.startAccessingSecurityScopedResource() else { return }
+        teardown()
         if isStale {
             playback.audioBookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
             savePlayback()
@@ -571,25 +584,24 @@ class SasayakiPlayer {
     }
     
     private func setupArtwork(from asset: AVAsset) {
-        Task {
+        let coverURL = bookMetadata?.coverURL
+        Task { [weak self] in
             let metadata = try? await asset.load(.metadata)
             let artworkItem = AVMetadataItem
                 .metadataItems(from: metadata ?? [], filteredByIdentifier: .commonIdentifierArtwork)
                 .first
             let artworkData = try? await artworkItem?.load(.dataValue)
             
-            let image =
-            artworkData.flatMap(UIImage.init(data:)) ??
-            bookMetadata?.coverURL
-                .flatMap { try? Data(contentsOf: $0) }
-                .flatMap(UIImage.init(data:))
+            let image: UIImage? = await Task.detached(priority: .utility) {
+                artworkData.flatMap(UIImage.init(data:)) ??
+                coverURL
+                    .flatMap { try? Data(contentsOf: $0) }
+                    .flatMap(UIImage.init(data:))
+            }.value
             
-            guard let image else { return }
-            
-            await MainActor.run {
-                artwork = Self.makeArtwork(from: image)
-                updateNowPlayingInfo()
-            }
+            guard let self, let image else { return }
+            self.artwork = Self.makeArtwork(from: image)
+            self.updateNowPlayingInfo()
         }
     }
     

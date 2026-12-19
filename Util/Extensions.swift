@@ -11,7 +11,7 @@ import Foundation
 import SwiftUI
 
 extension String {
-    func filtered() -> String {
+    nonisolated func filtered() -> String {
         var text = self
         if let bodyRange = text.range(of: "(?s)<body.*?</body>", options: .regularExpression) {
             text = String(text[bodyRange])

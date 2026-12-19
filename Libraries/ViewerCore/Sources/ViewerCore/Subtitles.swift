@@ -217,7 +217,7 @@ public struct SubtitleTrack: Sendable {
             if body.range(of: #"\{[^}]*\\p[1-9]"#, options: .regularExpression) != nil { continue }
             let stripped = body.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: "\\N", with: "\n").replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\h", with: " ")
-            result.append(SubtitleCue(start: start, end: end, text: clean(stripped), ordinal: result.count))
+            result.append(SubtitleCue(start: start, end: end, text: stripped.trimmingCharacters(in: .whitespacesAndNewlines), ordinal: result.count))
         }
         return result
     }

@@ -70,6 +70,20 @@ final class SubtitleTests: XCTestCase {
         XCTAssertEqual(t.active(at: 11, delay: -2, keepLast: true), [t.cues[1]])
         XCTAssertTrue(t.active(at: .nan, keepLast: true).isEmpty)
     }
+    func testASSPreservesLiteralAngleBracketsAndTimeLabelClampsExtremes() throws {
+        let ass = """
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\i1}<テレビの声>\\Nこんにちは
+        """
+        let parsed = try track(ass, extension: "ass")
+        XCTAssertEqual(parsed.cues.count, 1)
+        XCTAssertEqual(parsed.cues[0].text, "<テレビの声>\nこんにちは")
+        XCTAssertEqual(TimeLabel.format(.nan), "0:00")
+        XCTAssertEqual(TimeLabel.format(.infinity), "0:00")
+        XCTAssertEqual(TimeLabel.format(-5), "0:00")
+        XCTAssertFalse(TimeLabel.format(1e25).isEmpty)
+    }
     func testKeepLastPreservesOverlapsAndKeepsOnlyLastVisibleGroup() throws {
         let t = try track("1\n00:00:01,000 --> 00:00:10,000\n長い\n\n2\n00:00:02,000 --> 00:00:03,000\n短い\n\n3\n00:00:04,000 --> 00:00:10,000\n同時\n\n4\n00:00:20,000 --> 00:00:21,000\n次")
         XCTAssertEqual(t.active(at: 2.5, keepLast: true), Array(t.cues.prefix(2)))

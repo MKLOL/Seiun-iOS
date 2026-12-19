@@ -58,11 +58,21 @@ final class VideoPlaybackController: NSObject {
         return false
         #endif
     }
-    private func activateAudioSession() {
+    private func beginAudioSession() {
         LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
         if !Self.isSilentTest { player.audio?.isMuted = false }
+    }
+    private func activateAudioSessionAsync() async {
+        beginAudioSession()
+        guard !Self.isSilentTest else { return }
+        try? await LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback)
+    }
+    private func activateAudioSessionInBackground(then onReady: (@MainActor @Sendable () -> Void)? = nil) {
+        beginAudioSession()
+        guard !Self.isSilentTest else { onReady?(); return }
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { _ in
+            onReady?()
+        }
     }
     private var storedPlayer: VLCMediaPlayer?
     private(set) var player: VLCMediaPlayer {
@@ -75,7 +85,9 @@ final class VideoPlaybackController: NSObject {
         }
         set { storedPlayer = newValue }
     }
-    private(set) var time = 0.0
+    private(set) var time = 0.0 {
+        didSet { syncDisplayedCues() }
+    }
     private(set) var duration = 0.0
     private(set) var isPlaying = false
     private(set) var isOpening = false
@@ -108,19 +120,24 @@ final class VideoPlaybackController: NSObject {
             subtitlePreparation = track.map { track in
                 Task { [preparedFurigana] in await preparedFurigana.prepare(track.cues) }
             }
+            syncDisplayedCues()
         }
     }
     @ObservationIgnored private let preparedFurigana = PreparedFurigana()
     @ObservationIgnored private var subtitlePreparation: Task<Void, Never>?
     func subtitleTokens(for cue: SubtitleCue) -> [RubyToken] { preparedFurigana.tokens(for: cue) }
-    var delay = 0.0
+    var delay = 0.0 {
+        didSet { syncDisplayedCues() }
+    }
     var speed = 1.0
     var fontSize = 28.0
     var showFurigana = true
     var subtitleInset = 16.0
     var subtitleOpacity = 0.58
     /// Global display preference; movies never override it. Opening or closing leaves it alone.
-    var keepLastSubtitle = VideoDefaults.keepLastSubtitle
+    var keepLastSubtitle = VideoDefaults.keepLastSubtitle {
+        didSet { syncDisplayedCues() }
+    }
     /// Visible part of the frame and an extra zoom, for bars encoded into the video itself.
     private(set) var crop = PictureCrop.full
     private(set) var zoom = 1.0
@@ -147,6 +164,7 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private var lastSavedTime = -1.0
     private var timer: Timer?
     private var audioSelectionApplied = false
+    private(set) var audioTrackRevision = 0
     private var wantsPlayback = false
     private var awaitingPlaybackStart = false
     private var hasStarted = false
@@ -162,6 +180,8 @@ final class VideoPlaybackController: NSObject {
     private var needsFreshPlaybackAfterRecovery = false
     /// A foreground recovery replaces the native container as well as VLC's decoder.
     private(set) var videoSurfaceID = UUID()
+    @ObservationIgnored private var attachedSurfaceID: UUID?
+    @ObservationIgnored private var hadAttachedSurface = false
     /// Playback progress is written to the library index this often, and always on pause, close,
     /// background, and end.
     static let periodicSaveInterval = 30.0
@@ -174,17 +194,26 @@ final class VideoPlaybackController: NSObject {
     }
     var activeCues: [SubtitleCue] { track?.active(at: time, delay: delay) ?? [] }
     /// Display extensions never change cue timing, translation keys, or listening statistics.
-    var displayedCues: [SubtitleCue] { track?.active(at: time, delay: delay, keepLast: keepLastSubtitle) ?? [] }
+    /// Stored so SwiftUI only re-renders when the active cue set actually changes, not at 10 Hz.
+    private(set) var displayedCues: [SubtitleCue] = []
+    private func syncDisplayedCues() {
+        let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle) ?? []
+        if displayedCues != next { displayedCues = next }
+    }
     func open(_ movie: LocalMovie, store: VideoLibraryStore, autoplay: Bool = true, position: Double? = nil) {
         Diagnostics.record("playback.open_requested", ["movie": .id(movie.id), "external": .flag(movie.isExternal)])
         let retiringPlayer = player
-        let drawable = retiringPlayer.drawable
-        close()
+        let reuseDrawable = attachedSurfaceID == videoSurfaceID
+        let drawable = reuseDrawable ? retiringPlayer.drawable : nil
+        let hadSurface = hadAttachedSurface
+        close(preserveSurfaceTracking: true)
         // Each session gets its own VLC clock/state; events from a stopped movie
         // cannot mutate the next movie's position or playback state.
         player = Self.makePlayer()
         player.timeChangeUpdateInterval = 0.1
         player.drawable = drawable
+        hadAttachedSurface = hadSurface
+        if !reuseDrawable { attachedSurfaceID = nil }
         self.movie = movie; self.store = store
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0
@@ -242,10 +271,19 @@ final class VideoPlaybackController: NSObject {
                 }
                 resumeTime = time; lastSavedTime = time; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
                 if wantsPlayback {
-                    activateAudioSession()
+                    await activateAudioSessionAsync()
+                    guard sessionID == openedSession, !Task.isCancelled else { return }
                 } else {
                     // Paused recovery primes a single preview frame without disturbing active audio elsewhere.
                     player.audio?.isMuted = true
+                }
+                // After foreground recovery rotates videoSurfaceID, wait briefly for SwiftUI to mount
+                // the replacement VLCVideoContainer before starting VLC so output never binds to a dying view.
+                if hadAttachedSurface && attachedSurfaceID != videoSurfaceID {
+                    for _ in 0..<25 where attachedSurfaceID != videoSurfaceID {
+                        try await Task.sleep(for: .milliseconds(20))
+                        guard sessionID == openedSession, !Task.isCancelled else { return }
+                    }
                 }
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
                 media.addOption(":sub-track=-1")
@@ -343,9 +381,16 @@ final class VideoPlaybackController: NSObject {
         // A seek issued while VLC was still stopping restarts the player once it has stopped.
         if restartAfterStop, state == .stopped {
             restartAfterStop = false; reportedPlaybackError = false; error = nil
-            if wantsPlayback { activateAudioSession() }
-            else { player.audio?.isMuted = true }
-            player.play()
+            if wantsPlayback {
+                let currentSession = sessionID
+                activateAudioSessionInBackground { [weak self] in
+                    guard let self, self.sessionID == currentSession, self.wantsPlayback, !self.suspendedForBackground else { return }
+                    self.player.play()
+                }
+            } else {
+                player.audio?.isMuted = true
+                player.play()
+            }
         }
         // Observation notifies on every assignment, so only actual changes are written back.
         if state == .playing {
@@ -415,6 +460,7 @@ final class VideoPlaybackController: NSObject {
                 player.selectTrack(at: index, type: .audio)
             }
             audioSelectionApplied = true
+            audioTrackRevision &+= 1
         }
         if state == .error {
             previousSubtitleTarget = nil
@@ -523,7 +569,7 @@ final class VideoPlaybackController: NSObject {
         pendingSeek?.includePlaybackRate(speed)
         if player.state == .stopping {
             // VLC ignores play while tearing the session down; restart once it has stopped.
-            activateAudioSession()
+            activateAudioSessionInBackground()
             wantsPlayback = true; awaitingPlaybackStart = true; restartAfterStop = true
             if resumeTime == nil { time = 0; resumeTime = 0; resumeQueuedAt = ProcessInfo.processInfo.systemUptime }
             return
@@ -536,14 +582,19 @@ final class VideoPlaybackController: NSObject {
             reportedPlaybackError = false; error = nil
         }
         // Pronunciation playback switches the session to spoken audio and may deactivate it while paused.
-        activateAudioSession()
         wantsPlayback = true; awaitingPlaybackStart = true
-        player.play(); VideoPlayerChrome.idleDisabled(true)
+        VideoPlayerChrome.idleDisabled(true)
+        let currentSession = sessionID
+        activateAudioSessionInBackground { [weak self] in
+            guard let self, self.sessionID == currentSession, self.wantsPlayback, !self.suspendedForBackground else { return }
+            self.player.play()
+        }
     }
     func pause() {
         logStatus("playback.pause_requested")
         wantsPlayback = false; player.pause(); isPlaying = false
         LongFormAudioCoordinator.shared.end(owner: audioOwner)
+        LongFormAudioCoordinator.deactivateAudioIfInactive()
         saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
     }
     func seek(_ seconds: Double) {
@@ -576,7 +627,9 @@ final class VideoPlaybackController: NSObject {
         }
     }
     private func beginSeek(_ seconds: Double) {
-        let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
+        let maxSeekSeconds = Double(Int32.max - 1) / 1000
+        let rawTarget = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
+        let target = min(maxSeekSeconds, rawTarget)
         time = target
         pendingSeek = PlaybackSeek(target: target, startedAt: ProcessInfo.processInfo.systemUptime,
                                    sourceClock: Double(player.time.intValue) / 1000,
@@ -676,8 +729,9 @@ final class VideoPlaybackController: NSObject {
         // VLC writes the snapshot from its video thread; wait until the file decodes.
         for _ in 0..<60 {
             try? await Task.sleep(for: .milliseconds(50))
-            if FileManager.default.fileExists(atPath: url.path), let image = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetStatus(image) == .statusComplete {
-                return PictureBounds.scan(at: url)
+            if FileManager.default.fileExists(atPath: url.path), let image = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetStatus(image) == .statusComplete,
+               let scan = PictureBounds.scan(at: url) {
+                return scan
             }
         }
         return nil
@@ -705,7 +759,7 @@ final class VideoPlaybackController: NSObject {
             for _ in 0..<240 where url == nil {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.sessionID == session, !Task.isCancelled, !self.externalUnavailable else { return }
-                if self.hasVideo, !self.isOpening { url = self.scopedURL }
+                if self.hasVideo, !self.isOpening, self.videoSize.width > 0, self.videoSize.height > 0 { url = self.scopedURL }
             }
             guard let self, let url else { return }
             let sampler = PictureSampler(url: url, library: SharedVLCLibrary(Self.activeLibrary), frame: self.videoSize)
@@ -730,15 +784,22 @@ final class VideoPlaybackController: NSObject {
         }
     }
     /// The view VLC renders the picture into.
-    func draw(in view: UIView) {
+    func draw(in view: UIView, surfaceID: UUID? = nil) {
+        if let surfaceID {
+            guard surfaceID == videoSurfaceID else { return }
+            attachedSurfaceID = surfaceID
+            hadAttachedSurface = true
+        }
         if player.drawable as? UIView !== view { player.drawable = view }
     }
     var audioChoices: [VideoAudioChoice] {
-        player.audioTracks.enumerated().map { VideoAudioChoice(id: $0.offset, title: $0.element.trackName, selected: $0.element.isSelected) }
+        _ = audioTrackRevision
+        return player.audioTracks.enumerated().map { VideoAudioChoice(id: $0.offset, title: $0.element.trackName, selected: $0.element.isSelected) }
     }
     func setAudioTrack(_ index: Int) {
         Diagnostics.record("playback.audio_track_selected", ["index": .count(index)])
         player.selectTrack(at: index, type: .audio)
+        audioTrackRevision &+= 1
         guard let movie, let store else { return }
         store.update(movie.id) { $0.audioTrack = store.stamp(String(index)) }
     }
@@ -760,13 +821,17 @@ final class VideoPlaybackController: NSObject {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
-    func close() {
+    func close(preserveSurfaceTracking: Bool = false) {
         if movie != nil { logStatus("playback.close_requested") }
         openingTask?.cancel(); openingTask = nil
         pictureDetection?.cancel(); pictureDetection = nil
         saveProgress(force: true); timer?.invalidate(); timer = nil
         let retiringPlayer = player
         retiringPlayer.stop(); retiringPlayer.drawable = nil
+        if !preserveSurfaceTracking {
+            attachedSurfaceID = nil
+            hadAttachedSurface = false
+        }
         let retiringAccess = externalAccess, retiringURL = scopedURL, retiringScope = hasScope
         // Every VLC player, including copied videos, can emit callbacks after stop() returns.
         // Retain its event handler and media until the actual stopped transition; releasing
@@ -818,12 +883,13 @@ final class VLCVideoContainer: UIView {
 
 struct VideoSurface: UIViewRepresentable {
     let playback: VideoPlaybackController
+    var surfaceID: UUID? = nil
     func makeUIView(context: Context) -> UIView {
         let view = VLCVideoContainer(); view.backgroundColor = .black
-        playback.draw(in: view)
+        playback.draw(in: view, surfaceID: surfaceID)
         return view
     }
-    func updateUIView(_ view: UIView, context: Context) { playback.draw(in: view) }
+    func updateUIView(_ view: UIView, context: Context) { playback.draw(in: view, surfaceID: surfaceID) }
     static func dismantleUIView(_ view: UIView, coordinator: ()) { }
 }
 

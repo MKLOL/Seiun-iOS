@@ -101,7 +101,8 @@ public struct TranslationEntry: Codable, Identifiable, Sendable, Equatable {
 
 public enum TimeLabel {
     public static func format(_ seconds: Double) -> String {
-        let value = max(0, Int(seconds.isFinite ? seconds : 0))
+        let clamped = seconds.isFinite ? max(0, min(seconds, Double(Int.max / 2))) : 0
+        let value = Int(clamped)
         if value >= 3600 { return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) }
         return String(format: "%d:%02d", value / 60, value % 60)
     }
