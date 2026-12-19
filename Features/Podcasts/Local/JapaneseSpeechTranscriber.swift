@@ -149,10 +149,11 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
             guard let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) else { return }
             progress(.preparingModel(nil))
             let observation = request.progress.observe(\.fractionCompleted) { value, _ in
-                progress(.preparingModel(value.fractionCompleted))
+                let fraction = value.fractionCompleted
+                progress(.preparingModel(fraction.isFinite ? min(1, max(0, fraction)) : nil))
             }
             defer { observation.invalidate() }
-            nonisolated(unsafe) let downloadProgress = request.progress
+            let downloadProgress = request.progress
             try await withTaskCancellationHandler {
                 try await request.downloadAndInstall()
             } onCancel: {
@@ -161,6 +162,7 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if Task.isCancelled { throw CancellationError() }
             throw SpeechTranscriptionError.modelDownload
         }
     }

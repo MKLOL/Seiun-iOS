@@ -29,6 +29,8 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         metaCache = MetaCache()
     }
 
+    static func clearCachedMetadata() { sharedMetaCache.clearAll() }
+
     static func metaKey(_ id: String) -> String { prefix + id + "/meta.json" }
     static func transcriptKey(_ id: String) -> String { prefix + id + "/transcript.json" }
     static func audioKey(_ id: String, _ fileExtension: String) -> String { prefix + id + "/audio." + fileExtension }
@@ -51,10 +53,19 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
             if let cached = metaCache.meta(for: cacheKey, etag: listedEtag) {
                 meta = cached
             } else {
-                guard let fetched = try await transport.getBounded(key: key, maxBytes: Self.maximumMetaBytes),
-                      let decoded = RecordingBackupCoding.decode(fetched.body) else { continue }
+                let fetched: HttpSyncKvFetched?
+                do {
+                    fetched = try await transport.getBounded(key: key, maxBytes: Self.maximumMetaBytes)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as HttpSyncError where error.statusCode == nil && error.message.contains("size limit") {
+                    // One oversized description must not hide the reader's other backups.
+                    continue
+                }
+                guard let fetched, let decoded = RecordingBackupCoding.decode(fetched.body), decoded.id == id else { continue }
                 meta = decoded
-                metaCache.store(decoded, for: cacheKey, etag: fetched.etag ?? listedEtag)
+                let etag = fetched.etag.isEmpty ? listedEtag : fetched.etag
+                metaCache.store(decoded, for: cacheKey, etag: etag)
             }
             guard meta.id == id,
                   let audio = keys[Self.audioKey(id, meta.fileExtension)], (audio.size ?? 0) > 0 else { continue }
@@ -87,7 +98,14 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         } else if existing?.transcriptHash != nil {
             try await transport.delete(key: Self.transcriptKey(id))
         }
-        _ = try await transport.put(key: Self.metaKey(id), contentType: Self.json, body: RecordingBackupCoding.encode(upload.meta))
+        let metaKey = Self.metaKey(id)
+        let response = try await transport.put(key: metaKey, contentType: Self.json, body: RecordingBackupCoding.encode(upload.meta))
+        let cacheKey = cacheScope + "/" + metaKey
+        if let etag = response.etag, !etag.isEmpty {
+            metaCache.store(upload.meta, for: cacheKey, etag: etag)
+        } else {
+            metaCache.remove(cacheKey)
+        }
         if let existing, existing.meta.fileExtension != upload.meta.fileExtension {
             try? await transport.delete(key: Self.audioKey(id, existing.meta.fileExtension))
         }
@@ -144,6 +162,7 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
             }
         }
         func remove(_ key: String) { lock.withLock { entries[key] = nil } }
+        func clearAll() { lock.withLock { entries.removeAll() } }
         func prune(scopePrefix: String, keeping active: Set<String>) {
             lock.withLock {
                 entries = entries.filter { !$0.key.hasPrefix(scopePrefix) || active.contains($0.key) }

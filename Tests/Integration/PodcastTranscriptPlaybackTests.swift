@@ -1,3 +1,4 @@
+import CloudKit
 import XCTest
 import SwiftUI
 import CHoshiDicts
@@ -435,6 +436,10 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         queue.cancel(episode.id)
         queue.start(episode.id)
         XCTAssertEqual(queue.states[episode.id], .waiting)
+        // A late progress callback from the cancelled first run must not overwrite .waiting.
+        await transcriber.emitLateProgressFromFirst(0.42)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(queue.states[episode.id], .waiting, "Late progress from a cancelled run must not clobber a re-queued .waiting state.")
         await transcriber.releaseFirst()
 
         for _ in 0..<400 where !queue.isIdle { try await Task.sleep(for: .milliseconds(10)) }
@@ -467,6 +472,42 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(recovered.hasTranscript(added.id))
         let backups = try FileManager.default.contentsOfDirectory(atPath: libRoot.path).filter { $0.hasPrefix("library.unreadable-") }
         XCTAssertEqual(backups.count, 1, "The unreadable index must be preserved beside the repaired one.")
+
+        // Corrupt library.json with zero recordings on disk must be moved aside once and not multiply across launches.
+        let emptyRoot = root.appendingPathComponent("empty-corrupt")
+        try FileManager.default.createDirectory(at: emptyRoot, withIntermediateDirectories: true)
+        try Data("{bad".utf8).write(to: emptyRoot.appendingPathComponent("library.json"))
+        let firstEmpty = LocalPodcastLibrary(root: emptyRoot)
+        XCTAssertTrue(firstEmpty.episodes.isEmpty)
+        XCTAssertFalse(firstEmpty.writesBlocked)
+        _ = LocalPodcastLibrary(root: emptyRoot)
+        let emptyBackups = try FileManager.default.contentsOfDirectory(atPath: emptyRoot.path).filter { $0.hasPrefix("library.unreadable-") }
+        XCTAssertEqual(emptyBackups.count, 1, "Moving a corrupt index aside prevents infinite backup copies on empty launches.")
+
+        // An unreadable library.json (e.g., directory/permission failure) blocks writes instead of overwriting.
+        let blockedRoot = root.appendingPathComponent("blocked")
+        try FileManager.default.createDirectory(at: blockedRoot.appendingPathComponent("library.json"), withIntermediateDirectories: true)
+        let blocked = LocalPodcastLibrary(root: blockedRoot)
+        XCTAssertTrue(blocked.writesBlocked, "Unreadable library.json must block writes rather than treating the library as empty.")
+        do {
+            _ = try await blocked.importAudio(from: source)
+            XCTFail("Expected importAudio to refuse writing when writesBlocked is true.")
+        } catch let error as LocalPodcastError {
+            XCTAssertEqual(error, .storage)
+        }
+    }
+
+    func testICloudRecordingBackupTranslatesPartialFailures() {
+        func partial(_ inner: CKError.Code) -> CKError {
+            let recordID = CKRecord.ID(recordName: "rec")
+            let itemError = CKError(inner)
+            return CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [recordID: itemError]])
+        }
+        XCTAssertEqual(ICloudRecordingBackup.translated(partial(.limitExceeded)) as? RecordingBackupError, .tooLarge)
+        XCTAssertEqual(ICloudRecordingBackup.translated(partial(.quotaExceeded)) as? RecordingBackupError, .storageFull)
+        XCTAssertEqual(ICloudRecordingBackup.translated(partial(.notAuthenticated)) as? RecordingBackupError, .signedOut)
+        XCTAssertEqual(ICloudRecordingBackup.translated(partial(.unknownItem)) as? RecordingBackupError, .missing)
+        XCTAssertTrue(ICloudRecordingBackup.translated(partial(.operationCancelled)) is CancellationError)
     }
 
     @MainActor func testRecordingBackupListCachesMetaByEtagAndScopeSwitchClearsActivity() async throws {
@@ -500,6 +541,19 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(third.first?.meta.title, "第一回（改）")
         let thirdReads = await kv.reads
         XCTAssertEqual(thirdReads, ["recordings/\(id)/meta.json"], "A new ETag invalidates the cached meta entry.")
+
+        // Even when GET omits the ETag header (""), the ETag reported by listAll still enables caching.
+        let noGetEtagKV = RecordingMemoryKV()
+        await noGetEtagKV.setOmitGetEtag(true)
+        await noGetEtagKV.seed("recordings/\(id)/meta.json", metaV1)
+        await noGetEtagKV.seed("recordings/\(id)/audio.wav", Data([1, 2, 3]))
+        let fallbackStore = BookSyncRecordingBackup(transport: noGetEtagKV)
+        _ = try await fallbackStore.list()
+        await noGetEtagKV.forgetReads()
+        let cachedAfterEmptyGetEtag = try await fallbackStore.list()
+        XCTAssertEqual(cachedAfterEmptyGetEtag.first?.meta.title, "第一回")
+        let fallbackReads = await noGetEtagKV.reads
+        XCTAssertEqual(fallbackReads, [], "Empty GET ETag must fall back to the listing ETag for caching.")
 
         XCTAssertTrue(RecordingBackupError.tooLarge.errorDescription?.contains("250 MB") == true)
 
@@ -544,9 +598,11 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
     var bodies: [String: Data] = [:]
     var writes: [String] = []
     var reads: [String] = []
+    private var omitGetEtag = false
     private var failure: HttpSyncError?
     private var failingSuffix = ""
     func seed(_ key: String, _ data: Data) { bodies[key] = data }
+    func setOmitGetEtag(_ value: Bool) { omitGetEtag = value }
     func forgetWrites() { writes = [] }
     func forgetReads() { reads = [] }
     func fail(_ error: HttpSyncError?, onlyKeysEnding suffix: String = "") { failure = error; failingSuffix = suffix }
@@ -565,7 +621,7 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
     func get(key: String) async throws -> HttpSyncKvFetched? {
         try check(failingSuffix.isEmpty ? key : nil)
         reads.append(key)
-        return bodies[key].map { .init(body: $0, contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash($0)) }
+        return bodies[key].map { .init(body: $0, contentType: "application/octet-stream", lastModified: "", etag: omitGetEtag ? "" : RecordingBackupCoding.hash($0)) }
     }
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
         try check(failingSuffix.isEmpty ? key : nil)
@@ -594,9 +650,13 @@ private actor CancelRetryTestTranscriber: PodcastTranscribing {
     var firstStarted = false
     var attempts = 0
     private var firstWaiter: CheckedContinuation<Void, Never>?
+    private var firstProgress: (@Sendable (SpeechTranscriptionStage) -> Void)?
     private var firstReleased = false
 
     func isModelInstalled() async -> Bool { true }
+    func emitLateProgressFromFirst(_ fraction: Double) {
+        firstProgress?(.transcribing(fraction))
+    }
     func releaseFirst() {
         firstReleased = true
         firstWaiter?.resume()
@@ -606,6 +666,7 @@ private actor CancelRetryTestTranscriber: PodcastTranscribing {
         attempts += 1
         if attempts == 1 {
             firstStarted = true
+            firstProgress = progress
             if !firstReleased {
                 await withCheckedContinuation { continuation in firstWaiter = continuation }
             }

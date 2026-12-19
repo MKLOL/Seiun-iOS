@@ -12,6 +12,8 @@ import Foundation
 nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
     static let type = "PodcastRecording"
     static let zoneID = CKRecordZone.ID(zoneName: "PodcastRecordings", ownerName: CKCurrentUserDefaultName)
+    /// CloudKit rejects individual CKAssets above 250 MB; fail early before uploading.
+    static let maximumAssetBytes: Int64 = 250 * 1024 * 1024
     /// Everything except the two assets, so listing never downloads audio.
     private static let listedKeys = ["title", "addedAt", "durationSeconds", "fileExtension", "audioBytes", "transcriptHash"]
 
@@ -36,10 +38,24 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         }
     }
 
-    private static func translated(_ error: Error) -> Error {
+    static func translated(_ error: Error) -> Error {
         if error is CancellationError || error is RecordingBackupError { return error }
         guard let error = error as? CKError else { return RecordingBackupError.unavailable }
         switch error.code {
+        case .partialFailure:
+            if let partial = error.partialErrorsByItemID?.values {
+                // Prioritize actionable per-item failures (cancellation, auth, size, quota, missing)
+                // over generic unavailable errors when CloudKit wraps record errors in partialFailure.
+                var fallback: Error?
+                for inner in partial {
+                    let mapped = translated(inner)
+                    if mapped is CancellationError { return mapped }
+                    if let backup = mapped as? RecordingBackupError, backup != .unavailable { return backup }
+                    fallback = fallback ?? mapped
+                }
+                return fallback ?? RecordingBackupError.unavailable
+            }
+            return RecordingBackupError.unavailable
         case .operationCancelled: return CancellationError()
         case .notAuthenticated: return RecordingBackupError.signedOut
         case .quotaExceeded: return RecordingBackupError.storageFull
@@ -91,6 +107,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         try await requireAccount()
         let size = (try? upload.audio.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         guard size > 0 else { throw RecordingBackupError.invalid }
+        guard size <= Self.maximumAssetBytes else { throw RecordingBackupError.tooLarge }
         let staged = FileManager.default.temporaryDirectory.appendingPathComponent("recording-backup-" + UUID().uuidString + ".json")
         defer { try? FileManager.default.removeItem(at: staged) }
         do {
@@ -99,7 +116,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             // Fetch only metadata fields so updating a title or transcript never downloads the audio asset.
             var isNewRecord = false
             let record: CKRecord
-            if let fetched = try await database.records(for: [id], desiredKeys: ["audioBytes", "transcriptHash"])[id] {
+            if let fetched = try await database.records(for: [id], desiredKeys: ["audioBytes", "fileExtension", "transcriptHash"])[id] {
                 do { record = try fetched.get() }
                 catch let error as CKError where error.code == .unknownItem {
                     record = CKRecord(recordType: Self.type, recordID: id)
@@ -109,11 +126,12 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
                 record = CKRecord(recordType: Self.type, recordID: id)
                 isNewRecord = true
             }
+            let existingExtension = record["fileExtension"] as? String
             record["title"] = upload.meta.title
             record["addedAt"] = upload.meta.addedAt
             record["durationSeconds"] = upload.meta.durationSeconds
             record["fileExtension"] = upload.meta.fileExtension
-            if isNewRecord || (record["audioBytes"] as? Int64) != size {
+            if isNewRecord || (record["audioBytes"] as? Int64) != size || existingExtension != upload.meta.fileExtension {
                 record["audio"] = CKAsset(fileURL: upload.audio)
                 record["audioBytes"] = size
             }
@@ -138,6 +156,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         try await requireAccount()
         do {
             let record = try await fetchRecord(CKRecord.ID(recordName: entry.id, zoneID: Self.zoneID), progress: progress)
+            try Task.checkCancellation()
             guard let audio = (record["audio"] as? CKAsset)?.fileURL else { throw RecordingBackupError.invalid }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.copyItem(at: audio, to: destination)
@@ -148,46 +167,50 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
     }
 
     private func saveRecord(_ record: CKRecord, progress: @escaping @Sendable (Double) -> Void) async throws {
+        try Task.checkCancellation()
         let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)
+        operation.configuration.qualityOfService = .userInitiated
+        operation.configuration.allowsCellularAccess = true
         operation.savePolicy = .changedKeys
         operation.isAtomic = true
         operation.perRecordProgressBlock = { _, fraction in
             if fraction.isFinite { progress(min(1, max(0, fraction))) }
         }
-        nonisolated(unsafe) let op = operation
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let state = OperationState<Void>()
-                op.perRecordSaveBlock = { _, result in
+                operation.perRecordSaveBlock = { _, result in
                     if case .failure(let error) = result { state.setError(error) }
                 }
-                op.modifyRecordsResultBlock = { result in
+                operation.modifyRecordsResultBlock = { result in
                     if let recordError = state.takeError() {
                         state.resume(continuation, with: .failure(recordError))
                     } else {
                         state.resume(continuation, with: result)
                     }
                 }
-                database.add(op)
+                database.add(operation)
             }
         } onCancel: {
-            op.cancel()
+            operation.cancel()
         }
     }
 
     private func fetchRecord(_ id: CKRecord.ID, progress: @escaping @Sendable (Double) -> Void) async throws -> CKRecord {
+        try Task.checkCancellation()
         let operation = CKFetchRecordsOperation(recordIDs: [id])
+        operation.configuration.qualityOfService = .userInitiated
+        operation.configuration.allowsCellularAccess = true
         operation.perRecordProgressBlock = { _, fraction in
             if fraction.isFinite { progress(min(1, max(0, fraction))) }
         }
-        nonisolated(unsafe) let op = operation
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKRecord, Error>) in
                 let state = OperationState<CKRecord>()
-                op.perRecordResultBlock = { _, result in
+                operation.perRecordResultBlock = { _, result in
                     state.setResult(result)
                 }
-                op.fetchRecordsResultBlock = { result in
+                operation.fetchRecordsResultBlock = { result in
                     if let perRecord = state.takeResult() {
                         state.resume(continuation, with: perRecord)
                     } else if case .failure(let error) = result {
@@ -196,10 +219,10 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
                         state.resume(continuation, with: .failure(RecordingBackupError.missing))
                     }
                 }
-                database.add(op)
+                database.add(operation)
             }
         } onCancel: {
-            op.cancel()
+            operation.cancel()
         }
     }
 

@@ -67,6 +67,7 @@ import Observation
         guard scope != current.scope else { return }
         for entry in tasks.values { entry.task.cancel() }
         tasks = [:]; activity = [:]
+        BookSyncRecordingBackup.clearCachedMetadata()
         scope = current.scope; remote = [:]; errors = [:]; listError = nil
     }
 

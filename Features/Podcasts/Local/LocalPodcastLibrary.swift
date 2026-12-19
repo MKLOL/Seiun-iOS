@@ -44,10 +44,14 @@ nonisolated enum LocalPodcastError: LocalizedError {
     let root: URL
     private(set) var episodes: [LocalPodcastEpisode] = []
     private(set) var revision = 0
+    /// Set if an existing index could not be read or safely backed up: refuse overwrites until relaunch.
+    private(set) var writesBlocked = false
     /// Hashing a transcript for every list row would reread its file on each redraw.
     @ObservationIgnored private var transcriptHashes: [String: (revision: Int, hash: String?)] = [:]
     /// Cached in memory so periodic position saves do not synchronously re-read positions.json.
     @ObservationIgnored private var cachedPositions: [String: Double]?
+    /// Set if an existing positions.json could not be read so later saves do not wipe it.
+    @ObservationIgnored private var positionsBlocked = false
 
     init(root: URL? = nil) {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -58,15 +62,26 @@ nonisolated enum LocalPodcastError: LocalizedError {
     private func loadIndex() {
         let fm = FileManager.default
         if fm.fileExists(atPath: indexURL.path) {
-            if let data = try? Data(contentsOf: indexURL),
-               let saved = try? Self.decoder.decode([LocalPodcastEpisode].self, from: data) {
+            let data: Data
+            do { data = try Data(contentsOf: indexURL) }
+            catch {
+                // Transient read/protection error: never treat an unreadable file as empty and overwrite it.
+                writesBlocked = true
+                return
+            }
+            if let saved = try? Self.decoder.decode([LocalPodcastEpisode].self, from: data) {
                 episodes = saved.filter { PodcastRules.validID($0.id) }
                 return
             }
-            // Never silently overwrite a damaged index: keep a copy beside it and rescue recordings from disk.
+            // Move a damaged index aside once so subsequent empty launches never multiply backup copies.
+            // If backing it up fails, refuse writes rather than overwriting the original.
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
             let backup = root.appendingPathComponent("library.unreadable-\(stamp)-\(UUID().uuidString.prefix(8)).json")
-            try? fm.copyItem(at: indexURL, to: backup)
+            do { try fm.moveItem(at: indexURL, to: backup) }
+            catch {
+                writesBlocked = true
+                return
+            }
         }
         rescueOrphanedRecordings()
         if !episodes.isEmpty { try? saveIndex() }
@@ -118,6 +133,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
         return directory(id)?.appendingPathComponent("audio." + episode.fileExtension)
     }
     private func saveIndex() throws {
+        guard !writesBlocked else { throw LocalPodcastError.storage }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Self.encoder.encode(episodes).write(to: indexURL, options: .atomic)
     }
@@ -284,11 +300,22 @@ nonisolated enum LocalPodcastError: LocalizedError {
     private var positions: [String: Double] {
         get {
             if let cachedPositions { return cachedPositions }
-            let loaded = (try? Data(contentsOf: positionsURL)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
-            cachedPositions = loaded
-            return loaded
+            do {
+                let data = try Data(contentsOf: positionsURL)
+                let loaded = try JSONDecoder().decode([String: Double].self, from: data)
+                cachedPositions = loaded
+                return loaded
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                cachedPositions = [:]
+                return [:]
+            } catch {
+                // Do not cache an empty map over an unreadable positions file.
+                positionsBlocked = true
+                return [:]
+            }
         }
         set {
+            guard !positionsBlocked else { return }
             cachedPositions = newValue
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             if let data = try? JSONEncoder().encode(newValue) { try? data.write(to: positionsURL, options: .atomic) }

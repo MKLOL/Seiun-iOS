@@ -84,7 +84,8 @@ import Observation
 
     /// Progress hops to the main actor and can land after the work ended or was cancelled.
     private func report(_ stage: SpeechTranscriptionStage, for id: String, runID: UUID) {
-        guard running?.id == id, running?.runID == runID, states[id] != nil else { return }
+        guard let current = running, current.id == id, current.runID == runID,
+              !current.task.isCancelled, !queue.contains(id), states[id] != nil else { return }
         switch stage {
         case .preparingModel(let fraction): states[id] = .preparingModel(fraction)
         case .transcribing(let fraction): states[id] = .transcribing(fraction)
