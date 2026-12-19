@@ -20,6 +20,7 @@ The iOS app is based on [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader).
 - **Audio support** for Yomitan online and **local audio** sources made for Ankiconnect Android
 - **AnkiMobile integration** with one-click mining
 - Support for all core handlebars used by [Lapis](https://github.com/donkuri/lapis)
+- **Video** with tappable Japanese subtitles, for your own files ([how it works](docs/IOS_VIDEO.md))
 - **Optional iCloud reading statistics**
 - **Reading statistics**
 - Dictionary search

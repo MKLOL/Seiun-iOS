@@ -42,6 +42,18 @@ The personal admin token and its library are exclusively the maintainer’s. The
 
 If the submitted build includes Podcasts or private sync, disclose those features and give App Review an isolated, functioning demo with sample data. For a built-in demo in place of a demo account, obtain Apple’s prior approval under guideline 2.1(a). Another option is to omit owner-only features from the submitted binary and keep them in the maintainer’s personal build. Choose the applicable path before finalizing the review notes. [App Review guidelines 2.1 and 2.3.1](https://developer.apple.com/app-store/review/guidelines/#app-completeness)
 
+## Video
+
+The Video tab ([how it works](IOS_VIDEO.md)) is in the source but has not been through a signed build. Settle these before a store build includes it:
+
+- [ ] **VLCKit licence.** VLCKit is LGPL-2.1 and is linked as a separate dynamic framework. About and the README name it. Confirm that the notice, the pinned version (`4.0.0-a22`) and VideoLAN's published source meet the licence for a store binary, together with the release clearance above.
+- [ ] **A pre-release player.** VideoLAN has not published a stable VLCKit 4.0. Decide whether an alpha is acceptable in a store release, and play real files on a device before deciding.
+- [ ] **Download size.** VLCKit adds about 100 MB to a simulator Debug build. Measure the thinned size of a release archive.
+- [ ] **Privacy manifest.** VLCKit ships no privacy manifest. Upload a build and read App Store Connect's reply for required-reason API warnings; anything it names has to be declared in the app's own manifest.
+- [ ] **Review sample.** Supply a short video you own and a Japanese subtitle file for it, and add a Video step to the review notes.
+- [ ] **Listing.** The description, keywords and screenshots do not mention video yet.
+- [ ] **Mac.** An iPad app is offered to Apple-silicon Macs in the Mac App Store unless that is turned off in App Store Connect, under **Pricing and Availability → iPhone and iPad Apps on Apple Silicon Macs**. Turn it off to keep the Mac out of the store.
+
 ## Review notes
 
 1. On first launch, choose **Download dictionaries → Continue to tutorial**, or **Continue without downloading** for the offline sample. Choose **Read sample manga**, tap the first speech bubble and try Copy. Swipe right to page two and tap **しおり** in the revealed text to see its definition. Replay the tutorial in Settings.

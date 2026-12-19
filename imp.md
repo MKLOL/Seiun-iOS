@@ -1210,3 +1210,44 @@ skipped (no speech model on the simulator), none failed. `Tests/Regression` pass
 a known simulator. Not run: `tools/test_ios_parity.py`, and nothing was installed on a device.
 The feed cache in `Application Support/News` on a device that used News is left where it is.
 
+
+## 2026-12-18 — Video tab: Hoshi Video's player inside the reader
+
+Branch `claude/video-immersion` (from `claude/local-japanese-podcasts`). Not merged, not pushed,
+not installed on a device.
+
+### What changed
+
+- A **Video** tab after Podcasts. A reader adds a video and its Japanese subtitle file from
+  Files, copied into the app or left on a drive, and plays it. Tapping a word in a subtitle
+  pauses the video and opens the reader's dictionary card; closing the card resumes only if the
+  video was playing. Subtitle delay, speed, size, position, crop, zoom, audio track and the
+  place in the video are saved per video.
+- The playback engine and library are Hoshi Video's (`App/Core/LibraryStore.swift`,
+  `App/Playback/*`, `App/Views/PlayerView.swift`, `SubtitleWebView.swift`), moved to Swift 6
+  with the main actor as default isolation, with their macOS branches removed. They live in
+  `Features/Video`. `Libraries/ViewerCore` is the dependency-free part of that app's
+  `ViewerCore` package with its tests.
+- The video app's own dictionary popup was not brought over. `VideoPlayerView` uses
+  `PodcastTranscriptLookup` and `NativeDictionaryPopupStack`, so lookups, audio and Anki
+  behave as they do in a book. The card is placed clear of the whole subtitle line, so it does
+  not cover the reading above the tapped word.
+- VLCKit `4.0.0-a22` is a new dependency (LGPL-2.1, listed in About and the README).
+- `library.json` and the folder layout under `Application Support/HoshiVideo` are unchanged
+  from Hoshi Video, to allow a later move of an existing library.
+- Left out for now, listed in `docs/IOS_VIDEO.md`: statistics and streak, translation, Anki
+  screenshot and sentence audio, sync, the diagnostics recorder, **Open in**, a native Mac
+  target. The statistics hooks and the debug fault-injection flags were cut from the playback
+  controller and have to be put back by comparing with the original when statistics are done.
+- `ViewerCore` lost what the reader must not or need not carry: the hand-written Markdown
+  table parser (`SafeMarkdown`, `TranslationBlocks`), the OpenAI client, and the study ledger,
+  history and streak, which need the `SuiStudy` Swift package the reader does not link (it
+  builds the same core as a Rust static library).
+
+### Open
+
+- The subtitle readers in `ViewerCore/Subtitles.swift` are hand-written. SwiftSubtitles is the
+  library to try instead; whether it keeps the inline markup the tap lookup needs is not known.
+- In the simulator VLC shows a 1920x1080 clip as its coded 1920x1088, about 0.8% narrower than
+  its place. Not checked on a device.
+- The app is not renamed. The owner chooses the name.
