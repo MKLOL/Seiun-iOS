@@ -17,7 +17,11 @@ import UIKit
 
     static func set(_ reason: Reason, _ held: Bool) {
         if held { reasons.insert(reason) } else { reasons.remove(reason) }
-        UIApplication.shared.isIdleTimerDisabled = !reasons.isEmpty
+        let disabled = !reasons.isEmpty
+        // Video playback updates every tick; only actual state changes should reach UIKit.
+        if UIApplication.shared.isIdleTimerDisabled != disabled {
+            UIApplication.shared.isIdleTimerDisabled = disabled
+        }
     }
 
     static func readerOpened() { openReaders += 1; settingChanged() }

@@ -523,12 +523,14 @@ class BookshelfViewModel {
             return
         }
         
-        // Manga shared into the app is read by the background import after this returns. Those
-        // archives are removed by the import itself once it has finished with them.
+        // Manga and Video files shared into the app are read asynchronously after this returns.
+        // Those imports remove their own Inbox copies once finished.
         let inUse = pendingMangaImports + [activeMangaImport].compactMap { $0 }
         let inUseFiles = Set(inUse.map(\.standardizedFileURL))
         let inUseNames = Set(inUse.filter { $0.deletingLastPathComponent().lastPathComponent == "Inbox" }.map(\.lastPathComponent))
-        for item in inboxContents where !inUseFiles.contains(item.standardizedFileURL) && !inUseNames.contains(item.lastPathComponent) {
+        for item in inboxContents where !inUseFiles.contains(item.standardizedFileURL)
+            && !inUseNames.contains(item.lastPathComponent)
+            && !VideoLibraryStore.shared.hasQueuedImport(for: item) {
             try? FileManager.default.removeItem(at: item)
         }
     }

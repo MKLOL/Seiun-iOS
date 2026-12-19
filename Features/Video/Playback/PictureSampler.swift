@@ -24,6 +24,7 @@ actor PictureSampler {
     /// The lit region of the frame at `position`, a fraction of the whole file, or nil when VLC
     /// delivered no frame in time. The thumbnail keeps the frame's aspect so no padding is added.
     func scan(at position: Double, timeout: Duration = .seconds(15)) async -> PictureScan? {
+        guard !Task.isCancelled else { return nil }
         guard let media = VLCMedia(url: url) else { return nil }
         let request = ThumbnailRequest()
         let thumbnailer = VLCMediaThumbnailer(media: media, delegate: request, andVLCLibrary: library.library)
@@ -40,8 +41,9 @@ actor PictureSampler {
         defer { watchdog.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                request.finish = { continuation.resume(returning: $0) }
-                thumbnailer.fetchThumbnail()
+                if request.install(finish: { continuation.resume(returning: $0) }) {
+                    thumbnailer.fetchThumbnail()
+                }
             }
         } onCancel: {
             request.complete(nil); cancellation.cancel()
@@ -68,12 +70,27 @@ nonisolated private struct ThumbnailCancellation: @unchecked Sendable {
 nonisolated private final class ThumbnailRequest: NSObject, VLCMediaThumbnailerDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var pending: ((PictureScan?) -> Void)?
-    var finish: ((PictureScan?) -> Void)? {
-        get { lock.withLock { pending } }
-        set { lock.withLock { pending = newValue } }
+    private var completed = false
+    private var result: PictureScan?
+    /// Installs the continuation callback; returns false if cancellation or completion already happened.
+    func install(finish: @escaping (PictureScan?) -> Void) -> Bool {
+        let immediate: (done: Bool, scan: PictureScan?) = lock.withLock {
+            if completed { return (true, result) }
+            pending = finish
+            return (false, nil)
+        }
+        if immediate.done { finish(immediate.scan); return false }
+        return true
     }
     func complete(_ scan: PictureScan?) {
-        let finish = lock.withLock { let finish = pending; pending = nil; return finish }
+        let finish: ((PictureScan?) -> Void)? = lock.withLock {
+            guard !completed else { return nil }
+            completed = true
+            result = scan
+            let callback = pending
+            pending = nil
+            return callback
+        }
         finish?(scan)
     }
     func mediaThumbnailerDidTimeOut(_ thumbnailer: VLCMediaThumbnailer) { complete(nil) }

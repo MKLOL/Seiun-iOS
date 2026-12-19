@@ -51,6 +51,19 @@ final class VideoPlaybackController: NSObject {
         #endif
         return VLCMediaPlayer(library: videoLibrary)
     }
+    private static var isSilentTest: Bool {
+        #if DEBUG
+        return silentTestAudio
+        #else
+        return false
+        #endif
+    }
+    private func activateAudioSession() {
+        LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if !Self.isSilentTest { player.audio?.isMuted = false }
+    }
     private var storedPlayer: VLCMediaPlayer?
     private(set) var player: VLCMediaPlayer {
         get {
@@ -229,10 +242,11 @@ final class VideoPlaybackController: NSObject {
                 }
                 resumeTime = time; lastSavedTime = time; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
                 if wantsPlayback {
-                    LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
+                    activateAudioSession()
+                } else {
+                    // Paused recovery primes a single preview frame without disturbing active audio elsewhere.
+                    player.audio?.isMuted = true
                 }
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-                try? AVAudioSession.sharedInstance().setActive(true)
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
                 media.addOption(":sub-track=-1")
                 media.addOption(":no-sub-autodetect-file")
@@ -247,7 +261,7 @@ final class VideoPlaybackController: NSObject {
                 }
                 RunLoop.main.add(timer, forMode: .common)
                 self.timer = timer
-                VideoPlayerChrome.idleDisabled(true)
+                if wantsPlayback { VideoPlayerChrome.idleDisabled(true) }
                 if let warning { self.error = warning }
             } catch {
                 Diagnostics.failure("playback.open_failed", error, ["session": .id(openedSession.uuidString)])
@@ -265,8 +279,7 @@ final class VideoPlaybackController: NSObject {
         if externalUnavailable || current.bookmark != movie.bookmark || current.localVideoFile != movie.localVideoFile {
             guard let store else { return }
             let resume = externalUnavailable || intendsToPlay
-            open(current, store: store)
-            if !resume { pause() }
+            open(current, store: store, autoplay: resume)
         } else { reloadSubtitles() }
     }
     private func externalVideoBecameUnavailable(message: String = ExternalVideoAccess.reconnectMessage) {
@@ -330,6 +343,8 @@ final class VideoPlaybackController: NSObject {
         // A seek issued while VLC was still stopping restarts the player once it has stopped.
         if restartAfterStop, state == .stopped {
             restartAfterStop = false; reportedPlaybackError = false; error = nil
+            if wantsPlayback { activateAudioSession() }
+            else { player.audio?.isMuted = true }
             player.play()
         }
         // Observation notifies on every assignment, so only actual changes are written back.
@@ -508,6 +523,7 @@ final class VideoPlaybackController: NSObject {
         pendingSeek?.includePlaybackRate(speed)
         if player.state == .stopping {
             // VLC ignores play while tearing the session down; restart once it has stopped.
+            activateAudioSession()
             wantsPlayback = true; awaitingPlaybackStart = true; restartAfterStop = true
             if resumeTime == nil { time = 0; resumeTime = 0; resumeQueuedAt = ProcessInfo.processInfo.systemUptime }
             return
@@ -520,9 +536,7 @@ final class VideoPlaybackController: NSObject {
             reportedPlaybackError = false; error = nil
         }
         // Pronunciation playback switches the session to spoken audio and may deactivate it while paused.
-        LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        activateAudioSession()
         wantsPlayback = true; awaitingPlaybackStart = true
         player.play(); VideoPlayerChrome.idleDisabled(true)
     }
@@ -548,6 +562,7 @@ final class VideoPlaybackController: NSObject {
             // Like a seek from the stopped state, the restart shows the frame paused.
             time = target; resumeTime = target; pendingSeek = nil; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
             awaitingPlaybackStart = true; restartAfterStop = true; wantsPlayback = false
+            LongFormAudioCoordinator.shared.end(owner: audioOwner)
         } else if player.state != .stopped, player.state != .error, player.isSeekable, duration > 0 {
             resumeTime = nil; beginSeek(target)
         } else {
@@ -772,6 +787,7 @@ final class VideoPlaybackController: NSObject {
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; reportedPlaybackError = false; restartAfterStop = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false
         LongFormAudioCoordinator.shared.end(owner: audioOwner)
+        LongFormAudioCoordinator.deactivateAudioIfInactive()
         VideoPlayerChrome.idleDisabled(false)
     }
 }

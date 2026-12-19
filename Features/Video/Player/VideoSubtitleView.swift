@@ -39,7 +39,8 @@ struct TappableSubtitle<Trailing: View>: View {
     let fontSize: Double
     var showFurigana = true
     var readings: [SubtitleReading] = []
-    var tokens: [RubyToken]? = nil
+    /// Evaluated lazily only when the subtitle text or appearance actually changes.
+    var tokens: (() -> [RubyToken])? = nil
     var scanLength = 32
     var isLookupActive = false
     var isSelectedCue = false
@@ -95,7 +96,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
     let fontSize: Double
     let showFurigana: Bool
     let readings: [SubtitleReading]
-    let tokens: [RubyToken]?
+    let tokens: (() -> [RubyToken])?
     let scanLength: Int
     let isLookupActive: Bool
     let isSelectedCue: Bool
@@ -128,7 +129,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         }
         guard context.coordinator.signature != signature else { return }
         context.coordinator.signature = signature
-        let resolvedTokens = tokens ?? Furigana.tokens(text, readings: readings)
+        let resolvedTokens = tokens?() ?? Furigana.tokens(text, readings: readings)
         let content = Furigana.html(resolvedTokens, showReadings: showFurigana, interactive: true) {
             !JapaneseTap.scan($0, limit: 1).isEmpty
         }

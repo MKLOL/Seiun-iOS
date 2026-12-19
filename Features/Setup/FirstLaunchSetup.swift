@@ -13,6 +13,9 @@ final class FirstLaunchSetup {
     var isShowingSheet: Bool {
         isPresented && (!HoshiAutomation.isTesting || HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_TUTORIAL"] == "1")
     }
+    /// Stays true until UIKit completes dismissing the welcome sheet so another full-screen cover never collides with it.
+    private(set) var isWaitingForSheetDismissal = false
+    var isBlockingPresentation: Bool { isShowingSheet || isWaitingForSheetDismissal }
     private(set) var isOpening = false
     private(set) var errorMessage: String?
 
@@ -24,12 +27,18 @@ final class FirstLaunchSetup {
 
     func showTutorial() {
         errorMessage = nil
+        isWaitingForSheetDismissal = false
         isPresented = true
     }
 
     func finish() {
+        if isShowingSheet { isWaitingForSheetDismissal = true }
         defaults.set(true, forKey: Self.finishedKey)
         isPresented = false
+    }
+
+    func didDismissSheet() {
+        isWaitingForSheetDismissal = false
     }
 
     func openSample() async -> BookMetadata? {

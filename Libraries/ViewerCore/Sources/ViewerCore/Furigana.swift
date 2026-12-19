@@ -29,7 +29,7 @@ public struct RubyToken: Equatable, Sendable {
     }
     public func prepare(_ cues: [SubtitleCue]) async {
         guard !Task.isCancelled else { return }
-        clear()
+        generation += 1
         let started = generation
         let worker = Task.detached(priority: .utility) { () -> [SubtitleCue: [RubyToken]]? in
             var result: [SubtitleCue: [RubyToken]] = [:]

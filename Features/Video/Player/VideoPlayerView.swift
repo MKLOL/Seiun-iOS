@@ -402,7 +402,7 @@ struct VideoPlayerView: View {
                 }
                 ForEach(playback.displayedCues) { cue in
                     TappableSubtitle(text: cue.text, fontSize: playback.fontSize, showFurigana: playback.showFurigana,
-                                     readings: cue.readings ?? [], tokens: playback.subtitleTokens(for: cue),
+                                     readings: cue.readings ?? [], tokens: { playback.subtitleTokens(for: cue) },
                                      scanLength: config.scanLength,
                                      isLookupActive: lookupActive, isSelectedCue: selectedCueID == cue.id,
                                      boxOpacity: playback.subtitleOpacity, trailingWidth: 0,

@@ -28,7 +28,7 @@ struct VideoLibraryView: View {
     @State private var search = ""
 
     /// A player cannot be put on screen over a picker, alert, or first-launch sheet; a finished import waits.
-    private var canPresentPlayback: Bool { !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isShowingSheet }
+    private var canPresentPlayback: Bool { !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
 
     private var movies: [LocalMovie] {
         library.movies.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }

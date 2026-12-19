@@ -289,10 +289,14 @@ final class VideoLibraryStore {
     }
 
     private var queuedImports: [(urls: [URL], openForPlayback: Bool, storage: VideoStorage, completion: CheckedContinuation<LocalMovie?, Never>)] = []
+    private var activeImportURLs: [URL] = []
     private var drainingImports = false
 
     func hasQueuedImport(for url: URL) -> Bool {
         let target = url.standardizedFileURL.resolvingSymlinksInPath()
+        if activeImportURLs.contains(where: { $0.standardizedFileURL.resolvingSymlinksInPath() == target }) {
+            return true
+        }
         return queuedImports.contains { request in
             request.urls.contains { $0.standardizedFileURL.resolvingSymlinksInPath() == target }
         }
@@ -309,7 +313,9 @@ final class VideoLibraryStore {
             Task {
                 while !queuedImports.isEmpty {
                     let request = queuedImports.removeFirst()
+                    activeImportURLs = request.urls
                     let movie = await performImportURLs(request.urls, storage: request.storage)
+                    activeImportURLs = []
                     // Publish within the FIFO drain so queued open events cannot select an older
                     // result after a newer import. Use current metadata after subtitle attachment.
                     if request.openForPlayback, let movie,
@@ -401,6 +407,7 @@ final class VideoLibraryStore {
             }
             if let sidecar = SubtitleSelection.translationSidecar(for: movie.title, files: subtitles) { sidecars.append((movie.id, sidecar)) }
         }
+        var handledSidecars = 0
         for (movieID, sidecar) in sidecars {
             guard let movie = movies.first(where: { $0.id == movieID }), let importTranslations else { continue }
             // Grants are still held here, so a probe failure means the file really is unreadable.
@@ -413,15 +420,19 @@ final class VideoLibraryStore {
                 continue
             }
             importStatus = "Importing translations for \(movie.title)…"
-            do { _ = try await importTranslations(sidecar, movie) }
+            do { _ = try await importTranslations(sidecar, movie); handledSidecars += 1 }
             catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(sidecar.lastPathComponent): \(error.localizedDescription)" }
         }
         if !opened.isEmpty { return opened.count == 1 ? opened.first : nil }
         if attachedExisting.count == 1 { return attachedExisting.first }
-        if !subtitles.isEmpty && attachedExisting.isEmpty && sidecars.isEmpty && self.error == nil {
-            self.error = subtitles.count == 1
-                ? "Could not find a video matching “\(subtitles[0].lastPathComponent)” in Video. Add the video first, or select the video and subtitle file together."
-                : "Could not find matching videos in Video for the selected subtitle files. Add the videos first, or select them together with their subtitles."
+        if !subtitles.isEmpty && attachedExisting.isEmpty && handledSidecars == 0 && self.error == nil {
+            if subtitles.allSatisfy(SubtitleSelection.isTranslationSidecar) {
+                self.error = "Translation subtitle sidecars are not supported yet. Choose a Japanese SRT, ASS, SSA, or WebVTT subtitle file."
+            } else {
+                self.error = subtitles.count == 1
+                    ? "Could not find a video matching “\(subtitles[0].lastPathComponent)” in Video. Add the video first, or select the video and subtitle file together."
+                    : "Could not find matching videos in Video for the selected subtitle files. Add the videos first, or select them together with their subtitles."
+            }
         }
         return nil
     }

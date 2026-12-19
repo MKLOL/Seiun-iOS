@@ -145,7 +145,11 @@ struct SuiMangaApp: App {
                 set: { if !$0 { firstLaunchSetup.finish() } }
             ), onDismiss: {
                 // ReaderWindow presents from the frontmost controller. Wait for UIKit to finish
-                // dismissing welcome so the tutorial reader is owned by the bookshelf.
+                // dismissing welcome so neither the tutorial reader nor a queued video collides with it.
+                if sampleAfterWelcome != nil {
+                    VideoLibraryStore.shared.requestedPlayback = nil
+                }
+                firstLaunchSetup.didDismissSheet()
                 pendingTutorialBook = sampleAfterWelcome
                 sampleAfterWelcome = nil
             }) {

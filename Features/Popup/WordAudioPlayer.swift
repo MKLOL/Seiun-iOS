@@ -16,25 +16,45 @@ import os
     static let shared = LongFormAudioCoordinator()
     private var owner: UUID?
     private var pauseCurrent: (() -> Void)?
-    private nonisolated static let audioActive = OSAllocatedUnfairLock(initialState: false)
+    private struct AudioState {
+        var active = false
+        var generation: UInt64 = 0
+    }
+    private nonisolated static let audioState = OSAllocatedUnfairLock(initialState: AudioState())
+    private nonisolated static let deactivationQueue = DispatchQueue(label: "com.ristache.sui.audio-session", qos: .userInitiated)
     var isActive: Bool { owner != nil }
-    nonisolated static var isAudioActive: Bool { audioActive.withLock { $0 } }
+    nonisolated static var isAudioActive: Bool { audioState.withLock { $0.active } }
     nonisolated static func deactivateAudioIfInactive() {
-        audioActive.withLock { active in
-            if !active { try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation]) }
+        let generation: UInt64? = audioState.withLock { state in
+            state.active ? nil : state.generation
+        }
+        guard let generation else { return }
+        // Run AVAudioSession IPC off the main thread and outside the lock so it never stalls UI or causes priority inversion.
+        deactivationQueue.async {
+            let stillInactive = audioState.withLock { state in
+                !state.active && state.generation == generation
+            }
+            guard stillInactive else { return }
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         }
     }
 
     func begin(owner: UUID, pause: @escaping () -> Void) {
         let previous = self.owner == owner ? nil : pauseCurrent
         self.owner = owner; pauseCurrent = pause
-        Self.audioActive.withLock { $0 = true }
+        Self.audioState.withLock {
+            $0.active = true
+            $0.generation &+= 1
+        }
         previous?()
     }
     func end(owner: UUID) {
         guard self.owner == owner else { return }
         self.owner = nil; pauseCurrent = nil
-        Self.audioActive.withLock { $0 = false }
+        Self.audioState.withLock {
+            $0.active = false
+            $0.generation &+= 1
+        }
     }
 }
 

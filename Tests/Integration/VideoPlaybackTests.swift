@@ -109,6 +109,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         }
         let video = try XCTUnwrap(documents.first { ($0["LSItemContentTypes"] as? [String])?.contains("public.movie") == true })
         XCTAssertEqual(video["LSHandlerRank"] as? String, "Alternate", "The app offers to open a video; it does not claim every video.")
+        let zip = try XCTUnwrap(documents.first { ($0["LSItemContentTypes"] as? [String])?.contains("public.zip-archive") == true })
+        XCTAssertEqual(zip["LSHandlerRank"] as? String, "Alternate", "Generic ZIP archives use Alternate rank.")
     }
 
     /// A tap looks up from the tapped character onward, without a reading written inline, and a
@@ -168,6 +170,13 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
         let playback = VideoPlaybackController()
         defer { playback.close() }
+        // Paused open (such as foreground recovery) must not interrupt active audio elsewhere or hold the screen awake.
+        ScreenAwake.reset()
+        defer { ScreenAwake.reset() }
+        playback.open(movie, store: library, autoplay: false)
+        XCTAssertFalse(otherPaused, "Opening a video paused must not pause an active podcast or audiobook.")
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "Opening a video paused must not disable the idle timer.")
+
         playback.open(movie, store: library, autoplay: true)
         XCTAssertTrue(otherPaused, "Opening a video pauses any active podcast or audiobook.")
         XCTAssertTrue(LongFormAudioCoordinator.shared.isActive)
@@ -235,6 +244,13 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(attached?.id, movie.id)
         XCTAssertNotNil(attached?.subtitleFile)
         XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id)
+
+        // A standalone translation sidecar must explain that it is not supported yet instead of failing silently.
+        let translatedSidecar = source.appendingPathComponent("Matched.translated.srt")
+        try Self.subtitles.write(to: translatedSidecar, atomically: true, encoding: .utf8)
+        let sidecarResult = await library.importURLs([translatedSidecar], openForPlayback: true)
+        XCTAssertNil(sidecarResult)
+        XCTAssertNotNil(library.error, "Opening an unsupported standalone translation sidecar should explain why nothing opened.")
     }
 
     private static func folder() throws -> URL {

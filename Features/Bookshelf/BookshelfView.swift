@@ -238,11 +238,12 @@ struct BookshelfView: View {
             if config.isConfigured { HttpSyncManager.shared.syncInBackground() }
         }
         .task(id: PodcastStore.shared.configID) { await PodcastStore.shared.monitorAccess() }
-        .onChange(of: pendingTab) { _, tab in
+        .onChange(of: pendingTab, initial: true) { _, tab in
             if let tab {
                 if [0, 1, 2, 4, 5].contains(tab) {
                     readerWindow.dismiss()
                     selectedTab = tab
+                    setInitialTab = true
                 }
                 pendingTab = nil
             }
@@ -250,14 +251,16 @@ struct BookshelfView: View {
         .onChange(of: pendingTutorialBook?.folder, initial: true) { _, _ in
             guard let book = pendingTutorialBook else { return }
             selectedTab = 0
+            setInitialTab = true
             viewModel.loadBooks()
             pendingTutorialBook = nil
             openBook(book)
         }
-        .onChange(of: pendingLookup) { _, text in
+        .onChange(of: pendingLookup, initial: true) { _, text in
             if let text {
                 readerWindow.dismiss()
                 selectedTab = 1
+                setInitialTab = true
                 dictionaryRoute = DictionaryRoute(
                     query: text,
                     autofocus: text.isEmpty
@@ -306,7 +309,7 @@ struct BookshelfView: View {
             }
         }
         .onAppear {
-            guard !setInitialTab else {
+            guard !setInitialTab, pendingTab == nil, pendingLookup == nil, pendingTutorialBook == nil else {
                 return
             }
             selectedTab = userConfig.dictionaryTabDefault ? 1 : 0
