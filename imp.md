@@ -1244,6 +1244,36 @@ not installed on a device.
   history and streak, which need the `SuiStudy` Swift package the reader does not link (it
   builds the same core as a Rust static library).
 
+- On an iPhone the app is upright only. `AppDelegate` now answers
+  `supportedInterfaceOrientationsFor` from `VideoOrientation`, which allows sideways while a
+  player is on screen and asks for upright again when the last one closes. `Info.plist` is
+  unchanged, so launch stays upright. Sideways, a phone's player hides its controls and the
+  picture takes the screen.
+- `tools/test_ios_parity.py` runs `VideoPlayerUITests` and requires the player case.
+- The gate had been failing since Japanese Podcasts were added and nobody had run it: the
+  speech-model test skips on a simulator and the gate allows no skips. It is now left out
+  unless `HOSHI_SPEECH_FIXTURE` names a recording. `ZoomPopupUITests
+  /testBookshelfCloudSyncShowsCompletionAndErrors`, which is not in the gate, still expected
+  the Podcasts tab to disappear on leaving a library.
+
+### Verification
+
+- `python tools/test_ios_parity.py` passes on the iPhone simulator it creates and deletes: the
+  hosted bundle (449 cases, none failed, none skipped; the live-dictionary and speech-model
+  cases are left out), `Tests/Regression` (106) and the UI gate (15 cases, three of them
+  Video). It needs the `regex` module, which was installed in a throwaway virtual environment.
+- The Video UI cases and the every-tab case also pass on a newly created iPad mini simulator,
+  in both orientations.
+- `swift test` in `Libraries/ViewerCore`: 78 cases.
+- A Release build for `generic/platform=iOS` with signing off compiles and links: 107 MB, of
+  which VLCKit is 47 MB.
+- Looked at in screenshots: the list, the empty library, the player upright and sideways on an
+  iPhone and an iPad mini, the dictionary card, the subtitle settings sheet.
+- Not done: anything on a device or a Mac, a signed build, real video files (only generated
+  grey clips), a drive-linked video, ASS and WebVTT files in the app (covered in `ViewerCore`
+  tests only), `ZoomPopupUITests` cases outside the gate, three of which need a fixture seeded
+  from outside.
+
 ### Open
 
 - The subtitle readers in `ViewerCore/Subtitles.swift` are hand-written. SwiftSubtitles is the
