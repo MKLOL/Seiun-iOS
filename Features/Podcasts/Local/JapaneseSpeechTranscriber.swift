@@ -1,6 +1,7 @@
 import AVFAudio
 import CoreMedia
 import Foundation
+import OSLog
 import Speech
 
 nonisolated enum SpeechTranscriptionStage: Equatable, Sendable {
@@ -11,13 +12,14 @@ nonisolated enum SpeechTranscriptionStage: Equatable, Sendable {
 }
 
 nonisolated enum SpeechTranscriptionError: LocalizedError, Equatable {
-    case unsupportedSystem, languageUnavailable, modelDownload, unreadableAudio, noSpeech
+    case unsupportedSystem, languageUnavailable, modelDownload, unreadableAudio, analysisFailed, noSpeech
     var errorDescription: String? {
         switch self {
         case .unsupportedSystem: "Transcription needs iOS 26 or later."
         case .languageUnavailable: "Japanese transcription is not available on this device."
         case .modelDownload: "Could not download Apple’s Japanese speech model. Connect to the internet and try again."
         case .unreadableAudio: "This recording could not be decoded for transcription."
+        case .analysisFailed: "Transcription could not run on this recording. Try again."
         case .noSpeech: "No speech was recognised in this recording."
         }
     }
@@ -45,6 +47,7 @@ nonisolated protocol PodcastTranscribing: Sendable {
 /// so there is no fallback for older systems.
 nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
     private static let japanese = Locale(identifier: "ja-JP")
+    private static let log = Logger(subsystem: "com.ristache.sui", category: "speech")
 
     var isSupported: Bool {
         if #available(iOS 26, *) { true } else { false }
@@ -97,6 +100,8 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         text: @escaping @Sendable (Module.Result) -> AttributedString
     ) async throws -> SpeechTranscription {
         try await installModel(for: module, progress: progress)
+        // The simulator reports an installed model that accepts no audio at all.
+        guard await !module.availableCompatibleAudioFormats.isEmpty else { throw SpeechTranscriptionError.languageUnavailable }
         try Task.checkCancellation()
         let file: AVAudioFile
         do { file = try AVAudioFile(forReading: audio) } catch { throw SpeechTranscriptionError.unreadableAudio }
@@ -106,7 +111,11 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         let analyzer: SpeechAnalyzer
         do { analyzer = try await SpeechAnalyzer(inputAudioFile: file, modules: [module], finishAfterFile: true) }
         catch is CancellationError { throw CancellationError() }
-        catch { throw SpeechTranscriptionError.unreadableAudio }
+        catch {
+            // Apple's description names no file, text or person.
+            log.error("Speech analysis could not start: \(error.localizedDescription, privacy: .public)")
+            throw SpeechTranscriptionError.analysisFailed
+        }
 
         var lines: [PodcastTranscriptLine] = []
         try await withTaskCancellationHandler {

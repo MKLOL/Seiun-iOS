@@ -240,6 +240,25 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(unsupported.isIdle)
     }
 
+    /// Runs Apple's speech model, which the release gate's simulator may not have. Set
+    /// HOSHI_SPEECH_FIXTURE (TEST_RUNNER_HOSHI_SPEECH_FIXTURE for xcodebuild) to a Japanese
+    /// recording to run it.
+    func testAppleTranscriberProducesTimedJapaneseLines() async throws {
+        let path = ProcessInfo.processInfo.environment["HOSHI_SPEECH_FIXTURE"] ?? ""
+        try XCTSkipIf(path.isEmpty, "No speech fixture was supplied.")
+        let transcriber = AppleJapaneseTranscriber()
+        try XCTSkipUnless(transcriber.isSupported, "Transcription needs iOS 26 or later.")
+        let result: SpeechTranscription
+        do { result = try await transcriber.transcribe(audio: URL(fileURLWithPath: path)) { _ in } }
+        catch SpeechTranscriptionError.languageUnavailable { throw XCTSkip("This simulator or device has no usable Japanese speech model.") }
+        let id = String(repeating: "a", count: 64)
+        let transcript = try XCTUnwrap(PodcastTranscript(episode: id, duration: result.duration, lines: result.lines).validated(episodeID: id))
+        XCTAssertEqual(transcript.lines.count, result.lines.count, "Every recognised line is usable by the player.")
+        XCTAssertTrue(result.lines.contains { $0.text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) } }, "Expected Japanese text.")
+        XCTAssertGreaterThan(result.duration, 0)
+        for line in result.lines { print("SPEECH-LINE \(String(format: "%.2f–%.2f", line.start, line.end)) \(line.text)") }
+    }
+
     private static func silentWAV(seconds: Int) -> Data {
         let samples = seconds * 8_000
         var data = Data("RIFF".utf8)
