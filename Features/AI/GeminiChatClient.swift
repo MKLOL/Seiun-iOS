@@ -38,7 +38,7 @@ nonisolated struct GeminiChatClient {
     private func perform(apiKey: String, model: String, parts: [RequestPart]) async throws -> String {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            throw GeminiError(message: "Set your Google (Gemini) API key in About → Translation provider.")
+            throw GeminiError(message: "Set your Google (Gemini) API key in Settings → About → Private access → Translation provider.")
         }
         let selectedModel = ChatModelCatalog.replacementModelId(for: model)
             .trimmingCharacters(in: .whitespacesAndNewlines)

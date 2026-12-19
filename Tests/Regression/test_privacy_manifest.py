@@ -1,12 +1,14 @@
-"""Keep App Store privacy disclosures aligned with the reader's retained data."""
+"""Keep App Store privacy disclosures, Info.plist ranks, and license notices aligned."""
 import plistlib
 import unittest
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+
 
 class ReaderPrivacyManifestTests(unittest.TestCase):
     def test_library_and_installation_records_are_declared(self):
-        manifest = Path(__file__).resolve().parents[2] / "PrivacyInfo.xcprivacy"
+        manifest = ROOT / "PrivacyInfo.xcprivacy"
         with manifest.open("rb") as stream:
             policy = plistlib.load(stream)
         categories = {row["NSPrivacyCollectedDataType"]: row for row in policy["NSPrivacyCollectedDataTypes"]}
@@ -25,3 +27,42 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
                                   row["NSPrivacyCollectedDataTypePurposes"])
                     self.assertTrue(row["NSPrivacyCollectedDataTypeLinked"])
                     self.assertFalse(row["NSPrivacyCollectedDataTypeTracking"])
+
+    def test_required_reason_apis_cover_app_and_vlckit(self):
+        with (ROOT / "PrivacyInfo.xcprivacy").open("rb") as stream:
+            policy = plistlib.load(stream)
+        accessed = {row["NSPrivacyAccessedAPIType"]: set(row["NSPrivacyAccessedAPITypeReasons"])
+                    for row in policy["NSPrivacyAccessedAPITypes"]}
+        expected = {
+            "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
+            "NSPrivacyAccessedAPICategoryActiveKeyboards": {"54BD.1"},
+            "NSPrivacyAccessedAPICategoryDiskSpace": {"85F4.1"},
+            "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1", "3B52.1"},
+            "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
+        }
+        for category, reasons in expected.items():
+            with self.subTest(category=category):
+                self.assertIn(category, accessed)
+                self.assertTrue(reasons.issubset(accessed[category]), f"{category}: {accessed[category]}")
+
+    def test_app_store_info_plist_usage_keys_and_about_notices(self):
+        with (ROOT / "HoshiReader-Info.plist").open("rb") as stream:
+            info = plistlib.load(stream)
+        self.assertIn("audio", info.get("UIBackgroundModes", []))
+        docs = info.get("CFBundleDocumentTypes", [])
+        for uti in ("public.movie", "public.zip-archive"):
+            matching = [d for d in docs if uti in d.get("LSItemContentTypes", [])]
+            self.assertTrue(matching, f"{uti} missing from CFBundleDocumentTypes")
+            for doc in matching:
+                self.assertEqual(doc.get("LSHandlerRank"), "Alternate", f"{uti} should use Alternate handler rank")
+
+        pbxproj = (ROOT / "Hoshi Reader.xcodeproj/project.pbxproj").read_text()
+        self.assertIn("INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription", pbxproj)
+        self.assertNotIn("INFOPLIST_KEY_NSPhotoLibraryUsageDescription", pbxproj)
+        self.assertIn("INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;", pbxproj)
+        self.assertIn("INFOPLIST_KEY_NSSpeechRecognitionUsageDescription", pbxproj)
+
+        about = (ROOT / "Features/Settings/AboutView.swift").read_text()
+        self.assertNotIn("onLongPressGesture", about, "Keep Private access as a visible row without hidden Version gestures.")
+        for package in ("Textual", "swiftui-math", "swift-concurrency-extras", "VLCKit"):
+            self.assertIn(package, about, f"{package} attribution missing from AboutView.swift")

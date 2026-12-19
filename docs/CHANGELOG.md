@@ -59,6 +59,10 @@
 
 ### Fixed
 
+- Video playback now shares audio ownership (`LongFormAudioCoordinator`) and screen-awake ownership (`ScreenAwake`) with Japanese Podcasts, audiobooks, and on-device transcription; paused foreground recovery leaves other playing audio undisturbed; background suspension stops the playback tick timer; prepared subtitle furigana is reused lazily on cue changes.
+- Video and subtitle files opened from Files, AirDrop, or share sheets remove transient `Documents/Inbox` copies safely after import, wait cleanly for first-launch onboarding dismissal instead of being dropped, and open a matched video or show a clear message when standalone subtitles are opened.
+- Local Japanese Podcasts transcription keeps a re-queued recording intact if cancelled and restarted immediately and cancels Apple speech model downloads cleanly. Recording backups to iCloud now fetch only metadata on title/transcript updates (never re-downloading the audio asset), run at user-initiated QoS with live progress and cancellation, unwrap CloudKit partial failures, and report the 250 MB asset limit clearly. Library-account recording backup listings cache unchanged `meta.json` by ETag, and damaged local podcast indexes are moved aside once and rescued from disk without overwriting unreadable files.
+- App Store metadata, `PrivacyInfo.xcprivacy` (`3B52.1` for user-picked external files), `HoshiReader-Info.plist` (`Alternate` rank for generic ZIP archives), write-only `NSPhotoLibraryAddUsageDescription`, `About` MIT notices (`Textual`, `swiftui-math`, `swift-concurrency-extras`), and translation-provider error paths are aligned with the Manga, Podcasts, and Video release.
 - The yellow highlight in a manga bubble stays visible while its dictionary card is open, including when the bubble scrolls to reveal the word.
 - Reading-history conflicts, bookmark conflicts, and reader preference edits use Android's rules. Manga pace estimates, small-text sizing, and dictionary frequency ranking also match Android.
 

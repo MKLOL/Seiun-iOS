@@ -102,6 +102,24 @@ struct AboutView: View {
                     text: mitLicense(copyright: "Copyright 2019 Timber Software")
                 )
                 LicenseRow(
+                    name: "Textual",
+                    license: "MIT",
+                    url: "https://github.com/gonzalezreal/textual",
+                    text: mitLicense(copyright: "Copyright (c) 2024 Guille Gonzalez")
+                )
+                LicenseRow(
+                    name: "swiftui-math (Textual)",
+                    license: "MIT",
+                    url: "https://github.com/gonzalezreal/swiftui-math",
+                    text: mitLicense(copyright: "Copyright (c) 2026 Guille Gonzalez\nCopyright (c) 2023 Computer Inspirations (SwiftMath)\nCopyright (c) 2013 MathChat (iosMath)")
+                )
+                LicenseRow(
+                    name: "swift-concurrency-extras (Textual)",
+                    license: "MIT",
+                    url: "https://github.com/pointfreeco/swift-concurrency-extras",
+                    text: mitLicense(copyright: "Copyright (c) 2023 Point-Free")
+                )
+                LicenseRow(
                     name: "EPUBKit",
                     license: "MIT",
                     url: "https://github.com/witekbobrowski/EPUBKit",
