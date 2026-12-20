@@ -132,7 +132,7 @@ struct HttpSyncReconciler {
     private let transport: HttpSyncKvTransport
     private let stillCurrent: @MainActor () -> Bool
     private let exchangeLegacyBookmarks: Bool
-    private let payloadCodec = HttpSyncPayloadCodec()
+    private let payloadCodec: HttpSyncPayloadCodec
     private let cloudBooks: HttpSyncCloudBooks
 
     private let jsonEncoder = JSONEncoder()
@@ -141,7 +141,9 @@ struct HttpSyncReconciler {
     private static let jsonContentType = "application/json; charset=utf-8"
 
     init(transport: HttpSyncKvTransport, exchangeLegacyBookmarks: Bool = true, cloudBooks: HttpSyncCloudBooks = .shared,
+         parts: HttpSyncBookParts = HttpSyncBookParts(),
          stillCurrent: @escaping @MainActor () -> Bool = { true }) {
+        self.payloadCodec = HttpSyncPayloadCodec(parts: parts)
         self.transport = HttpSyncCurrentTransport(base: transport, stillCurrent: stillCurrent)
         self.stillCurrent = stillCurrent
         self.exchangeLegacyBookmarks = exchangeLegacyBookmarks
@@ -181,7 +183,7 @@ struct HttpSyncReconciler {
         // against it: that could overwrite remote changes the failed listing never revealed.
         guard isCurrent else { return result }
         if inbound.listingSucceeded {
-            await pushAllLocal(into: &result, onProgress: onProgress)
+            await pushAllLocal(into: &result, inbound: inbound, onProgress: onProgress)
         }
 
         guard isCurrent else { return result }
@@ -197,6 +199,8 @@ struct HttpSyncReconciler {
         var maxHandled: String?
         var minUnhandled: String?
         var listingSucceeded = true
+        var splitManifests = Set<String>()
+        var conflictingArchives = Set<String>()
     }
 
     // Plain loops, NOT compactMap/filter/reduce. Under the project's default-MainActor isolation
@@ -254,10 +258,10 @@ struct HttpSyncReconciler {
         switch suffix {
         case "bookmark": kind = .bookmark
         case "metadata": kind = .metadata
-        case "payload.manifest": kind = .payloadManifest
+        case "payload.manifest", "payload.parts.v1": kind = .payloadManifest
         case "payload.zip": kind = .payloadZip
         case "pretranslations": kind = .pretranslations
-        case "epub.manifest": kind = .epubManifest
+        case "epub.manifest", "epub.parts.v1": kind = .epubManifest
         case "epub.zip": kind = .epubZip
         case "sentences": kind = .sentences
         default:
@@ -423,6 +427,7 @@ struct HttpSyncReconciler {
                     return
                 }
                 remoteSyncIds.insert(parsed.syncId)
+                if meta.key.hasSuffix(".parts.v1") { cursor.splitManifests.insert(meta.key) }
                 switch parsed.kind {
                 case .payloadManifest: payloadManifests.append(meta)
                 case .epubManifest: epubManifests.append(meta)
@@ -538,18 +543,26 @@ struct HttpSyncReconciler {
         for meta in payloadManifests {
             guard let parsed = parseBookKey(meta.key) else { continue }
             var pair = manifestsBySyncId[parsed.syncId] ?? (nil, nil)
+            if let previous = pair.mokuro, previous.key != meta.key { cursor.conflictingArchives.insert(parsed.syncId) }
             pair.mokuro = meta
             manifestsBySyncId[parsed.syncId] = pair
         }
         for meta in epubManifests {
             guard let parsed = parseBookKey(meta.key) else { continue }
             var pair = manifestsBySyncId[parsed.syncId] ?? (nil, nil)
+            if let previous = pair.epub, previous.key != meta.key { cursor.conflictingArchives.insert(parsed.syncId) }
             pair.epub = meta
             manifestsBySyncId[parsed.syncId] = pair
         }
         var allManifests: [(HttpSyncKvKeyMeta, ContentType)] = []
         for bookSyncId in manifestsBySyncId.keys.sorted() {
             guard let pair = manifestsBySyncId[bookSyncId] else { continue }
+            if cursor.conflictingArchives.contains(bookSyncId) {
+                result.errors.append("Conflicting archive versions for \(bookSyncId). Both copies were preserved.")
+                if let meta = pair.mokuro { markUnhandled(meta) }
+                if let meta = pair.epub { markUnhandled(meta) }
+                continue
+            }
             if let mokuro = pair.mokuro, let epub = pair.epub {
                 switch remoteFormatBySyncId[bookSyncId] {
                 case .some(.mokuro):
@@ -594,7 +607,7 @@ struct HttpSyncReconciler {
             if format == .mokuro, rootsBySyncId[parsed.syncId] == nil || cloudBooks.record(syncId: parsed.syncId) != nil {
                 do {
                     guard let manifest = try await payloadCodec.fetchManifest(
-                        transport: transport, keys: .forFormat(.mokuro, syncId: parsed.syncId)
+                        transport: transport, keys: .forFormat(.mokuro, syncId: parsed.syncId, split: cursor.splitManifests.contains(meta.key))
                     ), manifest.format == .mokuro, manifest.sizeBytes >= 0 else {
                         throw HttpSyncError("Missing or invalid manga manifest for \(parsed.syncId).")
                     }
@@ -634,7 +647,7 @@ struct HttpSyncReconciler {
                     if try await refreshExistingBookPayload(
                         syncId: parsed.syncId,
                         format: format,
-                        root: existingRoot
+                        root: existingRoot, split: cursor.splitManifests.contains(meta.key)
                     ) {
                         result.downloadedPayloads += 1
                         if isInstalledBookRoot(existingRoot) { result.localLibraryChanged = true }
@@ -650,7 +663,7 @@ struct HttpSyncReconciler {
             }
             do {
                 let staging = format == .mokuro ? cloudBooks.stagingRoot(syncId: parsed.syncId) : nil
-                if let imported = try await importRemoteOnlyBook(syncId: parsed.syncId, format: format, stagingRoot: staging) {
+                if let imported = try await importRemoteOnlyBook(syncId: parsed.syncId, format: format, stagingRoot: staging, split: cursor.splitManifests.contains(meta.key)) {
                     guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
                     rootsBySyncId[parsed.syncId] = imported
                     if staging != nil { stagedCloudIds.insert(parsed.syncId) }
@@ -810,7 +823,7 @@ struct HttpSyncReconciler {
                     try discardCloudCopy(id)
                     continue
                 }
-                let imported = try await importRemoteOnlyBook(syncId: id, format: .mokuro, stagingRoot: cloudBooks.stagingRoot(syncId: id))
+                let imported = try await importRemoteOnlyBook(syncId: id, format: .mokuro, stagingRoot: cloudBooks.stagingRoot(syncId: id), split: cursor.splitManifests.contains(meta.key))
                 cloudBooks.endTransfer(syncId: id)
                 guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
                 guard let imported else { markUnhandled(meta); continue }
@@ -1244,11 +1257,11 @@ struct HttpSyncReconciler {
 
     // MARK: - Remote-only import
 
-    private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil) async throws -> URL? {
+    private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil, split: Bool) async throws -> URL? {
         guard let booksDir = try? BookStorage.getBooksDirectory() else { return nil }
         // A deletion arriving while a long transfer runs must be newer than this import.
         let importStartedAt = rfc3339Now()
-        let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId)
+        let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId, split: split)
         // Free-space preflight: refuse a multi-GB download we could never unpack. Without this, a
         // low-storage device downloads the whole payload, fails to unzip (disk full), deletes it,
         // and — because the cursor never advances past it — re-downloads the SAME GB on every sync,
@@ -1348,11 +1361,11 @@ struct HttpSyncReconciler {
 
     /// Replaces an existing book only when its one-time local content hash differs from a
     /// current-format remote manifest. Pre-map books compute that baseline once on upgrade.
-    private func refreshExistingBookPayload(syncId: String, format: ContentType, root: URL) async throws -> Bool {
+    private func refreshExistingBookPayload(syncId: String, format: ContentType, root: URL, split: Bool) async throws -> Bool {
         // Reader persistence does not share the reconciler's directory-swap lock. Defer until
         // onDisappear closes the registry and immediately schedules another cheap preflight.
         if HttpSyncActiveBooks.contains(syncId) { return false }
-        let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId)
+        let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId, split: split)
         guard let remote = try await payloadCodec.fetchManifest(transport: transport, keys: keys) else {
             return false
         }
@@ -1563,6 +1576,7 @@ struct HttpSyncReconciler {
 
     private func pushAllLocal(
         into result: inout HttpSyncResult,
+        inbound: InboundCursor,
         onProgress: @escaping @Sendable (HttpSyncProgress) async -> Void
     ) async {
         guard isCurrent else { return }
@@ -1751,12 +1765,15 @@ struct HttpSyncReconciler {
                         completed: currentPayloadIndex,
                         total: payloadBookCount
                     ))
+                    guard !inbound.conflictingArchives.contains(book.syncId) else { continue }
+                    let alternate = HttpSyncPayloadKeys.forFormat(book.contentType, syncId: book.syncId, split: true)
                     let uploaded = try await payloadCodec.uploadIfChanged(
                         transport: transport,
                         syncId: book.syncId,
                         bookRoot: book.root,
                         originalName: book.title,
-                        format: book.contentType
+                        format: book.contentType,
+                        listedSplit: inbound.splitManifests.contains(alternate.manifest)
                     )
                     if uploaded { result.uploadedPayloads += 1 }
                 }

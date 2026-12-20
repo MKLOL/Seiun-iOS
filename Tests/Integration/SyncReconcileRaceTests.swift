@@ -79,6 +79,102 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertNotNil(env.cloud.record(syncId: id))
     }
 
+    @MainActor func testLargeMangaUsesSeparateManifestAndDownloadsOnlyOnRequest() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "oversized-manga"
+        let parts = HttpSyncBookParts(threshold: 64, partBytes: 32)
+        let codec = HttpSyncPayloadCodec(parts: parts)
+        let source = env.scratch.appendingPathComponent(id)
+        _ = try makeBook(id, root: source)
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                            originalName: id, format: .mokuro)
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id))
+        let keys = try await transport.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map(\.key)
+        XCTAssertTrue(keys.contains("books/\(id)/payload.parts.v1"))
+        XCTAssertFalse(keys.contains(SyncKeys.payloadManifest(id)))
+        XCTAssertFalse(keys.contains(SyncKeys.payloadZip(id)))
+        let partKeys = keys.filter { $0.hasPrefix("book-parts/v1/\(id)/") }
+        XCTAssertGreaterThan(partKeys.count, 1)
+        let reconciler = HttpSyncReconciler(transport: transport, cloudBooks: env.cloud, parts: parts)
+        let listing = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertTrue(listing.errors.isEmpty, "\(listing.errors)")
+        let initialDownloads = await transport.downloadedKeys()
+        XCTAssertTrue(initialDownloads.isEmpty)
+        XCTAssertTrue(env.cloud.requestDownload(syncId: id))
+        let result = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.isEmpty, "\(result.errors)")
+        XCTAssertEqual(result.downloadedPayloads, 1)
+        XCTAssertEqual(result.uploadedPayloads, 0)
+        XCTAssertEqual(try BookStorage.loadAllBooks().compactMap(\.syncId), [id])
+        let finalDownloads = await transport.downloadedKeys()
+        XCTAssertEqual(finalDownloads.sorted(), partKeys.sorted())
+        let steady = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(steady.uploadedPayloads + steady.downloadedPayloads, 0)
+    }
+
+    @MainActor func testLargeEPUBRejectsMissingAndCorruptPartsAndReassemblesInOrder() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "oversized-epub"
+        let codec = HttpSyncPayloadCodec(parts: HttpSyncBookParts(threshold: 32, partBytes: 16))
+        let source = env.scratch.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let contents = Data((0...255).map { UInt8($0) })
+        try contents.write(to: source.appendingPathComponent("chapter.xhtml"))
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                            originalName: id, format: .epub)
+        let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id, split: true)
+        XCTAssertEqual(keys.manifest, "books/\(id)/epub.parts.v1")
+        let manifest = try await codec.fetchManifest(transport: transport, keys: keys)
+        let checksum = try XCTUnwrap(manifest).sha256
+        let key = HttpSyncBookParts.prefix(id, digest: checksum) + "1.part"
+        let fetched = try await transport.get(key: key)
+        let good = try XCTUnwrap(fetched).body
+        let destination = env.scratch.appendingPathComponent("restored")
+        for replacement: Data? in [nil, Data(good.dropLast()), Data(repeating: 0, count: good.count)] {
+            if let replacement { await transport.seed(key, body: replacement) }
+            else { try await transport.delete(key: key) }
+            do {
+                _ = try await codec.downloadAndUnpack(transport: transport, syncId: id, keys: keys,
+                                                       expectedFormat: .epub, targetDir: destination)
+                XCTFail("An incomplete or corrupt archive was installed.")
+            } catch is HttpSyncError {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        }
+        await transport.seed(key, body: good)
+        _ = try await codec.downloadAndUnpack(transport: transport, syncId: id, keys: keys,
+                                               expectedFormat: .epub, targetDir: destination)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("chapter.xhtml")), contents)
+    }
+
+    @MainActor func testOrdinaryBooksUseOnlyLegacyKeysAndConflictingManifestsAreNotApplied() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "usual-key"
+        let source = env.scratch.appendingPathComponent("source")
+        _ = try makeBook(id, root: source)
+        let manifest = try await publish(id, root: source, transport: transport)
+        let leaves = try await transport.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map(\.key)
+        XCTAssertEqual(Set(leaves), [SyncKeys.payloadZip(id), SyncKeys.payloadManifest(id)])
+        let mixed = HttpSyncPayloadKeys.forFormat(.mokuro, syncId: id, split: true)
+        await transport.seed(mixed.manifest, body: try JSONEncoder().encode(manifest))
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.contains { $0.contains("Conflicting archive versions") }, "\(result.errors)")
+        let downloads = await transport.downloadedKeys()
+        XCTAssertTrue(downloads.isEmpty)
+        XCTAssertTrue(try BookStorage.loadAllBooks().isEmpty)
+    }
+
+    @MainActor func testChangingAccountBetweenPartsDoesNotPublishABook() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "change-account"
+        _ = try makeBook(id, root: env.books.appendingPathComponent(id))
+        let account = ReconcileRaceFlight()
+        await transport.onPart { account.current = false }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud,
+            parts: HttpSyncBookParts(threshold: 64, partBytes: 32),
+            stillCurrent: { account.current }).syncOnce(sinceCursor: nil)
+        let uploaded = try await transport.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map(\.key)
+        XCTAssertEqual(uploaded.filter { $0.hasPrefix("book-parts/") }.count, 1)
+        XCTAssertFalse(uploaded.contains { $0.hasSuffix(".parts.v1") || $0.hasSuffix(".manifest") || $0.hasSuffix(".zip") })
+        XCTAssertEqual(result.uploadedPayloads, 0)
+        XCTAssertNil(result.newLastSyncedAt)
+    }
+
     @MainActor func testQueuedMangaDeletedWhileEarlierMangaDownloadsCannotResurrect() async throws {
         let env = try prepare(), transport = ReconcileRaceKV()
         for id in ["queue-a", "queue-b"] {
@@ -251,6 +347,8 @@ private actor ReconcileRaceKV: HttpSyncKvTransport {
     private var getCounts: [String: Int] = [:]
     private var getHooks: [String: (Int, Hook)] = [:]
     private var putHooks: [String: Hook] = [:]
+    private var partHook: Hook?
+    func onPart(_ hook: @escaping Hook) { partHook = hook }
     private var downloadHooks: [String: Hook] = [:]
     private var downloads: [String] = [], cancelled: [String] = []
     private var listingFails = false
@@ -275,6 +373,7 @@ private actor ReconcileRaceKV: HttpSyncKvTransport {
     }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
         if let hook = putHooks.removeValue(forKey: key) { try await hook() }
+        if key.hasPrefix("book-parts/") { try await partHook?() }
         bodies[key] = body
         return meta(key)!
     }

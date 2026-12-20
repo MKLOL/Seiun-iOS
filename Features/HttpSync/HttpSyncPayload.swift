@@ -93,7 +93,15 @@ nonisolated struct HttpSyncPayloadKeys {
     let zip: String
     let manifest: String
 
-    static func forFormat(_ format: ContentType, syncId: String) -> HttpSyncPayloadKeys {
+    var split: Bool { manifest.hasSuffix(".parts.v1") }
+
+    static func forFormat(_ format: ContentType, syncId: String, split: Bool = false) -> HttpSyncPayloadKeys {
+        if split {
+            let name = format == .mokuro ? "payload" : "epub"
+            let key = "books/\(syncId)/\(name).parts.v1"
+            // The ZIP key is used only as a distinct download cache identity.
+            return HttpSyncPayloadKeys(zip: key, manifest: key)
+        }
         switch format {
         case .mokuro:
             return HttpSyncPayloadKeys(zip: SyncKeys.payloadZip(syncId),
@@ -109,6 +117,7 @@ nonisolated struct HttpSyncPayloadKeys {
 /// the server has no manifest yet. Downloads + unpacks remote-only books. All file IO is off the
 /// main actor (callers `await` it from a detached context).
 nonisolated struct HttpSyncPayloadCodec {
+    var parts = HttpSyncBookParts()
     private static let jsonEncoder = JSONEncoder()
     private static let jsonDecoder = JSONDecoder()
 
@@ -302,10 +311,13 @@ nonisolated struct HttpSyncPayloadCodec {
         syncId: String,
         bookRoot: URL,
         originalName: String,
-        format: ContentType
+        format: ContentType,
+        listedSplit: Bool = false
     ) async throws -> Bool {
-        let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId)
-        if let remoteManifest = try await fetchManifest(transport: transport, keys: keys) {
+        let standard = HttpSyncPayloadKeys.forFormat(format, syncId: syncId)
+        let split = HttpSyncPayloadKeys.forFormat(format, syncId: syncId, split: true)
+        let existing = try await fetchManifest(transport: transport, keys: listedSplit ? split : standard)
+        if let remoteManifest = existing {
             // Server already has this book — refuse to re-upload regardless of local mtime drift.
             let contentSha = try await ensurePayloadContentSha(bookRoot: bookRoot)
             let forceReplacement = hasPayloadContentDirty(bookRoot: bookRoot) &&
@@ -339,8 +351,26 @@ nonisolated struct HttpSyncPayloadCodec {
         }.value
         Self.writeCachedSha(bookRoot: bookRoot, sha: contentSha)
 
-        // PUT zip first so the manifest never points at a missing or stale blob.
-        _ = try await transport.putFile(key: keys.zip, contentType: "application/zip", fileURL: zipURL)
+        // Keep the ordinary ZIP pair wire-compatible. Never leave a legacy
+        // manifest pointing at a pointer file or a different generation.
+        try Task.checkCancellation()
+        let large = size > parts.threshold
+        guard existing == nil || listedSplit == large else {
+            throw HttpSyncError("This replacement changes the book’s storage format. Import it with a different title.")
+        }
+        let keys = large ? split : standard
+        if large {
+            try await parts.upload(zipURL, id: syncId, digest: sha, size: size, transport: transport)
+            // A transfer can run for minutes. A peer could have published a
+            // different edition while these immutable parts were in flight.
+            guard try await fetchManifest(transport: transport, keys: standard) == nil,
+                  try await fetchManifest(transport: transport, keys: split) == existing else {
+                throw HttpSyncError("This book changed on another device. Sync again before uploading.")
+            }
+        } else {
+            _ = try await transport.putFile(key: keys.zip, contentType: "application/zip", fileURL: zipURL)
+        }
+        try Task.checkCancellation()
         let manifest = HttpSyncPayloadManifest(
             sha256: sha,
             sizeBytes: size,
@@ -429,7 +459,12 @@ nonisolated struct HttpSyncPayloadCodec {
                 try? fileManager.removeItem(at: zipURL)
                 try? fileManager.removeItem(at: zipURL.appendingPathExtension("response"))
             }
-            guard try await transport.downloadToFile(key: keys.zip, targetURL: zipURL) != nil else {
+            if keys.split {
+                guard manifest.sizeBytes > parts.threshold, manifest.sizeBytes <= Int64.max / 3 else {
+                    throw HttpSyncError("Large book manifest has an invalid size.")
+                }
+                try await parts.download(zipURL, id: syncId, manifest: manifest, transport: transport)
+            } else if try await transport.downloadToFile(key: keys.zip, targetURL: zipURL) == nil {
                 throw HttpSyncError("Payload zip missing for \(syncId) (manifest existed).")
             }
         }

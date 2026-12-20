@@ -136,7 +136,18 @@ final class HttpSyncCloudBooks {
     func endTransfer(syncId: String) { if transferringSyncId == syncId { transferringSyncId = nil } }
 
     func updateTransfer(_ sample: HttpSyncTransferSample) {
-        guard !sample.uploading, sample.key.hasPrefix("books/"), sample.key.hasSuffix("/payload.zip") else { return }
+        guard !sample.uploading else { return }
+        if sample.key.hasPrefix("book-parts/v1/") {
+            guard let id = transferringSyncId, let book = record(syncId: id),
+                  book.downloadRequestedAt != nil, book.sizeBytes > 0 else { return }
+            let prefix = HttpSyncBookParts.prefix(id, digest: book.archiveSha256)
+            guard sample.key.hasPrefix(prefix), sample.key.hasSuffix(".part"),
+                  let index = Int64(sample.key.dropFirst(prefix.count).dropLast(5)), index >= 0 else { return }
+            let done = Double(index) * Double(HttpSyncBookParts.partSize) + Double(sample.completed)
+            downloads[id] = min(1, max(0, done / Double(book.sizeBytes)))
+            return
+        }
+        guard sample.key.hasPrefix("books/"), sample.key.hasSuffix("/payload.zip") else { return }
         let id = String(sample.key.dropFirst("books/".count).dropLast("/payload.zip".count))
         guard records.contains(where: { $0.syncId == id && $0.downloadRequestedAt != nil }) else { return }
         downloads[id] = sample.total > 0 ? min(1, max(0, Double(sample.completed) / Double(sample.total))) : 0
