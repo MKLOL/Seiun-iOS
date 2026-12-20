@@ -24,4 +24,4 @@ Both Xcode configurations inherit the app’s marketing version and build number
 | `./ship.sh --validate` | Also runs Apple’s validation before uploading. |
 | `./ship.sh --no-bump` | Uploads the build number already in `Version.xcconfig`. Use a number still available in App Store Connect. |
 
-Find the archive in `build/testflight/SuiManga.xcarchive` and the signed IPA in `build/testflight/export/`. After Apple processes the upload, add the build to the intended TestFlight group. See [Apple’s upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/).
+Find the archive in `build/testflight/Seiun.xcarchive` and the signed IPA in `build/testflight/export/`. After Apple processes the upload, add the build to the intended TestFlight group. See [Apple’s upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/).

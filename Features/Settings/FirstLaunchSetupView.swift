@@ -1,5 +1,32 @@
 import SwiftUI
 
+/// Keep the full store identity inside the app and the short name on the Home Screen.
+struct SeiunHeader: View {
+    @ScaledMetric(relativeTo: .title) private var size: CGFloat = 68
+
+    var body: some View {
+        HStack(spacing: 16) {
+            let edge = min(size, 80)
+            Image("SeiunMark")
+                .resizable()
+                .frame(width: edge, height: edge)
+                .clipShape(RoundedRectangle(cornerRadius: edge * 0.225, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Seiun")
+                    .font(.system(.largeTitle, design: .serif, weight: .bold))
+                Text("Japanese Immersion")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Seiun – Japanese Immersion")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
 struct FirstLaunchSetupView: View {
     let setup: FirstLaunchSetup
     let onOpen: (BookMetadata) -> Void
@@ -30,12 +57,9 @@ struct FirstLaunchSetupView: View {
     }
 
     @ViewBuilder private var dictionarySetup: some View {
-        Image("BookmarkCatPreview")
-            .resizable().scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-            .accessibilityHidden(true)
+        SeiunHeader()
         Text("Set up your dictionaries")
-            .font(.system(.largeTitle, design: .serif, weight: .bold))
+            .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
         Text("Download these once to look up Japanese while you read offline.")
         Label("JMdict gives you English definitions.", systemImage: "character.book.closed")
@@ -94,7 +118,7 @@ struct FirstLaunchSetupView: View {
         Text("Learn to read a manga in Japanese with a three-page story and its own pocket dictionary.")
         Label("Tap a speech bubble to reveal Japanese you can copy.", systemImage: "hand.tap")
         Label("Tap a word in the revealed text to see its meaning. Swipe right for the next page.", systemImage: "character.book.closed")
-        Label("Have scans? Run Mokuro on the page images on a computer to create a .mokuro text layer. In Books, tap + and import the images and that file together as a folder, ZIP or CBZ.", systemImage: "books.vertical")
+        Label("In Books, tap + to import a manga folder, ZIP or CBZ. Include a .mokuro file for tappable text, or let Seiun recognize Japanese in the images on this device.", systemImage: "books.vertical")
         if let error = setup.errorMessage {
             Text("Couldn’t open the sample. \(error)").foregroundStyle(.red)
         }
@@ -124,7 +148,8 @@ struct PrivacyPolicyView: View {
             Section("Your library") {
                 Text("Seiun stores your imported books, dictionaries and reading history on this device. The tutorial and its glossary work offline.")
                 Text("Recordings you add to Japanese Podcasts are kept and transcribed on this device. The first transcription has iOS download Apple’s Japanese speech model; your audio and its transcript are not sent anywhere unless you back a recording up, which sends it to your library account or, without one, to your own iCloud.")
-                Text("Videos and subtitle files you add to Video stay on this device and are not sent anywhere.")
+                Text("When you import a link, Seiun contacts mokuro.moe to download the archive. Optional text recognition for manga images runs on this device.")
+                Text("Videos and subtitle files stay on your device or drive unless you choose Upload in Video → Book Sync. This sends the video, title, Japanese subtitles and translated SRT to your private library at dragos.games. Anyone using that library can download the three files. Removing a local video leaves the library copy intact. Imported SRT translations work offline without a provider key. Seiun does not send the video, subtitle files or their translations to a translation provider. Optional Japanese speech recognition runs on device.")
             }
             Section("iCloud reading statistics") {
                 Text("If you turn on iCloud in Statistics, reading totals are stored in your private iCloud account and merged across your devices. Records use a hashed book identifier and include dates, time zones, per-installation identifiers, reading time and reading counts. Your book pages, titles, looked-up words and credentials stay out of these records. You can turn off syncing in Statistics.")

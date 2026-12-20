@@ -18,6 +18,8 @@ struct AboutView: View {
     var body: some View {
         List {
             Section {
+                SeiunHeader()
+                    .padding(.vertical, 6)
                 HStack {
                     Text("Version")
                     Spacer()

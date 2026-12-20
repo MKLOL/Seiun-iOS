@@ -102,6 +102,7 @@ final class BookshelfNavigationUITests: XCTestCase {
             XCTAssertLessThanOrEqual(add.frame.height, 60)
             capture(app, expectedLandscape ? "bookshelf-landscape" : "bookshelf-portrait")
             add.tap()
+            app.buttons["bookshelf-manga-files"].tap()
             let cancel = app.buttons["Cancel"].firstMatch
             XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
             cancel.tap()
@@ -112,6 +113,7 @@ final class BookshelfNavigationUITests: XCTestCase {
     @MainActor func testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions() throws {
         let app = try launch()
         app.buttons["bookshelf-add-manga"].tap()
+        app.buttons["bookshelf-manga-files"].tap()
         let cancel = app.buttons["Cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
         capture(app, "manga-file-picker")
@@ -162,6 +164,9 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(dictionaryStep.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.navigationBars["Welcome to Seiun"].exists)
         XCTAssertTrue(app.staticTexts["Set up your dictionaries"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["Seiun – Japanese Immersion"].firstMatch.exists)
+        capture(app, "seiun-welcome")
+        if !dictionaryStep.isHittable { app.swipeUp() }
         dictionaryStep.tap()
         let start = app.buttons["read-tutorial-manga"]
         XCTAssertTrue(start.waitForExistence(timeout: 20), app.debugDescription)
@@ -185,5 +190,29 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.hoshiTabButton("Podcasts").exists, "The reader's own recordings need no library account.")
         XCTAssertFalse(app.buttons["Sync now"].exists)
+    }
+}
+
+extension BookshelfNavigationUITests {
+    @MainActor func testMangaLinkImportRejectsUntrustedURLBeforeDownloading() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launch()
+        let add = app.buttons["bookshelf-add-manga"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), app.debugDescription)
+        add.tap()
+        let fromURL = app.buttons["bookshelf-manga-url"]
+        XCTAssertTrue(fromURL.waitForExistence(timeout: 5), app.debugDescription)
+        fromURL.tap()
+        let field = app.descendants(matching: .any)["manga-url-input"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        field.tap()
+        field.typeText("https://other.invalid/mokuro-reader/example.cbz")
+        app.buttons["manga-url-download"].tap()
+        XCTAssertTrue(app.staticTexts["manga-url-error"].waitForExistence(timeout: 5), app.debugDescription)
+        capture(app, "manga-url-validation")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
     }
 }

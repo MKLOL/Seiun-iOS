@@ -11,7 +11,7 @@ import UIKit
 import WebKit
 
 @main
-struct SuiMangaApp: App {
+struct SeiunApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var firstLaunchSetup = FirstLaunchSetup.shared

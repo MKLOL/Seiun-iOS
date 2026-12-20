@@ -25,7 +25,7 @@ PROJECT="Hoshi Reader.xcodeproj"
 SCHEME="Hoshi Reader"
 VERSION_FILE="Version.xcconfig"
 BUILD_DIR="build/testflight"
-ARCHIVE="$BUILD_DIR/SuiManga.xcarchive"
+ARCHIVE="$BUILD_DIR/Seiun.xcarchive"
 
 BUMP=1
 UPLOAD=1
