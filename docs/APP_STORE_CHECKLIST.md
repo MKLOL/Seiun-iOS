@@ -2,16 +2,16 @@
 
 ## App Store submission
 
-Release candidate 1.2.0 (13) · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
+Release candidate 1.2.0 (14) · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 
 ## Three remaining tasks
 
 - [ ] **Clear the public release.** Confirm permission to distribute the fork, its bundled libraries and the supplied Seiun artwork under the applicable licences and Apple’s terms. Arrange access to the exact corresponding source and build instructions for the binary you ship. The public reader supplies the original tutorial and its glossary. Readers import their own books. The maintainer’s personal podcast collection is outside the public offering. Check rights for the material actually distributed, including the sample and store artwork. [Project licence](../LICENSE) · [Source and attributions](../README.md) · [Apple’s intellectual property rules](https://developer.apple.com/app-store/review/guidelines/#intellectual-property)
-- [ ] **Sign and test one build.** Xcode provisioned `com.ristache.seiun` and `iCloud.com.ristache.seiun`. Local archive and App Store export for 1.2.0 (13) passed signature and entitlement checks. Compare the [two private record types](Seiun.ckdb) with the existing development schema and keep any unrelated definitions. Validate the merged schema in CloudKit Console, deploy the two types to Production and validate the final build with Apple. Two private zones and record types must be deployed to Production before TestFlight or App Store builds can save them:
+- [ ] **Verify the release build and iCloud in Production.** Seiun uses `com.ristache.seiun` and `iCloud.com.ristache.seiun`. Apple validated the [Development schema](Seiun.ckdb). A development-signed test on iPhone 17 Pro uploaded, restored and removed synthetic reading statistics, MP3 audio and a timed transcript in isolated private zones. Check that both record types are deployed to Production for TestFlight. Seiun creates its private zones on demand.
   - Zone `ReadingStatistics` → record type `ReadingStatisticsDay` with Bytes field `payload`.
   - Zone `PodcastRecordings` → record type `PodcastRecording` with fields `title` (String), `addedAt` (Date/Time), `durationSeconds` (Double), `fileExtension` (String), `audioBytes` (Int64), `transcriptHash` (String), `audio` (Asset), and `transcript` (Asset).
   Upload to TestFlight and install the same build on an iPhone and iPad sharing an Apple Account. Enable statistics sync on both, read on both, reconnect after an offline session, and confirm the totals converge without double counting. Test Japanese Podcasts on-device transcription (iOS 26+) and iCloud recording backup/restore across both devices, plus real video playback (MKV/MP4 + SRT/ASS/WebVTT + drive link), sign-out/account switching, private token revocation, and a fresh offline tutorial. [Shipping instructions](TESTFLIGHT.md) · [CloudKit schema deployment](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
-- [ ] **Complete the listing and submit.** Confirm the name is available in your App Store Connect account and republish the updated [PRIVACY.md](../PRIVACY.md) to `https://dragos.games/sui-manga/privacy`. Choose pricing and territories, complete the age-rating, rights, export and privacy questionnaires, and provide the required trader details if applicable. Update the screenshots and listing copy below to cover Manga, Japanese Podcasts, and Video. Enter a reachable reviewer contact. Resolve the private-feature review plan below, then select the tested build and submit it. [App information](https://developer.apple.com/help/app-store-connect/reference/app-information/app-information/) · [App Review](https://developer.apple.com/app-store/review/guidelines/) · [Submission](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/)
+- [ ] **Complete the listing and submit.** Verify the [Seiun listing](https://appstoreconnect.apple.com/apps/6849882125) and republish the updated [PRIVACY.md](../PRIVACY.md) to `https://dragos.games/sui-manga/privacy`. Choose pricing and territories, complete the age-rating, rights, export and privacy questionnaires, and provide the required trader details if applicable. Update the screenshots and listing copy below to cover Manga, Japanese Podcasts, and Video. Enter a reachable reviewer contact. Resolve the private-feature review plan below, then select the tested build and submit it. [App information](https://developer.apple.com/help/app-store-connect/reference/app-information/app-information/) · [App Review](https://developer.apple.com/app-store/review/guidelines/) · [Submission](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/)
 
 ## Listing copy
 
@@ -59,7 +59,7 @@ If the submitted build includes Podcasts or private sync, disclose those feature
 
 ## Video
 
-The Video tab ([how it works](IOS_VIDEO.md)) is included in the signed 1.2.0 (13) export. Complete these checks before submission.
+The Video tab ([how it works](IOS_VIDEO.md)) is included in 1.2.0 (14). Complete these checks before submission.
 
 - [ ] **VLCKit licence.** VLCKit is LGPL-2.1 and is linked as a separate dynamic framework. About and the README name it. Confirm that the notice, the pinned version (`4.0.0-a22`) and VideoLAN's published source meet the licence for a store binary, together with the release clearance above.
 - [ ] **A pre-release player.** VideoLAN has not published a stable VLCKit 4.0. Decide whether an alpha is acceptable in a store release, and play real files on a device before deciding.

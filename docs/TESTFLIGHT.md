@@ -21,6 +21,14 @@ Set `HOSHI_IOS_DEVICE_FAMILY="iPhone Duo"` when running `tools/test_ios_parity.p
 rotation and playback checks. The default phone run uses a conventional iPhone. On builds with
 the optional [sample media](SAMPLE_MEDIA.md), test both examples on a fresh install.
 
+## Verify iCloud before distribution
+
+[CloudKit Development](https://icloud.developer.apple.com/dashboard/database/teams/XR83Z84FJZ/containers/iCloud.com.ristache.seiun/environments/DEVELOPMENT/types) can infer the schema from writes with a development-signed app. Exercise both reading activity and a recording with a transcript. Saving audio alone omits optional transcript fields. A TestFlight build uses Production and cannot infer missing fields.
+
+Compare the [validated schema](Seiun.ckdb) with the current container export before importing any changes. Import replaces the Development schema. Preserve the system `Users` definition and any newer types or permissions. Seiun reads its private databases by record ID and zone changes. The two app types need no public grants or field indexes. Check the deployment diff, including security roles, before deploying. For the first deployment the preview should add only `ReadingStatisticsDay` and `PodcastRecording`.
+
+Deployment copies definitions. The app creates each private zone on first use. File transfers for books and video use the separate Book Sync server.
+
 ## Large library checks
 
 Book Sync uses the existing ZIP format for book archives up to 900 MiB. Larger ZIPs use 32 MiB

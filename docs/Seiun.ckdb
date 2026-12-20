@@ -1,19 +1,40 @@
-// Seiun • iCloud.com.ristache.seiun
-// Private databases only. No public record grants.
-// These types supplement the existing schema. Preserve any other definitions.
 DEFINE SCHEMA
 
-RECORD TYPE ReadingStatisticsDay (
-    payload BYTES
-);
+    RECORD TYPE PodcastRecording (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        addedAt         TIMESTAMP,
+        audio           ASSET,
+        audioBytes      INT64,
+        durationSeconds DOUBLE,
+        fileExtension   STRING,
+        title           STRING,
+        transcript      ASSET,
+        transcriptHash  STRING
+    );
 
-RECORD TYPE PodcastRecording (
-    title STRING,
-    addedAt TIMESTAMP,
-    durationSeconds DOUBLE,
-    fileExtension STRING,
-    audioBytes INT64,
-    transcriptHash STRING,
-    audio ASSET,
-    transcript ASSET
-);
+    RECORD TYPE ReadingStatisticsDay (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        payload         BYTES
+    );
+
+    RECORD TYPE Users (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        roles           LIST<INT64>,
+        GRANT WRITE TO "_creator",
+        GRANT READ TO "_world"
+    );
