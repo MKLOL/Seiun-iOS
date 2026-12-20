@@ -31,6 +31,46 @@ nonisolated final class FeatureParityTests: XCTestCase {
         XCTAssertEqual(document.cover?.lastPathComponent, "cover 1.png")
     }
 
+    @MainActor func testEPUBImportPublishesOnceAndProtectsExistingLibraryEntries() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let books = root.appendingPathComponent("Books")
+        let source = root.appendingPathComponent("test.epub")
+        try makePathFixture(source)
+        let shelf = BookshelfViewModel()
+        let occupied = books.appendingPathComponent("Path fixture")
+        let neighbor = books.appendingPathComponent("Path fixture.epub")
+        for folder in [occupied, neighbor] {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([7]).write(to: folder.appendingPathComponent(FileNames.bookmark))
+        }
+
+        let added = try XCTUnwrap(shelf.importEPUB(from: source, into: books))
+        XCTAssertEqual(added.folder, "Path fixture-1")
+        XCTAssertEqual(added.cover, "Books/Path fixture-1/cover 1.png")
+        let installed = books.appendingPathComponent(try XCTUnwrap(added.folder))
+        XCTAssertEqual(BookStorage.loadMetadata(root: installed), added)
+        XCTAssertNotNil(BookStorage.loadBookInfo(root: installed))
+        XCTAssertEqual(try BookStorage.loadEpub(installed).title, "Path fixture")
+        XCTAssertNil(try shelf.importEPUB(from: source, into: books), "A duplicate must keep the existing copy.")
+        for folder in [occupied, neighbor] {
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(FileNames.bookmark)), Data([7]))
+        }
+
+        let manifest = source.appendingPathComponent("OEBPS/content.opf")
+        let original = try String(contentsOf: manifest, encoding: .utf8)
+        let shelves = books.appendingPathComponent(FileNames.shelves)
+        try Data("[]".utf8).write(to: shelves)
+        try original.replacingOccurrences(of: "Path fixture", with: "shelves.json")
+            .write(to: manifest, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try shelf.importEPUB(from: source, into: books)?.folder, "shelves.json-1")
+        try original.replacingOccurrences(of: "Path fixture", with: "   ")
+            .write(to: manifest, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try shelf.importEPUB(from: source, into: books))
+        XCTAssertEqual(try Data(contentsOf: shelves), Data("[]".utf8))
+    }
+
     func testEpubResourceContainmentRejectsTraversalAndSymlinks() throws {
         let parent = FileManager.default.temporaryDirectory.appendingPathComponent("epub-containment-\(UUID())", isDirectory: true)
         let root = parent.appendingPathComponent("book", isDirectory: true)

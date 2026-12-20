@@ -11,8 +11,14 @@ import EPUBKit
 
 nonisolated enum BookshelfActionError: LocalizedError {
     case epubRequired
+    case missingTitle
 
-    var errorDescription: String? { "This action is available for EPUB books only." }
+    var errorDescription: String? {
+        switch self {
+        case .epubRequired: "This action is available for EPUB books only."
+        case .missingTitle: "The EPUB has no title and could not be imported."
+        }
+    }
 }
 
 @Observable
@@ -37,6 +43,10 @@ class BookshelfViewModel {
     @ObservationIgnored private let mangaImporter: MokuroImportWorker
     @ObservationIgnored private var mangaImportTask: Task<Void, Never>?
     @ObservationIgnored private var pendingMangaImports: [URL] = []
+    @ObservationIgnored private var activeMangaTask: Task<BookMetadata, Error>?
+    @ObservationIgnored private var ocrChoice: CheckedContinuation<MangaOCR.Mode, Error>?
+    private(set) var pendingOCRConfirmation: URL?
+    private(set) var isRecognizingManga = false
     /// The archive the background import is reading now; it has already left the queue.
     @ObservationIgnored private var activeMangaImport: URL?
     @ObservationIgnored private var mangaImportsCompleted = 0
@@ -429,14 +439,29 @@ class BookshelfViewModel {
                     activeMangaImport = url
                     do {
                         let directory = try BookStorage.getBooksDirectory()
-                        let metadata = try await mangaImporter.importBundle(from: url, booksDirectory: directory)
+                        let work = Task {
+                            try await mangaImporter.importForShelf(from: url, booksDirectory: directory, consent: {
+                                try await self.chooseOCR(for: url)
+                            }, progress: { page, total in
+                                let action = self.isRecognizingManga ? "Recognizing Japanese" : "Preparing images"
+                                self.importBooksProgress = "\(action) · \(page) / \(total)"
+                            })
+                        }
+                        activeMangaTask = work
+                        let metadata = try await work.value
                         // UI state and sync publication stay on the main actor; extraction,
                         // OCR decoding, image copies and cover generation run on the worker.
                         HttpSyncManager.shared.onBookImported(book: metadata)
+                    } catch is CancellationError {
+                        // Cancelling this volume leaves the remaining queue intact.
                     } catch {
-                        failed.append(url.lastPathComponent)
+                        failed.append("\(url.lastPathComponent) — \(error.localizedDescription)")
                     }
+                    activeMangaTask = nil
+                    isRecognizingManga = false
+                    ScreenAwake.set(.mangaOCR, false)
                     clearConsumedMangaInboxFile(url)
+                    MokuroLinkDownload.removeConsumedFile(url)
                     activeMangaImport = nil
                     mangaImportsCompleted += 1
                     if !pendingMangaImports.isEmpty { updateMangaImportProgress() }
@@ -448,6 +473,35 @@ class BookshelfViewModel {
             }
         } catch {
             showError(message: error.localizedDescription)
+        }
+    }
+
+    private func chooseOCR(for source: URL) async throws -> MangaOCR.Mode {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            ocrChoice = continuation
+            pendingOCRConfirmation = source
+        }
+    }
+
+    func confirmOCR(fast: Bool) { resolveOCR(fast ? .fast : .accurate) }
+    func declineOCR() { resolveOCR(.images) }
+    func cancelOCR() {
+        activeMangaTask?.cancel()
+        if isRecognizingManga { importBooksProgress = "Cancelling…" }
+        resolveOCR(nil)
+    }
+
+    private func resolveOCR(_ answer: MangaOCR.Mode?) {
+        guard let choice = ocrChoice else { return }
+        ocrChoice = nil
+        pendingOCRConfirmation = nil
+        if let answer {
+            isRecognizingManga = answer != .images
+            ScreenAwake.set(.mangaOCR, isRecognizingManga)
+            choice.resume(returning: answer)
+        } else {
+            choice.resume(throwing: CancellationError())
         }
     }
 
@@ -584,95 +638,68 @@ class BookshelfViewModel {
     }
     
     private func processImport(sourceURL: URL) throws {
-        let tempDir = FileManager.default.temporaryDirectory
-        let tempURL = tempDir.appendingPathComponent(UUID().uuidString).appendingPathExtension("epub")
-        
-        try FileManager.default.copyItem(at: sourceURL, to: tempURL)
-        
-        defer {
-            try? FileManager.default.removeItem(at: tempURL)
-            try? FileManager.default.removeItem(at: tempURL.deletingPathExtension())
+        if let book = try importEPUB(from: sourceURL, into: BookStorage.getBooksDirectory()) {
+            HttpSyncManager.shared.onBookImported(book: book)
         }
-        
-        let tempDocument = try BookStorage.loadEpub(tempURL)
-        guard let title = tempDocument.title, !title.isEmpty else {
-            return
-        }
-        
-        let safeTitle = sanitizeFileName(title)
-        
-        let booksDir = try BookStorage.getBooksDirectory()
-        let targetFolder = booksDir.appendingPathComponent(safeTitle)
-        let metadataPath = targetFolder.appendingPathComponent(FileNames.metadata).path(percentEncoded: false)
-        
-        if FileManager.default.fileExists(atPath: metadataPath) {
-            return
-        }
-        if FileManager.default.fileExists(atPath: targetFolder.path(percentEncoded: false)) {
-            // Remove an incomplete directory left behind by a previously failed import.
-            try? BookStorage.delete(at: targetFolder)
-        }
-        
-        let destinationPath = "Books/\(safeTitle).epub"
-        let localURL = try BookStorage.copyFile(from: tempURL, to: destinationPath)
-        let bookFolder = localURL.deletingPathExtension()
-        
-        let document: EPUBDocument
-        do {
-            document = try BookStorage.loadEpub(localURL)
-        } catch {
-            try? BookStorage.delete(at: localURL)
-            try? BookStorage.delete(at: bookFolder)
-            throw error
-        }
-        
-        try finalizeImport(localURL: localURL, bookFolder: bookFolder, document: document)
     }
-    
-    private func finalizeImport(localURL: URL, bookFolder: URL, document: EPUBDocument) throws {
-        do {
-            var coverURL: String?
-            if let coverPath = findCoverInManifest(document: document), let coverSourceURL = document.resourceURL(for: coverPath) {
-                let coverDestination = "Books/\(bookFolder.lastPathComponent)/\(coverSourceURL.lastPathComponent)"
-                try BookStorage.copyFile(from: coverSourceURL, to: coverDestination)
-                coverURL = coverDestination
+
+    /// Publish a complete EPUB in one move. Neither the title nor its sanitized form
+    /// gives permission to remove an existing book, shelf file, or unfinished download.
+    func importEPUB(from source: URL, into books: URL) throws -> BookMetadata? {
+        let files = FileManager.default
+        let staging = files.temporaryDirectory.appendingPathComponent("EPUB-\(UUID())", isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: staging) }
+
+        // EPUBKit extracts an archive beside this private copy. For an unpacked
+        // .epub directory the copy itself is the root, with no second unzip needed.
+        let local = staging.appendingPathComponent("book.epub")
+        try files.copyItem(at: source, to: local)
+        let document = try BookStorage.loadEpub(local)
+        guard let title = document.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BookshelfActionError.missingTitle
+        }
+        let safeTitle = MokuroImporter.sanitizeFileName(title)
+        var bookFolder = books.appendingPathComponent(safeTitle, isDirectory: true)
+        var suffix = 0
+        while bookFolder.lastPathComponent.caseInsensitiveCompare(FileNames.shelves) == .orderedSame
+                || files.fileExists(atPath: bookFolder.path) {
+            if let existing = BookStorage.loadMetadata(root: bookFolder),
+               existing.resolvedContentType == .epub, existing.title == title { return nil }
+            suffix += 1
+            bookFolder = books.appendingPathComponent("\(safeTitle)-\(suffix)", isDirectory: true)
+        }
+
+        let root = document.directory
+        var coverURL: String?
+        if let coverPath = findCoverInManifest(document: document),
+           let source = document.resourceURL(for: coverPath) {
+            var target = root.appendingPathComponent(source.lastPathComponent)
+            if target.standardizedFileURL.resolvingSymlinksInPath() != source {
+                // Keep an unrelated root resource with the same basename.
+                if files.fileExists(atPath: target.path) {
+                    target = root.appendingPathComponent("cover-\(UUID()).\(source.pathExtension)")
+                }
+                try files.copyItem(at: source, to: target)
             }
-            
-            let metadata = BookMetadata(
-                title: document.title,
-                cover: coverURL,
-                folder: bookFolder.lastPathComponent,
-                lastAccess: Date(),
-                contentType: .epub,
-                importedAt: rfc3339Now(),
-                syncId: deriveSyncId(document.title, folderName: bookFolder.lastPathComponent)
-            )
-            
-            let bookinfo = BookProcessor.process(document: document)
-            
-            try BookStorage.save(metadata, inside: bookFolder, as: FileNames.metadata)
-            try BookStorage.save(bookinfo, inside: bookFolder, as: FileNames.bookinfo)
-            try BookStorage.delete(at: localURL)
-            // Publish the new book's metadata immediately (payload uploads on manual sync).
-            HttpSyncManager.shared.onBookImported(book: metadata)
-        } catch {
-            try? BookStorage.delete(at: localURL)
-            try? BookStorage.delete(at: bookFolder)
-            throw error
+            coverURL = "Books/\(bookFolder.lastPathComponent)/\(target.lastPathComponent)"
         }
+        let metadata = BookMetadata(
+            title: title,
+            cover: coverURL,
+            folder: bookFolder.lastPathComponent,
+            lastAccess: Date(),
+            contentType: .epub,
+            importedAt: rfc3339Now(),
+            syncId: deriveSyncId(document.title, folderName: bookFolder.lastPathComponent)
+        )
+        try BookStorage.save(metadata, inside: root, as: FileNames.metadata)
+        try BookStorage.save(BookProcessor.process(document: document), inside: root, as: FileNames.bookinfo)
+        try files.createDirectory(at: books, withIntermediateDirectories: true)
+        try files.moveItem(at: root, to: bookFolder)
+        return metadata
     }
-    
-    /// A folder whose name starts with a dot is hidden: the book would be imported and never
-    /// listed. Each leading dot becomes an underscore, which the sync ID ignores as it did the dot.
-    private func sanitizeFileName(_ string: String) -> String {
-        let cleaned = string
-            .components(separatedBy: CharacterSet(charactersIn: "\\/:*?\"<>|").union(.newlines).union(.controlCharacters))
-            .joined(separator: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let dots = cleaned.prefix(while: { $0 == "." }).count
-        return String(repeating: "_", count: dots) + cleaned.dropFirst(dots)
-    }
-    
+
     private func findCoverInManifest(document: EPUBDocument) -> String? {
         // EPUB3
         // <item href="Images/embed0028_HD.jpg" properties="cover-image" id="embed0028_HD" media-type="image/jpeg"/>

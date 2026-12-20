@@ -30,7 +30,7 @@ nonisolated enum MokuroImportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noMokuroFile:
-            return "This manga needs a .mokuro text file. Run Mokuro on the page images on a computer, then import the images and the .mokuro file together as a folder, ZIP or CBZ."
+            return "The manga’s text layer is missing. Reimport the page images to create a new one."
         case .noPages:
             return "The mokuro file contains no pages."
         case .missingImage(let path):
@@ -41,29 +41,48 @@ nonisolated enum MokuroImportError: LocalizedError {
     }
 }
 
-/// A single executor prevents simultaneous local imports from choosing the same destination.
-/// The operation is synchronous on this actor so it cannot interleave halfway through a volume.
+/// A single executor serializes publishing. Consent and recognition can suspend, but
+/// choosing a destination and publishing a finished volume never interleave.
 actor MokuroImportWorker {
     static let shared = MokuroImportWorker()
     typealias Operation = @Sendable (URL, URL) throws -> BookMetadata
-    private let operation: Operation
+    private let operation: Operation?
 
-    init(operation: @escaping Operation = { source, directory in
-        try MokuroImporter.importBundle(from: source, booksDirectory: directory)
-    }) {
+    init(operation: Operation? = nil) {
         self.operation = operation
     }
 
     func importBundle(from source: URL, booksDirectory: URL) throws -> BookMetadata {
-        try operation(source, booksDirectory)
+        if let operation { return try operation(source, booksDirectory) }
+        return try MokuroImporter.importBundle(from: source, booksDirectory: booksDirectory)
+    }
+
+    /// Only the interactive shelf can offer OCR. A supplied sidecar always wins,
+    /// including a damaged one, so the reader knows to repair the source.
+    func importForShelf(from source: URL, booksDirectory: URL,
+                        recognize: @escaping MangaOCR.Recognizer = MangaOCR.recognize,
+                        consent: @MainActor @Sendable () async throws -> MangaOCR.Mode,
+                        progress: @MainActor @Sendable (Int, Int) -> Void) async throws -> BookMetadata {
+        if let operation { return try operation(source, booksDirectory) }
+        let staged = try MokuroImporter.StagedVolume(source)
+        defer { staged.close() }
+        if let sidecar = staged.sidecar {
+            return try staged.publish(sidecar: sidecar, books: booksDirectory)
+        }
+        let images = MangaOCR.images(in: staged.files)
+        guard !images.isEmpty else { throw MangaOCR.Failure.noImages }
+        try Task.checkCancellation()
+        let mode = try await consent()
+        let data = try await MangaOCR.sidecar(title: staged.title, root: staged.root, images: images,
+                                             mode: mode, recognize: recognize, progress: progress)
+        return try MokuroImporter.assembleBook(staging: staged.root, sourceRoot: staged.root, rawData: data,
+                                               fallbackName: staged.title, booksDirectory: booksDirectory)
     }
 }
 
 nonisolated struct MokuroImporter {
     /// Hidden folders in Books that hold a volume until it is complete.
     static let stagingPrefix = ".MokuroImport-"
-    /// File extensions accepted as zip archives of a mokuro volume.
-    private static let archiveExtensions: Set<String> = ["zip", "cbz"]
     /// The `.mokuro` JSON file extension.
     private static let mokuroExtension = "mokuro"
     /// Book-root-relative directory page images are flattened into.
@@ -82,69 +101,68 @@ nonisolated struct MokuroImporter {
     /// Filesystem-only entry point. Resolve app storage on the caller's actor, then perform
     /// expensive archive/image work without touching the main-actor BookStorage caches.
     static func importBundle(from sourceURL: URL, booksDirectory: URL) throws -> BookMetadata {
-        let accessing = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessing {
-                sourceURL.stopAccessingSecurityScopedResource()
+        let staged = try StagedVolume(sourceURL)
+        defer { staged.close() }
+        guard let sidecar = staged.sidecar else { throw MokuroImportError.noMokuroFile }
+        return try staged.publish(sidecar: sidecar, books: booksDirectory)
+    }
+
+    /// Keep security-scoped access and a single extraction alive while the reader
+    /// decides whether to recognize text. Cancellation follows the same cleanup path.
+    fileprivate struct StagedVolume {
+        private let source: URL
+        private let scoped: Bool
+        private let temporary: Bool
+        let root: URL
+        let files: [URL]
+        let title: String
+
+        init(_ source: URL) throws {
+            self.source = source
+            scoped = source.startAccessingSecurityScopedResource()
+            var directory: ObjCBool = false
+            FileManager.default.fileExists(atPath: source.path, isDirectory: &directory)
+            temporary = !directory.boolValue
+            if temporary {
+                root = FileManager.default.temporaryDirectory.appendingPathComponent("MokuroImport-\(UUID())", isDirectory: true)
+                do {
+                    try EPUBKit.ArchiveExtractor.unzip(source, to: root)
+                } catch {
+                    try? FileManager.default.removeItem(at: root)
+                    if scoped { source.stopAccessingSecurityScopedResource() }
+                    throw MokuroImportError.unreadable(error)
+                }
+            } else {
+                root = source
             }
+            files = allFiles(in: root)
+            title = (temporary ? source.deletingPathExtension() : source).lastPathComponent.nonBlank ?? "Manga"
         }
 
-        let fileManager = FileManager.default
+        var sidecar: URL? { findMokuroFile(in: root, files: files) }
 
-        // Stage the source into a directory we can freely walk. Folders are staged in place
-        // (the picked tree); archives are extracted into a temp staging dir.
-        let staging: URL
-        let stagingToCleanup: URL?
-        var isDirectory: ObjCBool = false
-        fileManager.fileExists(atPath: sourceURL.path(percentEncoded: false), isDirectory: &isDirectory)
-
-        if isDirectory.boolValue {
-            staging = sourceURL
-            stagingToCleanup = nil
-        } else {
-            let tempStaging = fileManager.temporaryDirectory
-                .appendingPathComponent("MokuroImport-\(UUID().uuidString)", isDirectory: true)
-            do {
-                try EPUBKit.ArchiveExtractor.unzip(sourceURL, to: tempStaging)
-            } catch {
-                try? fileManager.removeItem(at: tempStaging)
-                throw MokuroImportError.unreadable(error)
-            }
-            staging = tempStaging
-            stagingToCleanup = tempStaging
-        }
-        defer {
-            if let cleanup = stagingToCleanup {
-                try? fileManager.removeItem(at: cleanup)
-            }
+        func publish(sidecar: URL, books: URL) throws -> BookMetadata {
+            let data: Data
+            do { data = try Data(contentsOf: sidecar) }
+            catch { throw MokuroImportError.unreadable(error) }
+            return try assembleBook(staging: root, sourceRoot: sidecar.deletingLastPathComponent(),
+                                    rawData: data, fallbackName: sidecar.deletingPathExtension().lastPathComponent,
+                                    booksDirectory: books)
         }
 
-        return try assembleBook(staging: staging, fallbackName: sourceURL.deletingPathExtension().lastPathComponent,
-                                booksDirectory: booksDirectory)
+        func close() {
+            if temporary { try? FileManager.default.removeItem(at: root) }
+            if scoped { source.stopAccessingSecurityScopedResource() }
+        }
     }
 
     // MARK: - Assembly
 
-    /// Given a `staging` directory mirroring the source layout, locate the `.mokuro` file,
-    /// copy its referenced images into the target book directory, write the path-rewritten
-    /// `mokuro.json`, the cover, and the metadata/bookinfo sidecars.
-    private static func assembleBook(staging: URL, fallbackName: String, booksDirectory: URL) throws -> BookMetadata {
+    fileprivate static func assembleBook(staging: URL, sourceRoot: URL, rawData: Data, fallbackName: String,
+                                          booksDirectory: URL) throws -> BookMetadata {
+        try Task.checkCancellation()
         let fileManager = FileManager.default
-
-        guard let mokuroFile = findMokuroFile(in: staging) else {
-            throw MokuroImportError.noMokuroFile
-        }
-        let sourceRoot = mokuroFile.deletingLastPathComponent()
-
-        // Load the raw sidecar twice: as a typed model (for title + page basics) and as a
-        // mutable JSON object (so unknown fields survive the rewrite).
-        let rawData: Data
-        do {
-            rawData = try Data(contentsOf: mokuroFile)
-        } catch {
-            throw MokuroImportError.unreadable(error)
-        }
-
+        // Decode a typed model for the reader and preserve unknown fields in the rewritten JSON.
         let rawMokuro: RawMokuro
         do {
             rawMokuro = try JSONDecoder().decode(RawMokuro.self, from: rawData)
@@ -165,7 +183,7 @@ nonisolated struct MokuroImporter {
 
         let title = rawMokuro.volume?.nonBlank
             ?? rawMokuro.title?.nonBlank
-            ?? mokuroFile.deletingPathExtension().lastPathComponent
+            ?? fallbackName
 
         // First pass: resolve every page image against the source layout and plan its
         // flattened destination basename. Fail before touching the target directory so a
@@ -177,6 +195,7 @@ nonisolated struct MokuroImporter {
         var cachedStagingFiles: [URL]?
 
         for (idx, page) in pageObjects.enumerated() {
+            try Task.checkCancellation()
             guard let imgPath = (page["img_path"] as? String)?.nonBlank else {
                 throw MokuroImportError.missingImage("(page \(idx) has no img_path)")
             }
@@ -184,29 +203,37 @@ nonisolated struct MokuroImporter {
                 throw MokuroImportError.missingImage(imgPath)
             }
             let basename = uniqueBasename(sourceImage.lastPathComponent, taken: takenBasenames)
-            takenBasenames.insert(basename)
+            takenBasenames.insert(basename.lowercased())
             plannedBasenames.append(basename)
             plannedSources[basename] = sourceImage
             rewrittenPages[idx]["img_path"] = "\(imagesDir)/\(basename)"
         }
 
-        // Determine the target directory. Dedupe a true re-import of the SAME volume (same title
-        // + page count) by returning the existing book; otherwise uniquify the directory name so a
-        // different volume that sanitizes to the same name never clears/overwrites an existing
-        // book's images/bookmark/statistics (mirrors Android's createMokuroBookDirectory).
+        // A higher-quality text layer deserves its own volume without overwriting
+        // bookmarks, translations or the sync identity of the existing one. Check
+        // suffixed destinations too, so an upgrade only creates one additional copy.
         let booksDir = booksDirectory
         let safeTitle = sanitizeFileName(title)
-        let primaryRoot = booksDir.appendingPathComponent(safeTitle)
-        if fileManager.fileExists(atPath: primaryRoot.path(percentEncoded: false)),
-           let existing = loadSidecar(BookMetadata.self, root: primaryRoot, name: FileNames.metadata),
-           existing.title == title,
-           loadSidecar(BookInfo.self, root: primaryRoot, name: FileNames.bookinfo)?.characterCount == plannedBasenames.count {
-            return existing
-        }
-
+        let incoming = TextSource(seiunTextSource: rootObject["seiunTextSource"] as? String)
         var folderName = safeTitle
         var suffix = 1
-        while fileManager.fileExists(atPath: booksDir.appendingPathComponent(folderName).path(percentEncoded: false)) {
+        while folderName.caseInsensitiveCompare(FileNames.shelves) == .orderedSame
+                || fileManager.fileExists(atPath: booksDir.appendingPathComponent(folderName).path(percentEncoded: false)) {
+            try Task.checkCancellation()
+            let candidate = booksDir.appendingPathComponent(folderName)
+            if let existing = loadSidecar(BookMetadata.self, root: candidate, name: FileNames.metadata),
+               existing.title == title, existing.resolvedContentType == .mokuro,
+               loadSidecar(BookInfo.self, root: candidate, name: FileNames.bookinfo)?.characterCount == plannedBasenames.count,
+               let previous = loadSidecar(TextSource.self, root: candidate, name: FileNames.mokuro),
+               previous.quality >= incoming.quality {
+                // Different scans often share both a filename and a page count.
+                let images = candidate.appendingPathComponent(imagesDir)
+                let sameScans = try plannedSources.allSatisfy { name, source in
+                    try Task.checkCancellation()
+                    return fileManager.contentsEqual(atPath: source.path, andPath: images.appendingPathComponent(name).path)
+                }
+                if sameScans { return existing }
+            }
             folderName = "\(safeTitle)-\(suffix)"
             suffix += 1
         }
@@ -220,6 +247,7 @@ nonisolated struct MokuroImporter {
             let imagesTarget = targetRoot.appendingPathComponent(imagesDir, isDirectory: true)
             try fileManager.createDirectory(at: imagesTarget, withIntermediateDirectories: true)
             for basename in plannedBasenames {
+                try Task.checkCancellation()
                 guard let source = plannedSources[basename] else { continue }
                 let dest = imagesTarget.appendingPathComponent(basename)
                 try? fileManager.removeItem(at: dest)
@@ -266,6 +294,7 @@ nonisolated struct MokuroImporter {
             // Page-based progress: total = page count, no per-chapter info.
             let bookInfo = BookInfo(characterCount: plannedBasenames.count, chapterInfo: [:])
             try saveSidecar(bookInfo, root: targetRoot, name: FileNames.bookinfo)
+            try Task.checkCancellation()
             try fileManager.moveItem(at: targetRoot, to: destinationRoot)
 
             return metadata
@@ -273,6 +302,19 @@ nonisolated struct MokuroImporter {
             // Clean up the partial book directory on any mid-way failure.
             try? fileManager.removeItem(at: targetRoot)
             throw error
+        }
+    }
+
+    private struct TextSource: Decodable {
+        let seiunTextSource: String?
+
+        var quality: Int {
+            switch seiunTextSource.flatMap(MangaOCR.Mode.init(rawValue:)) {
+            case .images: 0
+            case .fast: 1
+            case .accurate: 2
+            case nil: 3 // A supplied Mokuro sidecar takes precedence.
+            }
         }
     }
 
@@ -293,8 +335,8 @@ nonisolated struct MokuroImporter {
     /// Finds the single `.mokuro` JSON file anywhere within `root`. If several are present (a
     /// multi-volume archive) the shallowest, then alphabetically-first, one wins so the choice
     /// is deterministic — matching Android's `findMokuroFile`.
-    private static func findMokuroFile(in root: URL) -> URL? {
-        let candidates = allFiles(in: root).filter {
+    private static func findMokuroFile(in root: URL, files: [URL]) -> URL? {
+        let candidates = files.filter {
             $0.pathExtension.lowercased() == mokuroExtension
         }
         guard !candidates.isEmpty else { return nil }
@@ -355,8 +397,8 @@ nonisolated struct MokuroImporter {
     /// Resolves `relativePath` against `base`, returning nil if it escapes `base`.
     private static func resolveWithin(base: URL, relativePath: String) -> URL? {
         let cleaned = relativePath.replacingOccurrences(of: "\\", with: "/")
-        let resolved = base.appendingPathComponent(cleaned).standardizedFileURL
-        let rootPath = base.standardizedFileURL.path(percentEncoded: false)
+        let resolved = base.appendingPathComponent(cleaned).standardizedFileURL.resolvingSymlinksInPath()
+        let rootPath = base.standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
         let resolvedPath = resolved.path(percentEncoded: false)
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         if resolvedPath == rootPath || resolvedPath.hasPrefix(prefix) {
@@ -369,13 +411,13 @@ nonisolated struct MokuroImporter {
     /// to basenames can collide when a source nests images in differently-named subfolders; a
     /// numeric suffix keeps every page distinct — matching Android's `uniqueBasename`.
     private static func uniqueBasename(_ originalName: String, taken: Set<String>) -> String {
-        if !taken.contains(originalName) { return originalName }
+        if !taken.contains(originalName.lowercased()) { return originalName }
         let url = URL(fileURLWithPath: originalName)
         let ext = url.pathExtension
         let stem = url.deletingPathExtension().lastPathComponent
         let suffix = ext.isEmpty ? "" : ".\(ext)"
         var index = 1
-        while taken.contains("\(stem)-\(index)\(suffix)") { index += 1 }
+        while taken.contains("\(stem)-\(index)\(suffix)".lowercased()) { index += 1 }
         return "\(stem)-\(index)\(suffix)"
     }
 
@@ -386,7 +428,7 @@ nonisolated struct MokuroImporter {
         let fileManager = FileManager.default
         guard let enumerator = fileManager.enumerator(
             at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
@@ -401,9 +443,8 @@ nonisolated struct MokuroImporter {
     }
 
     private static func isFile(_ url: URL) -> Bool {
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: url.path(percentEncoded: false), isDirectory: &isDir)
-        return exists && !isDir.boolValue
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
     /// Number of path separators between `url` and `root` — i.e. nesting depth.
@@ -417,8 +458,7 @@ nonisolated struct MokuroImporter {
 
     // MARK: - Title sanitization
 
-    /// Mirrors `BookshelfViewModel.sanitizeFileName` so EPUB and mokuro imports name book
-    /// directories identically, including a leading dot, which would hide the folder.
+    /// Shared by EPUB and mokuro imports. Replace leading dots to keep books visible.
     static func sanitizeFileName(_ string: String) -> String {
         let cleaned = string
             .components(separatedBy: CharacterSet(charactersIn: "\\/:*?\"<>|").union(.newlines).union(.controlCharacters))
