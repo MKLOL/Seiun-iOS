@@ -9,7 +9,7 @@ public enum SubtitleSelection {
     public static func isTranslationSidecar(_ url: URL) -> Bool {
         guard extensions.contains(url.pathExtension.lowercased()) else { return false }
         let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-        return stem.range(of: #"[._ -]translated$"#, options: .regularExpression) != nil
+        return stem.range(of: #"(?:^|[._ -])translated$"#, options: .regularExpression) != nil
     }
 
     public static func matches(_ subtitle: URL, movieStem: String) -> Bool {
