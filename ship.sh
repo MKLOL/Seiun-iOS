@@ -147,7 +147,7 @@ xcodebuild archive \
 ARCHIVE_INFO="$ARCHIVE/Info.plist"
 for field in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion; do
     case "$field" in
-        CFBundleIdentifier) expected=com.ristache.sui ;;
+        CFBundleIdentifier) expected=com.ristache.seiun ;;
         CFBundleShortVersionString) expected=$MARKETING ;;
         CFBundleVersion) expected=$BUILD_NUM ;;
     esac
@@ -171,7 +171,11 @@ cp ExportOptions.plist "$EXPORT_OPTS"
 }
 
 rm -rf "$BUILD_DIR/export"
-xcodebuild -exportArchive \
+# Apple's rsync launches its peer by name during IPA packaging. A Homebrew
+# peer rejects --extended-attributes. Keep the selected Xcode tool and use
+# the system utilities for this step only.
+export_tool=$(command -v xcodebuild)
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$export_tool" -exportArchive \
 	-archivePath "$ARCHIVE" \
 	-exportPath "$BUILD_DIR/export" \
 	-exportOptionsPlist "$EXPORT_OPTS" \

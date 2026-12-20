@@ -145,4 +145,4 @@ fold and rotation scenarios.
 - The video pauses when the app goes to the background and comes back at the same place.
 - With the controls shown on a sideways iPhone the picture is small: title, picture and transport
   are stacked, as on an iPad. The controls do not hide by themselves.
-- Not run on a device or on a Mac. The Release build for a device compiles and links.
+- Not run on a device or on a Mac. A signed Release archive and local App Store export passed verification.

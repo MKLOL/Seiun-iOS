@@ -61,7 +61,9 @@ struct BackupView: View {
         }
         .fileImporter(
             isPresented: $isImporting,
-            allowedContentTypes: [UTType(exportedAs: "com.ristache.sui.backup")] + [UTType(filenameExtension: "hoshi")].compactMap { $0 }
+            allowedContentTypes: [UTType(exportedAs: "com.ristache.seiun.backup")]
+                + UTType.types(tag: "suimanga", tagClass: .filenameExtension, conformingTo: .data)
+                + [UTType(filenameExtension: "hoshi")].compactMap { $0 }
         ) { result in
             if case .success(let url) = result {
                 pendingRestore = url

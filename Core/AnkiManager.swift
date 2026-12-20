@@ -54,7 +54,7 @@ class AnkiManager {
     var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
     var isAnkiConnectReachable = false
     
-    private static let scheme = "suimanga://"
+    private static let scheme = "seiun://"
     private static let fetchCallback = scheme + "ankiFetch"
     private static let successCallback = scheme + "ankiSuccess"
     

@@ -29,7 +29,7 @@
 			<string>Default</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.ristache.sui.colpkg</string>
+				<string>com.ristache.seiun.colpkg</string>
 			</array>
 		</dict>
 		<dict>
@@ -39,7 +39,7 @@
 			<string>Default</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.ristache.sui.cbz</string>
+				<string>com.ristache.seiun.cbz</string>
 			</array>
 		</dict>
 		<dict>
@@ -78,9 +78,10 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>CFBundleURLName</key>
-			<string>com.ristache.sui</string>
+			<string>com.ristache.seiun</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
+				<string>seiun</string>
 				<string>suimanga</string>
 			</array>
 		</dict>
@@ -93,7 +94,7 @@
 			<key>UIApplicationShortcutItemTitle</key>
 			<string>Books</string>
 			<key>UIApplicationShortcutItemType</key>
-				<string>com.ristache.sui.books</string>
+				<string>com.ristache.seiun.books</string>
 		</dict>
 		<dict>
 			<key>UIApplicationShortcutItemIconSymbolName</key>
@@ -101,7 +102,7 @@
 			<key>UIApplicationShortcutItemTitle</key>
 			<string>Dictionary</string>
 			<key>UIApplicationShortcutItemType</key>
-				<string>com.ristache.sui.dictionary</string>
+				<string>com.ristache.seiun.dictionary</string>
 		</dict>
 	</array>
 	<key>UIBackgroundModes</key>
@@ -114,7 +115,7 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.ristache.sui.backup</string>
+			<string>com.ristache.seiun.backup</string>
 			<key>UTTypeDescription</key>
 			<string>Seiun Backup</string>
 			<key>UTTypeConformsTo</key>
@@ -133,7 +134,7 @@
 			<key>UTTypeIconFiles</key>
 			<array/>
 			<key>UTTypeIdentifier</key>
-			<string>com.ristache.sui.colpkg</string>
+			<string>com.ristache.seiun.colpkg</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -153,7 +154,7 @@
 			<key>UTTypeIconFiles</key>
 			<array/>
 			<key>UTTypeIdentifier</key>
-			<string>com.ristache.sui.cbz</string>
+			<string>com.ristache.seiun.cbz</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

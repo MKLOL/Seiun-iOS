@@ -2,12 +2,12 @@
 
 ## App Store submission
 
-Release candidate 1.2.0 (12) · iOS 18 or later · iPhone and iPad · `com.ristache.sui`
+Release candidate 1.2.0 (12) · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 
 ## Three remaining tasks
 
 - [ ] **Clear the public release.** Confirm permission to distribute the fork, its bundled libraries and the supplied Seiun artwork under the applicable licences and Apple’s terms. Arrange access to the exact corresponding source and build instructions for the binary you ship. The public reader supplies the original tutorial and its glossary. Readers import their own books. The maintainer’s personal podcast collection is outside the public offering. Check rights for the material actually distributed, including the sample and store artwork. [Project licence](../LICENSE) · [Source and attributions](../README.md) · [Apple’s intellectual property rules](https://developer.apple.com/app-store/review/guidelines/#intellectual-property)
-- [ ] **Sign and test one build.** Register `com.ristache.sui` for the paid team, associate `iCloud.com.ristache.sui`, deploy the CloudKit production schema, and validate a signed archive. Two private zones and record types must be deployed to Production before TestFlight or App Store builds can save them:
+- [ ] **Sign and test one build.** Xcode provisioned `com.ristache.seiun` and `iCloud.com.ristache.seiun`. Local archive and App Store export for 1.2.0 (12) passed signature and entitlement checks. Deploy the CloudKit production schema and validate the final build with Apple. Two private zones and record types must be deployed to Production before TestFlight or App Store builds can save them:
   - Zone `ReadingStatistics` → record type `ReadingStatisticsDay` with Bytes field `payload`.
   - Zone `PodcastRecordings` → record type `PodcastRecording` with fields `title` (String), `addedAt` (Date/Time), `durationSeconds` (Double), `fileExtension` (String), `audioBytes` (Int64), `transcriptHash` (String), `audio` (Asset), and `transcript` (Asset).
   Upload to TestFlight and install the same build on an iPhone and iPad sharing an Apple Account. Enable statistics sync on both, read on both, reconnect after an offline session, and confirm the totals converge without double counting. Test Japanese Podcasts on-device transcription (iOS 26+) and iCloud recording backup/restore across both devices, plus real video playback (MKV/MP4 + SRT/ASS/WebVTT + drive link), sign-out/account switching, private token revocation, and a fresh offline tutorial. [Shipping instructions](TESTFLIGHT.md) · [CloudKit schema deployment](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
@@ -59,7 +59,7 @@ If the submitted build includes Podcasts or private sync, disclose those feature
 
 ## Video
 
-The Video tab ([how it works](IOS_VIDEO.md)) is in the source but has not been through a signed build. Settle these before a store build includes it:
+The Video tab ([how it works](IOS_VIDEO.md)) is included in the signed 1.2.0 (12) export. Complete these checks before submission.
 
 - [ ] **VLCKit licence.** VLCKit is LGPL-2.1 and is linked as a separate dynamic framework. About and the README name it. Confirm that the notice, the pinned version (`4.0.0-a22`) and VideoLAN's published source meet the licence for a store binary, together with the release clearance above.
 - [ ] **A pre-release player.** VideoLAN has not published a stable VLCKit 4.0. Decide whether an alpha is acceptable in a store release, and play real files on a device before deciding.

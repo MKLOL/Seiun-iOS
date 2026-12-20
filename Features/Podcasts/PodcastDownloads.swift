@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor final class PodcastDownloads {
     static let shared = PodcastDownloads()
-    static let identifier = "com.ristache.sui.podcasts.downloads"
+    static let identifier = "com.ristache.seiun.podcasts.downloads"
     private let delegate = PodcastDownloadDelegate()
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: Self.identifier)

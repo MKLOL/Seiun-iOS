@@ -128,9 +128,9 @@ struct SeiunApp: App {
             .modifier(OrientationTraitObserver())
             .onChange(of: shortcutHandler.pendingType, initial: true) { _, type in
                 switch type {
-                case "com.ristache.sui.books":
+                case "com.ristache.seiun.books":
                     pendingTab = 0
-                case "com.ristache.sui.dictionary":
+                case "com.ristache.seiun.dictionary":
                     pendingLookup = ""
                 default:
                     break
@@ -168,7 +168,7 @@ struct SeiunApp: App {
     }
 
     private func handleURL(_ url: URL) {
-        if url.scheme == "suimanga" {
+        if url.scheme == "seiun" || url.scheme == "suimanga" {
             if url.host == "ankiFetch" {
                 AnkiManager.shared.fetch()
             } else if url.host == "ankiSuccess" {

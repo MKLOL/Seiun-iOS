@@ -2,7 +2,9 @@
 
 ## Apple account setup
 
-Use a paid Apple Developer team with access to the app record for `com.ristache.sui`. Confirm **Seiun – Japanese Immersion** in App Store Connect and associate the app ID with the private CloudKit container `iCloud.com.ristache.sui`. Deploy the container schema for TestFlight. The [App Store checklist](APP_STORE_CHECKLIST.md) covers rights, listing materials and device acceptance. See Apple’s [app record instructions](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/) and [CloudKit deployment guide](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema).
+Seiun installs separately from Sui. A new install has its own sandbox, Keychain and private CloudKit data. Keep the previous app installed until you have verified your content in Seiun. The reader accepts the previous library backup extension and URL scheme. Recordings and videos need separate copies. If a build was uploaded under the previous ID, [Apple requires a new app record](https://developer.apple.com/documentation/xcode/changing-the-bundle-identifier).
+
+Xcode automatic signing has linked `com.ristache.seiun` to `iCloud.com.ristache.seiun`. Use the same paid team for the **Seiun – Japanese Immersion** record in App Store Connect. Deploy the container schema for TestFlight. The [App Store checklist](APP_STORE_CHECKLIST.md) covers rights, listing materials and device acceptance. See Apple’s [app record instructions](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/) and [CloudKit deployment guide](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema).
 
 Configure automatic signing for the team's Xcode account or a team API key with provisioning access. Set `TEAM_ID` in the ignored `.shipenv` file alongside `ship.sh`, or in the shell environment. To upload, configure one of these credential pairs there.
 

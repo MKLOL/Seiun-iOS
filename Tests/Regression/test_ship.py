@@ -44,6 +44,7 @@ if [[ "$1" == archive ]]; then
     echo "archive $build" >> calls
 else
     [[ "$1" == -exportArchive ]]
+    [[ "$(command -v rsync)" == "/usr/bin/rsync" ]]
     if [[ "${FAIL_STAGE:-}" == export ]]; then exit 1; fi
     mkdir -p build/testflight/export
     touch 'build/testflight/export/Seiun.ipa'
@@ -56,8 +57,9 @@ set -eu
 echo "$2" >> calls
 [[ "${FAIL_STAGE:-}" != upload || "$2" != --upload-app ]]
 """)
+        self.executable("rsync", "#!/bin/bash\nexit 1\n")
         self.executable("security", "#!/bin/bash\nexit 0\n")
-        self.fixture("com.ristache.sui")
+        self.fixture("com.ristache.seiun")
 
     def fixture(self, bundle):
         properties = {"CFBundleIdentifier": bundle, "CFBundleShortVersionString": "2.3.0",
@@ -98,6 +100,23 @@ echo "$2" >> calls
                     self.assertNotIn("MARKETING_VERSION", config["buildSettings"])
                     if owner is project:
                         self.assertEqual(objects[config["baseConfigurationReference"]]["path"], self.version.name)
+
+    def test_automatic_signing_uses_seiun_cloudkit_container(self):
+        graph = json.loads(subprocess.check_output(
+            ["plutil", "-convert", "json", "-o", "-", str(ROOT / "Hoshi Reader.xcodeproj/project.pbxproj")]
+        ))
+        objects = graph["objects"]
+        app = next(objects[key] for key in objects[graph["rootObject"]]["targets"]
+                   if objects[key]["productType"] == "com.apple.product-type.application")
+        for key in objects[app["buildConfigurationList"]]["buildConfigurations"]:
+            settings = objects[key]["buildSettings"]
+            with self.subTest(configuration=objects[key]["name"]):
+                self.assertEqual(settings["PRODUCT_BUNDLE_IDENTIFIER"], "com.ristache.seiun")
+                self.assertEqual(settings["CODE_SIGN_STYLE"], "Automatic")
+                profile = plistlib.loads((ROOT / settings["CODE_SIGN_ENTITLEMENTS"]).read_bytes())
+                self.assertEqual(profile["com.apple.developer.icloud-container-identifiers"],
+                                 ["iCloud.com.ristache.seiun"])
+                self.assertEqual(profile["com.apple.developer.icloud-services"], ["CloudKit"])
 
     def test_build_only_exports_current_version(self):
         result = self.run_ship("--build-only")

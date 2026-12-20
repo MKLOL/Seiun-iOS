@@ -23,7 +23,7 @@ import os
         var generation: UInt64 = 0
     }
     private nonisolated static let audioState = OSAllocatedUnfairLock(initialState: AudioState())
-    private nonisolated static let sessionQueue = DispatchQueue(label: "com.ristache.sui.audio-session", qos: .userInitiated)
+    private nonisolated static let sessionQueue = DispatchQueue(label: "com.ristache.seiun.audio-session", qos: .userInitiated)
     var isActive: Bool { owner != nil }
     nonisolated static var isAudioActive: Bool { audioState.withLock { $0.active } }
 

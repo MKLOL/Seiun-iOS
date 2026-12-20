@@ -47,7 +47,7 @@ nonisolated protocol PodcastTranscribing: Sendable {
 /// so there is no fallback for older systems.
 nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
     private static let japanese = Locale(identifier: "ja-JP")
-    private static let log = Logger(subsystem: "com.ristache.sui", category: "speech")
+    private static let log = Logger(subsystem: "com.ristache.seiun", category: "speech")
 
     var isSupported: Bool {
         if #available(iOS 26, *) { true } else { false }

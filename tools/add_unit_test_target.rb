@@ -20,7 +20,7 @@ unless test_target
     s = config.build_settings
     s['TEST_HOST'] = '$(BUILT_PRODUCTS_DIR)/Seiun.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Seiun'
     s['BUNDLE_LOADER'] = '$(TEST_HOST)'
-    s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.ristache.sui.tests'
+    s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.ristache.seiun.tests'
     s['PRODUCT_NAME'] = '$(TARGET_NAME)'
     s['SWIFT_VERSION'] = '6.0'
     s['SWIFT_DEFAULT_ACTOR_ISOLATION'] = 'MainActor'

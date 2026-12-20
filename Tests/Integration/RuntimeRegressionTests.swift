@@ -4,16 +4,18 @@ import WebKit
 @testable import Sui_Manga
 
 nonisolated final class RuntimeRegressionTests: XCTestCase {
-    func testSeiunDisplayNamePreservesInstallationLinksAndBackupFormat() throws {
+    func testSeiunIdentityAcceptsCurrentAndLegacyLinksAndBackupFormat() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Seiun")
         XCTAssertEqual(info["CFBundleName"] as? String, "Seiun")
-        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.ristache.sui")
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.ristache.seiun")
+        XCTAssertEqual(ICloudStatisticsDatabase.containerID, "iCloud.com.ristache.seiun")
         let links = try XCTUnwrap(info["CFBundleURLTypes"] as? [[String: Any]])
+        XCTAssertTrue(links.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains("seiun") == true })
         XCTAssertTrue(links.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains("suimanga") == true })
 
         let exports = try XCTUnwrap(info["UTExportedTypeDeclarations"] as? [[String: Any]])
-        let backup = try XCTUnwrap(exports.first { $0["UTTypeIdentifier"] as? String == "com.ristache.sui.backup" })
+        let backup = try XCTUnwrap(exports.first { $0["UTTypeIdentifier"] as? String == "com.ristache.seiun.backup" })
         XCTAssertEqual(backup["UTTypeDescription"] as? String, "Seiun Backup")
         let tags = try XCTUnwrap(backup["UTTypeTagSpecification"] as? [String: Any])
         XCTAssertEqual(tags["public.filename-extension"] as? String, "suimanga")

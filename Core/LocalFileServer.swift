@@ -25,7 +25,7 @@ class LocalFileServer {
     private var listenerGeneration: UInt64 = 0
     private var retryCount = 0
     private nonisolated let backgroundTaskLock = OSAllocatedUnfairLock(initialState: UIBackgroundTaskIdentifier.invalid)
-    private nonisolated static let sqliteQueue = DispatchQueue(label: "com.ristache.sui.local-audio-db", qos: .userInitiated)
+    private nonisolated static let sqliteQueue = DispatchQueue(label: "com.ristache.seiun.local-audio-db", qos: .userInitiated)
     private var coverData: Data?
     private var sasayakiAudioData: Data?
     private var localAudioEnabled = false

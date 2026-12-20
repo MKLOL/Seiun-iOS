@@ -142,7 +142,7 @@ class ReleaseGateTests(unittest.TestCase):
                     self.assertEqual(gate.main(), expected)
                 self.assertEqual(servers, ["started", "stopped"], "the UI scenarios run against a live sync server")
                 self.assertEqual(calls[2], ["xcrun", "simctl", "boot", "owned-device"])
-                self.assertEqual(calls[3], ["xcrun", "simctl", "uninstall", "owned-device", "com.ristache.sui"])
+                self.assertEqual(calls[3], ["xcrun", "simctl", "uninstall", "owned-device", "com.ristache.seiun"])
                 self.assertEqual(envs[4]["TEST_RUNNER_HOSHI_KV_BASE_URL"], "http://127.0.0.1:9")
                 self.assertIn("tools/sync-test-server", calls[0])
                 self.assertIn("Tests/Regression", calls[1])
