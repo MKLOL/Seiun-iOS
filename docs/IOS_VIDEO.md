@@ -10,8 +10,21 @@ reader already has one.
 
 ## What a reader can do
 
-- Add a video with its subtitle file from Files. **Copy into the app** keeps a copy; **Leave on
-  the drive** plays the file where it is and never deletes or moves it.
+- In **Video → + → Add video & subtitles**, select the video, Japanese file and translated SRT
+  together. The episode starts automatically. Choose **Play from a drive** to keep the video on
+  an external disk. Both text tracks remain on the device.
+- Name the translation `Episode.translated.srt` to let the picker recognize it in any order.
+  For two unlabelled SRTs, select the translated one when prompted. The Japanese file may have
+  a different name. Translations use UTF-8 with the source cue numbers and exact timestamps.
+  Partial translations merge by cue. Mistimed or duplicate entries are rejected.
+- Use **Show translation** on a translated line for its offline text and notes. Dismissing the
+  sheet restores the prior playback state. Use **Subtitle Settings → Import translated SRT** to
+  attach a file later.
+- A video without Japanese subtitles offers optional on-device recognition on iOS 26 or later.
+  Declining leaves playback available. Choose **Generate Japanese subtitles** in Subtitle Settings
+  to try later. First use can require a language model download. Native audio extraction falls
+  back to VLC for containers such as MKV and WebM. Recognition makes a timed Japanese track.
+  A translated SRT is supplied separately.
 - Add a folder: every video in it is added, and a subtitle file with the same name as a video is
   attached to it.
 - Open a video or subtitle file from Files, a share sheet or, on a Mac, Finder: it is added to
@@ -26,6 +39,26 @@ reader already has one.
 - Turn an iPhone sideways and the picture takes the whole screen; the button in the corner brings
   the controls back. The rest of the app stays upright on an iPhone, as before.
 
+## Book Sync
+
+Open the cloud button on Video. Connect a private library and choose an episode under **On this
+device**. Confirm **Upload all three files**. On another device, open the same library, select the
+episode under **In Book Sync** and keep the sheet open until the transfer finishes. Uploading again
+updates the shared copy. Local removal leaves that copy intact. A listing fetches metadata only.
+Everyone with access to the account can download its videos. Playback history stays local.
+
+`BookSyncVideo.swift` streams independent 32 MiB parts through the existing HTTP key-value API.
+The app sets no cap on total movie bytes. Available disk, provider quotas, network timeouts and
+the safety limit of 50 MB per subtitle still apply. A retry reuses matching segments. The small
+catalogue entry under `videos/v1/index/` is published after the movie and both subtitle objects
+are verified. Abandoned uploads may leave unlisted parts on the service. A download checks both
+tracks and the whole movie digest before installing in the app. This is a Seiun transfer format.
+Clients without this feature ignore the video namespace.
+
+The movie bytes stay unchanged. Japanese SRTs keep their original encoding. ASS, SSA and WebVTT
+are exported to a timed Japanese SRT with text and readings, without the source typography.
+The translated SRT includes all imported cues, including multiline study notes.
+
 ## Pieces
 
 | Piece | File | What it does |
@@ -34,7 +67,7 @@ reader already has one.
 | Library | `Features/Video/Library/VideoLibraryStore.swift` | The list of videos and their saved state in `Application Support/HoshiVideo/library.json`, copies in `Media/`, subtitle files in `Subtitles/`. Copies are named by content hash, so a lost index is rebuilt from the files. |
 | Importer | `Features/Video/Library/VideoMediaImporter.swift` | Copies or bookmarks a chosen file. A video left on a drive is reached through a security-scoped bookmark and watched for removal. |
 | Playback | `Features/Video/Playback/VideoPlaybackController.swift` | One VLC player: open, play, pause, seek, subtitle timing, crop and zoom, audio tracks, progress saving, pausing when the app leaves the foreground, `LongFormAudioCoordinator` handoff with podcasts/audiobooks, and `ScreenAwake` integration. |
-| Bar detection | `Features/Video/Playback/PictureSampler.swift`, `PictureBounds.swift` | On the first play of a video, samples a few frames to find black bars encoded into the picture and crops them. |
+| Bar detection | `Features/Video/Playback/PictureSampler.swift`, `PictureBounds.swift` | On the first play of eligible videos, samples a few frames to find black bars encoded into the picture and crops them. |
 | Player | `Features/Video/Player/VideoPlayerView.swift` | The screen: picture, subtitles, transport, settings sheets, and the dictionary card. |
 | Subtitle text | `Features/Video/Player/VideoSubtitleView.swift`, `VideoSubtitleTap.swift` | Draws a line with readings in a web view and turns a tap into the text to look up. |
 | Tab | `Features/Video/Library/VideoLibraryView.swift` | The list, the file pickers, search and removal. |
@@ -44,16 +77,14 @@ reader already has one.
 The file layout and `library.json` format are the ones Hoshi Video uses, so a library can be moved
 across later without conversion.
 
-## Not brought over yet
+## Other Hoshi Video features
 
 Hoshi Video has these and the reader's Video tab does not:
 
 - Study statistics and the streak. Watching and lookups in Video are not counted anywhere.
-- Translation of a line, pretranslated subtitle files, and image translation.
+- Automatic translation requests and image translation.
 - Anki cards with a screenshot and the sentence's audio. The card's **+** adds a card the way it
   does elsewhere in the reader, without picture or audio.
-- Sync. Nothing about a video leaves the device. When this is added it goes through the library
-  account or iCloud, like everything else.
 - The diagnostics recorder. `Diagnostics.record` calls remain in the code and do nothing until
   `Diagnostics.start` is called, which nothing does yet.
 - A native Mac app. The iPad app runs on Apple-silicon Macs as it is.
@@ -62,7 +93,7 @@ Hoshi Video has these and the reader's Video tab does not:
 
 - **VLCKit** `4.0.0-a22` (LGPL-2.1), from VideoLAN's Swift package. VideoLAN has not published a
   stable 4.0; this is the version Hoshi Video ships, pinned exactly. It is a dynamic framework:
-  47 MB of the 107 MB unsigned Release build for a device, before the App Store compresses it. It
+  47 MiB of the 110 MiB unsigned Release build for a device, before the App Store compresses it. It
   carries no privacy manifest of its own.
 - **Subtitle readers.** `ViewerCore/Subtitles.swift` reads SRT, ASS, SSA and WebVTT itself. It
   came over with the core, with its tests. The player depends on details of what it returns:
@@ -75,9 +106,9 @@ Hoshi Video has these and the reader's Video tab does not:
 
 ## Tests
 
-No real video is needed. `VideoTestClip` (Debug only) writes a short grey H.264 clip.
+The default checks run with generated files. `VideoTestClip` (Debug only) writes a short grey H.264 clip.
 
-- `Libraries/ViewerCore`: `swift test`, 78 cases.
+- `Libraries/ViewerCore`: `swift test`.
 - `Tests/Integration/VideoPlaybackTests.swift`: adds a generated clip and subtitle file to a
   throwaway library and plays it through VLC inside the app: duration, subtitle lines, pause, seek,
   saved delay and speed, reopening, and removal that deletes the copy and leaves the source.
@@ -91,7 +122,16 @@ No real video is needed. `VideoTestClip` (Debug only) writes a short grey H.264 
   `HOSHI_UI_TESTING_VIDEO_SECONDS` change the clip.
 - `tools/test_ios_parity.py` runs these with the rest of the UI gate.
 
-Test playback is silent: VLC is given its dummy audio output.
+To exercise additional media, point `TEST_RUNNER_HOSHI_VIDEO_FIXTURES` at a local directory
+containing one trio per video. Each trio should share a stem, for example `Episode.mkv`,
+`Episode.ja.srt`, `Episode.translated.srt`. The playback test checks real decoded frames and
+audio blocks, a seek and translated text. UI checks include a rendered translation for each
+trio. The tests use silent audio output. Keep personal media and test screenshots out of Git.
+
+`tools/test_ios_parity.py` runs a synthetic three-file upload and restore with a loopback server.
+Set `TEST_RUNNER_HOSHI_LARGE_VIDEO_TEST=1` for a 1 GiB plus 37 byte transfer instead of the
+normal two-part boundary test. Set `HOSHI_IOS_DEVICE_FAMILY="iPhone Duo"` to include the live
+fold and rotation scenarios.
 
 ## Known limits
 

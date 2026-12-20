@@ -6,7 +6,9 @@
 ![Platform](https://img.shields.io/badge/platform-iOS-lightgrey)
 ![License](https://img.shields.io/github/license/Manhhao/Hoshi-Reader)
 
-Seiun (星雲, Japanese for “nebula”) lets you read manga and EPUBs, listen to podcasts, and watch videos in Japanese. Its welcome screen offers JMdict English definitions and Jiten word frequencies for offline lookup. The included three-page comic, *The Bookmark Cat*, teaches bubble selection, copying, word lookup and importing Mokuro manga. Choose a folder, ZIP or CBZ with page images and their matching `.mokuro` text file. The sample and its glossary work offline.
+Seiun (星雲, Japanese for “nebula”) lets you read manga and EPUBs, listen to podcasts, and watch videos in Japanese. Its welcome screen offers JMdict English definitions and Jiten word frequencies for offline lookup. The included three-page comic, *The Bookmark Cat*, teaches bubble selection, copying, word lookup and importing Mokuro manga. Add a folder, ZIP, CBZ or supported mokuro.moe archive link. With scans alone you can opt into Japanese recognition on device. The sample and its glossary work offline.
+
+Select a video, Japanese subtitle file and matching `.translated.srt` together to play and look up words offline. Video → Book Sync transfers the episode and both subtitle tracks together. On iOS 26 or later, recordings and videos can use Apple’s Japanese speech recognizer with your permission. See the [video guide](docs/IOS_VIDEO.md), [sample manga controls](docs/SAMPLE_MANGA.md) and [audio and video samples](docs/SAMPLE_MEDIA.md).
 
 The iOS app is based on [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader). See the [App Store checklist](docs/APP_STORE_CHECKLIST.md) for the release scope and remaining signing and submission work.
 

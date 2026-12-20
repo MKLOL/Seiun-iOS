@@ -85,3 +85,6 @@ tools/pretranslate/work/
 .hoshi-news/
 
 .hoshi-sync-secret.env
+
+# Optional, locally supplied distribution samples
+/Features/Setup/Samples/

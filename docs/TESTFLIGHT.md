@@ -15,6 +15,25 @@ Configure automatic signing for the team's Xcode account or a team API key with 
 
 Install the project’s build prerequisites from the [README](../README.md#development). The release gate uses a Python environment with the `regex` package. The script uses the active environment or `build/parity-python/bin/python` when present. It runs the server and iOS regression suites before archiving.
 
+Set `HOSHI_IOS_DEVICE_FAMILY="iPhone Duo"` when running `tools/test_ios_parity.py` for the fold,
+rotation and playback checks. The default phone run uses a conventional iPhone. On builds with
+the optional [sample media](SAMPLE_MEDIA.md), test both examples on a fresh install.
+
+## Large library checks
+
+Book Sync uses the existing ZIP format for book archives up to 900 MiB. Larger ZIPs use 32 MiB
+objects under `book-parts/v1/` and a versioned `payload.parts.v1` or `epub.parts.v1` manifest.
+Clients without that support, including older iOS and Android builds, skip the split archive.
+Legacy copying tools must preserve the versioned manifest and its parts. A replacement that
+crosses the storage threshold requires a distinct import. Interrupted uploads can leave
+unreferenced parts on the server. [Video uploads](IOS_VIDEO.md) have their own namespace.
+
+For the large local tests, run the gate with `TEST_RUNNER_HOSHI_LARGE_BOOK_TEST=1` and
+`TEST_RUNNER_HOSHI_LARGE_VIDEO_TEST=1`. The local test server keeps its objects in memory.
+Allow several GiB of free memory and disk space. Normal runs exercise smaller fixtures.
+
+## Version and credentials
+
 Both Xcode configurations inherit the app’s marketing version and build number from [Version.xcconfig](../Version.xcconfig). Before the first upload from this checkout, check the latest build number for this version in App Store Connect.
 
 | Command | Result |
