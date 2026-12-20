@@ -2,7 +2,7 @@
 
 ## App Store submission
 
-Release candidate 1.2.0 (14) · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
+Release candidate 1.2.0 (15) · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 
 ## Three remaining tasks
 
@@ -59,7 +59,7 @@ If the submitted build includes Podcasts or private sync, disclose those feature
 
 ## Video
 
-The Video tab ([how it works](IOS_VIDEO.md)) is included in 1.2.0 (14). Complete these checks before submission.
+The Video tab ([how it works](IOS_VIDEO.md)) is included in 1.2.0 (15). Complete these checks before submission.
 
 - [ ] **VLCKit licence.** VLCKit is LGPL-2.1 and is linked as a separate dynamic framework. About and the README name it. Confirm that the notice, the pinned version (`4.0.0-a22`) and VideoLAN's published source meet the licence for a store binary, together with the release clearance above.
 - [ ] **A pre-release player.** VideoLAN has not published a stable VLCKit 4.0. Decide whether an alpha is acceptable in a store release, and play real files on a device before deciding.
