@@ -31,8 +31,10 @@ struct ReaderLoader: View {
     @Environment(\.dismissReader) private var dismissReader
     @State private var viewModel: ReaderLoaderViewModel
     private let isMokuro: Bool
+    private let replayTutorial: Bool
 
-    init(book: BookMetadata, usageLog: UsageLog = .shared) {
+    init(book: BookMetadata, usageLog: UsageLog = .shared, replayTutorial: Bool = false) {
+        self.replayTutorial = replayTutorial
         // Detect the on-disk content type (mokuro.json sidecar) as the source of truth, falling
         // back to the stored metadata hint for books whose directory can't be resolved yet.
         let detectedIsMokuro: Bool
@@ -50,7 +52,7 @@ struct ReaderLoader: View {
     var body: some View {
         Group {
             if isMokuro {
-                MangaReaderView(metadata: viewModel.book)
+                MangaReaderView(metadata: viewModel.book, replayTutorial: replayTutorial)
             } else if let readerModel = viewModel.readerModel {
                 ReaderView(viewModel: readerModel)
             } else if viewModel.loadFailed {

@@ -170,6 +170,38 @@ extension BookshelfNavigationUITests {
         }
     }
 
+    @MainActor func testSharedMangaWaitsForWelcomeAndSampleBeforeAskingForRecognition() throws {
+        continueAfterFailure = false
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).cbz")
+        // A ZIP containing a single one-pixel PNG and no text layer.
+        let archive = try XCTUnwrap(Data(base64Encoded: "UEsDBBQAAAAAAAAAIQBf5SOoRAAAAEQAAAAIAAAAcGFnZS5wbmeJUE5HDQoaCgAAAA1JSERSAAAAAQAAAAEIBAAAALUcDAIAAAALSURBVHjaY/z/HwADAwIA75reKgAAAABJRU5ErkJgglBLAQIUAxQAAAAAAAAAIQBf5SOoRAAAAEQAAAAIAAAAAAAAAAAAAACAAQAAAABwYWdlLnBuZ1BLBQYAAAAAAQABADYAAABqAAAAAAA="))
+        try archive.write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING_TUTORIAL"] = "1"
+        app.launchArguments = ["-suiManga.tutorial.completed", "NO", "-firstLaunchSetup.hasLaunched", "NO"]
+        app.launch()
+        let next = app.buttons["dictionary-setup-continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 20), app.debugDescription)
+        app.open(source)
+        let recognition = app.alerts["Recognize Japanese text?"]
+        XCTAssertFalse(recognition.waitForExistence(timeout: 1))
+        if !next.isHittable { app.swipeUp() }
+        next.tap()
+        let read = app.buttons["read-tutorial-manga"]
+        XCTAssertTrue(read.waitForExistence(timeout: 10))
+        if !read.isHittable { app.swipeUp() }
+        read.tap()
+        let back = app.buttons["manga-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertFalse(recognition.exists)
+        back.tap()
+        XCTAssertTrue(recognition.waitForExistence(timeout: 15), app.debugDescription)
+        recognition.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden() {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

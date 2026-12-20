@@ -82,13 +82,14 @@ struct MangaReaderView: View {
 
     init(
         metadata: BookMetadata,
+        replayTutorial: Bool = false,
         onAskAi: ((String) -> Void)? = nil,
         onTranslateCrop: ((AiChatImage) -> Void)? = nil
     ) {
         self.metadata = metadata
         self.onAskAi = onAskAi
         self.onTranslateCrop = onTranslateCrop
-        let model = MangaReaderViewModel(metadata: metadata)
+        let model = MangaReaderViewModel(metadata: metadata, replayTutorial: replayTutorial)
         let controller = MangaWebViewController()
         controller.startupTrace = model.startupTrace
         _model = State(initialValue: model)

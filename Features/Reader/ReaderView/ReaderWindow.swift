@@ -41,12 +41,13 @@ extension EnvironmentValues {
     }
 }
 
-@MainActor
+@Observable @MainActor
 final class ReaderWindow {
-    private weak var hostController: UIViewController?
+    @ObservationIgnored private weak var hostController: UIViewController?
     private var isDismissing = false
     private var pendingPresentation: (() -> Void)?
     private(set) var lifetime: ReaderWindowLifetime?
+    var isPresenting: Bool { lifetime != nil || isDismissing }
     
     func present<Content: View>(@ViewBuilder content: () -> Content, onDismiss: @escaping () -> Void) {
         if isDismissing {

@@ -710,7 +710,7 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         let config = UserConfig()
-        let host = UIHostingController(rootView: AnyView(BookshelfView(pendingImportURL: .constant(nil),
+        let host = UIHostingController(rootView: AnyView(BookshelfView(pendingImportURLs: .constant([]),
             pendingLookup: .constant(nil),
             pendingTab: .constant(nil), pendingTutorialBook: .constant(nil)).environment(config)))
         window.rootViewController = host

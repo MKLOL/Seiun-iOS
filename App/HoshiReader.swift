@@ -16,7 +16,7 @@ struct SeiunApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var firstLaunchSetup = FirstLaunchSetup.shared
     @State private var userConfig = UserConfig()
-    @State private var pendingImportURL: URL?
+    @State private var pendingImportURLs: [URL] = []
     @State private var pendingLookup: String?
     @State private var pendingTab: Int?
 
@@ -142,7 +142,7 @@ struct SeiunApp: App {
     
     private var bookshelf: some View {
         BookshelfView(
-                pendingImportURL: $pendingImportURL,
+                pendingImportURLs: $pendingImportURLs,
                 pendingLookup: $pendingLookup,
                 pendingTab: $pendingTab,
                 pendingTutorialBook: $pendingTutorialBook
@@ -193,8 +193,8 @@ struct SeiunApp: App {
                         VideoOpenedFile.removeInboxCopy(url)
                     }
                 }
-            } else {
-                pendingImportURL = url
+            } else if !pendingImportURLs.contains(url) {
+                pendingImportURLs.append(url)
             }
         }
     }

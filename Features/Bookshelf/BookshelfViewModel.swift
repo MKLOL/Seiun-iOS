@@ -47,8 +47,6 @@ class BookshelfViewModel {
     @ObservationIgnored private var ocrChoice: CheckedContinuation<MangaOCR.Mode, Error>?
     private(set) var pendingOCRConfirmation: URL?
     private(set) var isRecognizingManga = false
-    /// The archive the background import is reading now; it has already left the queue.
-    @ObservationIgnored private var activeMangaImport: URL?
     @ObservationIgnored private var mangaImportsCompleted = 0
     @ObservationIgnored private var mangaImportTotal = 0
 
@@ -436,7 +434,6 @@ class BookshelfViewModel {
                 var failed: [String] = []
                 while !pendingMangaImports.isEmpty {
                     let url = pendingMangaImports.removeFirst()
-                    activeMangaImport = url
                     do {
                         let directory = try BookStorage.getBooksDirectory()
                         let work = Task {
@@ -460,9 +457,8 @@ class BookshelfViewModel {
                     activeMangaTask = nil
                     isRecognizingManga = false
                     ScreenAwake.set(.mangaOCR, false)
-                    clearConsumedMangaInboxFile(url)
+                    clearConsumedInboxFile(url)
                     MokuroLinkDownload.removeConsumedFile(url)
-                    activeMangaImport = nil
                     mangaImportsCompleted += 1
                     if !pendingMangaImports.isEmpty { updateMangaImportProgress() }
                 }
@@ -509,14 +505,17 @@ class BookshelfViewModel {
         importBooksProgress = "Importing \(mangaImportsCompleted + 1) / \(mangaImportTotal)..."
     }
 
-    private func clearConsumedMangaInboxFile(_ source: URL) {
-        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL
+    /// Remove just the copy handed to this import. A second file may have arrived before
+    /// its Open In callback, or still be in use by an asynchronous import.
+    func clearConsumedInboxFile(
+        _ source: URL,
+        documentsDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    ) {
+        guard let documents = documentsDirectory else { return }
+        let inbox = documents.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("Inbox", isDirectory: true)
         let file = source.standardizedFileURL
-        guard file.deletingLastPathComponent() == inbox,
+        guard file.deletingLastPathComponent().resolvingSymlinksInPath() == inbox,
               !pendingMangaImports.contains(where: { $0.standardizedFileURL == file }) else { return }
-        // A newly shared or unrelated Inbox file may already be waiting. Remove only
-        // this source, once all queued uses have completed and security access ended.
         try? FileManager.default.removeItem(at: file)
     }
 
@@ -561,32 +560,6 @@ class BookshelfViewModel {
         }
         HttpSyncManager.shared.onPageTurnPersisted(book: book)
         loadBookProgress()
-    }
-    
-    func clearInbox() {
-        guard let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
-            return
-        }
-        
-        let inboxDirectory = documentsDirectory.appendingPathComponent("Inbox")
-        guard FileManager.default.fileExists(atPath: inboxDirectory.path(percentEncoded: false)),
-              let inboxContents = try? FileManager.default.contentsOfDirectory(
-                at: inboxDirectory,
-                includingPropertiesForKeys: nil
-              ) else {
-            return
-        }
-        
-        // Manga and Video files shared into the app are read asynchronously after this returns.
-        // Those imports remove their own Inbox copies once finished.
-        let inUse = pendingMangaImports + [activeMangaImport].compactMap { $0 }
-        let inUseFiles = Set(inUse.map(\.standardizedFileURL))
-        let inUseNames = Set(inUse.filter { $0.deletingLastPathComponent().lastPathComponent == "Inbox" }.map(\.lastPathComponent))
-        for item in inboxContents where !inUseFiles.contains(item.standardizedFileURL)
-            && !inUseNames.contains(item.lastPathComponent)
-            && !VideoLibraryStore.shared.hasQueuedImport(for: item) {
-            try? FileManager.default.removeItem(at: item)
-        }
     }
     
     func runSasayakiMatch(book: BookMetadata, srtURL: URL, searchWindow: Int) async throws -> SasayakiMatchData {

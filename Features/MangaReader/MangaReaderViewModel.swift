@@ -82,7 +82,12 @@ final class MangaReaderViewModel {
     var pageCount: Int { book?.pages.count ?? 0 }
     var title: String? { book?.title ?? metadata.title }
 
-    init(metadata: BookMetadata) {
+    // A deliberate tutorial launch starts at the greeting. Keep the shelf bookmark intact
+    // until the reader actually turns a page, even if a sync finishes in the meantime.
+    private var awaitingTutorialTurn: Bool
+
+    init(metadata: BookMetadata, replayTutorial: Bool = false) {
+        self.awaitingTutorialTurn = replayTutorial
         self.metadata = metadata
         self.startupTrace = MangaStartupTrace.forOpeningBook(metadata.id)
         self.renderCache = MangaPageRenderCache(imageLoader: imageLoader)
@@ -147,7 +152,8 @@ final class MangaReaderViewModel {
             startupTrace.mark("position_started")
             if let id = syncId(for: metadata) { positionSession = ReadingPositionRepository.shared.open(bookId: id, root: root) }
             let restored = (positionSession?.initialBookmark ?? BookStorage.loadBookmark(root: root))?.chapterIndex ?? 0
-            pageIndex = max(0, min(restored, max(0, parsedBook.pages.count - 1)))
+            awaitingTutorialTurn = awaitingTutorialTurn && parsed.demo
+            pageIndex = awaitingTutorialTurn ? 0 : max(0, min(restored, max(0, parsedBook.pages.count - 1)))
             startupTrace.mark("position_finished")
             isReady = true
             startupTrace.mark("statistics_started")
@@ -363,6 +369,7 @@ final class MangaReaderViewModel {
 
     func goToPage(_ index: Int, isTurn: Bool = false) {
         guard index != pageIndex, (0..<pageCount).contains(index) else { return }
+        awaitingTutorialTurn = false
         usage?.record(.page, source: isTurn ? nil : "jump", page: index + 1, from: pageIndex + 1, to: index + 1)
         // A spread turn completes every page that was on screen, including an odd page's partner.
         let shown = twoPageActive ? Self.spreadStart(pageIndex) : pageIndex
@@ -492,7 +499,8 @@ final class MangaReaderViewModel {
         bookmarkSaveTask = nil
         pendingBookmarkPage = nil
         if let id = syncId(for: metadata) { positionSession = ReadingPositionRepository.shared.open(bookId: id, root: bookRoot) }
-        guard let restored = (positionSession?.initialBookmark ?? BookStorage.loadBookmark(root: bookRoot))?.chapterIndex else { return }
+        guard !awaitingTutorialTurn,
+              let restored = (positionSession?.initialBookmark ?? BookStorage.loadBookmark(root: bookRoot))?.chapterIndex else { return }
         let index = max(0, min(restored, max(0, book.pages.count - 1)))
         // Another device's position is not a completed page here.
         if index != pageIndex { statistics?.pageChanged(currentPage: pagesRead, completedPages: 0) }

@@ -320,6 +320,30 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
                        "Only the complete volume is published; no staging directory survives")
     }
 
+    @MainActor func testSharedBookCleanupPreservesPendingInboxAndOriginalFiles() throws {
+        let files = FileManager.default
+        let documents = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+        try files.createDirectory(at: inbox, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: documents) }
+        let book = inbox.appendingPathComponent("book.epub")
+        let backup = inbox.appendingPathComponent("backup.apkg")
+        let pending = inbox.appendingPathComponent("pending.cbz")
+        let original = documents.appendingPathComponent("book.epub")
+        let bytes = Data("shared file".utf8)
+        for url in [book, backup, pending, original] { try bytes.write(to: url) }
+
+        let shelf = BookshelfViewModel()
+        shelf.clearConsumedInboxFile(book, documentsDirectory: documents)
+        XCTAssertFalse(files.fileExists(atPath: book.path))
+        XCTAssertEqual(try Data(contentsOf: backup), bytes)
+        shelf.clearConsumedInboxFile(backup, documentsDirectory: documents)
+        XCTAssertFalse(files.fileExists(atPath: backup.path))
+        shelf.clearConsumedInboxFile(original, documentsDirectory: documents)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertEqual(try Data(contentsOf: pending), bytes)
+    }
+
     @MainActor func testSharedMangaInboxSourceSurvivesUntilImportCompletesAndCleanupPreservesOtherFiles() async throws {
         let documents = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
         let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)

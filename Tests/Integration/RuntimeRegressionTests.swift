@@ -303,6 +303,38 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         pool.recycle(fresh)
     }
 
+    @MainActor func testTutorialReplayStartsAtGreetingAndBooksStillResumes() async throws {
+        let (root, book) = try mangaOpenFixture()
+        let key = "seiun.bookmarkCat.installation"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+
+        func openingPage(replay: Bool) async -> Int {
+            let model = MangaReaderViewModel(metadata: book, replayTutorial: replay)
+            defer { model.cancelPreload(); model.usage?.close() }
+            await model.load(controller: MangaWebViewController(), userConfig: UserConfig(), bookmarkRefresh: { _ in })
+            XCTAssertTrue(model.isReady)
+            let page = model.pageIndex
+            model.reloadAfterHttpBookmark()
+            XCTAssertEqual(model.pageIndex, page)
+            return page
+        }
+
+        let unregistered = await openingPage(replay: true)
+        XCTAssertEqual(unregistered, 1, "A reader-owned copy keeps its bookmark.")
+        let images = root.appendingPathComponent(FileNames.mokuroImages)
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        for index in 1...3 {
+            try Data([UInt8(index)]).write(to: images.appendingPathComponent("page-\(index).jpg"))
+        }
+        BookmarkCatDemo.register(id: book.id, root: root)
+        let tutorial = await openingPage(replay: true)
+        XCTAssertEqual(tutorial, 0)
+        XCTAssertEqual(BookStorage.loadBookmark(root: root)?.chapterIndex, 1)
+        let bookshelf = await openingPage(replay: false)
+        XCTAssertEqual(bookshelf, 1)
+    }
+
     @MainActor func testLocalMangaReadinessAndFirstDocumentDoNotWaitForBookmarkRefresh() async throws {
         let (root, book) = try mangaOpenFixture(), refresh = MangaOpenRefreshGate()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -34,11 +34,21 @@ struct BookshelfView: View {
     @State private var selectedBooks = Set<BookMetadata>()
     @State private var showBulkDeleteConfirmation = false
     @State private var sasayakiBook: BookMetadata?
-    @Binding var pendingImportURL: URL?
+    @Binding var pendingImportURLs: [URL]
     @Binding var pendingLookup: String?
     @Binding var pendingTab: Int?
     @Binding var pendingTutorialBook: BookMetadata?
     
+    // An image-only archive suspends until the shelf can present its OCR prompt. Wait for
+    // welcome and any sample reader to finish dismissing before starting an Open In request.
+    private var readyImportURL: URL? {
+        guard let first = pendingImportURLs.first,
+              !FirstLaunchSetup.shared.isBlockingPresentation, pendingTutorialBook == nil,
+              !readerWindow.isPresenting, viewModel.importBooksProgress == nil,
+              !viewModel.shouldShowError, !viewModel.shouldShowSuccess else { return nil }
+        return first
+    }
+
     private func importDownloadedManga() {
         // Wait until the sheet is gone so the recognition prompt can appear immediately.
         guard let url = downloadedManga else { return }
@@ -74,7 +84,7 @@ struct BookshelfView: View {
                                         showTitle: sections.count > 1,
                                         isSelecting: isSelecting,
                                         selectedBooks: $selectedBooks,
-                                        onOpen: openBook,
+                                        onOpen: { openBook($0) },
                                         onMatch: { sasayakiBook = $0 }
                                     )
                                 }
@@ -270,7 +280,7 @@ struct BookshelfView: View {
             setInitialTab = true
             viewModel.loadBooks()
             pendingTutorialBook = nil
-            openBook(book)
+            openBook(book, replayTutorial: true)
         }
         .onChange(of: pendingLookup, initial: true) { _, text in
             if let text {
@@ -284,29 +294,27 @@ struct BookshelfView: View {
                 pendingLookup = nil
             }
         }
-        .onChange(of: pendingImportURL) { _, url in
-            if let url {
-                navigationPath = NavigationPath()
-                let ext = url.pathExtension.lowercased()
-                if ext == "colpkg" || ext == "apkg" {
-                    Task {
-                        do {
-                            try await AnkiManager.shared.importAnkiBackupAsync(from: url)
-                        } catch {
-                            viewModel.errorMessage = error.localizedDescription
-                            viewModel.shouldShowError = true
-                        }
-                        viewModel.clearInbox()
-                    }
-                } else if ext == "cbz" || ext == "zip" {
-                    viewModel.importMangaBundles(result: .success([url]))
-                } else {
-                    viewModel.importBook(result: .success(url))
+        .task(id: readyImportURL) {
+            guard let url = readyImportURL, !Task.isCancelled else { return }
+            selectedTab = 0
+            setInitialTab = true
+            navigationPath = NavigationPath()
+            switch url.pathExtension.lowercased() {
+            case "colpkg", "apkg":
+                do {
+                    try await AnkiManager.shared.importAnkiBackupAsync(from: url)
+                } catch {
+                    viewModel.errorMessage = error.localizedDescription
+                    viewModel.shouldShowError = true
                 }
-                // Manga and Anki backup imports run on background workers and clear Inbox once done.
-                if ext != "cbz" && ext != "zip" && ext != "colpkg" && ext != "apkg" { viewModel.clearInbox() }
-                pendingImportURL = nil
+                viewModel.clearConsumedInboxFile(url)
+            case "cbz", "zip":
+                viewModel.importMangaBundles(result: .success([url]))
+            default:
+                viewModel.importBook(result: .success(url))
+                viewModel.clearConsumedInboxFile(url)
             }
+            if pendingImportURLs.first == url { pendingImportURLs.removeFirst() }
         }
         .alert("Recognize Japanese text?", isPresented: Binding(
             get: { viewModel.pendingOCRConfirmation != nil },
@@ -360,10 +368,10 @@ struct BookshelfView: View {
         }
     }
     
-    private func openBook(_ book: BookMetadata) {
+    private func openBook(_ book: BookMetadata, replayTutorial: Bool = false) {
         MangaStartupTrace.bookSelected(book.id)
         readerWindow.present {
-            ReaderLoader(book: book).environment(userConfig)
+            ReaderLoader(book: book, replayTutorial: replayTutorial).environment(userConfig)
         } onDismiss: {
             viewModel.loadBooks()
         }
