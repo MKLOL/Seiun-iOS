@@ -118,7 +118,9 @@ import Observation
                 Task { @MainActor in self.report(id, token: token, .downloading(fraction)) }
             }
             try Task.checkCancellation()
-            guard tasks[id]?.token == token else { return }
+            guard source().scope == current.scope, tasks[id]?.token == token else { return }
+            let bytes = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard bytes > 0, entry.audioBytes == Int64(bytes) else { throw RecordingBackupError.invalid }
             try library.restore(entry.meta, audio: staged, transcript: transcript)
         }
     }
@@ -131,7 +133,7 @@ import Observation
         run(id, .downloading(0), current) { [self] token in
             let transcript = try await current.store.transcript(entry)
             try Task.checkCancellation()
-            guard tasks[id]?.token == token else { return }
+            guard source().scope == current.scope, tasks[id]?.token == token else { return }
             try library.applyBackup(entry.meta, transcript: transcript)
         }
     }
@@ -159,7 +161,10 @@ import Observation
         errors[id] = nil
         activity[id] = start
         let task = Task {
-            do { try await work(token) }
+            do {
+                try Task.checkCancellation()
+                if source().scope == current.scope { try await work(token) }
+            }
             catch is CancellationError {}
             catch {
                 if !Task.isCancelled, scope == current.scope, tasks[id]?.token == token {

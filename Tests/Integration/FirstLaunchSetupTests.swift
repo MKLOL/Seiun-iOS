@@ -53,7 +53,7 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let books = directory.appendingPathComponent("Books", isDirectory: true)
-        let dictionaries = directory.appendingPathComponent("Term", isDirectory: true)
+        let dictionaries = directory.appendingPathComponent("Dictionaries/Term", isDirectory: true)
         try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
         let manga = try XCTUnwrap(NSDataAsset(name: "BookmarkCat")?.data)
         let glossary = try XCTUnwrap(NSDataAsset(name: "BookmarkCatGlossary")?.data)
@@ -69,6 +69,8 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         }
         let glossaryFolder = dictionaries.appendingPathComponent(TutorialManga.glossaryTitle)
         XCTAssertTrue(DictionaryDownloads.isImportedDictionary(at: glossaryFolder))
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: .default))
+        XCTAssertTrue(backupMatches("Dictionaries", staging: dictionaries.deletingLastPathComponent(), fileManager: .default))
         var query = DictionaryQuery()
         query.add_term_dict(std.string(glossaryFolder.path(percentEncoded: false)))
         XCTAssertFalse(Array(query.query(std.string("しおり"))).isEmpty)

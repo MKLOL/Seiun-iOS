@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Sui_Manga
 
 nonisolated final class RecentParitySafetyTests: XCTestCase {
@@ -107,7 +108,25 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
             for file in files {
                 let url = folder.appendingPathComponent(file)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data("{}".utf8).write(to: url)
+                if url.lastPathComponent == FileNames.metadata {
+                    let book = url.deletingLastPathComponent()
+                    let name = book.lastPathComponent
+                    let metadata = BookMetadata(title: name, cover: nil, folder: name, lastAccess: .now)
+                    try JSONEncoder().encode(metadata).write(to: url)
+                    let container = book.appendingPathComponent("META-INF/container.xml")
+                    try FileManager.default.createDirectory(at: container.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data("<container/>".utf8).write(to: container)
+                } else if url.lastPathComponent == "index.json" {
+                    let dictionary = url.deletingLastPathComponent()
+                    let index = DictionaryIndex(title: dictionary.lastPathComponent, format: 3, revision: "1",
+                                                isUpdatable: false, indexUrl: "", downloadUrl: "")
+                    try JSONEncoder().encode(index).write(to: url)
+                    for bank in [".hoshidicts_1", "blobs.bin", "hash.table"] {
+                        try Data([1]).write(to: dictionary.appendingPathComponent(bank))
+                    }
+                } else {
+                    try Data("{}".utf8).write(to: url)
+                }
             }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return folder
@@ -132,6 +151,36 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
             XCTAssertFalse(backupMatches(folder, staging: emptyLibrary, fileManager: .default), "nothing to restore over \(folder)")
             XCTAssertFalse(backupMatches(folder, staging: unrelated, fileManager: .default), "an unrelated archive over \(folder)")
         }
+    }
+
+    func testRestoreRejectsIncompleteCollectionsBeforeReplacingAnything() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        for kind in ["Term", "Pitch", "Frequency"] {
+            try fm.createDirectory(at: root.appendingPathComponent(kind), withIntermediateDirectories: true)
+        }
+        XCTAssertFalse(backupMatches("Dictionaries", staging: root, fileManager: fm))
+        let dict = root.appendingPathComponent("Term/Incomplete")
+        try fm.createDirectory(at: dict, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: dict.appendingPathComponent("index.json"))
+        XCTAssertFalse(backupMatches("Dictionaries", staging: root, fileManager: fm))
+
+        let books = root.appendingPathComponent("Books")
+        let book = books.appendingPathComponent("Novel")
+        try fm.createDirectory(at: book, withIntermediateDirectories: true)
+        let metadata = book.appendingPathComponent(FileNames.metadata)
+        try Data("{}".utf8).write(to: metadata)
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
+        let valid = BookMetadata(title: "Novel", cover: nil, folder: "Novel", lastAccess: .now)
+        try JSONEncoder().encode(valid).write(to: metadata)
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm), "Metadata alone is not a book.")
+        let container = book.appendingPathComponent("META-INF/container.xml")
+        try fm.createDirectory(at: container.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("<container/>".utf8).write(to: container)
+        let mismatched = BookMetadata(title: "Novel", cover: nil, folder: "Other", lastAccess: .now)
+        try JSONEncoder().encode(mismatched).write(to: metadata)
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
     }
 
     func testRecoverInterruptedBackupRestoresMissingFolderAndCleansOrphans() throws {
@@ -310,5 +359,189 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
         XCTAssertFalse(shelf.shouldShowError, shelf.errorMessage)
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         XCTAssertEqual(try Data(contentsOf: unrelated), bytes)
+    }
+}
+
+nonisolated final class MangaOCRTests: XCTestCase {
+    @MainActor private func scans(in root: URL) throws -> URL {
+        let source = root.appendingPathComponent("Volume 1.5")
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 256), format: format).pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 128, height: 256))
+        }
+        for name in ["pages/10.png", "pages/2.png", ".preview.png", "__MACOSX/cover.png"] {
+            let file = source.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: file)
+        }
+        return source
+    }
+
+    @MainActor func testScansUseNaturalPageOrderAndImageCoordinatesAfterConsent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try scans(in: root)
+        let books = root.appendingPathComponent("Books")
+        var asked = 0, pages: [Int] = []
+        let book = try await MokuroImportWorker().importForShelf(from: source, booksDirectory: books, recognize: { image, mode in
+            XCTAssertEqual(mode, .fast)
+            XCTAssertFalse(Thread.isMainThread)
+            XCTAssertEqual(image.width, 128)
+            return [
+                MangaOCR.Line(text: " 日本語 ", bounds: CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.125)),
+                MangaOCR.Line(text: "縦書き", bounds: CGRect(x: 0.75, y: 0.125, width: 0.125, height: 0.5)),
+                MangaOCR.Line(text: " ", bounds: CGRect(x: 0, y: 0, width: 1, height: 1))
+            ]
+        }, consent: {
+            asked += 1
+            return .fast
+        }, progress: { page, total in
+            XCTAssertEqual(total, 2)
+            pages.append(page)
+        })
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(pages, [1, 2])
+        XCTAssertEqual(book.title, "Volume 1.5")
+        let installed = books.appendingPathComponent(try XCTUnwrap(book.folder))
+        let parsed = try MokuroBookParser().parse(bookRoot: installed)
+        XCTAssertEqual(parsed.pages.map(\.imagePath), ["images/2.png", "images/10.png"])
+        let page = try XCTUnwrap(parsed.pages.first)
+        XCTAssertEqual([page.imageWidth, page.imageHeight], [128, 256])
+        XCTAssertEqual(page.textBoxes.map(\.lines), [["日本語"], ["縦書き"]])
+        let horizontal = try XCTUnwrap(page.textBoxes.first)
+        XCTAssertEqual([horizontal.left, horizontal.top, horizontal.width, horizontal.height], [32, 96, 64, 32])
+        XCTAssertEqual(page.textBoxes.map(\.vertical), [false, true])
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: .default))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.appendingPathComponent(FileNames.mokuro).path))
+    }
+
+    @MainActor func testAccurateAddsSmallTextFromOverlappingTilesWithoutDuplicatingPageResults() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let page = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 1024, height: 1024), format: format)
+            .image { _ in }.cgImage)
+        let read: MangaOCR.Recognizer = { image, _ in
+            if image.width == 1024 {
+                return [.init(text: "大きい", bounds: CGRect(x: 0.125, y: 0.5, width: 0.125, height: 0.125))]
+            }
+            return [.init(text: "小さい", bounds: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))]
+        }
+        let fast = try MangaOCR.lines(in: page, mode: .fast, recognize: read)
+        XCTAssertEqual(fast.map(\.text), ["大きい"])
+        let accurate = try MangaOCR.lines(in: page, mode: .accurate, recognize: read)
+        XCTAssertEqual(accurate.map(\.text), ["大きい", "小さい", "小さい", "小さい"])
+        XCTAssertEqual(Set(accurate.map(\.bounds.origin.x)), [0.125, 0.5])
+        XCTAssertEqual(Set(accurate.map(\.bounds.origin.y)), [0.125, 0.5])
+    }
+
+    @MainActor func testImageOnlyArchiveCanBeReadWithoutRunningVision() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try scans(in: root)
+        let archive = root.appendingPathComponent("Scanned.cbz")
+        var error: NSError?
+        var copyFailure: Error?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: .forUploading, error: &error) { zip in
+            do { try FileManager.default.copyItem(at: zip, to: archive) }
+            catch { copyFailure = error }
+        }
+        if let error { throw error }
+        if let copyFailure { throw copyFailure }
+        let books = root.appendingPathComponent("Books")
+        let worker = MokuroImportWorker()
+        let book = try await worker.importForShelf(from: archive, booksDirectory: books, recognize: { _, _ in
+            XCTFail("OCR must be opt-in.")
+            return []
+        }, consent: { .images }, progress: { _, _ in })
+        XCTAssertEqual(book.title, "Scanned")
+        let installed = books.appendingPathComponent(try XCTUnwrap(book.folder))
+        let parsed = try MokuroBookParser().parse(bookRoot: installed)
+        XCTAssertEqual(parsed.pages.count, 2)
+        XCTAssertTrue(parsed.pages.allSatisfy { $0.textBoxes.isEmpty })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
+    }
+
+    @MainActor func testMoreDetailedReimportKeepsOldProgressAndDeduplicatesSubsequentImports() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try scans(in: root)
+        let books = root.appendingPathComponent("Books")
+        let worker = MokuroImportWorker()
+        func load(_ mode: MangaOCR.Mode) async throws -> BookMetadata {
+            try await worker.importForShelf(from: source, booksDirectory: books, recognize: { _, mode in
+                [.init(text: mode == .fast ? "日" : "日本", bounds: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))]
+            }, consent: { mode }, progress: { _, _ in })
+        }
+        let original = try await load(.images)
+        let originalRoot = books.appendingPathComponent(try XCTUnwrap(original.folder))
+        let bookmark = originalRoot.appendingPathComponent("bookmark.json")
+        let bytes = Data(#"{"progress":0.5}"#.utf8)
+        try bytes.write(to: bookmark)
+        let fast = try await load(.fast)
+        let accurate = try await load(.accurate)
+        let repeated = try await load(.accurate)
+        XCTAssertNotEqual(original.id, fast.id)
+        XCTAssertNotEqual(fast.id, accurate.id)
+        XCTAssertEqual(accurate.id, repeated.id)
+        XCTAssertEqual(try Data(contentsOf: bookmark), bytes)
+        let installed = books.appendingPathComponent(try XCTUnwrap(accurate.folder))
+        let parsed = try MokuroBookParser().parse(bookRoot: installed)
+        XCTAssertEqual(parsed.pages.first?.textBoxes.first?.lines, ["日本"])
+    }
+
+    @MainActor func testExistingMokuroBypassesTheOfferAndPreservesTheOriginalText() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try scans(in: root)
+        let json = #"{"title":"Original","pages":[{"img_path":"pages/2.png","img_width":128,"img_height":256,"blocks":[{"box":[1,2,40,80],"lines":["原文"]}]}]}"#
+        try Data(json.utf8).write(to: source.appendingPathComponent("Volume.mokuro"))
+        let books = root.appendingPathComponent("Books")
+        let book = try await MokuroImportWorker().importForShelf(from: source, booksDirectory: books,
+            consent: { XCTFail("The provided text should win."); return .images },
+            progress: { _, _ in XCTFail("No OCR should run.") })
+        let installed = books.appendingPathComponent(try XCTUnwrap(book.folder))
+        let parsed = try MokuroBookParser().parse(bookRoot: installed)
+        XCTAssertEqual(parsed.pages.first?.textBoxes.first?.lines, ["原文"])
+    }
+
+    @MainActor func testShelfCancellationResolvesThePromptAndPreservesTheSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try scans(in: root)
+        let shelf = BookshelfViewModel()
+        shelf.importMangaBundles(result: .success([source]))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while shelf.pendingOCRConfirmation == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(shelf.pendingOCRConfirmation, source)
+        XCTAssertFalse(shelf.isRecognizingManga)
+        shelf.cancelOCR()
+        shelf.declineOCR() // A second dismissal must not resume the continuation again.
+        while shelf.importBooksProgress != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(shelf.pendingOCRConfirmation)
+        XCTAssertNil(shelf.importBooksProgress)
+        XCTAssertFalse(shelf.shouldShowError)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.appendingPathComponent("pages/2.png").path))
+    }
+
+    @MainActor func testCancellingBetweenPagesPublishesNothing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try scans(in: root)
+        let books = root.appendingPathComponent("Books")
+        let attempt = Task {
+            try await MokuroImportWorker().importForShelf(from: source, booksDirectory: books, recognize: { _, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return []
+            }, consent: { .accurate }, progress: { page, _ in XCTAssertEqual(page, 1) })
+        }
+        do { _ = try await attempt.value; XCTFail("A cancelled volume must not be installed.") }
+        catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: books.path))
     }
 }

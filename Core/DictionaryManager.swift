@@ -45,11 +45,11 @@ class DictionaryManager {
             }
         }
         loadDictionaries()
-        loadCollapsedDictionaries()
         rebuildLookupQuery()
     }
     
     func loadDictionaries() {
+        loadCollapsedDictionaries()
         updatableDictionaries = []
         let storedTermDicts = (try? getDictionariesFromStorage(type: .term)) ?? []
         let storedFreqDicts = (try? getDictionariesFromStorage(type: .frequency)) ?? []
@@ -153,6 +153,7 @@ class DictionaryManager {
     }
     
     private func loadCollapsedDictionaries() {
+        collapsedDictionaries = []
         do {
             let configURL = try Self.getDictionariesDirectory()
                 .appendingPathComponent(Self.collapsedConfig)

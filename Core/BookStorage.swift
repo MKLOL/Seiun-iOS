@@ -201,6 +201,11 @@ struct BookStorage {
     /// modification date or size changes, which every write does.
     private static var decodedFiles: [String: (stamp: Date, size: Int, value: Any)] = [:]
 
+    /// An archive can replace a file with one having exactly the same date and size.
+    static func clearDecodedFiles() {
+        decodedFiles.removeAll()
+    }
+
     private static func decodeRemembered<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         let path = url.path(percentEncoded: false)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),

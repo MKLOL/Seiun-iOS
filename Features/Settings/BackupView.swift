@@ -157,6 +157,11 @@ struct BackupView: View {
     }
     
     private func restoreFolder(from url: URL, to folder: String) {
+        if folder == "Dictionaries", DictionaryManager.shared.isImporting || DictionaryManager.shared.isUpdating {
+            alertTitle = "Not restored"
+            restoreFailure = "Wait for dictionary imports and updates to finish before restoring."
+            return
+        }
         if folder == "Books", HttpSyncActiveBooks.hasAny {
             alertTitle = "Not restored"
             restoreFailure = "Close any open book before restoring a backup."
@@ -207,7 +212,7 @@ struct BackupView: View {
                     if folder == "Books" {
                         // Strip transient HTTP sync caches from restored backups so stale sync
                         // bookkeeping from another install never conflicts with this device.
-                        for name in staged where name.hasPrefix(".http_sync") {
+                        for name in staged where name.hasPrefix(".http_sync") || name == ".http-sync-downloads" {
                             try? fm.removeItem(at: staging.appendingPathComponent(name))
                         }
                     }
@@ -220,9 +225,7 @@ struct BackupView: View {
                     }
                 } else {
                     restored = false
-                    failure = folder == "Books"
-                        ? "This file is not a backup of books. Nothing was changed."
-                        : "This file is not a backup of dictionaries. Nothing was changed."
+                    failure = "This file does not contain a complete backup of \(folder.lowercased()). Nothing was changed."
                 }
             } else {
                 restored = false
@@ -233,12 +236,14 @@ struct BackupView: View {
                 alertTitle = "Not restored"
                 restoreFailure = failure
                 if restored {
-                    DictionaryManager.shared.loadDictionaries()
-                    DictionaryManager.shared.rebuildLookupQuery()
-                    NotificationCenter.default.post(name: .hoshiLibraryChanged, object: nil)
                     if folder == "Books" {
+                        BookStorage.clearDecodedFiles()
                         NotificationCenter.default.post(name: .readingStatisticsChanged, object: destination)
+                    } else {
+                        DictionaryManager.shared.loadDictionaries()
+                        DictionaryManager.shared.rebuildLookupQuery()
                     }
+                    NotificationCenter.default.post(name: .hoshiLibraryChanged, object: nil)
                 }
                 if suspendSync {
                     HttpSyncManager.shared.resumePolling()
@@ -248,20 +253,51 @@ struct BackupView: View {
     }
 }
 
-/// Whether an unpacked backup holds what its target stores: books are folders with their
-/// metadata, dictionaries are sorted into folders by kind.
+/// Check the same metadata and files that the bookshelf and dictionary manager will
+/// load after the swap. Empty dictionary kind folders exist even on a fresh install.
 nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: FileManager) -> Bool {
-    let entries = (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-    let directories = entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-    // The folder names of `DictionaryType`.
-    let dictionaryKinds: Set<String> = ["Term", "Frequency", "Pitch"]
-    func isBook(_ directory: URL) -> Bool {
-        fm.fileExists(atPath: directory.appendingPathComponent(FileNames.metadata).path(percentEncoded: false))
+    func directories(in root: URL) throws -> [URL] {
+        try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
+            .filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
     }
-    // A book can be titled "Pitch"; its folder holds the book's metadata, a dictionary kind's does not.
-    let holdsDictionaries = directories.contains { dictionaryKinds.contains($0.lastPathComponent) && !isBook($0) }
-    if folder == "Dictionaries" { return holdsDictionaries }
-    return !holdsDictionaries && directories.contains(where: isBook)
+    func nonemptyFile(_ file: URL) -> Bool {
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
+        return values.isRegularFile == true && (values.fileSize ?? 0) > 0
+    }
+    guard let entries = try? directories(in: staging) else { return false }
+    let roots = entries.filter { $0.lastPathComponent != "__MACOSX" }
+    let decoder = JSONDecoder()
+    switch folder {
+    case "Books":
+        return !roots.isEmpty && roots.allSatisfy { root in
+            guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
+                  let book = try? decoder.decode(BookMetadata.self, from: data),
+                  book.folder == root.lastPathComponent else { return false }
+            switch book.resolvedContentType {
+            case .epub: return nonemptyFile(root.appendingPathComponent("META-INF/container.xml"))
+            case .mokuro:
+                let images = root.appendingPathComponent(FileNames.mokuroImages)
+                return nonemptyFile(root.appendingPathComponent(FileNames.mokuro))
+                    && (try? fm.contentsOfDirectory(at: images, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+                        .contains(where: nonemptyFile)) == true
+            }
+        }
+    case "Dictionaries":
+        var hasDictionary = false
+        for kind in roots {
+            guard DictionaryType(rawValue: kind.lastPathComponent) != nil,
+                  !fm.fileExists(atPath: kind.appendingPathComponent(FileNames.metadata).path),
+                  let dictionaries = try? directories(in: kind) else { return false }
+            for dictionary in dictionaries {
+                guard DictionaryDownloads.isImportedDictionary(at: dictionary),
+                      let data = try? Data(contentsOf: dictionary.appendingPathComponent("index.json")),
+                      (try? decoder.decode(DictionaryIndex.self, from: data)) != nil else { return false }
+                hasDictionary = true
+            }
+        }
+        return hasDictionary
+    default: return false
+    }
 }
 
 nonisolated func replaceRestoredFolder(staging: URL, destination: URL, fileManager fm: FileManager) throws {

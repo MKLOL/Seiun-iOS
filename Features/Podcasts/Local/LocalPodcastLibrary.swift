@@ -14,7 +14,7 @@ nonisolated struct LocalPodcastEpisode: Codable, Identifiable, Equatable, Sendab
 
     /// The shape the shared player and transcript screen work with.
     var episode: PodcastEpisode {
-        PodcastEpisode(id: id, title: title, publishedAt: "", durationSeconds: Int(durationSeconds.rounded()),
+        PodcastEpisode(id: id, title: title, publishedAt: "", durationSeconds: Int(exactly: durationSeconds.rounded()) ?? 0,
                        status: "ready", transcript: true)
     }
 }
@@ -142,6 +142,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
 
     /// Copies the chosen file into the library. The original stays where the reader keeps it.
     @discardableResult func importAudio(from source: URL) async throws -> LocalPodcastEpisode {
+        guard !writesBlocked else { throw LocalPodcastError.storage }
         let fileExtension = source.pathExtension.lowercased()
         guard Self.audioExtensions.contains(fileExtension) else { throw LocalPodcastError.notAudio }
         let id = SHA256.hash(data: Data(UUID().uuidString.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -196,8 +197,13 @@ nonisolated enum LocalPodcastError: LocalizedError {
 
     func rename(_ id: String, to title: String) {
         guard let index = episodes.firstIndex(where: { $0.id == id }), let title = PodcastRules.display(title) else { return }
+        let previousTitle = episodes[index].title
         episodes[index].title = title
-        try? saveIndex(); revision += 1
+        do { try saveIndex() } catch {
+            episodes[index].title = previousTitle
+            return
+        }
+        revision += 1
     }
 
     func delete(_ id: String) {
@@ -258,10 +264,15 @@ nonisolated enum LocalPodcastError: LocalizedError {
     /// Installs a recording fetched from a backup under the id it was backed up with, so the
     /// same recording is recognised on every device. `staged` is moved into the library.
     @discardableResult func restore(_ meta: RecordingBackupMeta, audio staged: URL, transcript: Data?) throws -> LocalPodcastEpisode {
-        guard meta.isUsable, !episodes.contains(where: { $0.id == meta.id }), let directory = directory(meta.id) else { throw LocalPodcastError.storage }
+        guard !writesBlocked, meta.isUsable, !episodes.contains(where: { $0.id == meta.id }),
+              let directory = directory(meta.id) else { throw LocalPodcastError.storage }
+        // A missing index entry does not mean there is no local copy. Only clean up a
+        // directory that this restore created, never an unindexed recording.
         do {
-            try? FileManager.default.removeItem(at: directory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        } catch { throw LocalPodcastError.storage }
+        do {
             try FileManager.default.moveItem(at: staged, to: directory.appendingPathComponent("audio." + meta.fileExtension))
             // An unreadable transcript is left out; the recording can be transcribed again.
             if let transcript, PodcastTranscript.parse(data: transcript, episodeID: meta.id) != nil, let url = transcriptURL(meta.id) {

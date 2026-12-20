@@ -13,7 +13,7 @@ nonisolated struct RecordingBackupMeta: Codable, Equatable, Sendable {
     /// Nothing from a backup is trusted before it names a recording this app could have made.
     var isUsable: Bool {
         version == 1 && PodcastRules.validID(id) && LocalPodcastLibrary.audioExtensions.contains(fileExtension)
-            && durationSeconds.isFinite && durationSeconds >= 0 && PodcastRules.display(title) != nil
+            && durationSeconds >= 0 && Int(exactly: durationSeconds.rounded()) != nil && PodcastRules.display(title) != nil
     }
 }
 
