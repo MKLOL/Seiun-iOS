@@ -117,12 +117,21 @@ private struct StreakSections: View {
     @ScaledMetric(relativeTo: .title2) private var flameSize = 34
 
     private static func minutes(_ value: Int) -> String { value == 1 ? "1 minute" : "\(value) minutes" }
-    private static func hourLabel(_ hour: Int) -> String {
-        let utc = StatisticsZone.calendar(zone: TimeZone(secondsFromGMT: 0)!)
-        return StatisticsZone.display(ReadingDay.boundary(on: Date(timeIntervalSince1970: 0), resetHour: hour, calendar: utc), dateStyle: .none, timeStyle: .short, calendar: utc)
+    @Environment(\.locale) private var locale
+    private var hourLabels: [String] {
+        // A fixed UTC day avoids DST gaps. Use one formatter for all 24 labels
+        // to retain each locale’s short time style, including leading zeros.
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let formatter = DateFormatter()
+        formatter.calendar = StatisticsZone.calendar(zone: utc)
+        formatter.timeZone = utc
+        formatter.locale = locale
+        formatter.timeStyle = .short
+        return (0..<24).map { formatter.string(from: Date(timeIntervalSince1970: Double($0) * 3600)) }
     }
 
     var body: some View {
+        let labels = hourLabels
         let goalMinutes = ReadingDay.normalizedGoal(goal)
         let maximumMinutes = max(120, goalMinutes)
         let streak = ReadingStreakCache.shared.compute(older: days.older, recent: days.recent, historyRevision: days.revision,
@@ -198,7 +207,7 @@ private struct StreakSections: View {
         }
         Section {
             Picker("Day resets at", selection: Binding(get: { resetHour }, set: { StatisticsPreferencesStore.choose(reset: $0) })) {
-                ForEach(0..<24, id: \.self) { hour in Text(Self.hourLabel(hour)).tag(hour) }
+                ForEach(0..<24, id: \.self) { hour in Text(labels[hour]).tag(hour) }
             }
             .accessibilityIdentifier("statistics-day-reset")
             let historical = Date.now < ReadingDay.travelCutover(resetHour: resetHour)
@@ -208,7 +217,7 @@ private struct StreakSections: View {
         } header: {
             Text("Reading day")
         } footer: {
-            Text("Through October 31, 2026, reading uses the previous statistics time zone. Starting November 1, reading uses the time zone where you read. Reading before \(Self.hourLabel(resetHour)) counts toward the previous day.")
+            Text("Through October 31, 2026, reading uses the previous statistics time zone. Starting November 1, reading uses the time zone where you read. Reading before \(labels[min(23, max(0, resetHour))]) counts toward the previous day.")
         }
     }
 }

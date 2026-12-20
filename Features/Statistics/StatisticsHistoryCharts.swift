@@ -9,9 +9,8 @@ struct ReadingHeatmap: View {
     @ScaledMetric(relativeTo: .caption2) private var labelWidth = 28
     private let gap: CGFloat = 3
 
-    private struct Cell: Identifiable {
+    private struct Cell {
         let week: Int, weekday: Int, date: Date, seconds: Double
-        var id: Int { week * 7 + weekday }
     }
     static func color(_ level: Int) -> Color {
         level == 0 ? Color(.systemFill) : Color.accentColor.opacity([0.35, 0.55, 0.8, 1][level - 1])
@@ -55,16 +54,19 @@ struct ReadingHeatmap: View {
                                 .frame(width: labelWidth, height: step, alignment: .leading)
                         }
                     }
-                    Chart(cells) { cell in
-                        RectangleMark(x: .value("Week", Double(cell.week)), y: .value("Weekday", Double(6 - cell.weekday)),
-                                      width: .fixed(step - gap), height: .fixed(step - gap))
-                            .foregroundStyle(Self.color(StatisticsMath.heatmapLevel(cell.seconds, maximum: maximum)))
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    // This grid has fixed positions and a single accessibility summary.
+                    // Draw it in one pass instead of laying out 112 chart marks on scroll.
+                    Canvas { context, _ in
+                        let side = step - gap
+                        let tile = Path(roundedRect: CGRect(x: gap / 2, y: gap / 2, width: side, height: side),
+                                        cornerRadius: min(3, side / 2))
+                        let shades = (0...4).map { GraphicsContext.Shading.color(Self.color($0)) }
+                        for cell in cells {
+                            let level = StatisticsMath.heatmapLevel(cell.seconds, maximum: maximum)
+                            context.fill(tile.offsetBy(dx: CGFloat(cell.week) * step, dy: CGFloat(cell.weekday) * step),
+                                         with: shades[level])
+                        }
                     }
-                    .chartXScale(domain: -0.5...15.5)
-                    .chartYScale(domain: -0.5...6.5)
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
                     .frame(width: step * 16, height: step * 7)
                 }
             }
@@ -117,10 +119,14 @@ struct WeekdayReadingChart: View {
         let calendar = StatisticsZone.calendar
         // 1 January 2024 was a Monday; only the weekdays of the week after it matter.
         let monday = calendar.date(from: DateComponents(year: 2024, month: 1, day: 1))!
+        let totals = days.reduce(into: [Double](repeating: 0, count: 8)) { totals, day in
+            let weekday = calendar.component(.weekday, from: day.date)
+            totals[weekday] = StatisticsNumbers.adding(totals[weekday], day.seconds)
+        }
         let rows = (0..<7).map { offset in
             let date = ReadingDay.shift(monday, by: offset, calendar: calendar)
             let weekday = calendar.component(.weekday, from: date)
-            return Row(id: String(offset), date: date, seconds: days.filter { calendar.component(.weekday, from: $0.date) == weekday }.reduce(0.0) { StatisticsNumbers.adding($0, $1.seconds) })
+            return Row(id: String(offset), date: date, seconds: totals[weekday])
         }
         let maximum = max(1, rows.map(\.seconds).max() ?? 0)
         if typeSize.isAccessibilitySize {
