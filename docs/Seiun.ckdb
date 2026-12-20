@@ -1,0 +1,19 @@
+// Seiun • iCloud.com.ristache.seiun
+// Private databases only. No public record grants.
+// These types supplement the existing schema. Preserve any other definitions.
+DEFINE SCHEMA
+
+RECORD TYPE ReadingStatisticsDay (
+    payload BYTES
+);
+
+RECORD TYPE PodcastRecording (
+    title STRING,
+    addedAt TIMESTAMP,
+    durationSeconds DOUBLE,
+    fileExtension STRING,
+    audioBytes INT64,
+    transcriptHash STRING,
+    audio ASSET,
+    transcript ASSET
+);
