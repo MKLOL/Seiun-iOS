@@ -84,6 +84,28 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         XCTAssertLessThan(try JSONEncoder().encode(veryLarge).count, BookSyncVideo.indexLimit)
         let listing = try await cloud.list()
         XCTAssertEqual(listing, [entry])
+        // Edit the last part after the first pass and before the second read.
+        // A failed retry must leave every byte of the existing entry restorable.
+        let local = try source.resolve(first)
+        let modified = expectation(description: "changed final part")
+        do {
+            _ = try await cloud.upload(files) { fraction in
+                guard fraction <= 0.95 * Double(BookSyncVideo.partBytes) / Double(byteCount) else { return }
+                do {
+                    let edit = try FileHandle(forWritingTo: local)
+                    defer { try? edit.close() }
+                    try edit.seek(toOffset: UInt64(byteCount - 1))
+                    try edit.write(contentsOf: Data([1]))
+                    modified.fulfill()
+                } catch { XCTFail("Could not edit test source: \(error)") }
+            }
+            XCTFail("An upload must reject a file modified between passes.")
+        } catch VideoTransferError.changed {}
+        await fulfillment(of: [modified], timeout: 2)
+        let repair = try FileHandle(forWritingTo: local)
+        try repair.seek(toOffset: UInt64(byteCount - 1))
+        try repair.write(contentsOf: Data([0]))
+        try repair.close()
         let restored = VideoLibraryStore(directory: root.appendingPathComponent("second"))
         let download = try await cloud.download(entry, to: root.appendingPathComponent("staging")) { _ in }
         do {

@@ -45,11 +45,11 @@ Open the cloud button on Video. Connect a private library and choose an episode 
 device**. Confirm **Upload all three files**. On another device, open the same library, select the
 episode under **In Book Sync** and keep the sheet open until the transfer finishes. Uploading again
 updates the shared copy. Local removal leaves that copy intact. A listing fetches metadata only.
-Everyone with access to the account can download its videos. Playback history stays local.
+Seiun prevents automatic screen locking during the transfer. Keep the app in the foreground. Everyone with access to the account can download its videos. Playback history stays local.
 
 `BookSyncVideo.swift` streams independent 32 MiB parts through the existing HTTP key-value API.
 The app sets no cap on total movie bytes. Available disk, provider quotas, network timeouts and
-the safety limit of 50 MB per subtitle still apply. A retry reuses matching segments. The small
+the safety limit of 50 MB per subtitle still apply. A retry reuses matching segments. A file that changes between reads cannot overwrite a previously published segment with different bytes. The small
 catalogue entry under `videos/v1/index/` is published after the movie and both subtitle objects
 are verified. Abandoned uploads may leave unlisted parts on the service. A download checks both
 tracks and the whole movie digest before installing in the app. This is a Seiun transfer format.

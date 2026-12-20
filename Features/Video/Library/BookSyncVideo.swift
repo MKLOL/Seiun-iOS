@@ -74,14 +74,34 @@ nonisolated struct BookSyncVideoStore: Sendable {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func fingerprint(_ reader: FileHandle) throws -> String {
-        var hasher = SHA256()
-        while let data = try reader.read(upToCount: 1024 * 1024), !data.isEmpty {
+    /// File providers may return fewer bytes than requested before EOF.
+    private static func readPart(_ reader: FileHandle, count: Int) throws -> Data {
+        guard var bytes = try reader.read(upToCount: count), !bytes.isEmpty else { throw VideoTransferError.changed }
+        while bytes.count < count {
             try Task.checkCancellation()
+            guard let more = try reader.read(upToCount: count - bytes.count), !more.isEmpty else {
+                throw VideoTransferError.changed
+            }
+            bytes.append(more)
+        }
+        return bytes
+    }
+
+    /// A drive file can change in place after the first pass. Pin each segment
+    /// before uploading so a changed source can never overwrite published bytes.
+    private static func fingerprint(_ reader: FileHandle, size: Int) throws -> (String, [SHA256.Digest]) {
+        var hasher = SHA256()
+        var parts: [SHA256.Digest] = []
+        var remaining = size
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let data = try readPart(reader, count: min(remaining, BookSyncVideo.partBytes))
             hasher.update(data: data)
+            parts.append(SHA256.hash(data: data))
+            remaining -= data.count
         }
         try reader.seek(toOffset: 0)
-        return hex(hasher.finalize())
+        return (hex(hasher.finalize()), parts)
     }
 
     func list() async throws -> [BookSyncVideo] {
@@ -138,7 +158,7 @@ nonisolated struct BookSyncVideoStore: Sendable {
               try ContentHash.movie(at: url) == movie.id else { throw VideoTransferError.changed }
         let reader = try FileHandle(forReadingFrom: url)
         defer { try? reader.close() }
-        let digest = try Self.fingerprint(reader)
+        let (digest, hashes) = try Self.fingerprint(reader, size: size)
         let item = BookSyncVideo(id: movie.id, title: movie.title, container: url.pathExtension.lowercased(),
                                  bytes: size, digest: digest, japanese: ContentHash.data(japanese), translated: ContentHash.data(translated))
         guard item.isValid else { throw VideoTransferError.invalid }
@@ -147,28 +167,29 @@ nonisolated struct BookSyncVideoStore: Sendable {
             uploaded[meta.key] = meta.etag
         }
         var sent = 0
-        var verified = SHA256()
         for index in 0..<item.partCount {
             try Task.checkCancellation()
             let count = min(BookSyncVideo.partBytes, size - sent)
-            guard let part = try reader.read(upToCount: count), part.count == count else { throw VideoTransferError.changed }
-            let hash = ContentHash.data(part)
-            verified.update(data: part)
+            let part = try Self.readPart(reader, count: count)
+            let partHash = SHA256.hash(data: part)
+            guard partHash == hashes[index] else { throw VideoTransferError.changed }
+            let hash = Self.hex(partHash)
             let key = item.partKey(index)
             if uploaded[key] != "sha256:" + hash {
                 let response = try await transport.put(key: key, contentType: "application/octet-stream", body: part)
-                guard response.etag == "sha256:" + hash else { throw VideoTransferError.invalid }
+                guard response.key == key, response.size == part.count, response.etag == "sha256:" + hash else { throw VideoTransferError.invalid }
             }
             sent += count
             progress(0.95 * Double(sent) / Double(size))
         }
         let after = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        guard after.fileSize == size, after.contentModificationDate == attributes.contentModificationDate,
-              Self.hex(verified.finalize()) == digest else { throw VideoTransferError.changed }
+        guard after.fileSize == size, after.contentModificationDate == attributes.contentModificationDate else {
+            throw VideoTransferError.changed
+        }
         for (key, data, hash) in [(item.sourceKey, japanese, item.japanese), (item.translationKey, translated, item.translated)] {
             try Task.checkCancellation()
             let response = try await transport.put(key: key, contentType: "application/x-subrip", body: data)
-            guard response.etag == "sha256:" + hash else { throw VideoTransferError.invalid }
+            guard response.key == key, response.size == data.count, response.etag == "sha256:" + hash else { throw VideoTransferError.invalid }
         }
         try Task.checkCancellation()
         _ = try await transport.put(key: item.key, contentType: "application/json", body: JSONEncoder().encode(item))
