@@ -208,6 +208,9 @@ private struct OrientationTraitObserver: ViewModifier {
         content
             .onChange(of: horizontalSizeClass, initial: true) { _, _ in VideoOrientation.traitsChanged() }
             .onChange(of: verticalSizeClass, initial: true) { _, _ in VideoOrientation.traitsChanged() }
+            .onGeometryChange(for: Bool.self) { min($0.size.width, $0.size.height) >= 600 } action: { _, _ in
+                VideoOrientation.traitsChanged()
+            }
     }
 }
 
@@ -262,6 +265,16 @@ class ShortcutSceneDelegate: NSObject, UIWindowSceneDelegate {
     func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
         ShortcutHandler.shared.handle(shortcutItem)
         completionHandler(true)
+    }
+
+    @available(iOS 26.0, *)
+    func windowScene(_ windowScene: UIWindowScene, didUpdateEffectiveGeometry previousEffectiveGeometry: UIWindowScene.Geometry) {
+        VideoOrientation.traitsChanged()
+    }
+
+    @available(iOS 27.0, *)
+    func supportedInterfaceOrientations(for windowScene: UIWindowScene) -> UIInterfaceOrientationMask {
+        VideoOrientation.allowed(for: windowScene)
     }
 }
 

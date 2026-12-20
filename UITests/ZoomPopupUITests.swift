@@ -12,7 +12,7 @@ final class ZoomPopupUITests: XCTestCase {
         }
 #if targetEnvironment(simulator)
         throw XCTSkip("This opt-in diagnosis measures an existing book on the physical iPad.")
-#endif
+#else
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_MANGA_STARTUP_TRACE"] = "1"
@@ -74,6 +74,7 @@ final class ZoomPopupUITests: XCTestCase {
             let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: visible)
             XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
         }
+#endif
     }
 
     private func startupField(_ key: String, in label: String) throws -> String {
@@ -107,7 +108,7 @@ final class ZoomPopupUITests: XCTestCase {
     func testMangaStartupShowsDecodedImagePromptlyAndReopensAtSavedPage() throws {
 #if !targetEnvironment(simulator)
         throw XCTSkip("The generated startup fixture is restricted to a disposable simulator.")
-#endif
+#else
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
@@ -175,6 +176,7 @@ final class ZoomPopupUITests: XCTestCase {
             let readerClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: visible)
             XCTAssertEqual(XCTWaiter.wait(for: [readerClosed], timeout: 5), .completed)
         }
+#endif
     }
 
     /// Check the fixture's white paper and two gray artwork blocks. White alone could be the
@@ -619,9 +621,11 @@ final class ZoomPopupUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = url
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
         app.launch()
-        app.tabBars.buttons["Settings"].tap()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
         app.buttons["About"].tap()
-        app.staticTexts["Version"].press(forDuration: 1)
+        let privateAccess = app.buttons["about-private-access"]
+        XCTAssertTrue(privateAccess.waitForExistence(timeout: 5), app.debugDescription)
+        privateAccess.tap()
         app.buttons["Private library"].tap()
         let field = app.secureTextFields["Library token"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -639,7 +643,7 @@ final class ZoomPopupUITests: XCTestCase {
         app.buttons["Disconnect this device"].tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // Podcasts is everyone's tab now: leaving the library does not take it away.
-        XCTAssertTrue(app.tabBars.buttons["Podcasts"].exists)
+        XCTAssertTrue(app.hoshiTabButton("Podcasts").exists)
     }
 
     func testUltraThinActionButtonsStayVisibleAndTappable() throws {

@@ -1,0 +1,441 @@
+import XCTest
+import UIKit
+
+/// Live fold/unfold/rotation UI tests for iPhone Duo (`XCUIHinge`).
+/// Skips cleanly on devices without a hinge.
+///
+/// On iPhone Duo (`nativeOrientation = 270` for the inner panel):
+/// - Folded (`hinge.angle = 0`, `.portrait`): cover display `466 × 678` (upright portrait).
+/// - Unfolded upright like a book (`hinge.angle = .pi`, `.portrait`): inner display `951 × 669` (wide landscape).
+/// - Unfolded rotated 90° (`hinge.angle = .pi`, `.landscapeLeft`): inner display `669 × 951` (tall portrait).
+final class IPhoneDuoUITests: XCTestCase {
+
+    // MARK: - Tests
+
+    /// Verifies tab navigation across all 5 tabs, free switching between unfolded wide (`951×669`)
+    /// and unfolded tall (`669×951`) postures, non-colliding tab placement, and clean upright
+    /// return when folded back to the cover display (`466×678`).
+    @MainActor func testBookshelfTabsNavigationAndRotationAcrossFoldAndUnfold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        XCTAssertTrue(tabButton("Books", in: app).waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected folded cover display: \(canvasSize(in: app))")
+        assertTabsNotFloatingAtTop(in: app, context: "folded cover")
+        capture(app, "duo-01-folded-books")
+
+        for title in ["Podcasts", "Video", "Settings", "Books"] {
+            let tab = tabButton(title, in: app)
+            XCTAssertTrue(tab.waitForExistence(timeout: 5) && tab.isHittable,
+                          "Folded tab \(title) must be hittable: \(app.debugDescription)")
+            tab.tap()
+            XCTAssertTrue(wait { tab.isSelected }, "Folded tab \(title) must become selected")
+        }
+
+        // Unfold live like a book: inner display enters wide landscape (951×669).
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded inner display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { isWideCanvas(in: app) }, "Unfolded Duo should enter wide landscape: \(canvasSize(in: app))")
+        assertTabsNotFloatingAtTop(in: app, context: "unfolded wide landscape")
+        capture(app, "duo-02-unfolded-books-landscape")
+
+        tabButton("Podcasts", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Japanese Podcasts"].waitForExistence(timeout: 10), app.debugDescription)
+        assertTabsNotFloatingAtTop(in: app, context: "unfolded podcasts landscape")
+        capture(app, "duo-03-unfolded-podcasts-landscape")
+
+        tabButton("Video", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Video"].waitForExistence(timeout: 10), app.debugDescription)
+        capture(app, "duo-04-unfolded-video-tab-landscape")
+
+        tabButton("Settings", in: app).tap()
+        XCTAssertTrue(app.buttons["settings-manga"].waitForExistence(timeout: 10), app.debugDescription)
+        capture(app, "duo-05-unfolded-settings-landscape")
+
+        // Turn the unfolded Duo 90° into tall portrait (669×951) and verify Books + bottom tab bar.
+        tabButton("Books", in: app).tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait(10) { !isWideCanvas(in: app) }, "Unfolded Duo must also rotate to tall portrait: \(canvasSize(in: app))")
+        assertTabsNotFloatingAtTop(in: app, context: "unfolded tall portrait")
+        capture(app, "duo-06-unfolded-books-portrait")
+
+        // Live fold back to cover display while held sideways: must snap cleanly back to upright portrait.
+        hinge.angle = 0
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected folded cover display after live fold: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { !isWideCanvas(in: app) },
+                      "Folded Duo cover display should return to upright portrait: \(canvasSize(in: app))")
+        for title in ["Books", "Dictionary", "Podcasts", "Video", "Settings"] {
+            let tab = tabButton(title, in: app)
+            XCTAssertTrue(tab.waitForExistence(timeout: 5) && tab.isHittable,
+                          "Re-folded tab \(title) must stay hittable")
+        }
+    }
+
+    /// Typing in Dictionary search must survive live unfold and fold transitions without wiping input.
+    @MainActor func testDictionarySearchPreservesInputAcrossLiveFoldAndUnfold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let dictTab = tabButton("Dictionary", in: app)
+        XCTAssertTrue(dictTab.waitForExistence(timeout: 20), app.debugDescription)
+        dictTab.tap()
+
+        let search = app.textFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        search.tap()
+        search.typeText("日本語")
+        XCTAssertTrue(wait { (search.value as? String)?.contains("日本語") == true },
+                      "Expected typed query before unfold, got \(String(describing: search.value))")
+        capture(app, "duo-07-folded-dictionary")
+
+        // Unfold live: search text must remain intact (CustomSearchField must not wipe or re-selectAll).
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded display: \(canvasSize(in: app))")
+        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue((search.value as? String)?.contains("日本語") == true,
+                      "Unfolding must preserve Dictionary search text, got \(String(describing: search.value))")
+        capture(app, "duo-08-unfolded-dictionary-landscape")
+
+        // Fold back live: search text must still remain intact.
+        hinge.angle = 0
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected folded display: \(canvasSize(in: app))")
+        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue((search.value as? String)?.contains("日本語") == true,
+                      "Re-folding must preserve Dictionary search text, got \(String(describing: search.value))")
+    }
+
+    /// Manga reader and dictionary popup must dismiss cleanly on live fold/unfold, support both
+    /// unfolded wide and tall postures, and reopen a properly bounded popup in the new geometry.
+    @MainActor func testMangaReaderAndPopupSurviveLiveFoldUnfoldAndRotation() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_MANGA_LOOKUP"] = "1"
+        app.launchArguments += ["-mangaSingleTapLookup", "NO", "-mangaShowFurigana", "NO"]
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 20), app.debugDescription)
+        fixture.tap()
+
+        let actionProbe = app.descendants(matching: .any)["manga-action-layout-probe"].firstMatch
+        XCTAssertTrue(actionProbe.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(wait(10) { actionProbe.label.hasPrefix("[") }, actionProbe.label)
+        capture(app, "duo-09-folded-manga")
+
+        // Reveal an OCR bubble and tap a word to open the dictionary popup while folded.
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "犬")).firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10), app.debugDescription)
+        bubble.tap()
+        try tapWordInsideBubble(bubble, expectingPopupText: "Fixture dog definition", in: app)
+        let popupText = app.staticTexts["Fixture dog definition"].firstMatch
+        XCTAssertTrue(popupText.waitForExistence(timeout: 10), "Dictionary popup should appear while folded: \(app.debugDescription)")
+        capture(app, "duo-10-folded-manga-popup")
+
+        // Unfold live: popup must dismiss cleanly rather than hanging at stale folded coordinates.
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded inner display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { !popupText.exists }, "Popup must dismiss when geometry changes on unfold")
+        XCTAssertTrue(wait(10) { isWideCanvas(in: app) }, "Unfolded manga should enter wide landscape: \(canvasSize(in: app))")
+        capture(app, "duo-11-unfolded-manga-landscape")
+
+        // Open a fresh dictionary popup in unfolded landscape and verify it stays inside the window.
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10), app.debugDescription)
+        bubble.tap()
+        try tapWordInsideBubble(bubble, expectingPopupText: "Fixture dog definition", in: app)
+        XCTAssertTrue(popupText.waitForExistence(timeout: 10), "Dictionary popup should open in unfolded landscape")
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(popupText.frame.minX, windowFrame.minX)
+        XCTAssertLessThanOrEqual(popupText.frame.maxX, windowFrame.maxX)
+        XCTAssertGreaterThanOrEqual(popupText.frame.minY, windowFrame.minY)
+        XCTAssertLessThanOrEqual(popupText.frame.maxY, windowFrame.maxY)
+        capture(app, "duo-12-unfolded-manga-popup-landscape")
+
+        // Rotate unfolded manga 90° into tall portrait: popup must dismiss cleanly.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait(10) { !isWideCanvas(in: app) }, "Unfolded manga should rotate to tall portrait: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { !popupText.exists }, "Popup must dismiss when rotating unfolded manga")
+        capture(app, "duo-13-unfolded-manga-portrait")
+
+        // Fold back live: back button must cleanly return to Bookshelf.
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected folded display: \(canvasSize(in: app))")
+        let back = app.descendants(matching: .any)["manga-back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10), "Returning from manga must show bookshelf")
+    }
+
+    /// Video player on unfolded Duo plays in wide landscape, dismisses its lookup card on live fold,
+    /// continues rendering on the cover display, and keeps wide landscape when closed while unfolded.
+    @MainActor func testVideoPlayerRotationAndLiveFoldUnfold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        hinge.angle = .pi
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded Duo on launch: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { isWideCanvas(in: app) }, "Unfolded Duo held upright should be wide landscape: \(canvasSize(in: app))")
+
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
+        row.tap()
+
+        let surface = app.otherElements["video-surface"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(wait(30) { (surface.value as? String)?.hasPrefix("Video rendered") == true },
+                      "VLC never rendered video on unfolded Duo: \(String(describing: surface.value))")
+        let subtitle = app.webViews["current-subtitle"]
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 15), app.debugDescription)
+        capture(app, "duo-14-unfolded-video-landscape")
+
+        let word = subtitle.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
+        XCTAssertTrue(word.waitForExistence(timeout: 10), app.debugDescription)
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(wait { play.label == "Play" }, "Word tap pauses playback")
+        XCTAssertTrue(app.otherElements["video-dismiss-popup"].waitForExistence(timeout: 10),
+                      "Dictionary card overlay appears over unfolded video")
+        capture(app, "duo-15-unfolded-video-popup")
+
+        // Fold live while video lookup popup is open: popup dismisses cleanly and video stays alive on cover display.
+        hinge.angle = 0
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected folded display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { !app.otherElements["video-dismiss-popup"].exists },
+                      "Video lookup overlay must dismiss on live fold")
+        XCTAssertTrue(surface.waitForExistence(timeout: 10), "Video surface must stay alive when folded")
+        capture(app, "duo-16-folded-video")
+
+        // Unfold back into wide landscape and leave the player: unfolded Duo must stay in wide landscape!
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { isWideCanvas(in: app) }, "Unfolded video should be wide landscape: \(canvasSize(in: app))")
+        let toggleControls = app.buttons["video-toggle-controls"]
+        if !app.buttons["video-back"].waitForExistence(timeout: 3),
+           toggleControls.exists && toggleControls.label == "Show controls" {
+            toggleControls.tap()
+        }
+        XCTAssertTrue(wait(5) { app.buttons["video-back"].exists && app.buttons["video-back"].isHittable }, app.debugDescription)
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Leaving player returns to video list")
+        XCTAssertTrue(wait(5) { isWideCanvas(in: app) },
+                      "Closing video on unfolded Duo must stay in wide landscape, got \(canvasSize(in: app))")
+    }
+
+    /// Podcast transcript, dictionary popup, and compact playback controls survive folded, unfolded
+    /// wide landscape, unfolded tall portrait, and half-open hinge states.
+    @MainActor func testPodcastTranscriptAndControlsSurviveLiveFoldUnfold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING_PODCAST"] = "1"
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let transcript = app.webViews["podcast-transcript-lines"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 15), app.debugDescription)
+        let player = app.buttons["podcast-play-pause"]
+        XCTAssertTrue(player.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(player.isHittable, "Compact folded Duo podcast play/pause button must be hittable")
+        XCTAssertLessThanOrEqual(player.frame.maxY, app.windows.firstMatch.frame.maxY + 2)
+        capture(app, "duo-17-folded-podcast")
+
+        // Tap the first word ("本") in the second transcript line to open the dictionary card while folded.
+        let sentence = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10), app.debugDescription)
+        let tapOffset = sentence.label.count > 6 ? CGVector(dx: 0.06, dy: 0.25) : CGVector(dx: 0.25, dy: 0.75)
+        sentence.coordinate(withNormalizedOffset: tapOffset).tap()
+        XCTAssertTrue(wait(10) {
+            app.webViews.allElementsBoundByIndex.contains { $0.frame != transcript.frame && $0.staticTexts["本"].firstMatch.exists }
+        }, "Podcast dictionary card should open on folded Duo: \(app.debugDescription)")
+        capture(app, "duo-18-folded-podcast-popup")
+
+        // Unfold live into wide landscape: transcript & controls stay visible and usable.
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded inner display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(10) { isWideCanvas(in: app) }, "Unfolded podcast should enter wide landscape: \(canvasSize(in: app))")
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10))
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        XCTAssertTrue(player.isHittable, "Unfolded landscape podcast play/pause button must be hittable")
+        capture(app, "duo-19-unfolded-podcast-landscape")
+
+        // Rotate unfolded podcast into tall portrait too.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait(10) { !isWideCanvas(in: app) }, "Unfolded podcast should rotate to tall portrait: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(5) { player.isHittable }, "Unfolded portrait podcast play/pause button must be hittable")
+        capture(app, "duo-20-unfolded-podcast-portrait")
+
+        // Half-open hinge angle (flex / tabletop posture): no crash, controls remain hittable.
+        hinge.angle = .pi / 2
+        XCTAssertTrue(wait(5) { transcript.exists && player.exists && player.isHittable },
+                      "Transcript and controls must stay mounted and hittable at half-open hinge")
+        capture(app, "duo-21-halfopen-podcast")
+    }
+
+    // MARK: - Helpers
+
+    @MainActor private func requireHinge() throws -> XCUIHinge {
+        guard let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires iPhone Duo hinge.")
+        }
+        return hinge
+    }
+
+    /// Finds a tab button across both standard bottom TabBar (`app.tabBars.buttons`) and
+    /// iPhone Duo's right-edge Liquid Glass rail (`app.buttons`).
+    @MainActor private func tabButton(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.hoshiTabButton(title)
+    }
+
+    /// Uses the main window frame (which tracks the active interface orientation on iPhone Duo,
+    /// whereas `app.frame` stays in the inner panel's portrait-native coordinates).
+    @MainActor private func canvasSize(in app: XCUIApplication) -> CGSize {
+        let windowSize = app.windows.firstMatch.frame.size
+        if windowSize.width > 100 && windowSize.height > 100 { return windowSize }
+        return app.frame.size
+    }
+
+    @MainActor private func isWideCanvas(in app: XCUIApplication) -> Bool {
+        let size = canvasSize(in: app)
+        return size.width > size.height
+    }
+
+    @MainActor private func waitForCanvas(_ app: XCUIApplication, expanded: Bool, timeout: TimeInterval = 12) -> Bool {
+        wait(timeout) {
+            let size = self.canvasSize(in: app)
+            let minSide = min(size.width, size.height)
+            return expanded ? minSide >= 600 : (minSide > 0 && minSide < 600)
+        }
+    }
+
+    /// Confirms tabs never float in the top navigation bar (which would collide with controls
+    /// like `PodcastSourcePicker`). On Duo they sit in the lower right rail or bottom pill.
+    @MainActor private func assertTabsNotFloatingAtTop(in app: XCUIApplication, context: String,
+                                                       file: StaticString = #filePath, line: UInt = #line) {
+        let books = tabButton("Books", in: app)
+        XCTAssertTrue(books.waitForExistence(timeout: 5), "Books tab missing (\(context))", file: file, line: line)
+        XCTAssertGreaterThan(books.frame.minY, 140,
+                             "Tabs should not float in top bar on iPhone Duo (\(context)); frame=\(books.frame), canvas=\(canvasSize(in: app))",
+                             file: file, line: line)
+    }
+
+    @MainActor private func tapWordInsideBubble(_ bubble: XCUIElement, expectingPopupText: String, in app: XCUIApplication) throws {
+        let expected = app.staticTexts[expectingPopupText].firstMatch
+        // Target the bubble's own normalized coordinate space so folded/unfolded rotation never shifts offsets.
+        let offsets: [CGVector] = [
+            CGVector(dx: 0.72, dy: 0.50),
+            CGVector(dx: 0.65, dy: 0.50),
+            CGVector(dx: 0.55, dy: 0.50),
+            CGVector(dx: 0.72, dy: 0.35),
+            CGVector(dx: 0.72, dy: 0.65),
+            CGVector(dx: 0.50, dy: 0.35),
+            CGVector(dx: 0.50, dy: 0.65),
+            CGVector(dx: 0.30, dy: 0.50)
+        ]
+        for offset in offsets {
+            bubble.coordinate(withNormalizedOffset: offset).tap()
+            if expected.waitForExistence(timeout: 1.5) {
+                return
+            }
+        }
+        XCTFail("Tapping OCR bubble did not open expected lookup '\(expectingPopupText)'; bubble=\(bubble.frame)")
+    }
+
+    @MainActor private func wait(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return condition()
+    }
+
+    @MainActor private func capture(_ app: XCUIApplication, _ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        if let dir = ProcessInfo.processInfo.environment["HOSHI_DUO_SCREENSHOT_DIR"], !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            // Redraw using the UIImage's display orientation so landscape inner-display captures save upright.
+            let image = shot.image
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            format.opaque = true
+            let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            }
+            let data = upright.pngData() ?? shot.pngRepresentation
+            try? data.write(to: url.appendingPathComponent("\(name).png"))
+        }
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+extension XCUIApplication {
+    /// Finds a top-level tab button across standard iPhone/iPad TabBars and iPhone Duo's
+    /// right-edge Liquid Glass navigation rail (which UIKit exposes as Toolbar buttons).
+    @MainActor func hoshiTabButton(_ title: String) -> XCUIElement {
+        if tabBars.firstMatch.exists {
+            let barButton = tabBars.buttons[title]
+            if barButton.exists { return barButton }
+        }
+        return buttons[title].firstMatch
+    }
+
+    @MainActor func waitForHoshiTab(_ title: String, timeout: TimeInterval = 15) -> XCUIElement {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let button = hoshiTabButton(title)
+            if button.exists { return button }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return hoshiTabButton(title)
+    }
+}

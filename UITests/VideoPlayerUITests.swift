@@ -117,7 +117,7 @@ final class VideoPlayerUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_OPEN"] = folder.path
         app.launch()
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(app.tabBars.buttons["Books"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(app.waitForHoshiTab("Books", timeout: 30).exists, app.debugDescription)
         let clip = folder.appendingPathComponent("Opened Clip.mp4")
         XCTAssertTrue(wait(60) { FileManager.default.fileExists(atPath: clip.path) }, "The app writes the clip this test opens.")
 
@@ -130,7 +130,7 @@ final class VideoPlayerUITests: XCTestCase {
         capture(app, "video-opened-file")
 
         app.buttons["video-back"].tap()
-        XCTAssertTrue(wait { app.tabBars.buttons["Video"].isSelected }, "The list behind the player is the Video tab.")
+        XCTAssertTrue(wait { app.hoshiTabButton("Video").isSelected }, "The list behind the player is the Video tab.")
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "video-row-", "Opened Clip")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(row.label.contains("No subtitles yet"), row.label)
@@ -148,8 +148,8 @@ final class VideoPlayerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launch()
-        let tab = app.tabBars.buttons["Video"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 30), app.debugDescription)
+        let tab = app.waitForHoshiTab("Video", timeout: 30)
+        XCTAssertTrue(tab.exists, app.debugDescription)
         tab.tap()
         XCTAssertTrue(app.navigationBars["Video"].waitForExistence(timeout: 10), app.debugDescription)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-"))
@@ -215,9 +215,13 @@ final class VideoPlayerUITests: XCTestCase {
             return max(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 60
         }
         let local = frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
-        let row = min(image.height - 1, max(0, Int(local.midY * scale))), column = min(image.width - 1, max(0, Int(local.midX * scale)))
-        // Stay near the picture: the header above and the controls below are lit too.
-        let top = max(0, Int((local.minY - 6) * scale)), bottom = min(image.height, Int((local.maxY + 6) * scale))
+        let row = min(image.height - 1, max(0, Int(local.midY * scale)))
+        // Sample the vertical extent away from the centered subtitle pill (and corner badges).
+        let sampleX = local.width >= 200 ? (local.minX + local.width * 0.15) : local.midX
+        let column = min(image.width - 1, max(0, Int(sampleX * scale)))
+        // Stay near the picture: the header above and the scrubber just below are lit too.
+        let top = max(0, Int((local.minY - 2) * scale)), bottom = min(image.height, Int((local.maxY + 2) * scale))
+        guard top < bottom else { return nil }
         let columns = (0..<image.width).filter { lit($0, row) }, rows = (top..<bottom).filter { lit(column, $0) }
         guard let left = columns.first, let right = columns.last, let first = rows.first, let last = rows.last else { return nil }
         return CGRect(x: bounds.minX + CGFloat(left) / scale, y: bounds.minY + CGFloat(first) / scale,

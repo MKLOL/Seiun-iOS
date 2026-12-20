@@ -34,34 +34,80 @@ enum VideoPlayerChrome {
 @MainActor enum VideoOrientation {
     /// A replacement player can appear before the one it replaces disappears, so this counts.
     private static var players = 0
+    /// Tracks whether we previously locked a compact scene to portrait so we can release that
+    /// preference cleanly when unfolding onto a wide display or opening a video player.
+    private static var lockedScenes: Set<ObjectIdentifier> = []
 
-    /// Returns whether `window` is on a large canvas (iPad or unfolded iPhone Duo) that should
-    /// rotate freely outside video playback.
+    /// Returns whether `scene` (or `window`) is on a large canvas (iPad or unfolded iPhone Duo)
+    /// that should rotate freely outside video playback.
     static func allowsFreeRotation(for window: UIWindow?) -> Bool {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return true }
-        guard let window else { return false }
-        let traits = window.traitCollection
-        if traits.horizontalSizeClass != .unspecified && traits.verticalSizeClass != .unspecified {
-            return traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular
+        let targetWindow = window ?? UIApplication.activeKeyWindow
+        if let scene = targetWindow?.windowScene ?? UIApplication.activeWindowScene {
+            return allowsFreeRotation(for: scene, window: targetWindow)
         }
-        return min(window.bounds.width, window.bounds.height) >= 600
+        if let targetWindow {
+            let size = targetWindow.bounds.size
+            if size.width > 0 && size.height > 0 {
+                return min(size.width, size.height) >= 600
+            }
+            let traits = targetWindow.traitCollection
+            if traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular {
+                return true
+            }
+        }
+        return false
     }
 
-    /// What the app delegate tells UIKit this window may turn to.
+    static func allowsFreeRotation(for scene: UIWindowScene, window: UIWindow? = nil) -> Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return true }
+        if #available(iOS 26.0, *) {
+            let effective = scene.effectiveGeometry.coordinateSpace.bounds.size
+            if effective.width > 0 && effective.height > 0 {
+                return min(effective.width, effective.height) >= 600
+            }
+        }
+        if let target = window ?? scene.keyWindow ?? scene.windows.first {
+            let size = target.bounds.size
+            if size.width > 0 && size.height > 0 {
+                return min(size.width, size.height) >= 600
+            }
+            let traits = target.traitCollection
+            if traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular {
+                return true
+            }
+        }
+        let screenSize = scene.screen.bounds.size
+        if screenSize.width > 0 && screenSize.height > 0 {
+            return min(screenSize.width, screenSize.height) >= 600
+        }
+        return false
+    }
+
+    /// What the app / scene delegate tells UIKit this window may turn to.
     static func allowed(for window: UIWindow?) -> UIInterfaceOrientationMask {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
         if allowsFreeRotation(for: window) { return .allButUpsideDown }
         return players > 0 ? .allButUpsideDown : .portrait
     }
 
+    static func allowed(for scene: UIWindowScene) -> UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        if allowsFreeRotation(for: scene) { return .allButUpsideDown }
+        return players > 0 ? .allButUpsideDown : .portrait
+    }
+
     static func playerAppeared() { players += 1; if players == 1 { apply() } }
     static func playerDisappeared() { players = max(0, players - 1); if players == 0 { apply() } }
-    /// Called when the root window's size classes change (e.g. folding/unfolding iPhone Duo).
+    /// Called when the root window's size classes or scene geometry change (e.g. folding/unfolding iPhone Duo).
     static func traitsChanged() { apply() }
 
     private static func apply() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let liveIDs = Set(scenes.map(ObjectIdentifier.init))
+        lockedScenes.formIntersection(liveIDs)
+        for scene in scenes {
             for window in scene.windows {
                 var controller = window.rootViewController
                 while let current = controller {
@@ -69,11 +115,19 @@ enum VideoPlayerChrome {
                     controller = current.presentedViewController
                 }
             }
-            // Leaving the player sideways puts a compact phone upright again, but leaves an
-            // unfolded Duo in whatever orientation the user is holding it.
-            let keyWindow = scene.keyWindow ?? scene.windows.first
-            if players == 0 && !allowsFreeRotation(for: keyWindow) {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            let sceneID = ObjectIdentifier(scene)
+            let free = players > 0 || allowsFreeRotation(for: scene)
+            if !free {
+                // Leaving the player sideways (or folding Duo while sideways) puts a compact
+                // phone upright again, without setting a sticky portrait preference when already upright.
+                if scene.effectiveGeometry.interfaceOrientation.isLandscape {
+                    lockedScenes.insert(sceneID)
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+                }
+            } else if lockedScenes.remove(sceneID) != nil {
+                // Release any prior portrait geometry preference so an unfolded Duo or video player
+                // rotates freely with the device.
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: [])) { _ in }
             }
         }
     }

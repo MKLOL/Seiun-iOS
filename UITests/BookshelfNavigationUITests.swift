@@ -9,7 +9,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         XCUIDevice.shared.orientation = .portrait
         app.launch()
-        app.tabBars.buttons["Settings"].tap()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
         let manga = app.buttons["settings-manga"]
         XCTAssertTrue(manga.waitForExistence(timeout: 10))
         manga.tap()
@@ -45,7 +45,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         enabled.switches.firstMatch.tap()
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Settings"].tap()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
         app.buttons["settings-manga"].tap()
         XCTAssertTrue(app.otherElements["manga-text-preview-12-33"].waitForExistence(timeout: 5), app.debugDescription)
     }
@@ -62,7 +62,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = token
         XCUIDevice.shared.orientation = .portrait
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Podcasts"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.waitForHoshiTab("Podcasts", timeout: 15).exists, app.debugDescription)
         return app
     }
 
@@ -77,7 +77,7 @@ final class BookshelfNavigationUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
             for title in ["Books", "Dictionary", "Podcasts", "Video", "Settings"] {
-                let tab = app.tabBars.buttons[title]
+                let tab = app.hoshiTabButton(title)
                 XCTAssertTrue(tab.isHittable, "\(title) requires overflow: \(app.debugDescription)")
                 tab.tap()
                 XCTAssertTrue(tab.isSelected, "\(title) did not become the selected tab")
@@ -89,13 +89,13 @@ final class BookshelfNavigationUITests: XCTestCase {
                     search.typeText("\n")
                 }
             }
-            app.tabBars.buttons["Settings"].tap()
+            app.hoshiTabButton("Settings").tap()
             XCTAssertTrue(app.buttons["settings-manga"].waitForExistence(timeout: 5))
             app.buttons["settings-manga"].tap()
             XCTAssertTrue(app.navigationBars["Manga"].waitForExistence(timeout: 5), app.debugDescription)
             app.navigationBars["Manga"].buttons.firstMatch.tap()
             XCTAssertTrue(app.buttons["settings-manga"].waitForExistence(timeout: 5), app.debugDescription)
-            app.tabBars.buttons["Books"].tap()
+            app.hoshiTabButton("Books").tap()
             let add = app.buttons["bookshelf-add-manga"]
             XCTAssertTrue(add.isHittable, "Add manga must be on the toolbar: \(app.debugDescription)")
             XCTAssertLessThanOrEqual(add.frame.width, 60, "Add manga is an icon button")
@@ -142,8 +142,8 @@ extension BookshelfNavigationUITests {
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = "http://localhost"
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
         app.launch()
-        let podcasts = app.tabBars.buttons["Podcasts"]
-        XCTAssertTrue(podcasts.waitForExistence(timeout: 15), app.debugDescription)
+        let podcasts = app.waitForHoshiTab("Podcasts", timeout: 15)
+        XCTAssertTrue(podcasts.exists, app.debugDescription)
         podcasts.tap()
         XCTAssertTrue(app.navigationBars["Japanese Podcasts"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["local-podcast-add-empty"].exists, "An empty list says how to add a recording.")
@@ -183,7 +183,7 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(bookmark.waitForExistence(timeout: 10), app.debugDescription)
         back.tap()
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabBars.buttons["Podcasts"].exists, "The reader's own recordings need no library account.")
+        XCTAssertTrue(app.hoshiTabButton("Podcasts").exists, "The reader's own recordings need no library account.")
         XCTAssertFalse(app.buttons["Sync now"].exists)
     }
 }
