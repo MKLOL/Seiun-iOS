@@ -26,15 +26,18 @@ def require_dependencies():
 
 
 def simulator_type(runtimes, family="iPhone"):
-    if family not in ("iPhone", "iPad mini"):
-        raise RuntimeError("HOSHI_IOS_DEVICE_FAMILY must be iPhone or iPad mini")
+    if family not in ("iPhone", "iPhone Duo", "iPad mini"):
+        raise RuntimeError("HOSHI_IOS_DEVICE_FAMILY must be iPhone, iPhone Duo or iPad mini")
     available = sorted(
         (r for r in runtimes if r.get("isAvailable") and ".iOS-" in r["identifier"]),
         key=lambda r: tuple(int(p) for p in r["version"].split(".")), reverse=True,
     )
     for runtime in available:
         for device in runtime.get("supportedDeviceTypes", []):
-            if (family == "iPhone" and device.get("productFamily") == "iPhone") or (family == "iPad mini" and "iPad-mini" in device["identifier"]):
+            duo = device["identifier"].endswith(".iPhone-Duo")
+            if ((family == "iPhone" and device.get("productFamily") == "iPhone" and not duo)
+                    or (family == "iPhone Duo" and duo)
+                    or (family == "iPad mini" and "iPad-mini" in device["identifier"])):
                 return device["identifier"], runtime["identifier"]
     raise RuntimeError("Install an iOS simulator runtime supporting " + family + " before running the regression gate.")
 
@@ -97,6 +100,8 @@ def main():
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",
         ] + shlex.split(env["HOSHI_XCODEBUILD_ARGS"])
+        if family == "iPhone Duo":
+            command.append("-only-testing:HoshiReaderUITests/IPhoneDuoUITests")
         log = ROOT / "build/ios-parity-ui.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         # The hosted sync scenarios leave books in the app's container on this owned simulator; the
@@ -110,6 +115,20 @@ def main():
             ui = subprocess.run(command, cwd=ROOT, env=ui_env, stdout=output, stderr=subprocess.STDOUT, check=False, timeout=900)
         output = log.read_text()
         required = (("PodcastTranscriptUITests", "testTimestampPlaybackWordLookupEnglishAndFollowing"), ("PodcastTranscriptUITests", "testReaderAppearanceIsAvailableInsideTranscript"), ("StatisticsSyncUITests", "testSyncedActivityStreakControlsRetainedHistoryAndTrends"), ("CloudMangaDownloadUITests", "testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage"), ("ZoomPopupUITests", "testUltraThinActionButtonsStayVisibleAndTappable"), ("ZoomPopupUITests", "testSelectionRectStaysNearZoomedMangaTap"), ("ZoomPopupUITests", "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide"), ("BookshelfNavigationUITests", "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations"), ("BookshelfNavigationUITests", "testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions"), ("VideoPlayerUITests", "testVideoPlaysAndASubtitleWordOpensTheDictionary"))
+        required += (
+            ("CloudMangaDownloadUITests", "testThreeVideoFilesUploadAndReopenWithTranslation"),
+            ("VideoPlayerUITests", "testVideoTranslationAndLookupFollowTheCurrentSubtitle"),
+            ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),
+            ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),
+        )
+        if family == "iPhone Duo":
+            required += tuple(("IPhoneDuoUITests", name) for name in (
+                "testBookshelfTabsNavigationAndRotationAcrossFoldAndUnfold",
+                "testDictionarySearchPreservesInputAcrossLiveFoldAndUnfold",
+                "testMangaReaderAndPopupSurviveLiveFoldUnfoldAndRotation",
+                "testVideoPlayerRotationAndLiveFoldUnfold",
+                "testPodcastTranscriptAndControlsSurviveLiveFoldUnfold",
+            ))
         passed = all(any(suite in line and method in line and "passed" in line
                          for line in output.splitlines()) for suite, method in required)
         if ui.returncode or "** TEST SUCCEEDED **" not in output or not passed:

@@ -230,7 +230,7 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
     @MainActor func testMangaSchemeProxyRoutesLateStopsToOriginalReceiverAndRetiresCompletedTasks() {
         let proxy = MangaImageSchemeProxy(), webView = WKWebView(frame: .zero)
         var original: MangaSchemeReceiverFixture? = MangaSchemeReceiverFixture()
-        weak var releasedOriginal = original
+        weak let releasedOriginal = original
         let next = MangaSchemeReceiverFixture(), pending = MangaSchemeTaskFixture(), completed = MangaSchemeTaskFixture()
         proxy.receiver = original
         proxy.webView(webView, start: pending)
@@ -258,7 +258,7 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         pool.warmup()
         let first = pool.take()
         var previousReader: MangaSchemeReceiverFixture? = MangaSchemeReceiverFixture()
-        weak var releasedReader = previousReader
+        weak let releasedReader = previousReader
         var arrows = 0
         first.schemeHandler.receiver = previousReader
         first.webView.onArrowLeft = { arrows += 1 }

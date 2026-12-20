@@ -375,7 +375,7 @@ nonisolated final class StatisticsParityTests: XCTestCase {
         await transport.waitForPausedGET()
         try ReadingStatisticsStore.save([row(seconds: 90, stamp: 2)], root: root, scheduleSync: false)
         await transport.resumeGET()
-        try await exchange.value
+        _ = try await exchange.value
         XCTAssertEqual(Statistics.total(ReadingStatisticsStore.reading(root: root)).readingTime, 210)
         let uploaded = try await transport.get(key: "books/fixture/statistics")!
         XCTAssertEqual(Statistics.total(try JSONDecoder().decode(ReadingStatisticsBlob.self, from: uploaded.body).entries).readingTime, 210)

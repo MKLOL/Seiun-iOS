@@ -1,4 +1,5 @@
 import SwiftUI
+import ViewerCore
 import XCTest
 @testable import Sui_Manga
 
@@ -41,6 +42,115 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
     }
 
     // MARK: - Scenarios
+
+    @MainActor
+    func testBookSyncVideoRequiresThreeFilesAndRestoresAcrossDevices() async throws {
+        try await prepare()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("video-roundtrip-" + UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let video = root.appendingPathComponent("Episode.mkv")
+        let japanese = root.appendingPathComponent("Episode.ja.srt")
+        let english = root.appendingPathComponent("Episode.translated.srt")
+        // Exercise a segment boundary with synthetic bytes, never a personal video.
+        // The larger case is opt-in because the loopback server keeps each key in RAM.
+        let large = ProcessInfo.processInfo.environment["HOSHI_LARGE_VIDEO_TEST"] == "1"
+        let byteCount = large ? 1024 * 1024 * 1024 + 37 : BookSyncVideo.partBytes + 37
+        try Data(repeating: 42, count: 1024).write(to: video)
+        let handle = try FileHandle(forWritingTo: video)
+        try handle.truncate(atOffset: UInt64(byteCount))
+        try handle.close()
+        try "1\n00:00:01,000 --> 00:00:05,000\n本です。".write(to: japanese, atomically: true, encoding: .utf8)
+        let source = VideoLibraryStore(directory: root.appendingPathComponent("source"))
+        await source.importURLs([video, japanese])
+        let first = try XCTUnwrap(source.movies.first)
+        do {
+            _ = try await source.transferSource(for: first)
+            XCTFail("A missing translated SRT must prevent an upload.")
+        } catch VideoTransferError.missingText {}
+        try "1\n00:00:01,000 --> 00:00:05,000\nIt’s a book.".write(to: english, atomically: true, encoding: .utf8)
+        try await source.importTranslations(english, for: first)
+        let files = try await source.transferSource(for: first)
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let cloud = BookSyncVideoStore(transport: client)
+        let entry = try await cloud.upload(files) { _ in }
+        XCTAssertEqual(entry.partCount, large ? 33 : 2)
+        XCTAssertEqual(entry.bytes, byteCount)
+        let veryLarge = BookSyncVideo(id: entry.id, title: entry.title, container: entry.container, bytes: 5_000_000_000_000,
+                                      digest: entry.digest, japanese: entry.japanese, translated: entry.translated)
+        XCTAssertTrue(veryLarge.isValid)
+        XCTAssertGreaterThan(veryLarge.partCount, 4096)
+        XCTAssertLessThan(try JSONEncoder().encode(veryLarge).count, BookSyncVideo.indexLimit)
+        let listing = try await cloud.list()
+        XCTAssertEqual(listing, [entry])
+        let restored = VideoLibraryStore(directory: root.appendingPathComponent("second"))
+        let download = try await cloud.download(entry, to: root.appendingPathComponent("staging")) { _ in }
+        do {
+            try await restored.install(download) { false }
+            XCTFail("Do not deliver a download after the account changed.")
+        } catch is CancellationError {}
+        XCTAssertTrue(restored.movies.isEmpty)
+        try await restored.install(download) { true }
+        let reopened = VideoLibraryStore(directory: restored.root)
+        let movie = try XCTUnwrap(reopened.movies.first)
+        XCTAssertEqual(movie.title, "Episode")
+        XCTAssertTrue(fm.contentsEqual(atPath: video.path, andPath: try reopened.resolve(movie).path))
+        let restoredFiles = try await reopened.transferSource(for: movie)
+        XCTAssertEqual(restoredFiles.track.cues.first?.text, "本です。")
+        XCTAssertEqual(restoredFiles.lines, files.lines)
+        print("Book Sync QA: restored \(entry.bytes) bytes in \(entry.partCount) parts with both tracks.")
+
+        _ = try await client.put(key: entry.translationKey, contentType: "text/plain", body: Data("bad".utf8))
+        do {
+            _ = try await cloud.download(entry, to: root.appendingPathComponent("corrupt")) { _ in }
+            XCTFail("A damaged translation must reject the whole transfer.")
+        } catch VideoTransferError.invalid {}
+        _ = try await cloud.upload(files) { _ in }
+        try await client.delete(key: entry.partKey(1))
+        do {
+            _ = try await cloud.download(entry, to: root.appendingPathComponent("missing")) { _ in }
+            XCTFail("A missing video segment must prevent publication.")
+        } catch VideoTransferError.invalid {}
+    }
+
+
+    @MainActor func testBookSyncSplitArchiveOverHTTPRestoresOriginalBytes() async throws {
+        try await prepare()
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("book-parts-qa-" + UUID().uuidString)
+        let source = root.appendingPathComponent("source")
+        let target = root.appendingPathComponent("restored")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let data = source.appendingPathComponent("content.bin")
+        // A block larger than the ZIP compression window exercises the real service
+        // boundary without requiring a reader's book. Most runs use two tiny parts.
+        let large = ProcessInfo.processInfo.environment["HOSHI_LARGE_BOOK_TEST"] == "1"
+        var bytes = Data(count: large ? 1024 * 1024 : 4096)
+        bytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            if let start = raw.baseAddress { arc4random_buf(start, raw.count) }
+        }
+        try bytes.write(to: data)
+        if large {
+            let writer = try FileHandle(forWritingTo: data)
+            defer { try? writer.close() }
+            try writer.seekToEnd()
+            for _ in 1..<901 { try writer.write(contentsOf: bytes) }
+        }
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let codec = HttpSyncPayloadCodec(parts: large ? HttpSyncBookParts() : HttpSyncBookParts(threshold: 2048, partBytes: 3072))
+        let id = "test_large_book"
+        let uploaded = try await codec.uploadIfChanged(transport: client, syncId: id, bookRoot: source,
+                                                        originalName: "Large book", format: .epub)
+        XCTAssertTrue(uploaded)
+        let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id, split: true)
+        let verified = try await codec.downloadAndUnpack(transport: client, syncId: id, keys: keys,
+                                                         expectedFormat: .epub, targetDir: target)
+        XCTAssertTrue(fm.contentsEqual(atPath: data.path, andPath: target.appendingPathComponent("content.bin").path))
+        if large { XCTAssertGreaterThan(verified.sizeBytes, 900 * 1024 * 1024) }
+        print("Book Sync QA: restored \(verified.sizeBytes)-byte ZIP over HTTP.")
+    }
 
     @MainActor
     func testFreshInstallSyncsEverythingAndroidPublished() async throws {
@@ -405,7 +515,7 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         shelf.loadBooks()
         func shelved(_ id: String) -> Bool { shelf.books.contains { $0.syncId == id } }
         var timeline: [[String: String]] = []
-        func snapshot() -> [String: String] {
+        let snapshot: @MainActor @Sendable () -> [String: String] = {
             Dictionary(uniqueKeysWithValues: ids.map { id in (id, shelved(id) ? "shelf" : "\(catalogue.downloadState(syncId: id))") })
         }
         let observer = NotificationCenter.default.addObserver(forName: .hoshiLibraryChanged, object: nil, queue: nil) { _ in

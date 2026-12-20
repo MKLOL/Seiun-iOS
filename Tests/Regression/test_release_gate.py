@@ -47,6 +47,15 @@ class ReleaseGateTests(unittest.TestCase):
         return {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "version": "27.0", "isAvailable": True,
                 "supportedDeviceTypes": [{"identifier": "iphone-fixture", "productFamily": "iPhone"}]}
 
+    def test_duo_selection_requires_the_hinge_device(self):
+        runtime = self.runtime()
+        with self.assertRaises(RuntimeError):
+            gate.simulator_type([runtime], "iPhone Duo")
+        duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+        runtime["supportedDeviceTypes"].insert(0, {"identifier": duo, "productFamily": "iPhone"})
+        self.assertEqual(gate.simulator_type([runtime], "iPhone Duo")[0], duo)
+        self.assertEqual(gate.simulator_type([runtime])[0], "iphone-fixture")
+
     def test_ipad_mini_selection_cannot_fall_back_to_an_iphone_or_ipad_pro(self):
         runtime = self.runtime()
         runtime["supportedDeviceTypes"] += [
@@ -105,7 +114,12 @@ class ReleaseGateTests(unittest.TestCase):
         without_low_lookup = success + "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions]' passed"
         without_video = without_low_lookup + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide]' passed"
         success = without_video + "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoPlaysAndASubtitleWordOpensTheDictionary]' passed"
-        for log, status, expected in [(without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
+        success += "\nTest Case '-[HoshiReaderUITests.CloudMangaDownloadUITests testThreeVideoFilesUploadAndReopenWithTranslation]' passed"
+        without_translation = success
+        success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTranslationAndLookupFollowTheCurrentSubtitle]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testMangaLinkImportRejectsUntrustedURLBeforeDownloading]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden]' passed"
+        for log, status, expected in [(without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
             with self.subTest(status=status, log=log), tempfile.TemporaryDirectory() as directory:
                 calls = []
                 def run(command, **kwargs):

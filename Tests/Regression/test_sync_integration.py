@@ -188,6 +188,8 @@ class IosSyncIntegration(unittest.TestCase):
             required = {
                 "SyncIntegrationTests": [
                     "testFreshInstallSyncsEverythingAndroidPublished",
+                    "testBookSyncVideoRequiresThreeFilesAndRestoresAcrossDevices",
+                    "testBookSyncSplitArchiveOverHTTPRestoresOriginalBytes",
                     "testResyncTransfersNothingAndLeavesTheServerAlone",
                     "testBookmarkTurnedOnThisDeviceSurvivesAFreshInstall",
                     "testCorruptStatisticsDoNotBlockBookmarkOrSettingsSync",
