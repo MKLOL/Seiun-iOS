@@ -7,10 +7,12 @@ final class StatisticsSyncUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING_STATISTICS"] = "1"
         app.launch()
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(app.staticTexts["猫"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
         let readingTime = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "9m 17s")).firstMatch
-        XCTAssertTrue(readingTime.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(readingTime.waitForExistence(timeout: 15), app.debugDescription)
         capture(app, "statistics-synced-today")
+        let catWord = app.staticTexts["猫"].firstMatch
+        for _ in 0..<4 { if catWord.exists { break }; app.swipeUp() }
+        XCTAssertTrue(catWord.waitForExistence(timeout: 5), app.debugDescription)
         let reset = app.buttons["statistics-day-reset"]
         for _ in 0..<6 { if reset.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(reset.isHittable, app.debugDescription)
@@ -35,7 +37,14 @@ final class StatisticsSyncUITests: XCTestCase {
             capture(app, "statistics-retained-history-landscape")
             XCUIDevice.shared.orientation = .portrait
         }
-        app.navigationBars.buttons.firstMatch.tap()
+        let navBack = app.navigationBars.buttons.firstMatch
+        if navBack.exists {
+            navBack.tap()
+        } else if app.buttons["Back"].firstMatch.exists {
+            app.buttons["Back"].firstMatch.tap()
+        } else {
+            app.buttons["Statistics"].firstMatch.tap()
+        }
         let trends = app.segmentedControls.buttons["Trends"]
         for _ in 0..<12 { if trends.isHittable { break }; app.swipeDown() }
         XCTAssertTrue(trends.isHittable, app.debugDescription)
