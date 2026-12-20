@@ -6,6 +6,7 @@ nonisolated struct MangaTextPreviewSource: Sendable {
     let pageIndex: Int
     var twoPageEnabled = false
     var viewport: MangaViewportState? = nil
+    var bookmarkCatDemo = false
 }
 
 /// A separate, read-only reader: page selection never writes bookmarks or reading statistics.
@@ -72,7 +73,8 @@ struct MangaTextPreviewLauncher: View {
                     let book = try MokuroBookParser.shared.parse(bookRoot: root)
                     let bookmark = (try? Data(contentsOf: root.appendingPathComponent(FileNames.bookmark)))
                         .flatMap { try? JSONDecoder().decode(Bookmark.self, from: $0) }
-                    return MangaTextPreviewSource(book: book, root: root, pageIndex: bookmark?.chapterIndex ?? 0, twoPageEnabled: twoPage)
+                    return MangaTextPreviewSource(book: book, root: root, pageIndex: bookmark?.chapterIndex ?? 0, twoPageEnabled: twoPage,
+                                                  bookmarkCatDemo: BookmarkCatDemo.matches(id: metadata.id, root: root))
                 }.value
                 source = result
             } catch { self.error = error.localizedDescription }
@@ -303,6 +305,7 @@ struct MangaTextSizePreview: View {
             singleTapLookup: false, useNotoSansJpFont: useSans, showActionButtons: !canTranslate || showActions, selectionScript: "",
             showCopyButton: !canTranslate || showCopy, showTranslationButton: canTranslate,
             enlargeSmallText: !original && draft.enabled, textEnlargementAmount: draft.amount,
-            smallTextThreshold: draft.threshold, showFurigana: furigana, textSizePreview: true)
+            smallTextThreshold: draft.threshold, showFurigana: furigana, textSizePreview: true,
+            bookmarkCatDemo: source.bookmarkCatDemo)
     }
 }

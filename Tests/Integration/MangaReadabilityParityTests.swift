@@ -607,12 +607,12 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         let glossary = try XCTUnwrap(NSDataAsset(name: "BookmarkCatGlossary")?.data)
         let dictionaries = temp.appendingPathComponent("Dictionaries/Term")
         let books = temp.appendingPathComponent("Books")
-        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
         let book = try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
                                                    dictionaries: dictionaries, registerTutorial: true)
         let root = books.appendingPathComponent(try XCTUnwrap(book.folder))
         XCTAssertTrue(BookmarkCatDemo.matches(id: book.id, root: root))
         XCTAssertFalse(BookmarkCatDemo.matches(id: UUID(), root: root))
+        XCTAssertEqual(BookmarkCatDemo.registeredID, book.id)
 
         // Even an identical copy installed from Files must stay ordinary on tutorial replay.
         let other = temp.appendingPathComponent("AnotherLibrary")
@@ -637,7 +637,28 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         ] {
             var settings = config(furigana: preference)
             settings.bookmarkCatDemo = tutorial
-            try await load(await cache.htmlFor(page: pages[index], config: settings), in: browser)
+            let page = pages[index]
+            let html = await cache.htmlFor(page: page, config: settings)
+            XCTAssertEqual(html.contains("tutorial-heading"), tutorial)
+            XCTAssertEqual(html.contains("tutorial-tip"), tutorial && index == 2)
+            let picture = try Data(contentsOf: root.appendingPathComponent(page.imagePath))
+            let actualPage = html.replacingOccurrences(of: "src=\"\(page.imagePath)\"",
+                with: "src=\"data:image/jpeg;base64,\(picture.base64EncodedString())\"")
+            try await load(actualPage, in: browser)
+            if tutorial {
+                let visible = try await browser.web.callAsyncJavaScript("""
+                await document.images[0].decode();
+                await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                return Array.from(document.querySelectorAll('.tutorial-heading,.tutorial-tip')).every(label =>
+                  label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1 &&
+                  getComputedStyle(label).pointerEvents === 'none') && document.images[0].naturalWidth === 900
+                """, arguments: [:], in: nil, contentWorld: .page)
+                XCTAssertEqual(visible as? Bool, true)
+                let shot = XCTAttachment(image: try await browser.web.takeSnapshot(configuration: nil))
+                shot.name = "Bookmark Cat page \(index + 1)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
             let result = try await browser.web.evaluateJavaScript("""
             (() => {
               const box = document.querySelector('[data-hoshi-block="p\(index)b0"]');

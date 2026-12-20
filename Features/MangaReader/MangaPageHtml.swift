@@ -211,6 +211,7 @@ nonisolated enum MangaPageHtml {
         return """
           <div class="frame" style="width: \(frameWidthCss)px; height: \(frameHeightCss)px;" data-page-index="\(page.index)" data-image-width="\(imageWidth)" data-image-height="\(imageHeight)">
             <img class="page-image" src="\(imageSrc)" alt="">
+            \(bookmarkCatDemo ? tutorialCaptions(page: page.index) : "")
             <div class="ocr-layer">
         \(boxes)
         \(uiTestBoxes)
@@ -218,6 +219,26 @@ nonisolated enum MangaPageHtml {
             \(actionButtons)
           </div>
         """
+    }
+
+    /// The original 900 × 1300 artwork has printed captions. These labels fit its paper
+    /// margins in each frame, below the interactive text layer, including in a spread.
+    private static func tutorialCaptions(page: Int) -> String {
+        let paper = "position:absolute;background:#fdfaf3;pointer-events:none;-webkit-user-select:none;"
+        let heading = """
+            <div class="tutorial-heading" lang="en" style="\(paper)right:8%;top:2%;width:30%;height:3.5%;
+                padding-right:2%;display:flex;align-items:center;justify-content:end;color:#9b462c;
+                font:800 3cqw/1 -apple-system,sans-serif;letter-spacing:0.06em">SEIUN　/　0\(page + 1)</div>
+            """
+        guard page == 2 else { return heading }
+        return heading + """
+            <div class="tutorial-tip" lang="en" style="\(paper)left:5%;right:5%;top:83%;bottom:4%;
+                padding-left:1%;color:#1d1c1b;font:400 3.5cqw/1.45 -apple-system,sans-serif">
+              In Books, tap + to add a file or a Mokuro link.<br>
+              No .mokuro file? Seiun can read Japanese on<br>
+              this device. Choose Fast or Accurate recognition.
+            </div>
+            """
     }
 
     private static func pageCss(

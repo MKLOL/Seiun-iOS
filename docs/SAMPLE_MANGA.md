@@ -15,3 +15,5 @@ Edit `BookmarkCatDemo.bubbles` in [FirstLaunchSetup.swift](../Features/Setup/Fir
 Remove an entry to inherit all reader preferences. The larger card still fits the available space. These overrides never change saved preferences.
 
 The tutorial registers a newly installed copy on this device. The reader checks its book ID, text layer and all three images. A matching title, an imported copy, a changed page or a pre-existing unregistered volume does not enable these settings. To test a fresh install, use an empty simulator library. Run the two `testBookmarkCatDemo` tests in `MangaReadabilityParityTests` after changes.
+
+To revise the Seiun header or the import tip on page 3, edit `tutorialCaptions(page:)` in [MangaPageHtml.swift](../Features/MangaReader/MangaPageHtml.swift). The labels scale with each page in the reader and text-size preview. The shelf uses the center panel of the welcome artwork. Neither change rewrites the bundled pages.

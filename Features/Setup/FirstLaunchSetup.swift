@@ -101,6 +101,7 @@ private extension MokuroImportWorker {
     // Check for an existing folder on the same actor that serializes volume installation.
     // A reader-owned book could share the title and page count and be returned by deduplication.
     func installBookmarkCat(from url: URL, books: URL) throws -> BookMetadata {
+        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
         let previous = try? FileManager.default.contentsOfDirectory(atPath: books.path)
         let book = try importBundle(from: url, booksDirectory: books)
         if let previous, let folder = book.folder, !previous.contains(folder) {
@@ -150,6 +151,11 @@ nonisolated enum BookmarkCatDemo {
         guard let digests = digests(root: root),
               let data = try? JSONEncoder().encode(Installation(id: id, digests: digests)) else { return }
         defaults.set(data, forKey: key)
+    }
+
+    static var registeredID: UUID? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return (try? JSONDecoder().decode(Installation.self, from: data))?.id
     }
 
     static func matches(id: UUID, root: URL, defaults: UserDefaults = .standard) -> Bool {
