@@ -20,6 +20,7 @@ import Observation
     private let library: LocalPodcastLibrary
     private let transcriber: any PodcastTranscribing
     private var queue: [String] = []
+    private var originalTranscriptHashes: [String: String] = [:]
     private var videoJobs: [String: VideoSpeechJob] = [:]
     private var running: (id: String, runID: UUID, task: Task<Void, Never>)?
     /// Lets a waiting caller, such as a test, observe the queue emptying.
@@ -43,6 +44,9 @@ import Observation
     /// Queues a recording. Asking again while it waits or runs changes nothing.
     func start(_ id: String) {
         guard isSupported, !isBusy(id), library.episodes.contains(where: { $0.id == id }) else { return }
+        // Retain the readable transcript throughout a retry. A backup restored while
+        // queued or running takes precedence over this earlier request.
+        originalTranscriptHashes[id] = library.transcriptHash(id)
         states[id] = .waiting
         queue.append(id)
         advance()
@@ -73,6 +77,7 @@ import Observation
 
     func cancel(_ id: String) {
         queue.removeAll { $0 == id }
+        originalTranscriptHashes[id] = nil
         states[id] = nil
         if running?.id == id { running?.task.cancel() }
     }
@@ -83,6 +88,7 @@ import Observation
             return
         }
         let id = queue.removeFirst()
+        let originalHash = originalTranscriptHashes.removeValue(forKey: id)
         let video = videoJobs.removeValue(forKey: id)
         let audio = video == nil ? library.audioURL(id) : nil
         guard video != nil || audio != nil, states[id] != nil else { states[id] = nil; advance(); return }
@@ -103,7 +109,7 @@ import Observation
                     outcome = .success(try await transcriber.transcribe(audio: audio, progress: progress))
                 } else { throw CancellationError() }
             } catch { outcome = .failure(error) }
-            self?.finish(id, runID: runID, outcome, video: video != nil)
+            self?.finish(id, runID: runID, outcome, video: video != nil, originalHash: originalHash)
         }
         running = (id, runID, task)
     }
@@ -118,7 +124,7 @@ import Observation
         }
     }
 
-    private func finish(_ id: String, runID: UUID, _ outcome: Result<SpeechTranscription, Error>, video: Bool) {
+    private func finish(_ id: String, runID: UUID, _ outcome: Result<SpeechTranscription, Error>, video: Bool, originalHash: String?) {
         guard running?.id == id, running?.runID == runID else { return }
         let reQueued = queue.contains(id)
         let cancelled = reQueued || states[id] == nil || running?.task.isCancelled == true
@@ -126,7 +132,7 @@ import Observation
         switch outcome {
         case .success(let result) where !cancelled:
             do {
-                if !video {
+                if !video, library.transcriptHash(id) == originalHash {
                     try library.saveTranscript(PodcastTranscript(episode: id, duration: result.duration, lines: result.lines), id: id)
                 }
                 states[id] = nil

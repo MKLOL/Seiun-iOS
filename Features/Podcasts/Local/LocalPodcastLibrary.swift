@@ -232,7 +232,12 @@ nonisolated enum LocalPodcastError: LocalizedError {
     func saveTranscript(_ transcript: PodcastTranscript, id: String) throws {
         guard episodes.contains(where: { $0.id == id }), let url = transcriptURL(id),
               let valid = transcript.validated(episodeID: id) else { throw LocalPodcastError.storage }
-        do { try PodcastRules.encoder().encode(valid).write(to: url, options: .atomic) } catch { throw LocalPodcastError.storage }
+        do {
+            let data = try PodcastRules.encoder().encode(valid)
+            // A replacement must fit the reader's limit before the previous copy is touched.
+            guard data.count <= PodcastTranscript.maximumBytes else { throw LocalPodcastError.storage }
+            try data.write(to: url, options: .atomic)
+        } catch { throw LocalPodcastError.storage }
         revision += 1
     }
 

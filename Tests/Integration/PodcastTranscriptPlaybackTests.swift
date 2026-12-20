@@ -3,6 +3,7 @@ import AVFoundation
 import ViewerCore
 import XCTest
 import SwiftUI
+import UIKit
 import CHoshiDicts
 import CxxStdlib
 @testable import Sui_Manga
@@ -245,6 +246,73 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         let unsupported = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(isSupported: false, outcome: nil))
         unsupported.start(first.id)
         XCTAssertTrue(unsupported.isIdle)
+    }
+
+    @MainActor func testRetranscriptionPreservesReadableCopyUntilReplacementSucceeds() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let episode = try await library.importAudio(from: source)
+        let id = episode.id
+        func transcript(_ text: String) -> PodcastTranscript {
+            PodcastTranscript(episode: id, duration: 5, lines: [.init(start: 0, end: 2, text: text, english: nil)])
+        }
+        let original = transcript("おはよう。")
+        try library.saveTranscript(original, id: id)
+        let bytes = try XCTUnwrap(library.transcriptData(id))
+        let stalled = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome: nil))
+        stalled.start(id)
+        XCTAssertTrue(stalled.isBusy(id))
+        XCTAssertEqual(library.transcript(id), original, "Read along remains available during a retry.")
+        stalled.cancel(id)
+        try await settle(stalled)
+        XCTAssertEqual(library.transcriptData(id), bytes)
+
+        let oversized = transcript(String(repeating: "x", count: PodcastTranscript.maximumBytes))
+        let failures: [Result<SpeechTranscription, SpeechTranscriptionError>] = [
+            .failure(.noSpeech), .success(.init(lines: oversized.lines, duration: 5))
+        ]
+        for failure in failures {
+            let queue = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome: failure))
+            queue.start(id)
+            try await settle(queue)
+            guard case .failed = queue.states[id] else { return XCTFail("An unusable replacement must report failure.") }
+            XCTAssertEqual(library.transcriptData(id), bytes)
+            XCTAssertEqual(library.transcript(id), original)
+        }
+
+        let replacement = transcript("こんばんは。")
+        let retry = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome:
+            .success(.init(lines: replacement.lines, duration: 5))))
+        retry.start(id)
+        let restored = transcript("こんにちは。")
+        try library.applyBackup(XCTUnwrap(library.backupMeta(id)), transcript: PodcastRules.encoder().encode(restored))
+        try await settle(retry)
+        XCTAssertEqual(library.transcript(id), restored, "An earlier retry cannot overwrite a newer restore.")
+        retry.start(id)
+        try await settle(retry)
+        XCTAssertEqual(library.transcript(id), replacement)
+    }
+
+    @MainActor func testVideoTransferCancellationCannotReleaseAnotherTransferOrTranscription() {
+        ScreenAwake.reset()
+        defer { ScreenAwake.reset() }
+        let first = UUID(), next = UUID()
+        ScreenAwake.set(.videoTransfer(first), true)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        ScreenAwake.set(.videoTransfer(first), false)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        ScreenAwake.set(.videoTransfer(next), true)
+        ScreenAwake.set(.videoTransfer(first), false)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        ScreenAwake.set(.transcription, true)
+        ScreenAwake.set(.videoTransfer(next), false)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        ScreenAwake.set(.transcription, false)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
     }
 
     @MainActor func testAppleVideoTranscriptionRequiresOptInAndPreservesManualTracks() async throws {

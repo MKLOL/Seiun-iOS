@@ -133,10 +133,12 @@ struct LocalPodcastsView: View {
     @ViewBuilder private func row(_ episode: LocalPodcastEpisode) -> some View {
         Text(episode.title).font(.headline)
         Text(StatisticsMath.duration(episode.durationSeconds)).font(.caption).foregroundStyle(.secondary)
-        if library.hasTranscript(episode.id) {
+        let hasTranscript = library.hasTranscript(episode.id)
+        if hasTranscript {
             Button { transcriptEpisode = episode } label: { Label("Read along", systemImage: "text.alignleft") }
                 .accessibilityIdentifier("local-podcast-read-along")
-        } else {
+        }
+        if !hasTranscript || transcriptions.states[episode.id] != nil {
             switch transcriptions.states[episode.id] {
             case .waiting:
                 ProgressView("Waiting to transcribe…")
@@ -166,8 +168,8 @@ struct LocalPodcastsView: View {
         Menu {
             Button { newTitle = episode.title; renaming = episode } label: { Label("Rename", systemImage: "pencil") }
             backupActions(episode.id)
-            if library.hasTranscript(episode.id), transcriptions.isSupported {
-                Button { library.removeTranscript(episode.id); transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
+            if hasTranscript, transcriptions.isSupported, transcriptions.states[episode.id] == nil {
+                Button { transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
             }
             Button(role: .destructive) { deleting = episode } label: { Label("Delete", systemImage: "trash") }
         } label: { Label("More", systemImage: "ellipsis.circle") }

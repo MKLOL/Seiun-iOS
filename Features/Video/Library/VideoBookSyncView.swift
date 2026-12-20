@@ -114,12 +114,14 @@ struct VideoBookSyncView: View {
 
     private func cancel() {
         operation?.cancel()
+        if let activeID { ScreenAwake.set(.videoTransfer(activeID), false) }
         activeID = nil
         operation = nil
         activity = nil
     }
 
-    private func run(_ title: String, work: @escaping @MainActor (BookSyncVideoStore, HttpSyncConfig, UUID) async throws -> Void) {
+    private func run(_ title: String, keepAwake: Bool = false,
+                     work: @escaping @MainActor (BookSyncVideoStore, HttpSyncConfig, UUID) async throws -> Void) {
         let config = settings.currentConfig()
         guard config.isConfigured, operation == nil else { return }
         let id = UUID()
@@ -128,8 +130,11 @@ struct VideoBookSyncView: View {
         failure = nil
         progress = 0
         let store = BookSyncVideoStore(transport: HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token))
+        // A cancelled transfer can still be unwinding while its replacement is active.
+        if keepAwake { ScreenAwake.set(.videoTransfer(id), true) }
         operation = Task {
             defer {
+                if keepAwake { ScreenAwake.set(.videoTransfer(id), false) }
                 if activeID == id {
                     operation = nil
                     activeID = nil
@@ -161,7 +166,7 @@ struct VideoBookSyncView: View {
     }
 
     private func upload(_ movie: LocalMovie) {
-        run("Uploading \(movie.title)…") { store, config, id in
+        run("Uploading \(movie.title)…", keepAwake: true) { store, config, id in
             let files = try await library.transferSource(for: movie)
             guard activeID == id, settings.currentConfig() == config else { return }
             let entry = try await store.upload(files, progress: report(id))
@@ -172,7 +177,7 @@ struct VideoBookSyncView: View {
     }
 
     private func download(_ item: BookSyncVideo) {
-        run("Downloading \(item.title)…") { store, config, id in
+        run("Downloading \(item.title)…", keepAwake: true) { store, config, id in
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(StorageCleanup.videoSessionPrefix + id.uuidString)
             defer { try? FileManager.default.removeItem(at: folder) }
             let download = try await store.download(item, to: folder, progress: report(id))
