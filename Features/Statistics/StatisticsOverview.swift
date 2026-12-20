@@ -371,6 +371,8 @@ nonisolated enum StatisticsMath {
     private var snapshot: StatisticsOverviewSnapshot?
     private var scheduled: Task<Void, Never>?
     private var reloadGeneration = 0
+    @ObservationIgnored private var scrolling = false
+    func setScrolling(_ active: Bool) { scrolling = active }
     private let customLoader: (@Sendable (URL, Int, Calendar) async -> StatisticsOverviewSnapshot)?
     private var fallbackRevision = UUID()
     private(set) var loaded = false
@@ -422,6 +424,16 @@ nonisolated enum StatisticsMath {
             for root in result.maintenance where FileManager.default.fileExists(atPath: root.path) { try? ReadingStatisticsStore.migrate(root: root) }
             result = await loadSnapshot(directory, resetHour, calendar)
             guard !Task.isCancelled, generation == reloadGeneration else { return }
+        }
+        // Keep visible rows stable through a drag or fling. Import and read the data
+        // immediately, delaying only replacement of an existing list until it rests.
+        // Bound the wait in case the view disappears before receiving an idle phase.
+        if loaded && scrolling {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while scrolling && ContinuousClock.now < deadline {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard !Task.isCancelled, generation == reloadGeneration else { return }
+            }
         }
         books = result.books; snapshot = result; loaded = true
     }

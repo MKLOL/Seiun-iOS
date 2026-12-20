@@ -205,6 +205,28 @@ nonisolated final class StatisticsPerformanceTests: XCTestCase {
         XCTAssertEqual(model.books.first?.seconds, 60)
         XCTAssertEqual(model.days.map(\.seconds), [60])
     }
+    @MainActor func testScrollDefersOnlyPresentationAndReleasesLatestReadingTotals() async {
+        let book = BookMetadata(title: "Fixture", cover: nil, folder: "fixture", lastAccess: .now, syncId: "fixture")
+        let earlier = BookReadingSummary(book: book, reading: [row(30)], mangaText: [], finished: false)
+        let later = BookReadingSummary(book: book, reading: [row(60)], mangaText: [], finished: false)
+        let loaded = expectation(description: "refresh read during scroll")
+        let model = StatisticsOverview { _, reset, _ in
+            if reset == 0 { return StatisticsOverviewSnapshot(books: [earlier]) }
+            loaded.fulfill()
+            return StatisticsOverviewSnapshot(books: [later])
+        }
+        let directory = FileManager.default.temporaryDirectory
+        await model.reload(resetHour: 0, directory: directory)
+        model.setScrolling(true)
+        let refresh = Task { @MainActor in await model.reload(resetHour: 3, directory: directory) }
+        await fulfillment(of: [loaded], timeout: 1)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(model.books.first?.seconds, 30)
+        model.setScrolling(false)
+        await refresh.value
+        XCTAssertEqual(model.books.first?.seconds, 60)
+    }
+
     @MainActor func testABurstOfBookNotificationsStartsOneOverviewSnapshot() async {
         let started = expectation(description: "debounced snapshot")
         started.assertForOverFulfill = true

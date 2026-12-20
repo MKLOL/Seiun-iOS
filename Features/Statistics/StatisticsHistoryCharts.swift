@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 /// GitHub-style grid of the last 16 weeks: one column per week, Monday at the top.
 struct ReadingHeatmap: View {
@@ -139,9 +138,7 @@ struct WeekdayReadingChart: View {
                             Spacer()
                             Text(StatisticsMath.readingTime(row.seconds)).fontWeight(.semibold).monospacedDigit()
                         }
-                        Chart { bars(row, maximum: maximum) }
-                            .chartXScale(domain: 0...maximum).chartXAxis(.hidden).chartYAxis(.hidden)
-                            .frame(height: 10)
+                        bar(row, maximum: maximum)
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Self.fullName(row.date))
@@ -157,16 +154,20 @@ struct WeekdayReadingChart: View {
     private static func fullName(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(timeZone: StatisticsZone.calendar.timeZone).weekday(.wide))
     }
-    @ChartContentBuilder private func bars(_ row: Row, maximum: Double) -> some ChartContent {
-        BarMark(xStart: .value("Start", 0), xEnd: .value("Most", maximum), y: .value("Weekday", row.id), height: .fixed(10))
-            .foregroundStyle(Color(.tertiarySystemFill))
-            .clipShape(Capsule())
-            .accessibilityHidden(true)
-        BarMark(xStart: .value("Start", 0), xEnd: .value("Time", row.seconds), y: .value("Weekday", row.id), height: .fixed(10))
-            .foregroundStyle(Color.accentColor)
-            .clipShape(Capsule())
-            .accessibilityLabel(Self.fullName(row.date))
-            .accessibilityValue(StatisticsMath.readingTime(row.seconds))
+    // The labels and totals are already laid out by the grid. Draw a proportional
+    // capsule directly so scrolling a row back on screen never rebuilds chart axes.
+    private func bar(_ row: Row, maximum: Double) -> some View {
+        GeometryReader { geometry in
+            Capsule().fill(Color(.tertiarySystemFill))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: geometry.size.width * min(1, max(0, row.seconds / maximum)))
+                }
+        }
+        .frame(height: 10)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.fullName(row.date))
+        .accessibilityValue(StatisticsMath.readingTime(row.seconds))
     }
 
     private func grid(_ rows: [Row], maximum: Double) -> some View {
@@ -177,12 +178,11 @@ struct WeekdayReadingChart: View {
             }
             .fixedSize()
             .accessibilityHidden(true)
-            Chart(rows) { row in bars(row, maximum: maximum) }
-                .chartXScale(domain: 0...maximum)
-                .chartYScale(domain: rows.map(\.id))
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: rowHeight * 7)
+            VStack(spacing: 0) {
+                ForEach(rows) { row in
+                    bar(row, maximum: maximum).frame(height: rowHeight)
+                }
+            }
             VStack(alignment: .trailing, spacing: 0) {
                 ForEach(rows) { Text(StatisticsMath.readingTime($0.seconds)).fontWeight(.semibold).monospacedDigit().frame(height: rowHeight) }
             }

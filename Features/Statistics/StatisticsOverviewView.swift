@@ -22,6 +22,7 @@ struct StatisticsOverviewView: View {
             if selectedTab == 0 { overviewSections }
             else { StatisticsTrendsSections(reading: model.days, usage: usage) }
         }
+        .onScrollPhaseChange { _, phase in model.setScrolling(phase.isScrolling) }
         .modifier(StatisticsReadableWidth())
         .environment(\.calendar, StatisticsZone.calendar)
         .environment(\.timeZone, StatisticsZone.calendar.timeZone)
@@ -51,11 +52,7 @@ struct StatisticsOverviewView: View {
     @ViewBuilder private var overviewSections: some View {
         @Bindable var config = userConfig
         if HttpSyncSettingsStore.shared.isConfigured {
-            Section {
-                if let problem = HttpStatisticsLane.shared.problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
-                else if let checked = HttpStatisticsLane.shared.lastChecked { Text("Other devices checked \(checked.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }
-                else { Text("Checking other devices’ reading…").font(.caption).foregroundStyle(.secondary) }
-            }
+            Section { StatisticsSyncStatus() }
         }
         let calendar = StatisticsZone.calendar
         let days = model.streakDays(today: readingDate, calendar: calendar)
@@ -99,6 +96,15 @@ struct StatisticsOverviewView: View {
         } footer: {
             Text("Your private iCloud account stores reading times, page and character counts, and book identifiers that match your history across devices. Import a book on this device to see its title.")
         }
+    }
+}
+
+/// Keep last-checked changes independent of the chart and book list layout.
+private struct StatisticsSyncStatus: View {
+    var body: some View {
+        if let problem = HttpStatisticsLane.shared.problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+        else if let checked = HttpStatisticsLane.shared.lastChecked { Text("Other devices checked \(checked.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }
+        else { Text("Checking other devices’ reading…").font(.caption).foregroundStyle(.secondary) }
     }
 }
 
@@ -242,15 +248,15 @@ private struct BookReadingRow: View {
 private struct StatisticsBookCover: View {
     let book: BookMetadata
     let width: CGFloat
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
-        Group {
-            if let url = book.coverURL, let image = UIImage(contentsOfFile: url.path) {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: "book.closed").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.tertiarySystemFill))
-            }
+        CoverImage(url: book.coverURL, maxPixelSize: Int(ceil(width * 1.4 * displayScale))) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Image(systemName: "book.closed").foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.tertiarySystemFill))
         }
         .frame(width: width, height: width * 1.4)
         .clipShape(RoundedRectangle(cornerRadius: 4))
