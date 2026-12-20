@@ -209,6 +209,7 @@ final class IPhoneDuoUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SIZE"] = "1280x720"
         hinge.angle = .pi
         XCUIDevice.shared.orientation = .portrait
         app.launch()
@@ -222,8 +223,7 @@ final class IPhoneDuoUITests: XCTestCase {
 
         let surface = app.otherElements["video-surface"]
         XCTAssertTrue(surface.waitForExistence(timeout: 20), app.debugDescription)
-        XCTAssertTrue(wait(30) { (surface.value as? String)?.hasPrefix("Video rendered") == true },
-                      "VLC never rendered video on unfolded Duo: \(String(describing: surface.value))")
+        assertPictureFillsItsPlace(surface, in: app, "on unfolded Duo")
         let subtitle = app.webViews["current-subtitle"]
         XCTAssertTrue(subtitle.waitForExistence(timeout: 15), app.debugDescription)
         capture(app, "duo-14-unfolded-video-landscape")
@@ -242,13 +242,33 @@ final class IPhoneDuoUITests: XCTestCase {
         XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected folded display: \(canvasSize(in: app))")
         XCTAssertTrue(wait(10) { !app.otherElements["video-dismiss-popup"].exists },
                       "Video lookup overlay must dismiss on live fold")
-        XCTAssertTrue(surface.waitForExistence(timeout: 10), "Video surface must stay alive when folded")
+        XCTAssertTrue(wait { play.isHittable && play.label == "Play" }, "Closing the lookup during a fold must leave playback paused")
+        assertPictureFillsItsPlace(surface, in: app, "paused on the cover display")
         capture(app, "duo-16-folded-video")
+
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Pause" })
+        let clock = app.staticTexts["video-time"]
+        let start = clock.label
+        XCTAssertTrue(wait { clock.label != start }, "The video clock must advance after the fold")
+
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected inner display after unfolding")
+        hinge.angle = .pi / 2
+        assertPictureFillsItsPlace(surface, in: app, "with the hinge at 90°")
+        hinge.angle = .pi
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait(10) { !isWideCanvas(in: app) })
+        assertPictureFillsItsPlace(surface, in: app, "on the tall inner display")
+        capture(app, "duo-16b-video-portrait")
+
+        XCUIDevice.shared.orientation = .portrait
 
         // Unfold back into wide landscape and leave the player: unfolded Duo must stay in wide landscape!
         hinge.angle = .pi
         XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected unfolded display: \(canvasSize(in: app))")
         XCTAssertTrue(wait(10) { isWideCanvas(in: app) }, "Unfolded video should be wide landscape: \(canvasSize(in: app))")
+        assertPictureFillsItsPlace(surface, in: app, "back on the wide inner display")
         let toggleControls = app.buttons["video-toggle-controls"]
         if !app.buttons["video-back"].waitForExistence(timeout: 3),
            toggleControls.exists && toggleControls.label == "Show controls" {

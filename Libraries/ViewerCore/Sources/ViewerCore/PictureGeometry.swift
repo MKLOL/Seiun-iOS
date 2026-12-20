@@ -93,10 +93,12 @@ public struct PictureLayout: Equatable, Sendable {
 
     /// Keep text centered on the picture, optionally using the free space beneath it.
     /// The container already excludes transport controls and unsafe screen edges.
-    public func subtitleBounds(in container: CGSize, includeBottomMargin: Bool) -> CGRect {
-        guard includeBottomMargin else { return visible }
-        return CGRect(x: visible.minX, y: visible.minY, width: visible.width,
-                      height: max(visible.height, container.height - visible.minY))
+    /// With portrait footage the picture can be narrower than a readable line, especially
+    /// on a sideways phone. Use the black space beside it without changing the video crop.
+    public func subtitleBounds(in container: CGSize, includeBottomMargin: Bool, minimumWidth: CGFloat = 0) -> CGRect {
+        let width = min(container.width, max(visible.width, minimumWidth))
+        let height = includeBottomMargin ? max(visible.height, container.height - visible.minY) : visible.height
+        return CGRect(x: visible.midX - width / 2, y: visible.minY, width: width, height: height)
     }
 
     public static func fit(frame: CGSize, crop: PictureCrop, zoom: Double, in container: CGSize) -> PictureLayout {

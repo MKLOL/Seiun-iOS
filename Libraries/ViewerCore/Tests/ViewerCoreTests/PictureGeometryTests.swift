@@ -66,6 +66,21 @@ final class PictureGeometryTests: XCTestCase {
                        "A height-filling picture has no bottom margin to use")
     }
 
+    func testPortraitVideoUsesSideMarginsForSubtitlesAcrossFoldAndRotation() {
+        let portrait = CGSize(width: 720, height: 1280)
+        for size in [CGSize(width: 320, height: 480), CGSize(width: 678, height: 240),
+                     CGSize(width: 951, height: 460), CGSize(width: 669, height: 750)] {
+            let layout = PictureLayout.fit(frame: portrait, crop: .full, zoom: 1, in: size)
+            let text = layout.subtitleBounds(in: size, includeBottomMargin: true, minimumWidth: 400)
+            XCTAssertEqual(text.width, min(size.width, max(layout.visible.width, 400)), accuracy: 0.01)
+            XCTAssertEqual(text.midX, layout.visible.midX, accuracy: 0.01)
+            XCTAssertEqual(text.maxY, size.height, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(text.minX, 0)
+            XCTAssertLessThanOrEqual(text.maxX, size.width)
+            XCTAssertEqual(layout.visible.width / layout.visible.height, 9.0 / 16, accuracy: 0.001)
+        }
+    }
+
     func testDetectFindsEncodedPillarsAndIgnoresPaddingOrBlankFrames() {
         // 192x108 canvas with 24px black pillars around a lit 144x108 picture, even in a dark scene.
         let pillars = PictureCrop.detect(width: 192, height: 108) { x, _ in (24..<168).contains(x) ? 30 : 3 }
