@@ -90,6 +90,33 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         XCTAssertFalse(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: "https://another.example", hostedAccountEvidence: true))
     }
 
+    @MainActor func testPrivateTokenSurvivesUpdatesButDoesNotSignInAfterReinstall() async throws {
+        let suite = "PrivateAccess.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        func launch() -> HttpSyncSettingsStore {
+            let store = HttpSyncSettingsStore(defaults: defaults)
+            store.baseURL = "http://localhost/\(suite)"
+            return store
+        }
+        let original = launch()
+        defer { try? original.disconnect(); defaults.removePersistentDomain(forName: suite) }
+        try await original.connect("old") { _ in }
+        XCTAssertEqual(launch().token, "old")
+        // Simulate an update from a version that wrote only the legacy migration marker.
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(true, forKey: "httpSync.privateLibrary.legacyRetired")
+        XCTAssertEqual(launch().token, "old")
+
+        defaults.removePersistentDomain(forName: suite)
+        let reinstalled = launch()
+        XCTAssertFalse(reinstalled.isConfigured)
+        XCTAssertFalse(reinstalled.currentConfig().isConfigured)
+        XCTAssertTrue(reinstalled.token.isEmpty)
+        try await reinstalled.connect("new") { _ in XCTAssertFalse(reinstalled.isConfigured) }
+        XCTAssertEqual(launch().token, "new")
+        try reinstalled.disconnect()
+        XCTAssertFalse(launch().isConfigured)
+    }
+
     @MainActor func testPrivateTokenIsActivatedOnlyAfterVerificationAndCanBeRemoved() async throws {
         let suite = "PrivateAccess.\(UUID())", defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

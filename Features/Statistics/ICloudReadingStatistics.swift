@@ -24,18 +24,17 @@ import Foundation
     private var pendingAuthorization = false
     private var observers: [NSObjectProtocol] = []
 
-    init(defaults: UserDefaults = .standard,
+    init(defaults: UserDefaults = .standard, notifications: NotificationCenter = .default,
          makeCloud: @escaping () -> any ICloudStatisticsTransport = { ICloudStatisticsDatabase() },
          library: @escaping () throws -> URL = { try BookStorage.getBooksDirectory() }) {
         self.defaults = defaults
         self.makeCloud = makeCloud
         self.library = library
         self.enabled = defaults.string(forKey: Self.accountKey) != nil
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.accountMayHaveChanged() }
+        observers.append(notifications.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.accountMayHaveChanged() }
         })
-        observers.append(center.addObserver(forName: .readingStatisticsChanged, object: nil, queue: .main) { [weak self] notification in
+        observers.append(notifications.addObserver(forName: .readingStatisticsChanged, object: nil, queue: .main) { [weak self] notification in
             // A cloud projection update only needs to refresh views. The disk reader publishes
             // changes with a root URL including imports and restored HTTP history.
             guard notification.object is URL else { return }
@@ -72,9 +71,16 @@ import Foundation
     }
 
     private func accountMayHaveChanged() {
+        // The opt-in was for the account present at the tap. Never carry it across
+        // a sign-in change while CloudKit is still resolving that account.
+        if pendingAuthorization {
+            setEnabled(false)
+            message = ICloudStatisticsError.accountChanged.localizedDescription
+            return
+        }
         cancel()
         publish([:])
-        if enabled && foreground { synchronize(authorize: pendingAuthorization) }
+        if enabled && foreground { synchronize() }
     }
 
     private func cancel() {

@@ -62,6 +62,10 @@ final class HttpSyncSettingsStore {
         return SecretKeys.hostedLibraryToken
     }
 
+    // Keychain items can outlive an installation. Only resume a library this installation
+    // connected to. Build 14 and earlier recorded legacyRetired on every successful connection.
+    private var connectedKey: String { "httpSync.connected." + credentialKey }
+
     /// Whether HTTP sync auto-push hooks are wired up. "Sync now" works regardless.
     var enabled: Bool { isConfigured }
 
@@ -103,8 +107,10 @@ final class HttpSyncSettingsStore {
             do {
                 let stored = try Keychain.read(credentialKey) ?? ""
                 keychainLocked = false
-                cachedToken = stored
-                return stored
+                let connected = defaults.object(forKey: connectedKey) as? Bool ?? defaults.bool(forKey: Keys.legacyRetired)
+                let active = connected ? stored : ""
+                cachedToken = active
+                return active
             } catch {
                 // A background launch before the first unlock must not cache a signed-out state.
                 keychainLocked = true
@@ -116,6 +122,7 @@ final class HttpSyncSettingsStore {
             let changed = token != trimmed
             if Keychain.set(trimmed.isEmpty ? nil : trimmed, for: credentialKey) {
                 keychainLocked = false
+                defaults.set(!trimmed.isEmpty, forKey: connectedKey)
                 cachedToken = trimmed
                 tokenRevision &+= 1
                 if changed { connectionGeneration &+= 1; lastSyncedAt = nil }
@@ -175,6 +182,7 @@ final class HttpSyncSettingsStore {
         do {
             try await connect(old)
         } catch let failure as PodcastHTTPError where failure.status == 401 {
+            if !isConfigured { defaults.set(false, forKey: connectedKey) }
             defaults.set(true, forKey: Keys.legacyRetired)
         } catch {
             // Connectivity failures leave migration available on the next launch.

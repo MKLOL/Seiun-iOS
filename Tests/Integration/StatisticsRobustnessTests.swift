@@ -1,4 +1,5 @@
 import XCTest
+import CloudKit
 import CryptoKit
 @testable import Sui_Manga
 
@@ -324,6 +325,33 @@ private actor PrivateStatisticsTestCloud: ICloudStatisticsTransport {
 }
 
 extension StatisticsRobustnessTests {
+    @MainActor func testPrivateCloudAccountChangeDuringOptInRequiresFreshConsent() async throws {
+        let (root, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let notifications = NotificationCenter()
+        let cloud = PrivateStatisticsTestCloud()
+        _ = try install(row(17), in: root)
+        let sync = ICloudReadingStatistics(defaults: defaults, notifications: notifications,
+                                           makeCloud: { cloud }, library: { root })
+        sync.setEnabled(true)
+        // The account changes before the first asynchronous identity lookup returns.
+        notifications.post(name: .CKAccountChanged, object: nil)
+        XCTAssertFalse(sync.enabled)
+        await cloud.connect(UUID().uuidString)
+        sync.onForeground()
+        await sync.synchronize()?.value
+        let uploads = await cloud.uploadCount
+        XCTAssertEqual(uploads, 0)
+        XCTAssertFalse(sync.enabled)
+        XCTAssertTrue(sync.books.isEmpty)
+
+        sync.setEnabled(true)
+        await sync.synchronize()?.value
+        let authorizedUploads = await cloud.uploadCount
+        XCTAssertEqual(authorizedUploads, 1)
+        sync.setEnabled(false)
+    }
+
     @MainActor func testPrivateCloudRequiresOptInAndClearsProjectionWhenAccountChanges() async throws {
         let (root, defaults, suite) = try fixture()
         defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
