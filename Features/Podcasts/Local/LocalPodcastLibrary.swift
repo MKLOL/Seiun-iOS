@@ -253,6 +253,18 @@ nonisolated enum LocalPodcastError: LocalizedError {
         transcriptURL(id).flatMap { try? Data(contentsOf: $0) }
     }
 
+    /// A nil upload removes the remote transcript. Only a missing file means
+    /// the user has no transcript, never a read error or a damaged local copy.
+    func transcriptForBackup(_ id: String) throws -> Data? {
+        guard let url = transcriptURL(id) else { throw RecordingBackupError.unreadableTranscript }
+        let data: Data
+        do { data = try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { return nil }
+        catch { throw RecordingBackupError.unreadableTranscript }
+        guard PodcastTranscript.parse(data: data, episodeID: id) != nil else { throw RecordingBackupError.unreadableTranscript }
+        return data
+    }
+
     func transcriptHash(_ id: String) -> String? {
         if let cached = transcriptHashes[id], cached.revision == revision { return cached.hash }
         let hash = transcriptData(id).map(RecordingBackupCoding.hash)

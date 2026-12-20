@@ -373,6 +373,44 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertTrue(other.isEmpty, "Translations belong to the exact Japanese source")
     }
 
+    @MainActor func testBookSyncRepairsMissingMediaAfterDeviceRestoreWithoutLosingStudyData() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library")
+        let library = VideoLibraryStore(directory: root)
+        let video = folder.appendingPathComponent("Episode.mp4")
+        let source = folder.appendingPathComponent("Episode.ja.srt")
+        let translation = folder.appendingPathComponent("Episode.translated.srt")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: video)
+        try Self.subtitles.write(to: source, atomically: true, encoding: .utf8)
+        let local = "1\n00:00:00,200 --> 00:00:02,800\nLocal notes"
+        try local.write(to: translation, atomically: true, encoding: .utf8)
+        let added = await library.importURLs([video, source, translation])
+        let movie = try XCTUnwrap(added)
+        library.update(movie.id) { $0.position = library.stamp(2.5) }
+        let track = try XCTUnwrap(library.track(for: movie))
+        let remote = "1\n00:00:00,200 --> 00:00:02,800\nEarlier notes"
+        try remote.write(to: translation, atomically: true, encoding: .utf8)
+        let entry = BookSyncVideo(id: movie.id, title: movie.title, container: "mp4", bytes: bytes.count,
+                                  digest: ContentHash.data(bytes), japanese: ContentHash.text(Self.subtitles), translated: ContentHash.text(remote))
+        let download = DownloadedVideo(entry: entry, video: video, source: source, translation: translation, track: track)
+        try fm.removeItem(at: root.appendingPathComponent("Media"))
+        let restored = VideoLibraryStore(directory: root)
+        let missing = await VideoLibraryStore.missingCopies(in: restored.movies, root: root)
+        XCTAssertEqual(missing, [movie.id])
+        try await restored.install(download) { true }
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(reopened.movies.map(\.id), [movie.id])
+        XCTAssertEqual(try Data(contentsOf: reopened.resolve(movie)), bytes)
+        XCTAssertEqual(reopened.state(for: movie).position.value, 2.5)
+        let lines = try await reopened.translatedLines(for: movie, track: track)
+        XCTAssertEqual(lines[track.cues[0].id], "Local notes")
+        let remaining = await VideoLibraryStore.missingCopies(in: reopened.movies, root: root)
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     @MainActor func testBookSyncInstallRollsBackAllThreeFilesOnAccountChangeOrSnapshotFailure() async throws {
         let fm = FileManager.default
         let folder = try Self.folder()
@@ -428,6 +466,44 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(reopened.movies.first?.id, movie.id)
         let merged = try await reopened.translatedLines(for: movie, track: track)
         XCTAssertEqual(merged, [track.cues[0].id: "Updated", track.cues[1].id: "Keep"])
+    }
+
+    @MainActor func testSelectedVideoAndJapaneseTrackStayTogetherDespiteFilenames() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appendingPathComponent("Old.mp4")
+        let new = root.appendingPathComponent("New.mp4")
+        try await VideoTestClip.write(to: old, seconds: 2)
+        try await VideoTestClip.write(to: new, seconds: 3)
+        let store = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
+        let original = root.appendingPathComponent("Old.srt")
+        try "1\n00:00:00,200 --> 00:00:01,500\n以前".write(to: original, atomically: true, encoding: .utf8)
+        await store.importURLs([old, original])
+        let previous = try XCTUnwrap(store.movies.first)
+        let chosen = root.appendingPathComponent("Old.ja.srt")
+        try Self.subtitles.write(to: chosen, atomically: true, encoding: .utf8)
+        let sibling = root.appendingPathComponent("New.ja-SYNCED.srt")
+        try "1\n00:00:00,200 --> 00:00:01,500\n別の字幕".write(to: sibling, atomically: true, encoding: .utf8)
+        for urls in [[chosen, new], [new, chosen]] {
+            store.requestedPlayback = nil
+            await store.importURLs(urls, openForPlayback: true)
+            XCTAssertNil(store.error)
+            let selected = try XCTUnwrap(store.requestedPlayback?.movie)
+            XCTAssertEqual(selected.title, "New")
+            XCTAssertEqual(selected.subtitleName, chosen.lastPathComponent)
+            XCTAssertEqual(try store.track(for: previous)?.cues.first?.text, "以前")
+        }
+        // A later translation must use the chosen Japanese timing, not the sibling.
+        let translation = root.appendingPathComponent("New.translated.srt")
+        try "1\n00:00:00,200 --> 00:00:02,800\nI like cats.".write(to: translation, atomically: true, encoding: .utf8)
+        store.requestedPlayback = nil
+        await store.importURLs([new, translation], openForPlayback: true)
+        XCTAssertNil(store.error)
+        let updated = try XCTUnwrap(store.requestedPlayback?.movie)
+        XCTAssertEqual(updated.subtitleName, chosen.lastPathComponent)
+        let track = try XCTUnwrap(store.track(for: updated))
+        let lines = try await store.translatedLines(for: updated, track: track)
+        XCTAssertEqual(lines[track.cues[0].id], "I like cats.")
     }
 
     /// Generated clips run everywhere. HOSHI_VIDEO_FIXTURES additionally exercises a

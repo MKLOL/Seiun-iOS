@@ -59,6 +59,7 @@ final class VideoLibraryStore {
     var onChange: (() -> Void)?
     private(set) var translationRevision = 0
     private let sidecars = VideoTranslationFiles()
+    private let cancelTranscription: @MainActor (String) -> Void
     let root: URL
     let writer: String
     /// Set when the saved library could not be read and could not be backed up: nothing may
@@ -83,7 +84,9 @@ final class VideoLibraryStore {
         var dirtyTranslations: Set<String>?
     }
 
-    init(directory: URL? = nil, defaults: UserDefaults = .standard) {
+    init(directory: URL? = nil, defaults: UserDefaults = .standard,
+         cancelTranscription: @escaping @MainActor (String) -> Void = { LocalPodcastTranscriptions.shared.cancelVideo($0) }) {
+        self.cancelTranscription = cancelTranscription
         Diagnostics.record("library.load_started")
         defer { Diagnostics.record("library.load_finished", ["movies": .count(movies.count), "translations": .count(translations.count), "writes_blocked": .flag(writesBlocked)]) }
         root = directory ?? (try? VideoFiles.directory()) ?? FileManager.default.temporaryDirectory.appendingPathComponent("HoshiVideo")
@@ -379,6 +382,12 @@ final class VideoLibraryStore {
                 return nil
             }
         }
+        // A single selected companion belongs only to the selected video, even when a
+        // provider renamed the files or another movie in the library has the same stem.
+        let companion = urls.count == 2 && subtitles.count == 1 && urls.contains(where: VideoOpenedFile.isVideo)
+            ? subtitles.first : nil
+        let selectedTranslation = companion.flatMap { SubtitleSelection.isTranslationSidecar($0) ? $0 : nil }
+        let selectedJapanese = selectedTranslation == nil ? companion : nil
         // Translation sidecars opened with a video, folder, or on their own are imported once the
         // movie has its Japanese track; `SubtitleSelection` never treats them as that track.
         // A sidecar the user selected always wins over one merely found next to the video.
@@ -408,6 +417,12 @@ final class VideoLibraryStore {
                     importStatus = "Opening \(url.lastPathComponent)…"
                     let movie = try await importVideo(url, storage: storage)
                     handledMovies.insert(movie.id); opened.append(movie)
+                    if let selectedTranslation, movie.subtitleFile != nil {
+                        // An update targets the track already in use, even if an older
+                        // Japanese file next to the movie has a better name match.
+                        sidecars.append((movie.id, selectedTranslation))
+                        continue
+                    }
                     // Files next to the video are only readable when the user selected them or opened
                     // their folder (the sandbox grants nothing for a listed sibling), so use the ones
                     // that can be read and explain the rest instead of failing the whole open.
@@ -416,19 +431,19 @@ final class VideoLibraryStore {
                     let files = SubtitleSelection.candidates(selected: subtitles, listed: listed.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) && Self.canRead($0) })
                     let stems = movies.map(\.title) + (urls + listed).filter(VideoOpenedFile.isVideo).map { $0.deletingPathExtension().lastPathComponent }
                     let stem = url.deletingPathExtension().lastPathComponent
-                    if let sub = SubtitleSelection.assignments(movieStems: stems, files: files)[stem] {
+                    if let sub = selectedJapanese ?? SubtitleSelection.assignments(movieStems: stems, files: files)[stem] {
                         try await attachSubtitle(sub, to: movie.id)
                     } else if movies.first(where: { $0.id == movie.id })?.subtitleFile == nil,
                               let unreadable = SubtitleSelection.assignments(movieStems: stems, files: listed)[stem] {
                         self.error = "“\(unreadable.lastPathComponent)” is next to the video but could not be read. Select the video and its subtitle files together, or use Add a folder…; if it lives in Dropbox or iCloud, make sure it is downloaded."
                     }
-                    if let sidecar = SubtitleSelection.translationSidecar(for: stem, files: subtitles) ?? SubtitleSelection.translationSidecar(for: stem, files: files) { sidecars.append((movie.id, sidecar)) }
+                    if let sidecar = selectedTranslation ?? SubtitleSelection.translationSidecar(for: stem, files: subtitles) ?? SubtitleSelection.translationSidecar(for: stem, files: files) { sidecars.append((movie.id, sidecar)) }
                 }
             } catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(url.lastPathComponent): \(error.localizedDescription)" }
         }
         let assignments = SubtitleSelection.assignments(movieStems: movies.map(\.title), files: subtitles)
         var attachedExisting: [LocalMovie] = []
-        for movie in movies where !handledMovies.contains(movie.id) {
+        for movie in movies where companion == nil && !handledMovies.contains(movie.id) {
             if let subtitle = assignments[movie.title] {
                 do {
                     try await attachSubtitle(subtitle, to: movie.id)
@@ -599,6 +614,10 @@ final class VideoLibraryStore {
             try Task.checkCancellation()
             // A manual attachment or a remove/reimport while speech analysis was running wins.
             guard movies[index].addedAt == original.addedAt, movies[index].subtitleFile == nil else { return }
+        } else {
+            // Installing a manual track hides the cancel button. Release the speech queue
+            // only after the replacement parsed and was saved, never for the job's own SRT.
+            cancelTranscription(id)
         }
         pendingSubtitleOffers.removeAll { $0.id == id }
         // Re-attaching the same track must not dirty the synced state.
@@ -628,7 +647,7 @@ final class VideoLibraryStore {
         }
         movies.removeAll { $0.id == movie.id }; persist()
         pendingSubtitleOffers.removeAll { $0.id == movie.id }
-        LocalPodcastTranscriptions.shared.cancelVideo(movie.id)
+        cancelTranscription(movie.id)
         // Synced state and translations stay so the video reconnects later; the subtitle copy does not.
         if let subtitle = movie.subtitleFile, !movies.contains(where: { $0.subtitleFile == subtitle }) {
             try? FileManager.default.removeItem(at: root.appendingPathComponent("Subtitles").appendingPathComponent(subtitle))
@@ -705,6 +724,22 @@ extension VideoLibraryStore {
         return VideoTransferSource(movie: current, root: root, track: track, lines: lines)
     }
 
+    /// A device restore can bring back library.json and the subtitle tracks without
+    /// Media/, whose large copies are excluded from device backups. Never treat a
+    /// linked drive or a temporarily unreadable file as a missing local copy.
+    nonisolated private static func missingCopy(_ movie: LocalMovie, root: URL) -> Bool {
+        guard let name = movie.localVideoFile else { return false }
+        let file = root.appendingPathComponent("Media").appendingPathComponent(name)
+        do { _ = try FileManager.default.attributesOfItem(atPath: file.path) }
+        catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { return true }
+        catch { return false }
+        return false
+    }
+
+    @concurrent static func missingCopies(in movies: [LocalMovie], root: URL) async -> Set<String> {
+        Set(movies.filter { missingCopy($0, root: root) }.map(\.id))
+    }
+
     /// All network work and file validation finish in private staging. Only publish the
     /// movie once both subtitle files are ready. Never replace a local or linked copy.
     func install(_ download: DownloadedVideo, isCurrent: () -> Bool) async throws {
@@ -715,17 +750,25 @@ extension VideoLibraryStore {
         let subs = root.appendingPathComponent("Subtitles", isDirectory: true)
         var media = root.appendingPathComponent("Media", isDirectory: true)
         let video = media.appendingPathComponent(videoName)
+        let prior = movies.first { $0.id == entry.id }
         func check() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
             guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
-            guard !movies.contains(where: { $0.id == entry.id }), !fm.fileExists(atPath: video.path) else {
+            let current = movies.first { $0.id == entry.id }
+            guard !fm.fileExists(atPath: video.path), current?.addedAt == prior?.addedAt,
+                  current?.subtitleFile == prior?.subtitleFile,
+                  current?.localVideoFile == prior?.localVideoFile else {
                 throw VideoTransferError.existing
             }
+            if let current, !Self.missingCopy(current, root: root) { throw VideoTransferError.existing }
         }
         try check()
-        let translations = try await sidecars.stage(download, root: root)
-        defer { if let staged = translations.staged { try? fm.removeItem(at: staged) } }
+        // An existing track may include newer local notes. Restore just the video
+        // when that track is still here, otherwise install the full bundle.
+        let keepTrack = prior?.subtitleFile.map { fm.fileExists(atPath: subs.appendingPathComponent($0).path) } ?? false
+        let translations = keepTrack ? nil : try await sidecars.stage(download, root: root)
+        defer { if let staged = translations?.staged { try? fm.removeItem(at: staged) } }
         // This is the last suspension point. Publish all three files and the index in
         // one main-actor turn, keeping any earlier local translation until commit.
         try check()
@@ -735,26 +778,33 @@ extension VideoLibraryStore {
         values.isExcludedFromBackup = true
         try media.setResourceValues(values)
         let sub = subs.appendingPathComponent(subName)
-        let needsSource = !fm.fileExists(atPath: sub.path)
+        let needsSource = !keepTrack && !fm.fileExists(atPath: sub.path)
         var committed = false
         if needsSource { try fm.moveItem(at: download.source, to: sub) }
         defer { if !committed && needsSource { try? fm.moveItem(at: sub, to: download.source) } }
         try fm.moveItem(at: download.video, to: video)
         defer { if !committed { try? fm.moveItem(at: video, to: download.video) } }
-        let movie = LocalMovie(id: entry.id, title: entry.title, bookmark: Data(), localVideoFile: videoName,
-                               subtitleFile: subName, subtitleName: entry.title + ".ja.srt", addedAt: Date())
+        var movie = prior ?? LocalMovie(id: entry.id, title: entry.title, bookmark: Data(), addedAt: Date())
+        movie.localVideoFile = videoName
         let previous = states[entry.id]
-        var state = previous ?? MovieState(id: entry.id, title: entry.title)
-        state.subtitleHash = stamp(download.track.fingerprint)
-        states[entry.id] = state
-        movies.append(movie)
+        if !keepTrack {
+            movie.subtitleFile = subName
+            movie.subtitleName = entry.title + ".ja.srt"
+            var state = previous ?? MovieState(id: entry.id, title: movie.title)
+            state.subtitleHash = stamp(download.track.fingerprint)
+            states[entry.id] = state
+        }
+        let previousMovies = movies
+        if let index = movies.firstIndex(where: { $0.id == entry.id }) { movies[index] = movie }
+        else { movies.append(movie) }
         do {
-            try translations.publish { try writeSnapshot() }
+            if let translations { try translations.publish { try writeSnapshot() } }
+            else { try writeSnapshot() }
             committed = true
         }
         catch {
             states[entry.id] = previous
-            movies.removeLast()
+            movies = previousMovies
             throw error
         }
         translationRevision &+= 1

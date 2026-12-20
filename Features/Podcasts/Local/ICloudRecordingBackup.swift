@@ -61,6 +61,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         case .quotaExceeded: return RecordingBackupError.storageFull
         case .limitExceeded: return RecordingBackupError.tooLarge
         case .unknownItem: return RecordingBackupError.missing
+        case .serverRecordChanged: return RecordingBackupError.changed
         default: return RecordingBackupError.unavailable
         }
     }
@@ -137,12 +138,17 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             }
             if let transcript = upload.transcript {
                 let hash = RecordingBackupCoding.hash(transcript)
-                if isNewRecord || (record["transcriptHash"] as? String) != hash {
+                let current = record["transcriptHash"] as? String
+                if isNewRecord || current != hash {
+                    if let current, !current.isEmpty, existing?.transcriptHash != current {
+                        throw RecordingBackupError.changed
+                    }
                     try transcript.write(to: staged, options: .atomic)
                     record["transcript"] = CKAsset(fileURL: staged)
                     record["transcriptHash"] = hash
                 }
-            } else if !isNewRecord && record["transcriptHash"] != nil {
+            } else if !isNewRecord, let current = record["transcriptHash"] as? String, !current.isEmpty {
+                guard existing?.transcriptHash == current else { throw RecordingBackupError.changed }
                 record["transcript"] = nil
                 record["transcriptHash"] = nil
             }
@@ -171,7 +177,8 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)
         operation.configuration.qualityOfService = .userInitiated
         operation.configuration.allowsCellularAccess = true
-        operation.savePolicy = .changedKeys
+        // Also guard against an edit made after the metadata fetch.
+        operation.savePolicy = .ifServerRecordUnchanged
         operation.isAtomic = true
         operation.perRecordProgressBlock = { _, fraction in
             if fraction.isFinite { progress(min(1, max(0, fraction))) }

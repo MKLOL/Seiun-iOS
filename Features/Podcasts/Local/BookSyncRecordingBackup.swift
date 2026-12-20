@@ -86,18 +86,33 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         }
         let size = (try? upload.audio.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         guard size > 0 else { throw RecordingBackupError.invalid }
-        // A recording's audio never changes after it is added, so its size identifies it.
-        if existing?.meta.fileExtension != upload.meta.fileExtension || existing?.audioBytes != size {
+        // A second device can remove the backup while this one still displays it.
+        // Check the actual files before reusing them, including on interrupted retries.
+        var files: [String: HttpSyncKvKeyMeta] = [:]
+        try await transport.listAll(prefix: Self.prefix + id + "/", since: nil) { files[$0.key] = $0 }
+        try Task.checkCancellation()
+        // A stale device must not overwrite or delete a transcript it never saw.
+        // Unpublished files may be remnants of our own interrupted first upload.
+        let transcriptKey = Self.transcriptKey(id)
+        let nextHash = upload.transcript.map(RecordingBackupCoding.hash)
+        if files[Self.metaKey(id)] != nil, let current = files[transcriptKey],
+           current.etag != nextHash || nextHash == nil,
+           existing?.transcriptHash != (current.etag ?? "unknown") {
+            throw RecordingBackupError.changed
+        }
+        if files[audioKey]?.size != Int(size) {
             _ = try await transport.putFile(key: audioKey, contentType: RecordingBackupCoding.contentType(upload.meta.fileExtension), fileURL: upload.audio)
         }
         progress(1)
+        try Task.checkCancellation()
         if let transcript = upload.transcript {
-            if existing?.transcriptHash != RecordingBackupCoding.hash(transcript) {
-                _ = try await transport.put(key: Self.transcriptKey(id), contentType: Self.json, body: transcript)
+            if files[transcriptKey]?.etag != nextHash {
+                _ = try await transport.put(key: transcriptKey, contentType: Self.json, body: transcript)
             }
-        } else if existing?.transcriptHash != nil {
-            try await transport.delete(key: Self.transcriptKey(id))
+        } else if files[transcriptKey] != nil {
+            try await transport.delete(key: transcriptKey)
         }
+        try Task.checkCancellation()
         let metaKey = Self.metaKey(id)
         let response = try await transport.put(key: metaKey, contentType: Self.json, body: RecordingBackupCoding.encode(upload.meta))
         let cacheKey = cacheScope + "/" + metaKey

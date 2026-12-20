@@ -6,6 +6,7 @@ struct VideoBookSyncView: View {
     let library: VideoLibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var remote: [BookSyncVideo] = []
+    @State private var missingCopies = Set<String>()
     @State private var failure: String?
     @State private var candidate: LocalMovie?
     @State private var operation: Task<Void, Never>?
@@ -15,8 +16,12 @@ struct VideoBookSyncView: View {
     @State private var loaded = false
     @State private var settings = HttpSyncSettingsStore.shared
 
+    private var onDevice: [LocalMovie] {
+        library.movies.filter { !missingCopies.contains($0.id) }
+    }
+
     private var available: [BookSyncVideo] {
-        let installed = Set(library.movies.map(\.id))
+        let installed = Set(onDevice.map(\.id))
         return remote.filter { !installed.contains($0.id) }
     }
 
@@ -50,6 +55,9 @@ struct VideoBookSyncView: View {
                                 Label {
                                     VStack(alignment: .leading) {
                                         Text(item.title)
+                                        if missingCopies.contains(item.id) {
+                                            Text("Restore missing video").font(.caption).foregroundStyle(.secondary)
+                                        }
                                         Text(ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
@@ -59,9 +67,9 @@ struct VideoBookSyncView: View {
                         }
                     }
                     .disabled(operation != nil)
-                    if !library.movies.isEmpty {
+                    if !onDevice.isEmpty {
                         Section {
-                            ForEach(library.movies) { movie in
+                            ForEach(onDevice) { movie in
                                 Button { candidate = movie } label: {
                                     Label {
                                         VStack(alignment: .leading) {
@@ -104,6 +112,7 @@ struct VideoBookSyncView: View {
                 cancel()
                 candidate = nil
                 remote = []
+                missingCopies = []
                 loaded = false
                 failure = nil
                 if settings.isConfigured { refresh() }
@@ -155,7 +164,9 @@ struct VideoBookSyncView: View {
     private func refresh() {
         run("Checking Book Sync…") { store, config, id in
             let entries = try await store.list()
+            let missing = await VideoLibraryStore.missingCopies(in: library.movies, root: library.root)
             guard activeID == id, settings.currentConfig() == config else { return }
+            missingCopies = missing
             remote = entries
             loaded = true
         }
@@ -182,6 +193,7 @@ struct VideoBookSyncView: View {
             defer { try? FileManager.default.removeItem(at: folder) }
             let download = try await store.download(item, to: folder, progress: report(id))
             try await library.install(download) { activeID == id && settings.currentConfig() == config }
+            if activeID == id { missingCopies.remove(item.id) }
         }
     }
 }

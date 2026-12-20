@@ -115,9 +115,10 @@ import Observation
         let current = source()
         adopt(current)
         guard activity[id] == nil, let meta = library.backupMeta(id), let audio = library.audioURL(id) else { return }
-        let transcript = library.transcriptData(id), existing = remote[id]
+        let existing = remote[id]
         let size = (try? audio.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         run(id, .uploading(0), current) { [self] token in
+            let transcript = try library.transcriptForBackup(id)
             try await current.store.upload(RecordingBackupUpload(meta: meta, audio: audio, transcript: transcript), replacing: existing) { fraction in
                 Task { @MainActor in self.report(id, token: token, .uploading(fraction)) }
             }

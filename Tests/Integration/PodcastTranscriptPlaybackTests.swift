@@ -365,6 +365,36 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         queue.cancelVideo(silent.id)
         try await settle(queue)
         XCTAssertNil(try store.track(for: silent))
+
+        // A manual track must unblock the shared queue while recognition is still running.
+        let stalled = LocalPodcastTranscriptions(transcriber: ScriptedTranscriber(outcome: nil))
+        let other = VideoLibraryStore(directory: root.appendingPathComponent("ManualTracks"),
+                                      cancelTranscription: stalled.cancelVideo)
+        await other.importURLs([video, source])
+        let active = try XCTUnwrap(other.movies.first(where: { $0.title == "Movie" }))
+        let waiting = try XCTUnwrap(other.movies.first(where: { $0.title == "Clip" }))
+        let activeKey = VideoSpeechJob.key(active.id)
+        stalled.startVideo(active, store: other)
+        stalled.startVideo(waiting, store: other)
+        defer { stalled.cancelVideo(active.id); stalled.cancelVideo(waiting.id) }
+        for _ in 0..<500 where stalled.states[activeKey] != .transcribing(0.5) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(stalled.states[activeKey], .transcribing(0.5))
+        XCTAssertEqual(stalled.states[VideoSpeechJob.key(waiting.id)], .waiting)
+        do {
+            try await other.attachSubtitle(root.appendingPathComponent("Missing.srt"), to: active.id)
+            XCTFail("An unreadable file must not replace a running transcription.")
+        } catch {}
+        XCTAssertTrue(stalled.isBusy(activeKey))
+        try await other.attachSubtitle(manual, to: waiting.id)
+        XCTAssertNil(stalled.states[VideoSpeechJob.key(waiting.id)])
+        XCTAssertTrue(stalled.isBusy(activeKey))
+        try await other.attachSubtitle(manual, to: active.id)
+        XCTAssertNil(stalled.states[activeKey])
+        try await settle(stalled)
+        XCTAssertEqual(stalled.completed, 1)
+        XCTAssertEqual(try other.track(for: active)?.cues.first?.text, "手動")
     }
 
     @MainActor func testSpeechAudioExtractionFromSelectedMedia() async throws {
@@ -553,6 +583,93 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(phoneBackups.status(added.id), .notBackedUp)
         XCTAssertEqual(phone.episodes.map(\.id), [added.id], "Removing a backup keeps the copy on the device.")
         XCTAssertNotNil(phone.transcript(added.id))
+    }
+
+    @MainActor func testRecordingUpdateRestoresFilesRemovedByAnotherDevice() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        let audio = Self.silentWAV(seconds: 5)
+        try audio.write(to: source)
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("phone"))
+        let backups = LocalPodcastBackups(library: library) { (store, .library, "account") }
+        let id = try await library.importAudio(from: source).id
+        try library.saveTranscript(PodcastTranscript(episode: id, duration: 5,
+            lines: [.init(start: 0, end: 2, text: "朝の散歩", english: nil)]), id: id)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.status(id), .backedUp)
+
+        // Another device removes the copy before this device refreshes its list.
+        try await store.delete(id)
+        library.rename(id, to: "改題")
+        XCTAssertEqual(backups.status(id), .differs)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertNil(backups.errors[id])
+        let listing = try await store.list()
+        let entry = try XCTUnwrap(listing.first)
+        XCTAssertEqual(entry.meta.title, "改題")
+        let restored = root.appendingPathComponent("restored.wav")
+        let transcript = try await store.download(entry, audioTo: restored) { _ in }
+        XCTAssertEqual(transcript, library.transcriptData(id))
+        XCTAssertEqual(try Data(contentsOf: restored), audio)
+    }
+
+    @MainActor func testRecordingUpdateProtectsTranscriptOnReadFailureOrUnseenChange() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("phone"))
+        let backups = LocalPodcastBackups(library: library) { (store, .library, "account") }
+        let id = try await library.importAudio(from: source).id
+        let original = PodcastTranscript(episode: id, duration: 5, lines: [.init(start: 0, end: 2, text: "朝", english: nil)])
+        try library.saveTranscript(original, id: id)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertNil(backups.errors[id])
+        await kv.forgetWrites()
+
+        let transcript = library.root.appendingPathComponent(id).appendingPathComponent("transcript.json")
+        try Data("{}".utf8).write(to: transcript)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.unreadableTranscript.errorDescription)
+        try fm.removeItem(at: transcript)
+        try fm.createDirectory(at: transcript, withIntermediateDirectories: false)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.unreadableTranscript.errorDescription)
+
+        try fm.removeItem(at: transcript)
+        var newer = original
+        newer.lines[0].text = "朝の散歩"
+        let key = BookSyncRecordingBackup.transcriptKey(id)
+        await kv.seed(key, try PodcastRules.encoder().encode(newer))
+        try library.saveTranscript(original, id: id)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.changed.errorDescription)
+        library.removeTranscript(id)
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.changed.errorDescription)
+        let writes = await kv.writes
+        XCTAssertTrue(writes.isEmpty)
+        await backups.refresh()
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertNil(backups.errors[id], "After a refresh the reader can explicitly replace the current copy.")
+        let remaining = await kv.bodies[key]
+        XCTAssertNil(remaining)
     }
 
     @MainActor func testRecordingBackupListsOnlyCompleteRecordingsAndReportsFailures() async throws {
@@ -806,6 +923,7 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(ICloudRecordingBackup.translated(partial(.quotaExceeded)) as? RecordingBackupError, .storageFull)
         XCTAssertEqual(ICloudRecordingBackup.translated(partial(.notAuthenticated)) as? RecordingBackupError, .signedOut)
         XCTAssertEqual(ICloudRecordingBackup.translated(partial(.unknownItem)) as? RecordingBackupError, .missing)
+        XCTAssertEqual(ICloudRecordingBackup.translated(partial(.serverRecordChanged)) as? RecordingBackupError, .changed)
         XCTAssertTrue(ICloudRecordingBackup.translated(partial(.operationCancelled)) is CancellationError)
     }
 
