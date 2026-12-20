@@ -76,19 +76,31 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(subtitle.frame.width, min(400, app.windows.firstMatch.frame.width) - 42,
                                     "Use side margins for readable subtitles over a portrait clip")
+        let english = app.staticTexts["I read a book."]
+        XCTAssertFalse(english.exists, "Translations must not appear over the playing picture")
         reveal.tap()
         XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["I read a book."].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription)
         capture(app, "video-translation")
         done.tap()
         XCTAssertTrue(wait { play.isHittable && play.label == "Pause" }, "Closing a translation resumes playback")
 
+        XCTAssertTrue(wait { !english.exists }, "Closing the panel must hide the translation")
         play.tap()
         XCTAssertTrue(wait { play.label == "Play" })
+        XCTAssertFalse(english.exists, "Pausing the player must not reveal the translation")
         reveal.tap()
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
         XCTAssertTrue(wait { play.isHittable && play.label == "Play" }, "Paused playback must stay paused")
+
+        XCTAssertTrue(wait { !english.exists })
+        app.buttons["video-subtitle-list"].tap()
+        let closeList = app.buttons["Done"]
+        XCTAssertTrue(closeList.waitForExistence(timeout: 5))
+        XCTAssertFalse(english.exists, "The subtitle list should only show source text")
+        closeList.tap()
+        XCTAssertTrue(wait { play.isHittable && play.label == "Play" })
 
         let word = subtitle.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
         XCTAssertTrue(word.waitForExistence(timeout: 10), app.debugDescription)
@@ -120,12 +132,16 @@ final class VideoPlayerUITests: XCTestCase {
                 let clock = app.staticTexts["video-time"]
                 let start = clock.label
                 XCTAssertTrue(wait { clock.label != start })
+                let portrait = app.windows.firstMatch.frame
+                XCTAssertGreaterThan(portrait.height, portrait.width, "Verify the imported file in portrait")
+                XCTAssertFalse(done.exists)
                 capture(app, "playing-\(video.pathExtension)")
                 reveal.tap()
                 XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
                 capture(app, "translated-\(video.pathExtension)")
                 done.tap()
-                XCTAssertTrue(wait { play.label == "Pause" })
+                XCTAssertTrue(wait { !done.exists && play.label == "Pause" })
+                capture(app, "closed-\(video.pathExtension)")
                 app.terminate()
             }
         }
