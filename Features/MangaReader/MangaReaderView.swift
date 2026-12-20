@@ -315,6 +315,11 @@ struct MangaReaderView: View {
                             let popupId = popup.id
                             PopupView(
                                 userConfig: userConfig,
+                                cardStyleOverride: BookmarkCatDemo.dictionaryStyle(
+                                    enabled: model.isBookmarkCatDemo,
+                                    block: popup.currentSelection?.mangaWordContext?.id,
+                                    base: userConfig.dictionaryCard
+                                ),
                                 isVisible: $popup.showPopup,
                                 selectionData: popup.currentSelection,
                                 lookupResults: popup.lookupResults,

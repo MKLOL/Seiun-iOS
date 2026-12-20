@@ -21,6 +21,7 @@ final class MangaReaderViewModel {
 
     private(set) var book: MokuroBook?
     private(set) var bookRoot: URL?
+    private(set) var isBookmarkCatDemo = false
     private(set) var isReady = false
     private(set) var errorMessage: String?
 
@@ -105,9 +106,12 @@ final class MangaReaderViewModel {
         // no non-Sendable `Error` existential crosses the task boundary; `String` can't be a
         // `Result.Failure` since it isn't `Error`).
         startupTrace.mark("parse_started")
-        let parsing = Task.detached(priority: .userInitiated) { () -> (book: MokuroBook?, error: String?) in
-            do { return (try MokuroBookParser.shared.parse(bookRoot: root), nil) }
-            catch { return (nil, error.localizedDescription) }
+        let bookID = metadata.id
+        let parsing = Task.detached(priority: .userInitiated) { () -> (book: MokuroBook?, demo: Bool, error: String?) in
+            do {
+                let book = try MokuroBookParser.shared.parse(bookRoot: root)
+                return (book, BookmarkCatDemo.matches(id: bookID, root: root), nil)
+            } catch { return (nil, false, error.localizedDescription) }
         }
         // Opening reads the durable local winner without manufacturing a page-turn event.
         // Maps continue independently; the reader's lifetime notification subscription applies
@@ -124,6 +128,7 @@ final class MangaReaderViewModel {
         guard !Task.isCancelled else { return }
 
         if let parsedBook = parsed.book {
+            isBookmarkCatDemo = parsed.demo
             book = parsedBook
             bookRoot = root
             controller.bookRootForScheme = root
@@ -330,7 +335,8 @@ final class MangaReaderViewModel {
             enlargeSmallText: userConfig.mangaEnlargeSmallText,
             textEnlargementAmount: userConfig.mangaTextEnlargement.amount,
             smallTextThreshold: userConfig.mangaTextEnlargement.threshold,
-            showFurigana: userConfig.mangaShowFurigana
+            showFurigana: userConfig.mangaShowFurigana,
+            bookmarkCatDemo: isBookmarkCatDemo
         )
     }
 

@@ -595,6 +595,75 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertTrue(UserConfig().disablePageTurnAnimation)
     }
 
+    @MainActor func testBookmarkCatDemoAppliesReadingsOnlyToRegisteredOriginalBubbles() async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let key = "seiun.bookmarkCat.installation"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            UserDefaults.standard.set(saved, forKey: key)
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let manga = try XCTUnwrap(NSDataAsset(name: "BookmarkCat")?.data)
+        let glossary = try XCTUnwrap(NSDataAsset(name: "BookmarkCatGlossary")?.data)
+        let dictionaries = temp.appendingPathComponent("Dictionaries/Term")
+        let books = temp.appendingPathComponent("Books")
+        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        let book = try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
+                                                   dictionaries: dictionaries, registerTutorial: true)
+        let root = books.appendingPathComponent(try XCTUnwrap(book.folder))
+        XCTAssertTrue(BookmarkCatDemo.matches(id: book.id, root: root))
+        XCTAssertFalse(BookmarkCatDemo.matches(id: UUID(), root: root))
+
+        // Even an identical copy installed from Files must stay ordinary on tutorial replay.
+        let other = temp.appendingPathComponent("AnotherLibrary")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let source = temp.appendingPathComponent("Imported.cbz")
+        try manga.write(to: source)
+        let copy = try await MokuroImportWorker.shared.importBundle(from: source, booksDirectory: other)
+        let replay = try await TutorialManga.install(manga: manga, glossary: glossary, books: other,
+                                                     dictionaries: dictionaries, registerTutorial: true)
+        XCTAssertEqual(replay.id, copy.id)
+        let copyRoot = other.appendingPathComponent(try XCTUnwrap(copy.folder))
+        XCTAssertFalse(BookmarkCatDemo.matches(id: copy.id, root: copyRoot))
+        XCTAssertTrue(BookmarkCatDemo.matches(id: book.id, root: root))
+
+        let pages = try MokuroBookParser.shared.parse(bookRoot: root).pages
+        guard pages.count == 3 else { return XCTFail("Expected three tutorial pages") }
+        let cache = MangaPageRenderCache()
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        for (index, preference, tutorial, expected) in [
+            (0, false, true, true), (0, false, false, false), (2, true, true, false), (2, true, false, true)
+        ] {
+            var settings = config(furigana: preference)
+            settings.bookmarkCatDemo = tutorial
+            try await load(await cache.htmlFor(page: pages[index], config: settings), in: browser)
+            let result = try await browser.web.evaluateJavaScript("""
+            (() => {
+              const box = document.querySelector('[data-hoshi-block="p\(index)b0"]');
+              window.hoshiManga.prepareReveal(box);
+              return box.querySelector('ruby rt') !== null;
+            })()
+            """)
+            XCTAssertEqual(result as? Bool, expected, "Page \(index), demo \(tutorial)")
+        }
+
+        try Data("changed".utf8).write(to: root.appendingPathComponent("images/page-1.jpg"))
+        XCTAssertFalse(BookmarkCatDemo.matches(id: book.id, root: root))
+    }
+
+    @MainActor func testBookmarkCatDemoEnlargesOnlyTheSelectedDictionaryCard() {
+        let original = PopupCardStyle(width: 230, height: 170, fontScale: 1)
+        for block in ["p0b0", "p1b1", "p2b0", nil] {
+            XCTAssertNil(BookmarkCatDemo.dictionaryStyle(enabled: true, block: block, base: original))
+        }
+        XCTAssertNil(BookmarkCatDemo.dictionaryStyle(enabled: false, block: "p1b0", base: original))
+        let card = BookmarkCatDemo.dictionaryStyle(enabled: true, block: "p1b0", base: original)
+        XCTAssertEqual(card, PopupCardStyle(width: 420, height: 360, fontScale: 1.3))
+        let large = PopupCardStyle(width: 500, height: 400, scale: 1.5, fontScale: 1.8)
+        XCTAssertEqual(BookmarkCatDemo.dictionaryStyle(enabled: true, block: "p1b0", base: large), large)
+    }
+
     @MainActor func testGeneratedRubyPreservesCanonicalOCRAndCachedPreferenceChanges() async throws {
         let text = "😀学校に行きます。\n本を読む。"
         let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,

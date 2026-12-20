@@ -67,6 +67,7 @@ nonisolated enum MangaPageHtml {
         smallTextThreshold: Int = MangaTextEnlargement.defaults.threshold,
         showFurigana: Bool = true,
         textSizePreview: Bool = false,
+        bookmarkCatDemo: Bool = false,
         imageSources: [String: String] = [:]
     ) -> String {
         // Each page is fitted with `object-fit: contain` into its share of the viewport, baked into
@@ -85,13 +86,15 @@ nonisolated enum MangaPageHtml {
             frames += frameHtml(page: leftPage, availableWidth: perPageWidth,
                                 viewportHeight: viewportHeight,
                                 showActionButtons: showActionButtons, showTranslationButton: showTranslationButton, enlargeSmallText: enlargeSmallText,
-                                textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana, imageURL: imageSources[leftPage.imagePath])
+                                textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
+                                bookmarkCatDemo: bookmarkCatDemo, imageURL: imageSources[leftPage.imagePath])
             frames += "\n"
         }
         frames += frameHtml(page: page, availableWidth: perPageWidth,
                             viewportHeight: viewportHeight,
                             showActionButtons: showActionButtons, showTranslationButton: showTranslationButton, enlargeSmallText: enlargeSmallText,
-                                textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana, imageURL: imageSources[page.imagePath])
+                                textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
+                                bookmarkCatDemo: bookmarkCatDemo, imageURL: imageSources[page.imagePath])
 
         let css = pageCss(
             backgroundCssColor: backgroundCssColor,
@@ -180,6 +183,7 @@ nonisolated enum MangaPageHtml {
         textEnlargementAmount: Int,
         smallTextThreshold: Int,
         showFurigana: Bool,
+        bookmarkCatDemo: Bool,
         imageURL: String?
     ) -> String {
         let imageWidth = max(page.imageWidth, 1)
@@ -193,8 +197,9 @@ nonisolated enum MangaPageHtml {
         let sizing = MangaTextEnlargement(enabled: enlargeSmallText, amount: textEnlargementAmount, threshold: smallTextThreshold)
         let sizes = sizing.fontSizes(originals: page.textBoxes.map(\.originalFontSize))
         let boxes = zip(page.textBoxes, sizes).map { box, fontSize in
-            textBoxHtml(box, imageWidth: imageWidth, imageHeight: imageHeight, fontSize: fontSize,
-                        pageIndex: page.index, showFurigana: showFurigana)
+            let lesson = bookmarkCatDemo ? BookmarkCatDemo.bubbles["p\(page.index)b\(box.blockIndex)"] : nil
+            return textBoxHtml(box, imageWidth: imageWidth, imageHeight: imageHeight, fontSize: fontSize,
+                               pageIndex: page.index, showFurigana: lesson?.furigana ?? showFurigana)
         }.joined(separator: "\n")
         let uiTestBoxes = uiTestActionBoxesHtml(
             imageWidth: imageWidth,

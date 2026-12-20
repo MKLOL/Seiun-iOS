@@ -178,6 +178,8 @@ struct PopupLayout {
 
 struct PopupView: View {
     @Environment(UserConfig.self) private var userConfig
+    private let cardStyleOverride: PopupCardStyle?
+    private var cardStyle: PopupCardStyle { cardStyleOverride ?? userConfig.dictionaryCard }
     @Binding var isVisible: Bool
     let selectionData: SelectionData?
     let lookupResults: [LookupResult]
@@ -205,6 +207,7 @@ struct PopupView: View {
     
     init(
         userConfig: UserConfig,
+        cardStyleOverride: PopupCardStyle? = nil,
         isVisible: Binding<Bool>,
         selectionData: SelectionData?,
         lookupResults: [LookupResult],
@@ -225,6 +228,7 @@ struct PopupView: View {
         sasayakiPlayer: SasayakiPlayer? = nil,
         wasPaused: Bool = false
     ) {
+        self.cardStyleOverride = cardStyleOverride
         _isVisible = isVisible
         self.selectionData = selectionData
         self.lookupResults = lookupResults
@@ -258,8 +262,8 @@ struct PopupView: View {
         var result = PopupLayout(
             selectionRect: selectionData.rect,
             screenSize: screenSize,
-            maxWidth: userConfig.dictionaryCard.normalized.width ?? CGFloat(userConfig.popupWidth),
-            maxHeight: userConfig.dictionaryCard.normalized.height ?? CGFloat(userConfig.popupHeight),
+            maxWidth: cardStyle.normalized.width ?? CGFloat(userConfig.popupWidth),
+            maxHeight: cardStyle.normalized.height ?? CGFloat(userConfig.popupHeight),
             isVertical: isVertical,
             isFullWidth: isFullWidth,
             topInset: topInset,
@@ -269,8 +273,8 @@ struct PopupView: View {
             mangaLookupOnRight: selectionData.mangaLookupOnRight
         )
         result.preferTallPopup = PopupCardGeometry.isExpandedCanvas(size: screenSize)
-        result.customWidth = userConfig.dictionaryCard.normalized.width != nil
-        result.customHeight = userConfig.dictionaryCard.normalized.height != nil
+        result.customWidth = cardStyle.normalized.width != nil
+        result.customHeight = cardStyle.normalized.height != nil
         
         let frame = result.frame
         guard frame.width.isFinite,
@@ -354,7 +358,7 @@ struct PopupView: View {
                             clearSelection: clearSelection,
                             dictionaryStyles: dictionaryStyles,
                             lookupEntries: lookupEntries,
-                            cardStyle: userConfig.dictionaryCard,
+                            cardStyle: cardStyle,
                             onFirstContent: { contentReady = true },
                             onMine: { content in
                                 await mineEntry(content: content, sentence: selectionData.sentence)
@@ -388,7 +392,7 @@ struct PopupView: View {
                             clearSelection: clearSelection,
                             dictionaryStyles: dictionaryStyles,
                             lookupEntries: lookupEntries,
-                            cardStyle: userConfig.dictionaryCard,
+                            cardStyle: cardStyle,
                             onFirstContent: { contentReady = true },
                             onMine: { content in
                                 await mineEntry(content: content, sentence: selectionData.sentence)

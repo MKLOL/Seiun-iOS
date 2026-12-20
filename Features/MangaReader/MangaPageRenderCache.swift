@@ -29,6 +29,7 @@ nonisolated struct MangaPageRenderConfig: Hashable, Sendable {
     var smallTextThreshold = MangaTextEnlargement.defaults.threshold
     var showFurigana: Bool = true
     var textSizePreview: Bool = false
+    var bookmarkCatDemo: Bool = false
 }
 
 /// LRU cache of generated manga-page HTML, keyed by current image versions.
@@ -88,6 +89,7 @@ actor MangaPageRenderCache {
             smallTextThreshold: config.smallTextThreshold,
             showFurigana: config.showFurigana,
             textSizePreview: config.textSizePreview,
+            bookmarkCatDemo: config.bookmarkCatDemo,
             imageSources: imageSources
         )
         if !Task.isCancelled { insert(html, for: key) }
