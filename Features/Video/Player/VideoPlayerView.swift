@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import Textual
 import UniformTypeIdentifiers
 import ViewerCore
 
@@ -35,6 +36,9 @@ struct VideoPlayerView: View {
     @State private var pendingSubtitleImport = false
     @State private var showingOptions: VideoPlayerOptions?
     @State private var showingTranscript = false
+    @State private var translatedLines: [String: String] = [:]
+    @State private var translationError: String?
+    @State private var translationPage: VideoTranslationPage?
     @State private var controlsVisible = true
     @State private var subtitleHeight: CGFloat = 90
     @State private var seekFeedback: Int?
@@ -56,6 +60,19 @@ struct VideoPlayerView: View {
     private var lookupActive: Bool { selectedCueID != nil }
 
     var body: some View {
+        player
+            .onChange(of: library.movies.first(where: { $0.id == movie.id })?.subtitleFile) { _, _ in
+                if playback.movie?.id == movie.id { playback.reloadSubtitles() }
+            }
+            .task(id: VideoTranslationKey(track: playback.track?.fingerprint, revision: library.translationRevision)) {
+                await loadTranslations()
+            }
+            .sheet(item: $translationPage, onDismiss: resumeFromPopup) { page in
+                VideoTranslationSheet(page: page)
+            }
+    }
+
+    private var player: some View {
         VStack(spacing: 0) {
             if controlsVisible { header }
             GeometryReader { geometry in
@@ -64,7 +81,8 @@ struct VideoPlayerView: View {
                 // the visible picture horizontally and never participate in its sizing.
                 let layout = PictureLayout.fit(frame: playback.videoSize, crop: playback.crop, zoom: playback.zoom, in: geometry.size)
                 let fitted = layout.visible.size
-                let subtitleBounds = layout.subtitleBounds(in: geometry.size, includeBottomMargin: true)
+                // Allow room for a line of Japanese, furigana and padding even on portrait footage.
+                let subtitleBounds = layout.subtitleBounds(in: geometry.size, includeBottomMargin: true, minimumWidth: 400)
                 let inset = min(playback.subtitleInset, max(0, subtitleBounds.height - 160))
                 ZStack(alignment: .topTrailing) {
                     Color.black
@@ -123,12 +141,17 @@ struct VideoPlayerView: View {
                         }
                         .position(x: subtitleBounds.midX, y: subtitleBounds.midY)
                     if playback.isOpening { ProgressView("Opening video…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    expandButton.padding(12)
+                    let translated = currentTranslations
+                    HStack(spacing: 8) {
+                        if !translated.isEmpty { translationButton(translated) }
+                        expandButton
+                    }
+                    .padding(12)
                     if let notice = playback.pictureNotice {
                         autoCropNotice(notice)
                             .padding(.top, 12)
                             .padding(.leading, sizeClass == .compact ? 12 : 64)
-                            .padding(.trailing, 64)
+                            .padding(.trailing, translated.isEmpty ? 64 : 116)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
                 }
@@ -169,7 +192,17 @@ struct VideoPlayerView: View {
         // The picture takes the screen; the corner button brings the controls back.
         .onChange(of: heightClass, initial: true) { _, height in controlsVisible = height != .compact }
         .onChange(of: controlsVisible) { _, _ in
-            if lookupActive { dismissDictionaryForLayoutChange() }
+            if lookupActive { discardDictionarySelection() }
+        }
+        .onChange(of: playback.displayedCues) { _, cues in
+            // The scrubber and subtitle buttons remain usable while a lookup is open.
+            if let selectedCueID, !cues.contains(where: { $0.id == selectedCueID }) {
+                discardDictionarySelection()
+            }
+        }
+        .onChange(of: showingOptions) { _, options in
+            // Zoom, text size and timing adjustments can all move the selected word.
+            if options != nil && lookupActive { discardDictionarySelection() }
         }
         .videoPlayerSession(id: movie.id, currentID: { playback.movie?.id },
                             open: {
@@ -201,7 +234,7 @@ struct VideoPlayerView: View {
                 }
                 .onChange(of: geometry.size) { oldSize, newSize in
                     if oldSize != .zero && oldSize != newSize && lookupActive {
-                        dismissDictionaryForLayoutChange()
+                        discardDictionarySelection()
                     }
                 }
             }
@@ -222,7 +255,7 @@ struct VideoPlayerView: View {
         .sheet(isPresented: $showingTranscript, onDismiss: resumeFromPopup) { transcript }
         .fileImporter(isPresented: $importingSubtitle, allowedContentTypes: [.data, .plainText], allowsMultipleSelection: false) { result in
             Task {
-                do { if let url = try result.get().first { try await library.attachSubtitle(url, to: movie.id); playback.reloadSubtitles() } }
+                do { if let url = try result.get().first { try await library.attachSubtitle(url, to: movie.id) } }
                 catch { playback.error = error.localizedDescription }
             }
         }
@@ -232,7 +265,45 @@ struct VideoPlayerView: View {
     }
 
     private var keyboardControlsEnabled: Bool {
-        playback.error == nil && showingOptions == nil && !showingTranscript && !importingSubtitle
+        playback.error == nil && showingOptions == nil && !showingTranscript && !importingSubtitle && translationPage == nil
+    }
+
+    // MARK: Translations
+
+    private func loadTranslations() async {
+        translatedLines = [:]
+        translationError = nil
+        guard let track = playback.track, playback.movie?.id == movie.id else { return }
+        do {
+            let lines = try await library.translatedLines(for: movie, track: track)
+            guard !Task.isCancelled, playback.track?.fingerprint == track.fingerprint else { return }
+            translatedLines = lines
+        } catch {
+            if !Task.isCancelled { translationError = error.localizedDescription }
+        }
+    }
+
+    private var currentTranslations: [VideoTranslationPage.Line] {
+        playback.displayedCues.compactMap { cue in
+            guard let markdown = translatedLines[cue.id] else { return nil }
+            return .init(cue: cue, markdown: markdown)
+        }
+    }
+
+    private func translationButton(_ lines: [VideoTranslationPage.Line]) -> some View {
+        Button {
+            // Snapshot overlapping cues before VLC settles into pause. A fold, background
+            // recovery or cue boundary must not change the text while the sheet is open.
+            pauseForPanel()
+            translationPage = VideoTranslationPage(lines: lines)
+        } label: {
+            Image(systemName: "character.bubble").font(.title3)
+                .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show translation")
+        .accessibilityIdentifier("video-translation")
     }
 
     // MARK: Lookup
@@ -249,6 +320,7 @@ struct VideoPlayerView: View {
                                       rect: selected.line.isEmpty ? selected.rect : anchor, precedingText: selected.tap.precedingText)
         lookupTask?.cancel()
         lookupTask = Task {
+            guard !Task.isCancelled, selectedCueID == cue.id else { return }
             let found = await lookup.select(selection, line: 0, config: config, pause: playback.pause)
             guard !Task.isCancelled, selectedCueID == cue.id else { return }
             let word = found == nil ? nil : lookup.popups.first?.lookupResults.first.map(JapaneseTap.matched)
@@ -262,9 +334,9 @@ struct VideoPlayerView: View {
         resumeFromPopup()
     }
 
-    /// Live fold/unfold or rotation invalidates the tapped word's screen rect. Clear the
-    /// popup cleanly without unexpectedly restarting playback behind the viewer's back.
-    private func dismissDictionaryForLayoutChange() {
+    /// The word or its screen location is gone. Invalidate pending requests and keep
+    /// the player paused until the viewer explicitly chooses to play again.
+    private func discardDictionarySelection() {
         lookupTask?.cancel(); lookup.dismiss()
         selectedCueID = nil
         resumeAfterPopup = false; popupResumeSession = nil; popupResumeSurface = nil
@@ -402,17 +474,13 @@ struct VideoPlayerView: View {
     private var subtitlePanel: some View {
         VStack(alignment: .center, spacing: 8) {
             if playback.track == nil {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Add Japanese subtitles").font(.headline)
-                        Text("Choose an SRT, ASS, or WebVTT file to look up words.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Add subtitles…") { importingSubtitle = true }.buttonStyle(.bordered)
-                        .accessibilityIdentifier("video-add-subtitles")
+                if library.movies.first(where: { $0.id == movie.id })?.subtitleFile == nil {
+                    VideoSubtitleOffer(movie: movie, library: library, controlsVisible: controlsVisible) { importingSubtitle = true }
+                        .id(movie.id)
+                } else if !playback.isOpening {
+                    Button("Add subtitles…") { importingSubtitle = true }
+                        .buttonStyle(.bordered).accessibilityIdentifier("video-add-subtitles")
                 }
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(.black.opacity(playback.subtitleOpacity), in: RoundedRectangle(cornerRadius: 12))
             } else {
                 if lookup.missingWord {
                     Text(DictionaryManager.shared.termDictionaries.contains(where: \.isEnabled)
@@ -452,7 +520,7 @@ struct VideoPlayerView: View {
                 Button { playback.seek(playback.time - 10) } label: { Image(systemName: "gobackward.10").videoTouchTarget() }.accessibilityLabel("Back 10 seconds")
                 Button {
                     // Explicit playback replaces the card's earlier pause and resume intent.
-                    if lookupActive { lookupTask?.cancel(); lookup.dismiss(); selectedCueID = nil; resumeAfterPopup = false }
+                    if lookupActive { discardDictionarySelection() }
                     playback.toggle()
                 } label: { Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").font(.title).frame(width: 46, height: 42).videoTouchTarget() }
                     .accessibilityLabel(playback.isPlaying ? "Pause" : "Play").accessibilityIdentifier("video-play-pause")
@@ -489,6 +557,22 @@ struct VideoPlayerView: View {
     }
 
     @ViewBuilder private var subtitleOptions: some View {
+        if library.movies.first(where: { $0.id == movie.id })?.subtitleFile == nil,
+           LocalPodcastTranscriptions.shared.isSupported {
+            Section {
+                if LocalPodcastTranscriptions.shared.isBusy(VideoSpeechJob.key(movie.id)) {
+                    Button("Cancel transcription") { LocalPodcastTranscriptions.shared.cancelVideo(movie.id) }
+                } else {
+                    Button("Generate Japanese subtitles") {
+                        LocalPodcastTranscriptions.shared.startVideo(movie, store: library)
+                        showingOptions = nil
+                    }
+                    .accessibilityIdentifier("video-settings-generate-subtitles")
+                }
+            } footer: {
+                Text("Apple recognises speech on this device. The first use may download a Japanese language model.")
+            }
+        }
         Section {
             HStack {
                 Button("Earlier −0.1s") { playback.setDelay(playback.delay - 0.1) }.accessibilityIdentifier("video-delay-earlier")
@@ -511,6 +595,8 @@ struct VideoPlayerView: View {
         } header: { Text("Study") } footer: {
             Text("Keep the last subtitle visible and tappable during gaps, until the next subtitle starts. Applies to every video.")
         }
+        VideoTranslationImportSection(movie: movie, library: library, hasTrack: playback.track != nil,
+                                      count: translatedLines.count, loadError: translationError)
         Section("Subtitle appearance") {
             Toggle("Furigana", isOn: Binding(get: { playback.showFurigana }, set: { playback.setFurigana($0) }))
                 .accessibilityIdentifier("video-furigana")
@@ -588,6 +674,115 @@ struct VideoPlayerView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingTranscript = false } } }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct VideoTranslationKey: Equatable {
+    let track: String?
+    let revision: Int
+}
+
+private struct VideoTranslationPage: Identifiable {
+    let id = UUID()
+    let lines: [Line]
+
+    struct Line: Identifiable {
+        let cue: SubtitleCue
+        let markdown: String
+        var id: String { cue.id }
+    }
+}
+
+/// Each original line in a study SRT is meaningful. Keep the Markdown library’s
+/// tables and styles while preserving breaks between vocabulary notes.
+private struct VideoStudyNotesParser: MarkupParser {
+    func attributedString(for input: String) throws -> AttributedString {
+        var text = try TranslationMarkdownParser().attributedString(for: input)
+        for run in text.runs where run.inlinePresentationIntent?.contains(.softBreak) == true {
+            text[run.range].inlinePresentationIntent = .lineBreak
+        }
+        return text
+    }
+}
+
+private struct VideoTranslationSheet: View {
+    let page: VideoTranslationPage
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    ForEach(page.lines) { line in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
+                                .font(.headline)
+                            // Share the reader’s Markdown parser, which strips links and image URLs.
+                            StructuredText(line.markdown, parser: VideoStudyNotesParser())
+                                .textual.structuredTextStyle(
+                                    HoshiMarkdownStyle(useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize)
+                                )
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .frame(maxWidth: 600, alignment: .leading)
+                .padding(20)
+            }
+            .navigationTitle("Translation")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("video-translation-done")
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct VideoTranslationImportSection: View {
+    let movie: LocalMovie
+    let library: VideoLibraryStore
+    let hasTrack: Bool
+    let count: Int
+    let loadError: String?
+    @State private var choosingFile = false
+    @State private var importing = false
+    @State private var status: String?
+
+    var body: some View {
+        Section {
+            Button("Import translated SRT…", systemImage: "square.and.arrow.down") { choosingFile = true }
+                .disabled(!hasTrack || importing)
+                .accessibilityIdentifier("video-import-translation")
+            if importing {
+                ProgressView("Importing translations…")
+            } else if let message = status ?? loadError {
+                Text(message).font(.subheadline)
+            } else if count > 0 {
+                LabeledContent("Translated lines", value: count.formatted())
+            }
+        } header: {
+            Text("Translations")
+        } footer: {
+            Text(hasTrack
+                 ? "Choose a translated SRT with the same timestamps as the Japanese subtitles. Tap the translation button beside Expand to read a translated line."
+                 : "Add Japanese subtitles before importing translations.")
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data, .plainText]) { result in
+            Task {
+                importing = true
+                defer { importing = false }
+                do {
+                    let imported = try await library.importTranslations(result.get(), for: movie)
+                    status = imported == 1 ? "Imported one translated line." : "Imported \(imported) translated lines."
+                } catch {
+                    status = error.localizedDescription
+                }
+            }
+        }
     }
 }
 

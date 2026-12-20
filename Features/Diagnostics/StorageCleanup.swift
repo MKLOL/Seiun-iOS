@@ -27,6 +27,7 @@ nonisolated struct StorageCleanup: Sendable {
     static let receivedIdle: TimeInterval = 24 * 60 * 60
     /// Speech recognition can read the same audio file for longer than the idle interval.
     /// Only a previous process's abandoned extraction should ever be offered for cleanup.
+    static let videoSessionPrefix = "seiun-video-" + UUID().uuidString + "-"
     static let speechSessionPrefix = "seiun-speech-" + UUID().uuidString + "-"
 
     var temporary: URL
@@ -74,6 +75,7 @@ nonisolated struct StorageCleanup: Sendable {
     /// Names the app gives its own files in the temporary directory. WebKit and iOS keep files
     /// there too, and those are not the app's to remove.
     static func isAppTemporary(_ name: String) -> Bool {
+        if name.hasPrefix("seiun-video-") { return !name.hasPrefix(videoSessionPrefix) }
         if name.hasPrefix("seiun-speech-") { return !name.hasPrefix(speechSessionPrefix) }
         let prefixes = ["hoshi-restore-", "hoshi-sync-stage-", "hoshi-sync-upload-",
                         "hoshi-diagnostics-", "sui-manga-diagnostics-", "seiun-diagnostics-",

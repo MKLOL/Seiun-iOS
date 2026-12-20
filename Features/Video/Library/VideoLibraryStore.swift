@@ -40,6 +40,9 @@ final class VideoLibraryStore {
     }
     /// Transient handoff from file opens to the single library/player window.
     var requestedPlayback: PlaybackRequest?
+    /// Only a folder or multi-file import that stays in the library needs a batch prompt.
+    /// A single video offers transcription in the player, next to Add subtitles.
+    var pendingSubtitleOffers: [LocalMovie] = []
     private(set) var movies: [LocalMovie] = []
     private(set) var states: [String: MovieState] = [:]
     private(set) var translations: [String: TranslationEntry] = [:]
@@ -54,9 +57,8 @@ final class VideoLibraryStore {
     }
     var importStatus: String?
     var onChange: (() -> Void)?
-    /// Imports a `<video>.translated.srt` sidecar for a movie whose Japanese track is attached;
-    /// wired by the app to the translation controller. Returns the number of lines imported.
-    var importTranslations: ((URL, LocalMovie) async throws -> Int)?
+    private(set) var translationRevision = 0
+    private let sidecars = VideoTranslationFiles()
     let root: URL
     let writer: String
     /// Set when the saved library could not be read and could not be backed up: nothing may
@@ -288,7 +290,7 @@ final class VideoLibraryStore {
         }
     }
 
-    private var queuedImports: [(urls: [URL], openForPlayback: Bool, storage: VideoStorage, completion: CheckedContinuation<LocalMovie?, Never>)] = []
+    private var queuedImports: [(urls: [URL], openForPlayback: Bool, storage: VideoStorage, translation: URL?, completion: CheckedContinuation<LocalMovie?, Never>)] = []
     private var activeImportURLs: [URL] = []
     private var drainingImports = false
 
@@ -303,19 +305,23 @@ final class VideoLibraryStore {
     }
     /// Returns the one video the open resolved to, so the caller can start playing it; nil when an
     /// open produced no video or several (a folder of episodes stays in the grid).
-    @discardableResult func importURLs(_ urls: [URL], openForPlayback: Bool = false, storage: VideoStorage = .copy) async -> LocalMovie? {
+    @discardableResult func importURLs(_ urls: [URL], openForPlayback: Bool = false, storage: VideoStorage = .copy, translation: URL? = nil) async -> LocalMovie? {
         Diagnostics.record("import.queued", ["files": .count(urls.count), "autoplay": .flag(openForPlayback), "external": .flag(storage == .external), "queue_depth": .count(queuedImports.count)])
         // Each caller waits for its own result, including a file-picker open queued behind Finder.
         return await withCheckedContinuation { completion in
-            queuedImports.append((urls, openForPlayback, storage, completion))
+            queuedImports.append((urls, openForPlayback, storage, translation, completion))
             guard !drainingImports else { return }
             drainingImports = true
             Task {
                 while !queuedImports.isEmpty {
                     let request = queuedImports.removeFirst()
                     activeImportURLs = request.urls
-                    let movie = await performImportURLs(request.urls, storage: request.storage)
+                    let previousIDs = Set(movies.map(\.id))
+                    let movie = await performImportURLs(request.urls, storage: request.storage, translation: request.translation)
                     activeImportURLs = []
+                    if request.openForPlayback, movie == nil, error == nil, #available(iOS 26, *) {
+                        pendingSubtitleOffers += movies.filter { !previousIDs.contains($0.id) && $0.subtitleFile == nil }
+                    }
                     // Publish within the FIFO drain so queued open events cannot select an older
                     // result after a newer import. Use current metadata after subtitle attachment.
                     if request.openForPlayback, let movie,
@@ -330,7 +336,7 @@ final class VideoLibraryStore {
         }
     }
 
-    private func performImportURLs(_ urls: [URL], storage: VideoStorage) async -> LocalMovie? {
+    private func performImportURLs(_ urls: [URL], storage: VideoStorage, translation: URL?) async -> LocalMovie? {
         let started = ProcessInfo.processInfo.systemUptime
         Diagnostics.record("import.started", ["count": .count(urls.count), "external": .flag(storage == .external)])
         importStatus = "Opening files…"
@@ -339,8 +345,6 @@ final class VideoLibraryStore {
             Diagnostics.record("import.finished", ["elapsed": .number(ProcessInfo.processInfo.systemUptime - started), "error_present": .flag(error != nil), "movies": .count(movies.count)])
         }
         let subtitleExtensions = SubtitleSelection.extensions
-        let folderVideoExtensions: Set<String> = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv", "ogv"]
-        let isFolderVideo: (URL) -> Bool = { folderVideoExtensions.contains($0.pathExtension.lowercased()) || VideoOpenedFile.isVideo($0) }
         let subtitles = urls.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) }
         var handledMovies: Set<String> = []
         // Every URL the user chose is security-scoped: hold all of their grants for the whole
@@ -349,6 +353,32 @@ final class VideoLibraryStore {
         let granted = urls.filter { $0.startAccessingSecurityScopedResource() }
         Diagnostics.record("import.grants_acquired", ["selected": .count(urls.count), "granted": .count(granted.count)])
         defer { granted.forEach { $0.stopAccessingSecurityScopedResource() } }
+        // A single movie + one Japanese track + one translation is an explicit choice.
+        // File providers can rename the three downloads independently. Never let a
+        // better-ranked sibling or an older library title steal one of these selections.
+        if urls.count == 3, subtitles.count == 2,
+           let video = urls.first(where: VideoOpenedFile.isVideo),
+           let translated = translation ?? subtitles.first(where: SubtitleSelection.isTranslationSidecar),
+           subtitles.contains(translated),
+           let japanese = subtitles.first(where: { $0 != translated && !SubtitleSelection.isTranslationSidecar($0) }) {
+            do {
+                // Reject a mismatched selection before it can replace an existing track or
+                // trigger a large video copy. Both reads run away from the main actor.
+                try await Task.detached(priority: .userInitiated) {
+                    let track = try SubtitleTrack(data: MediaImporter.subtitle(japanese), filename: japanese.lastPathComponent)
+                    _ = try PretranslatedSRT.parse(MediaImporter.subtitle(translated), source: track)
+                }.value
+                importStatus = "Opening \(video.lastPathComponent)…"
+                let movie = try await importVideo(video, storage: storage)
+                try await attachSubtitle(japanese, to: movie.id)
+                importStatus = "Importing translations for \(movie.title)…"
+                try await importTranslations(translated, for: movie)
+                return movies.first(where: { $0.id == movie.id })
+            } catch {
+                self.error = error.localizedDescription
+                return nil
+            }
+        }
         // Translation sidecars opened with a video, folder, or on their own are imported once the
         // movie has its Japanese track; `SubtitleSelection` never treats them as that track.
         // A sidecar the user selected always wins over one merely found next to the video.
@@ -359,7 +389,7 @@ final class VideoLibraryStore {
                 let values = try url.resourceValues(forKeys: [.isDirectoryKey])
                 if values.isDirectory == true {
                     let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                    let videos = children.filter(isFolderVideo)
+                    let videos = children.filter(VideoOpenedFile.isVideo)
                     let files = SubtitleSelection.candidates(selected: subtitles, listed: children)
                     let selected = SubtitleSelection.assignments(movieStems: movies.map(\.title) + videos.map { $0.deletingPathExtension().lastPathComponent }, files: files)
                     for video in videos {
@@ -384,13 +414,13 @@ final class VideoLibraryStore {
                     let listed = (try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
                     // Probe only subtitle files: opening a neighbouring cloud-only video would download it.
                     let files = SubtitleSelection.candidates(selected: subtitles, listed: listed.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) && Self.canRead($0) })
-                    let stems = movies.map(\.title) + (urls + listed).filter(isFolderVideo).map { $0.deletingPathExtension().lastPathComponent }
+                    let stems = movies.map(\.title) + (urls + listed).filter(VideoOpenedFile.isVideo).map { $0.deletingPathExtension().lastPathComponent }
                     let stem = url.deletingPathExtension().lastPathComponent
                     if let sub = SubtitleSelection.assignments(movieStems: stems, files: files)[stem] {
                         try await attachSubtitle(sub, to: movie.id)
                     } else if movies.first(where: { $0.id == movie.id })?.subtitleFile == nil,
                               let unreadable = SubtitleSelection.assignments(movieStems: stems, files: listed)[stem] {
-                        self.error = "“\(unreadable.lastPathComponent)” is next to the video but could not be read. Select the video and its subtitle files together, or use Open folder…; if it lives in Dropbox or iCloud, make sure it is downloaded."
+                        self.error = "“\(unreadable.lastPathComponent)” is next to the video but could not be read. Select the video and its subtitle files together, or use Add a folder…; if it lives in Dropbox or iCloud, make sure it is downloaded."
                     }
                     if let sidecar = SubtitleSelection.translationSidecar(for: stem, files: subtitles) ?? SubtitleSelection.translationSidecar(for: stem, files: files) { sidecars.append((movie.id, sidecar)) }
                 }
@@ -409,25 +439,31 @@ final class VideoLibraryStore {
         }
         var handledSidecars = 0
         for (movieID, sidecar) in sidecars {
-            guard let movie = movies.first(where: { $0.id == movieID }), let importTranslations else { continue }
+            guard let movie = movies.first(where: { $0.id == movieID }) else { continue }
             // Grants are still held here, so a probe failure means the file really is unreadable.
             guard Self.canRead(sidecar) else {
-                self.error = "“\(sidecar.lastPathComponent)” could not be read. Select it together with the video, or use Open folder…; if it lives in Dropbox or iCloud, make sure it is downloaded."
+                self.error = "“\(sidecar.lastPathComponent)” could not be read. Select it together with the video, or use Add a folder…; if it lives in Dropbox or iCloud, make sure it is downloaded."
                 continue
             }
             guard movie.subtitleFile != nil else {
-                self.error = "“\(sidecar.lastPathComponent)” holds translations, but “\(movie.title)” has no Japanese subtitles yet. Open the video together with its Japanese subtitle file and the translation, or use Open folder…."
+                self.error = "“\(sidecar.lastPathComponent)” holds translations, but “\(movie.title)” has no Japanese subtitles yet. Open the video together with its Japanese subtitle file and the translation, or use Add a folder…."
                 continue
             }
             importStatus = "Importing translations for \(movie.title)…"
-            do { _ = try await importTranslations(sidecar, movie); handledSidecars += 1 }
+            do {
+                _ = try await importTranslations(sidecar, for: movie)
+                handledSidecars += 1
+                if !handledMovies.contains(movieID), !attachedExisting.contains(where: { $0.id == movieID }) {
+                    attachedExisting.append(movie)
+                }
+            }
             catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(sidecar.lastPathComponent): \(error.localizedDescription)" }
         }
         if !opened.isEmpty { return opened.count == 1 ? opened.first : nil }
         if attachedExisting.count == 1 { return attachedExisting.first }
         if !subtitles.isEmpty && attachedExisting.isEmpty && handledSidecars == 0 && self.error == nil {
             if subtitles.allSatisfy(SubtitleSelection.isTranslationSidecar) {
-                self.error = "Translation subtitle sidecars are not supported yet. Choose a Japanese SRT, ASS, SSA, or WebVTT subtitle file."
+                self.error = "No matching video found. Select the video, Japanese subtitles and matching .translated.srt together, or import the translation in Subtitle Settings."
             } else {
                 self.error = subtitles.count == 1
                     ? "Could not find a video matching “\(subtitles[0].lastPathComponent)” in Video. Add the video first, or select the video and subtitle file together."
@@ -512,22 +548,71 @@ final class VideoLibraryStore {
         return prepared.0
     }
 
-    func attachSubtitle(_ url: URL, to id: String) async throws {
+    /// Resolve the current track from the library. A player can still hold the movie value
+    /// from before its Japanese subtitles were attached or replaced.
+    @discardableResult
+    func importTranslations(_ url: URL, for movie: LocalMovie) async throws -> Int {
+        guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
+        guard let name = movies.first(where: { $0.id == movie.id })?.subtitleFile else {
+            throw PretranslatedSRT.InvalidFile(reason: "Add Japanese subtitles to the video first.")
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let count = try await sidecars.merge(url, root: root, movieID: movie.id, japanese: name)
+        translationRevision &+= 1
+        return count
+    }
+
+    func translatedLines(for movie: LocalMovie, track: SubtitleTrack) async throws -> [String: String] {
+        var lines = try await sidecars.read(root: root, movieID: movie.id, fingerprint: track.fingerprint)
+        // Libraries transferred from Hoshi Video may already have individual imported entries.
+        if !translations.isEmpty {
+            for cue in track.cues where lines[cue.id] == nil {
+                let key = PretranslatedSRT.key(movieID: movie.id, track: track, cue: cue)
+                lines[cue.id] = translations[key]?.translation
+            }
+        }
+        return lines
+    }
+
+    func attachSubtitle(_ url: URL, to id: String, ifStillMissingFor original: LocalMovie? = nil) async throws {
+        if SubtitleSelection.isTranslationSidecar(url) {
+            guard let movie = movies.first(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
+            try await importTranslations(url, for: movie)
+            return
+        }
         Diagnostics.record("import.subtitle_started", ["movie": .id(id)])
         defer { Diagnostics.record("import.subtitle_finished", ["movie": .id(id)]) }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let data = try await Task.detached(priority: .userInitiated) { try MediaImporter.subtitle(url) }.value
-        let track = try SubtitleTrack(data: data, filename: url.lastPathComponent)
-        let name = track.fingerprint + "." + url.pathExtension.lowercased()
         let directory = root.appendingPathComponent("Subtitles")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+        let (track, name) = try await Task.detached(priority: .userInitiated) {
+            let data = try MediaImporter.subtitle(url)
+            let track = try SubtitleTrack(data: data, filename: url.lastPathComponent)
+            let name = track.fingerprint + "." + url.pathExtension.lowercased()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+            return (track, name)
+        }.value
         guard let index = movies.firstIndex(where: { $0.id == id }) else { return }
+        if let original {
+            try Task.checkCancellation()
+            // A manual attachment or a remove/reimport while speech analysis was running wins.
+            guard movies[index].addedAt == original.addedAt, movies[index].subtitleFile == nil else { return }
+        }
+        pendingSubtitleOffers.removeAll { $0.id == id }
         // Re-attaching the same track must not dirty the synced state.
         guard movies[index].subtitleFile != name || states[id]?.subtitleHash.value != track.fingerprint else { return }
         movies[index].subtitleFile = name; movies[index].subtitleName = url.lastPathComponent
         update(id) { $0.subtitleHash = stamp(track.fingerprint) }
+    }
+
+    func loadTrack(for movie: LocalMovie) async throws -> SubtitleTrack? {
+        guard let name = movies.first(where: { $0.id == movie.id })?.subtitleFile else { return nil }
+        let url = root.appendingPathComponent("Subtitles").appendingPathComponent(name)
+        return try await Task.detached(priority: .userInitiated) {
+            try SubtitleTrack(data: Data(contentsOf: url), filename: name)
+        }.value
     }
 
     func track(for movie: LocalMovie) throws -> SubtitleTrack? {
@@ -542,6 +627,8 @@ final class VideoLibraryStore {
             catch { Diagnostics.failure("library.operation_failed", error); self.error = "Could not remove the imported video: \(error.localizedDescription)"; return }
         }
         movies.removeAll { $0.id == movie.id }; persist()
+        pendingSubtitleOffers.removeAll { $0.id == movie.id }
+        LocalPodcastTranscriptions.shared.cancelVideo(movie.id)
         // Synced state and translations stay so the video reconnects later; the subtitle copy does not.
         if let subtitle = movie.subtitleFile, !movies.contains(where: { $0.subtitleFile == subtitle }) {
             try? FileManager.default.removeItem(at: root.appendingPathComponent("Subtitles").appendingPathComponent(subtitle))
@@ -603,5 +690,74 @@ final class VideoLibraryStore {
     private func persist() {
         do { try persistForSync() }
         catch { Diagnostics.failure("library.save_failed", error) }
+    }
+}
+
+extension VideoLibraryStore {
+    func transferSource(for movie: LocalMovie) async throws -> VideoTransferSource {
+        guard let track = try await loadTrack(for: movie) else { throw VideoTransferError.missingText }
+        let lines = try await translatedLines(for: movie, track: track)
+        guard !lines.isEmpty else { throw VideoTransferError.missingText }
+        guard let current = movies.first(where: { $0.id == movie.id }),
+              current.addedAt == movie.addedAt, current.subtitleFile == movie.subtitleFile else {
+            throw VideoTransferError.changed
+        }
+        return VideoTransferSource(movie: current, root: root, track: track, lines: lines)
+    }
+
+    /// All network work and file validation finish in private staging. Only publish the
+    /// movie once both subtitle files are ready. Never replace a local or linked copy.
+    func install(_ download: DownloadedVideo, isCurrent: () -> Bool) async throws {
+        let entry = download.entry
+        let fm = FileManager.default
+        let videoName = entry.id + "." + entry.container
+        let subName = download.track.fingerprint + ".srt"
+        let subs = root.appendingPathComponent("Subtitles", isDirectory: true)
+        var media = root.appendingPathComponent("Media", isDirectory: true)
+        let video = media.appendingPathComponent(videoName)
+        func check() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
+            guard !movies.contains(where: { $0.id == entry.id }), !fm.fileExists(atPath: video.path) else {
+                throw VideoTransferError.existing
+            }
+        }
+        try check()
+        let translations = try await sidecars.stage(download, root: root)
+        defer { if let staged = translations.staged { try? fm.removeItem(at: staged) } }
+        // This is the last suspension point. Publish all three files and the index in
+        // one main-actor turn, keeping any earlier local translation until commit.
+        try check()
+        try fm.createDirectory(at: subs, withIntermediateDirectories: true)
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try media.setResourceValues(values)
+        let sub = subs.appendingPathComponent(subName)
+        let needsSource = !fm.fileExists(atPath: sub.path)
+        var committed = false
+        if needsSource { try fm.moveItem(at: download.source, to: sub) }
+        defer { if !committed && needsSource { try? fm.moveItem(at: sub, to: download.source) } }
+        try fm.moveItem(at: download.video, to: video)
+        defer { if !committed { try? fm.moveItem(at: video, to: download.video) } }
+        let movie = LocalMovie(id: entry.id, title: entry.title, bookmark: Data(), localVideoFile: videoName,
+                               subtitleFile: subName, subtitleName: entry.title + ".ja.srt", addedAt: Date())
+        let previous = states[entry.id]
+        var state = previous ?? MovieState(id: entry.id, title: entry.title)
+        state.subtitleHash = stamp(download.track.fingerprint)
+        states[entry.id] = state
+        movies.append(movie)
+        do {
+            try translations.publish { try writeSnapshot() }
+            committed = true
+        }
+        catch {
+            states[entry.id] = previous
+            movies.removeLast()
+            throw error
+        }
+        translationRevision &+= 1
+        onChange?()
     }
 }

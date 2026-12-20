@@ -15,6 +15,7 @@ struct LocalPodcastsView: View {
     @State private var playback = PodcastPlayback.local
     @State private var choosingFiles = false
     @State private var importing = 0
+    @State private var transcriptionOffer: [String] = []
     @State private var importError: String?
     @State private var transcriptEpisode: LocalPodcastEpisode?
     @State private var renaming: LocalPodcastEpisode?
@@ -67,11 +68,15 @@ struct LocalPodcastsView: View {
                         Label("Add Japanese audio", systemImage: "waveform")
                     } description: {
                         Text(transcriptions.isSupported
-                             ? "Choose a podcast episode or any Japanese recording from Files. It is transcribed on this device, so you can read along and tap words to look them up."
+                             ? "Choose Japanese audio from Files. You can generate a timed transcript on this device and tap words to look them up."
                              : "Choose a podcast episode or any Japanese recording from Files to listen here. Transcription needs iOS 26 or later.")
                     } actions: {
                         Button("Add audio") { choosingFiles = true }
                             .accessibilityIdentifier("local-podcast-add-empty")
+                        if let sample = BundledMedia.samples.audio {
+                            Button("Try sample audio") { add([sample]) }
+                                .accessibilityIdentifier("local-podcast-sample")
+                        }
                     }
                 }
             }
@@ -91,6 +96,14 @@ struct LocalPodcastsView: View {
                 }
             }
             .task(id: backups.scopeKey) { await backups.refresh() }
+            .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
+                   isPresented: Binding(get: { importing == 0 && !transcriptionOffer.isEmpty },
+                                        set: { if !$0 { transcriptionOffer = [] } }), presenting: transcriptionOffer) { ids in
+                Button("Transcribe") { transcriptions.startConfirmedRecordings(ids) }
+                Button("Not now", role: .cancel) {}
+            } message: { _ in
+                Text("Generate timed Japanese text with Apple’s on-device speech recognition. The first use may download a language model. You can also transcribe later.")
+            }
             .refreshable { await backups.refresh() }
             .fullScreenCover(item: $transcriptEpisode) { episode in
                 NavigationStack { PodcastTranscriptView(episode: episode.episode, store: library, playback: playback) }
@@ -128,6 +141,8 @@ struct LocalPodcastsView: View {
             case .waiting:
                 ProgressView("Waiting to transcribe…")
                 Button("Cancel") { transcriptions.cancel(episode.id) }
+            case .extractingAudio:
+                ProgressView("Preparing audio…")
             case .preparingModel(let fraction):
                 if let fraction { ProgressView("Downloading Apple’s Japanese speech model…", value: fraction) }
                 else { ProgressView("Preparing Apple’s Japanese speech model…") }
@@ -234,7 +249,9 @@ struct LocalPodcastsView: View {
                 defer { importing -= 1 }
                 do {
                     let episode = try await library.importAudio(from: url)
-                    await transcriptions.startIfModelInstalled(episode.id)
+                    if transcriptions.isSupported, !library.hasTranscript(episode.id) {
+                        transcriptionOffer.append(episode.id)
+                    }
                 } catch {
                     importError = (error as? LocalPodcastError)?.errorDescription ?? LocalPodcastError.storage.errorDescription
                 }

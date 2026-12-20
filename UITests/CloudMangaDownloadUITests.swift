@@ -54,6 +54,59 @@ final class CloudMangaDownloadUITests: XCTestCase {
         capture(app, "cloud-opened-at-android-page")
     }
 
+    /// Only the loopback test library receives this generated clip. A fresh launch
+    /// clears the fixture directory, simulating a second device with no video files.
+    @MainActor func testThreeVideoFilesUploadAndReopenWithTranslation() throws {
+        continueAfterFailure = false
+        let environment = ProcessInfo.processInfo.environment
+        let url = try XCTUnwrap(environment["HOSHI_KV_BASE_URL"])
+        guard URL(string: url)?.host == "127.0.0.1" else { return XCTFail("A loopback test server is required.") }
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = url
+        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = try XCTUnwrap(environment["HOSHI_KV_TOKEN"])
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let reveal = app.buttons["video-translation"]
+        XCTAssertTrue(reveal.waitForExistence(timeout: 60), app.debugDescription)
+        app.buttons["video-back"].tap()
+        let sync = app.buttons["video-book-sync"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 10), app.debugDescription)
+        sync.tap()
+        let upload = app.buttons["Upload Test Clip"]
+        XCTAssertTrue(upload.waitForExistence(timeout: 10), app.debugDescription)
+        func waitUntil(_ element: XCUIElement, _ predicate: String) {
+            let condition = XCTNSPredicateExpectation(predicate: NSPredicate(format: predicate), object: element)
+            XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 30), .completed, app.debugDescription)
+        }
+        waitUntil(upload, "enabled == true")
+        upload.tap()
+        app.buttons["Upload all three files"].tap()
+        waitUntil(upload, "value == 'In Book Sync' AND enabled == true")
+        app.terminate()
+
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] = "[]"
+        app.launch()
+        XCTAssertTrue(sync.waitForExistence(timeout: 20), app.debugDescription)
+        sync.tap()
+        let download = app.buttons["Download Test Clip"]
+        XCTAssertTrue(download.waitForExistence(timeout: 15), app.debugDescription)
+        download.tap()
+        XCTAssertTrue(upload.waitForExistence(timeout: 30), app.debugDescription)
+        waitUntil(upload, "enabled == true")
+        app.buttons["Done"].tap()
+        let movie = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-row-'")).firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        movie.tap()
+        XCTAssertTrue(reveal.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10))
+        reveal.tap()
+        XCTAssertTrue(app.staticTexts["I read a book."].waitForExistence(timeout: 10), app.debugDescription)
+        capture(app, "video-downloaded-translation")
+    }
+
     private func slowNextDownload(url: String, token: String, key: String, seconds: Double) async throws {
         var request = URLRequest(url: try XCTUnwrap(URL(string: url + "/_test/download_next")))
         request.httpMethod = "POST"

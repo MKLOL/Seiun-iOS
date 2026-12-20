@@ -152,6 +152,16 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(app.buttons["local-podcast-add"].exists)
         XCTAssertFalse(app.segmentedControls["podcast-source"].exists, "Lessons belong to a library account.")
         capture(app, "japanese-podcasts-empty")
+        if ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1" {
+            let sample = app.buttons["local-podcast-sample"]
+            XCTAssertTrue(sample.waitForExistence(timeout: 5), app.debugDescription)
+            sample.tap()
+            if #available(iOS 26, *) {
+                XCTAssertTrue(app.buttons["Not now"].waitForExistence(timeout: 10), app.debugDescription)
+                app.buttons["Not now"].tap()
+            }
+            XCTAssertTrue(app.staticTexts["Seiun Sample"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        }
     }
 
     @MainActor func testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden() {

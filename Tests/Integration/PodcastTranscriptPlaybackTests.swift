@@ -1,4 +1,6 @@
 import CloudKit
+import AVFoundation
+import ViewerCore
 import XCTest
 import SwiftUI
 import CHoshiDicts
@@ -234,11 +236,105 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertFalse(library.hasTranscript(first.id), "A cancelled transcription saves nothing.")
 
         let needsDownload = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(installed: false, outcome: .success(.init(lines: lines, duration: 5))))
-        await needsDownload.startIfModelInstalled(first.id)
-        XCTAssertTrue(needsDownload.isIdle, "Fetching the speech model waits for the reader to ask.")
+        XCTAssertTrue(needsDownload.isIdle, "Importing does not itself give consent to transcribe.")
+        needsDownload.startConfirmedRecordings([first.id, second.id])
+        try await settle(needsDownload)
+        XCTAssertEqual(needsDownload.completed, 1, "Only the newly confirmed recording without a transcript should run.")
+        XCTAssertEqual(library.transcript(first.id)?.lines, lines)
+        XCTAssertEqual(library.transcript(second.id)?.lines, lines)
         let unsupported = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(isSupported: false, outcome: nil))
         unsupported.start(first.id)
         XCTAssertTrue(unsupported.isIdle)
+    }
+
+    @MainActor func testAppleVideoTranscriptionRequiresOptInAndPreservesManualTracks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("Clip.mp4")
+        let recording = root.appendingPathComponent("Voice.wav")
+        let video = root.appendingPathComponent("Movie.mov")
+        try await VideoTestClip.write(to: source, seconds: 3)
+        try Self.silentWAV(seconds: 3).write(to: recording)
+        let composition = AVMutableComposition()
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 3, preferredTimescale: 600))
+        for (url, kind) in [(source, AVMediaType.video), (recording, .audio)] {
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: kind)
+            let target = try XCTUnwrap(composition.addMutableTrack(withMediaType: kind, preferredTrackID: kCMPersistentTrackID_Invalid))
+            try target.insertTimeRange(range, of: XCTUnwrap(tracks.first), at: .zero)
+        }
+        let exporter = try XCTUnwrap(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        try await exporter.export(to: video, as: .mov)
+        let store = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
+        await store.importURLs([video, source], openForPlayback: true)
+        let movie = try XCTUnwrap(store.movies.first(where: { $0.title == "Movie" }))
+        if #available(iOS 26, *) { XCTAssertEqual(store.pendingSubtitleOffers.count, 2) }
+        let lines = [PodcastTranscriptLine(start: 0.123, end: 2.7, text: "朝の散歩。", english: nil)]
+        let queue = LocalPodcastTranscriptions(transcriber: ScriptedTranscriber(outcome: .success(.init(lines: lines, duration: 3))))
+        XCTAssertNil(try store.track(for: movie))
+        XCTAssertTrue(queue.isIdle)
+        queue.startVideo(movie, store: store)
+        queue.startVideo(movie, store: store)
+        try await settle(queue)
+        XCTAssertTrue(queue.states.isEmpty, "\(queue.states)")
+        let reopened = VideoLibraryStore(directory: store.root)
+        let track = try XCTUnwrap(reopened.track(for: movie))
+        XCTAssertEqual(track.cues.first?.text, "朝の散歩。")
+        XCTAssertEqual(track.cues.first?.start, 0.123)
+        XCTAssertEqual(track.cues.first?.end, 2.7)
+        XCTAssertFalse(store.pendingSubtitleOffers.contains { $0.id == movie.id })
+        let manual = root.appendingPathComponent("Manual.srt")
+        try "1\n00:00:00,100 --> 00:00:02,500\n手動".write(to: manual, atomically: true, encoding: .utf8)
+        try await store.attachSubtitle(manual, to: movie.id)
+        queue.startVideo(movie, store: store)
+        XCTAssertEqual(queue.completed, 1)
+        XCTAssertTrue(queue.isIdle)
+        XCTAssertEqual(try store.track(for: movie)?.cues.first?.text, "手動")
+        let silent = try XCTUnwrap(store.movies.first(where: { $0.title == "Clip" }))
+        queue.startVideo(silent, store: store)
+        queue.cancelVideo(silent.id)
+        try await settle(queue)
+        XCTAssertNil(try store.track(for: silent))
+    }
+
+    @MainActor func testSpeechAudioExtractionFromSelectedMedia() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("Speech.wav")
+        try Self.silentWAV(seconds: 3).write(to: file)
+        let source = ProcessInfo.processInfo.environment["HOSHI_MP3_FIXTURE"].map { URL(fileURLWithPath: $0) } ?? file
+        let podcasts = LocalPodcastLibrary(root: root.appendingPathComponent("Recordings"))
+        let lines = [PodcastTranscriptLine(start: 0.1, end: 2.8, text: "本を読みます。", english: nil)]
+        let queue = LocalPodcastTranscriptions(library: podcasts, transcriber: ScriptedTranscriber(outcome: .success(.init(lines: lines, duration: 3))))
+        let episode = try await podcasts.importAudio(from: source)
+        let imported = try XCTUnwrap(podcasts.audioURL(episode.id))
+        XCTAssertEqual(imported.pathExtension, source.pathExtension.lowercased())
+        let audio = try AVAudioFile(forReading: imported)
+        XCTAssertGreaterThan(audio.length, 0)
+        XCTAssertFalse(podcasts.hasTranscript(episode.id))
+        XCTAssertTrue(queue.isIdle)
+        queue.startConfirmedRecordings([episode.id])
+        try await settle(queue)
+        XCTAssertEqual(podcasts.transcript(episode.id)?.lines, lines)
+        XCTAssertTrue(StorageCleanup.isAppTemporary("seiun-speech-previous-job"))
+        XCTAssertFalse(StorageCleanup.isAppTemporary(StorageCleanup.speechSessionPrefix + "active"))
+        print("Recording QA: \(imported.pathExtension) decoded, transcription opt-in and timed transcript saved")
+
+        #if targetEnvironment(simulator)
+        guard let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_FIXTURES"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil)
+        for file in files.filter(VideoOpenedFile.isVideo) {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let extracted = try await VideoSpeechAudio.extract(file, folder: folder, selection: nil)
+            let audio = try AVAudioFile(forReading: extracted)
+            XCTAssertGreaterThan(audio.length, 0)
+            print("Speech audio QA \(file.pathExtension) to \(extracted.pathExtension): \(Double(audio.length) / audio.fileFormat.sampleRate) seconds")
+        }
+        #endif
     }
 
     /// Runs Apple's speech model, which the release gate's simulator may not have. Set
@@ -497,6 +593,63 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         }
     }
 
+    @MainActor func testRestoreNeverDeletesAnUnindexedRecordingOrWritesThroughABlockedIndex() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let id = String(repeating: "b", count: 64)
+        var meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let staged = root.appendingPathComponent("restore.wav")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try Self.silentWAV(seconds: 5).write(to: staged)
+
+        for blocked in [true, false] {
+            let folder = root.appendingPathComponent(blocked ? "blocked" : "orphaned")
+            if blocked {
+                try fm.createDirectory(at: folder.appendingPathComponent("library.json"), withIntermediateDirectories: true)
+            }
+            let library = LocalPodcastLibrary(root: folder)
+            XCTAssertEqual(library.writesBlocked, blocked)
+            let existing = folder.appendingPathComponent(id).appendingPathComponent("audio.wav")
+            try fm.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Self.silentWAV(seconds: 2).write(to: existing)
+            XCTAssertThrowsError(try library.restore(meta, audio: staged, transcript: nil))
+            XCTAssertEqual(try Data(contentsOf: existing), Self.silentWAV(seconds: 2))
+            XCTAssertTrue(fm.fileExists(atPath: staged.path))
+            XCTAssertTrue(library.episodes.isEmpty)
+        }
+        meta.durationSeconds = 1e30
+        XCTAssertFalse(meta.isUsable, "Reject durations too large for the playback timeline.")
+    }
+
+    @MainActor func testBackupRejectsTruncatedAudioAndAccountChangesDuringDownload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = String(repeating: "a", count: 64)
+        let meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let kv = RecordingMemoryKV()
+        let full = Self.silentWAV(seconds: 5)
+        await kv.seed("recordings/\(id)/meta.json", try RecordingBackupCoding.encode(meta))
+        await kv.seed("recordings/\(id)/audio.wav", full)
+        let library = LocalPodcastLibrary(root: root)
+        let scope = Box("first")
+        let store = BookSyncRecordingBackup(transport: kv)
+        let backups = LocalPodcastBackups(library: library) { (store, .library, scope.value) }
+        await backups.refresh()
+        await kv.seed("recordings/\(id)/audio.wav", Data(full.prefix(100)))
+        backups.download(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.invalid.errorDescription)
+        XCTAssertTrue(library.episodes.isEmpty)
+
+        await kv.seed("recordings/\(id)/audio.wav", full)
+        await kv.onDownload { scope.value = "second" }
+        backups.download(id)
+        try await settle(backups)
+        XCTAssertEqual(scope.value, "second")
+        XCTAssertTrue(library.episodes.isEmpty, "A response from the previous account cannot install a recording.")
+    }
+
     func testICloudRecordingBackupTranslatesPartialFailures() {
         func partial(_ inner: CKError.Code) -> CKError {
             let recordID = CKRecord.ID(recordName: "rec")
@@ -598,6 +751,8 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
     var bodies: [String: Data] = [:]
     var writes: [String] = []
     var reads: [String] = []
+    private var downloadHandler: (@MainActor @Sendable () -> Void)?
+    func onDownload(_ handler: @escaping @MainActor @Sendable () -> Void) { downloadHandler = handler }
     private var omitGetEtag = false
     private var failure: HttpSyncError?
     private var failingSuffix = ""
@@ -627,6 +782,7 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
         try check(failingSuffix.isEmpty ? key : nil)
         guard let body = bodies[key] else { return nil }
         try body.write(to: targetURL)
+        await downloadHandler?()
         return .init(contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash(body))
     }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {

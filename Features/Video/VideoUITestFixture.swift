@@ -49,6 +49,13 @@ struct VideoUITestFixture: View {
             let store = root.appendingPathComponent("Library", isDirectory: true)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+            if let selection = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] {
+                let paths = try JSONDecoder().decode([String].self, from: Data(selection.utf8))
+                let prepared = VideoLibraryStore(directory: store)
+                await prepared.importURLs(paths.map { URL(fileURLWithPath: $0) }, openForPlayback: true)
+                if let error = prepared.error { failure = error } else { library = prepared }
+                return
+            }
             let video = source.appendingPathComponent("Test Clip.mp4"), subtitle = source.appendingPathComponent("Test Clip.srt")
             // "1920x1080" and the like: the picture's shape for this run.
             let size = (HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SIZE"] ?? "").split(separator: "x").compactMap { Int($0) }
@@ -59,7 +66,13 @@ struct VideoUITestFixture: View {
             let suite = "video-ui-fixture"
             UserDefaults.standard.removePersistentDomain(forName: suite)
             let prepared = VideoLibraryStore(directory: store, defaults: UserDefaults(suiteName: suite) ?? .standard)
-            await prepared.importURLs([video, subtitle])
+            var files = [video, subtitle]
+            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] == "1" {
+                let translation = source.appendingPathComponent("Test Clip.translated.srt")
+                try "1\n00:00:00,300 --> 00:00:50,000\nI read a book.".write(to: translation, atomically: true, encoding: .utf8)
+                files.append(translation)
+            }
+            await prepared.importURLs(files, openForPlayback: files.count == 3)
             if let error = prepared.error { failure = error } else { library = prepared }
         } catch { failure = error.localizedDescription }
     }

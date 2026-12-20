@@ -20,6 +20,8 @@ struct VideoLibraryView: View {
     var playback: VideoPlaybackController = .shared
     /// The dictionary each opened player looks words up in.
     var makeLookup: () -> PodcastTranscriptLookup = { PodcastTranscriptLookup() }
+    @State private var unlabelled: [URL] = []
+    @State private var showingBookSync = false
     @State private var importing = false
     @State private var importFolder = false
     @State private var importStorage: VideoStorage = .copy
@@ -28,7 +30,7 @@ struct VideoLibraryView: View {
     @State private var search = ""
 
     /// A player cannot be put on screen over a picker, alert, or first-launch sheet; a finished import waits.
-    private var canPresentPlayback: Bool { !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
+    private var canPresentPlayback: Bool { unlabelled.isEmpty && !showingBookSync && !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
 
     private var movies: [LocalMovie] {
         library.movies.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
@@ -61,12 +63,17 @@ struct VideoLibraryView: View {
                     ContentUnavailableView {
                         Label("No videos", systemImage: "play.rectangle")
                     } description: {
-                        Text("Add a video and its Japanese subtitles, then tap a word in a subtitle to look it up. MKV, MP4 and more; SRT, ASS and WebVTT.")
+                        Text("Choose a video and Japanese subtitles (SRT, ASS, SSA or WebVTT). Tap a word to look it up. Include a matching .translated.srt for offline translations.")
                     } actions: {
                         Button("Add video & subtitles…") { beginImport() }
                             .buttonStyle(.borderedProminent).accessibilityIdentifier("video-add")
                         Button("Play from a drive…") { beginImport(storage: .external) }
                             .accessibilityIdentifier("video-add-external")
+                        if let sample = BundledMedia.samples.video {
+                            Button("Try sample video") {
+                                Task { await library.importURLs(sample, openForPlayback: true) }
+                            }.accessibilityIdentifier("video-sample")
+                        }
                     }
                 } else if movies.isEmpty {
                     ContentUnavailableView.search(text: search)
@@ -75,6 +82,10 @@ struct VideoLibraryView: View {
             .navigationTitle("Video")
             .searchable(text: $search, prompt: "Find a video")
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Book Sync", systemImage: "icloud") { showingBookSync = true }
+                        .accessibilityIdentifier("video-book-sync")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Section("Copy into the app") {
@@ -90,16 +101,33 @@ struct VideoLibraryView: View {
                 }
             }
         }
+        .sheet(isPresented: $showingBookSync) { VideoBookSyncView(library: library) }
         .fileImporter(isPresented: $importing, allowedContentTypes: importFolder ? [.folder] : [.data, .movie, .plainText], allowsMultipleSelection: true) { result in
             switch result {
             // Start the video just opened; a folder of several episodes stays in the list.
             case .success(let urls):
                 Diagnostics.record("picker.selection_returned", ["count": .count(urls.count), "folder": .flag(importFolder)])
-                let storage = importStorage
-                Task { await library.importURLs(urls, openForPlayback: true, storage: storage) }
+                let tracks = urls.filter { SubtitleSelection.extensions.contains($0.pathExtension.lowercased()) }
+                if urls.count == 3, urls.contains(where: VideoOpenedFile.isVideo), tracks.count == 2,
+                   !tracks.contains(where: SubtitleSelection.isTranslationSidecar),
+                   tracks.contains(where: { $0.pathExtension.lowercased() == "srt" }) {
+                    unlabelled = urls
+                } else {
+                    startImport(urls)
+                }
             case .failure(let error):
                 Diagnostics.failure("picker.failed", error); library.error = error.localizedDescription
             }
+        }
+        .confirmationDialog("Which file is the translated SRT?",
+                            isPresented: Binding(get: { !unlabelled.isEmpty }, set: { if !$0 { unlabelled = [] } }),
+                            titleVisibility: .visible, presenting: unlabelled) { urls in
+            ForEach(urls.filter { $0.pathExtension.lowercased() == "srt" }, id: \.self) { file in
+                Button(file.lastPathComponent) { startImport(urls, translation: file) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The other subtitle file will be used for Japanese. Name the translation .translated.srt to skip this step next time.")
         }
         .onChange(of: library.requestedPlayback?.id, initial: true) { _, _ in presentRequestedPlayback() }
         .onChange(of: canPresentPlayback) { _, ready in if ready { presentRequestedPlayback() } }
@@ -119,9 +147,15 @@ struct VideoLibraryView: View {
                  ? "The video stays on its drive. Your place in it is kept in case you add it again."
                  : "The copy this app made is deleted; the file you added it from is not touched. Your place in it is kept in case you add it again.")
         }
+        .videoSubtitleOffer(library: library, active: selectedMovie == nil && library.requestedPlayback == nil && canPresentPlayback)
         .alert("Video", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             Button("OK") { library.error = nil }
         } message: { Text(library.error ?? "") }
+    }
+
+    private func startImport(_ urls: [URL], translation: URL? = nil) {
+        let storage = importStorage
+        Task { await library.importURLs(urls, openForPlayback: true, storage: storage, translation: translation) }
     }
 
     private func beginImport(folder: Bool = false, storage: VideoStorage = .copy) {

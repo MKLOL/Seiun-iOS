@@ -54,6 +54,83 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Leaving the player returns to the list.")
     }
 
+    /// Imported translations follow the Japanese cue. Opening one preserves the viewer’s
+    /// playback intent, and changing lines while a dictionary card is open clears the card.
+    @MainActor func testVideoTranslationAndLookupFollowTheCurrentSubtitle() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SIZE"] = "144x256"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        // All three files selected at once should open the translated video without another tap.
+
+        let reveal = app.buttons["video-translation"]
+        let done = app.buttons["video-translation-done"]
+        let play = app.buttons["video-play-pause"]
+        let subtitle = app.webViews["current-subtitle"]
+        XCTAssertTrue(reveal.waitForExistence(timeout: 60), app.debugDescription)
+        XCTAssertTrue(wait { play.label == "Pause" && reveal.isHittable })
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(subtitle.frame.width, min(400, app.windows.firstMatch.frame.width) - 42,
+                                    "Use side margins for readable subtitles over a portrait clip")
+        reveal.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["I read a book."].waitForExistence(timeout: 5), app.debugDescription)
+        capture(app, "video-translation")
+        done.tap()
+        XCTAssertTrue(wait { play.isHittable && play.label == "Pause" }, "Closing a translation resumes playback")
+
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        reveal.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(wait { play.isHittable && play.label == "Play" }, "Paused playback must stay paused")
+
+        let word = subtitle.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
+        XCTAssertTrue(word.waitForExistence(timeout: 10), app.debugDescription)
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
+        let dismiss = app.otherElements["video-dismiss-popup"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 10))
+        let next = app.buttons["Next subtitle"]
+        XCTAssertTrue(wait { next.isHittable }, app.debugDescription)
+        next.tap()
+        XCTAssertTrue(wait { !dismiss.exists && !reveal.exists }, "The new line has no translation or lookup")
+        XCTAssertTrue(wait { play.label == "Play" })
+
+        if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_FIXTURES"] {
+            app.terminate()
+            let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil)
+            let movies = files.filter { ["mp4", "webm", "mkv"].contains($0.pathExtension.lowercased()) }
+            XCTAssertFalse(movies.isEmpty)
+            for video in movies {
+                let stem = video.deletingPathExtension().lastPathComponent
+                let selection = files.filter { $0.lastPathComponent.hasPrefix(stem + ".") }.map(\.path).sorted()
+                XCTAssertEqual(selection.count, 3)
+                app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] = String(decoding: try JSONEncoder().encode(selection), as: UTF8.self)
+                app.launch()
+                let surface = app.otherElements["video-surface"]
+                XCTAssertTrue(surface.waitForExistence(timeout: 60), app.debugDescription)
+                XCTAssertTrue(wait(20) { (surface.value as? String)?.hasPrefix("Video rendered") == true && play.label == "Pause" })
+                XCTAssertTrue(reveal.waitForExistence(timeout: 15), app.debugDescription)
+                XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
+                let clock = app.staticTexts["video-time"]
+                let start = clock.label
+                XCTAssertTrue(wait { clock.label != start })
+                capture(app, "playing-\(video.pathExtension)")
+                reveal.tap()
+                XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
+                capture(app, "translated-\(video.pathExtension)")
+                done.tap()
+                XCTAssertTrue(wait { play.label == "Pause" })
+                app.terminate()
+            }
+        }
+    }
+
     /// Turning the device resizes the picture. VLC attaches its own view to the surface late, and
     /// one that keeps its old size shows the picture shifted or cut off while the layout is right.
     @MainActor func testPictureFillsItsPlaceAfterTurningTheDevice() throws {
@@ -128,6 +205,17 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(wait { app.buttons["video-play-pause"].label == "Pause" }, "An opened video plays.")
         XCTAssertTrue(app.buttons["video-add-subtitles"].waitForExistence(timeout: 10), "With no subtitle file yet, the player offers to add one.")
         capture(app, "video-opened-file")
+        if #available(iOS 26, *) {
+            let generate = app.buttons["video-generate-subtitles"]
+            XCTAssertTrue(generate.waitForExistence(timeout: 5))
+            app.buttons["Not now"].tap()
+            XCTAssertTrue(wait { !generate.exists && !app.buttons["video-add-subtitles"].exists },
+                          "Declining must dismiss the panel and leave playback unobstructed.")
+            assertPictureFillsItsPlace(surface, in: app, "after declining transcription")
+            app.buttons["video-subtitle-delay"].tap()
+            XCTAssertTrue(app.buttons["video-settings-generate-subtitles"].waitForExistence(timeout: 5))
+            app.buttons["Done"].tap()
+        }
 
         app.buttons["video-back"].tap()
         XCTAssertTrue(wait { app.hoshiTabButton("Video").isSelected }, "The list behind the player is the Video tab.")
@@ -157,13 +245,38 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["video-add"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["video-add-external"].exists)
         capture(app, "video-empty")
+        if ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1" {
+            let sample = app.buttons["video-sample"]
+            XCTAssertTrue(sample.waitForExistence(timeout: 5), app.debugDescription)
+            sample.tap()
+            XCTAssertTrue(app.buttons["video-translation"].waitForExistence(timeout: 30), app.debugDescription)
+            XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10))
+            app.buttons["video-back"].tap()
+            return
+        }
+        let cloud = app.buttons["video-book-sync"]
+        XCTAssertTrue(cloud.waitForExistence(timeout: 5), app.debugDescription)
+        cloud.tap()
+        XCTAssertTrue(app.navigationBars["Book Sync"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Connect private library"].waitForExistence(timeout: 5)
+                      || app.buttons["Refresh"].exists, app.debugDescription)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Book Sync"].waitForNonExistence(timeout: 5))
         app.buttons["video-add-menu"].tap()
         XCTAssertTrue(app.buttons["Add a folder…"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Play from a drive…"].exists)
         capture(app, "video-add-menu")
     }
 
-    @MainActor private func wait(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+    @MainActor private func capture(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+}
+
+// The same pixel check applies when a hinge changes the available screen mid-session.
+extension XCTestCase {
+    @MainActor fileprivate func wait(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -174,7 +287,7 @@ final class VideoPlayerUITests: XCTestCase {
 
     /// The clip is plain grey on a black player. Look at the pixels: VLC can report a picture
     /// while nothing reaches the screen, or draw it at another size than the layout believes.
-    @MainActor private func assertPictureFillsItsPlace(_ surface: XCUIElement, in app: XCUIApplication, _ when: String,
+    @MainActor func assertPictureFillsItsPlace(_ surface: XCUIElement, in app: XCUIApplication, _ when: String,
                                                        file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(wait(30) { (surface.value as? String)?.hasPrefix("Video rendered") == true },
                       "VLC never drew a frame \(when): \(String(describing: surface.value))", file: file, line: line)
@@ -226,10 +339,5 @@ final class VideoPlayerUITests: XCTestCase {
         guard let left = columns.first, let right = columns.last, let first = rows.first, let last = rows.last else { return nil }
         return CGRect(x: bounds.minX + CGFloat(left) / scale, y: bounds.minY + CGFloat(first) / scale,
                       width: CGFloat(right - left + 1) / scale, height: CGFloat(last - first + 1) / scale)
-    }
-
-    @MainActor private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 }

@@ -17,6 +17,28 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     /// A new video and its subtitle file, added together, play through VLC inside the app: the
     /// clock runs, the line on screen follows it, a pause holds, a seek lands, and what was set
     /// for the video is still there when the library is read again.
+    func testOptionalSampleMediaRequiresEveryVideoCompanion() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        func samples() -> BundledMedia { BundledMedia(directory: folder) }
+        XCTAssertNil(samples().audio)
+        XCTAssertNil(samples().video)
+        let audio = folder.appendingPathComponent("Seiun Sample.mp3")
+        try Data([1]).write(to: audio)
+        XCTAssertEqual(samples().audio, audio)
+        let files = ["mp4", "ja.srt", "translated.srt"].map { folder.appendingPathComponent("Seiun Sample." + $0) }
+        for url in files {
+            try Data().write(to: url)
+            XCTAssertNil(samples().video)
+            try Data([1]).write(to: url)
+        }
+        XCTAssertEqual(samples().video, files)
+        try fm.removeItem(at: files[1])
+        XCTAssertNil(samples().video)
+    }
+
     @MainActor func testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -91,6 +113,79 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
                        "Removing a video deletes the copy the app made.")
         XCTAssertTrue(FileManager.default.fileExists(atPath: video.path), "The file it was added from is not touched.")
         XCTAssertEqual(reopened.state(for: movie).delay.value, 1.5, "Its place and settings wait for it to be added again.")
+    }
+
+    /// A phone-sized surface must not downsample the decoder input. Require actual VLC
+    /// output and clock progress after the seek, rather than the scrubber's optimistic time.
+    @MainActor func testUltraHDVideoRendersAndSeeksAtSourceResolution() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("UHD.mp4")
+        try await VideoTestClip.write(to: video, seconds: 6, width: 3840, height: 2160)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "uhd-tests-\(UUID().uuidString)"))
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"), defaults: defaults)
+        let added = await library.importURLs([video])
+        let movie = try XCTUnwrap(added)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        try await Self.wait(15, "4K playback to start") {
+            playback.hasVideo && playback.isPlaying && playback.time > 0.5 && playback.displayedPictures >= 2
+        }
+        XCTAssertGreaterThan(playback.decodedPictures, 0)
+        XCTAssertEqual(playback.videoSize, CGSize(width: 3840, height: 2160))
+        let frame = await playback.scanCurrentFrame()
+        XCTAssertEqual(frame, .picture(.full), "A lit frame should fill the encoded image.")
+        playback.pause()
+        playback.seek(3)
+        playback.play()
+        try await Self.wait(15, "4K playback to advance beyond the requested time") {
+            playback.isPlaying && playback.time > 3.3 && playback.hasVideo
+        }
+        XCTAssertNil(playback.error)
+        XCTAssertEqual(playback.videoSize, CGSize(width: 3840, height: 2160))
+        playback.pause()
+        XCTAssertGreaterThan(library.state(for: movie).position.value, 3)
+    }
+
+    @MainActor func testUnreadableVideoReleasesAudioAndAllowsAnotherMovieToPlay() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let broken = folder.appendingPathComponent("Truncated.mp4")
+        try Data([0, 0, 0, 32, 102, 116, 121, 112]).write(to: broken)
+        let valid = folder.appendingPathComponent("Valid.mp4")
+        try await VideoTestClip.write(to: valid, seconds: 2)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "error-tests-\(UUID().uuidString)"))
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"), defaults: defaults)
+        let failedImport = await library.importURLs([broken])
+        let validImport = await library.importURLs([valid])
+        let playback = VideoPlaybackController()
+        defer { playback.close() }
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        playback.draw(in: surface)
+        playback.open(try XCTUnwrap(failedImport), store: library)
+        try await Self.wait(10, "a truncated file to report a playback failure") { playback.error != nil }
+        XCTAssertFalse(playback.isOpening)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+        playback.open(try XCTUnwrap(validImport), store: library)
+        try await Self.wait(10, "the next file to start") { playback.isPlaying && playback.time > 0.2 }
+        try await Self.wait(10, "the decoder to reach the end") { !playback.intendsToPlay }
+        XCTAssertNil(playback.error)
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+        playback.play()
+        try await Self.wait(10, "the same file to replay from the beginning") { playback.isPlaying && playback.time > 0.2 }
+        XCTAssertNil(playback.error)
     }
 
     /// A video or subtitle file opened from Files goes to Video; books and manga do not.
@@ -245,12 +340,173 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNotNil(attached?.subtitleFile)
         XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id)
 
-        // A standalone translation sidecar must explain that it is not supported yet instead of failing silently.
+        // Even when the video was already open, translations must refresh it without replacing Japanese.
         let translatedSidecar = source.appendingPathComponent("Matched.translated.srt")
-        try Self.subtitles.write(to: translatedSidecar, atomically: true, encoding: .utf8)
+        let english = "1\n00:00:00,200 --> 00:00:02,800\nI like cats."
+        try english.write(to: translatedSidecar, atomically: true, encoding: .utf8)
+        library.requestedPlayback = nil
         let sidecarResult = await library.importURLs([translatedSidecar], openForPlayback: true)
-        XCTAssertNil(sidecarResult)
-        XCTAssertNotNil(library.error, "Opening an unsupported standalone translation sidecar should explain why nothing opened.")
+        XCTAssertEqual(sidecarResult?.id, movie.id)
+        XCTAssertEqual(library.requestedPlayback?.movie.subtitleFile, attached?.subtitleFile)
+        XCTAssertNil(library.error)
+        let track = try XCTUnwrap(library.track(for: movie))
+        let first = try await library.translatedLines(for: movie, track: track)
+        XCTAssertEqual(first, [track.cues[0].id: "I like cats."])
+        let invalid = english.replacingOccurrences(of: "cats", with: "dogs") + "\n\n2\n00:00:03,400 --> 00:00:06,600\nWrong time"
+        try invalid.write(to: translatedSidecar, atomically: true, encoding: .utf8)
+        do {
+            try await library.importTranslations(translatedSidecar, for: movie)
+            XCTFail("Mismatched times must reject the entire translation")
+        } catch is PretranslatedSRT.InvalidFile {}
+        let reloaded = VideoLibraryStore(directory: root, defaults: defaults)
+        let lines = try await reloaded.translatedLines(for: movie, track: track)
+        XCTAssertEqual(lines, first)
+        let replacement = try SubtitleTrack(data: Data(Self.subtitles.replacingOccurrences(of: "猫", with: "犬").utf8), filename: "alt.srt")
+        let other = try await reloaded.translatedLines(for: movie, track: replacement)
+        XCTAssertTrue(other.isEmpty, "Translations belong to the exact Japanese source")
+    }
+
+    @MainActor func testBookSyncInstallRollsBackAllThreeFilesOnAccountChangeOrSnapshotFailure() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library")
+        let library = VideoLibraryStore(directory: root)
+        let video = folder.appendingPathComponent("Episode.mp4")
+        let source = folder.appendingPathComponent("Episode.ja.srt")
+        let translation = folder.appendingPathComponent("Episode.translated.srt")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: video)
+        try Self.subtitles.write(to: source, atomically: true, encoding: .utf8)
+        let local = "1\n00:00:00,200 --> 00:00:02,800\nOriginal\n\n2\n00:00:03,400 --> 00:00:05,600\nKeep"
+        try local.write(to: translation, atomically: true, encoding: .utf8)
+        let added = await library.importURLs([video, source, translation])
+        let movie = try XCTUnwrap(added)
+        let track = try XCTUnwrap(library.track(for: movie))
+        let original = try await library.translatedLines(for: movie, track: track)
+        XCTAssertEqual(original.count, 2)
+        library.remove(movie)
+
+        let remote = "1\n00:00:00,200 --> 00:00:02,800\nUpdated"
+        try remote.write(to: translation, atomically: true, encoding: .utf8)
+        let entry = BookSyncVideo(id: movie.id, title: movie.title, container: "mp4", bytes: bytes.count,
+                                  digest: ContentHash.data(bytes), japanese: ContentHash.text(Self.subtitles), translated: ContentHash.text(remote))
+        let download = DownloadedVideo(entry: entry, video: video, source: source, translation: translation, track: track)
+        func verifyRollback() async throws {
+            XCTAssertTrue(library.movies.isEmpty)
+            XCTAssertTrue(fm.fileExists(atPath: source.path))
+            XCTAssertTrue(fm.fileExists(atPath: video.path))
+            let retained = try await library.translatedLines(for: movie, track: track)
+            XCTAssertEqual(retained, original)
+        }
+        var checks = 0
+        do {
+            try await library.install(download) { checks += 1; return checks == 1 }
+            XCTFail("The account changed while preparing translations.")
+        } catch is CancellationError {}
+        try await verifyRollback()
+
+        // Fail the final index write after the media and both tracks are in place.
+        let index = root.appendingPathComponent("library.json")
+        try fm.removeItem(at: index)
+        try fm.createDirectory(at: index, withIntermediateDirectories: false)
+        do {
+            try await library.install(download) { true }
+            XCTFail("A failed index write must abort the entire install.")
+        } catch is CocoaError {}
+        try await verifyRollback()
+        try fm.removeItem(at: index)
+        try await library.install(download) { true }
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(reopened.movies.first?.id, movie.id)
+        let merged = try await reopened.translatedLines(for: movie, track: track)
+        XCTAssertEqual(merged, [track.cues[0].id: "Updated", track.cues[1].id: "Keep"])
+    }
+
+    /// Generated clips run everywhere. HOSHI_VIDEO_FIXTURES additionally exercises a
+    /// selected local QA directory of video + Japanese + .translated.srt triples.
+    @MainActor func testSelectedFilesAutoplayWithMatchingTranslations() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("Episode.mp4")
+        let japanese = root.appendingPathComponent("different name.srt")
+        let translated = root.appendingPathComponent("translated.srt")
+        try await VideoTestClip.write(to: video, seconds: 8)
+        try Self.subtitles.write(to: japanese, atomically: true, encoding: .utf8)
+        try "1\n00:00:00,200 --> 00:00:02,800\nI like cats.\n\n2\n00:00:03,400 --> 00:00:05,600\nOff to school.".write(to: translated, atomically: true, encoding: .utf8)
+        // The matching sibling is stale. Only the user's chosen Japanese track should be attached.
+        try "1\n00:00:01,000 --> 00:00:03,000\n古い".write(to: root.appendingPathComponent("Episode.ja-SYNCED.srt"), atomically: true, encoding: .utf8)
+        let library = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
+        for selection in [[video, translated, japanese], [japanese, video, translated], [translated, japanese, video],
+                          [translated, video, japanese], [japanese, translated, video], [video, japanese, translated]] {
+            library.requestedPlayback = nil
+            await library.importURLs(selection, openForPlayback: true)
+            XCTAssertNil(library.error)
+            let selected = try XCTUnwrap(library.requestedPlayback?.movie)
+            XCTAssertEqual(selected.subtitleName, japanese.lastPathComponent)
+            let source = try XCTUnwrap(library.track(for: selected))
+            let lines = try await library.translatedLines(for: selected, track: source)
+            XCTAssertEqual(lines[source.cues[0].id], "I like cats.")
+            XCTAssertEqual(lines[source.cues[1].id], "Off to school.")
+        }
+        XCTAssertEqual(library.movies.count, 1)
+        library.requestedPlayback = nil
+        let english = root.appendingPathComponent("English.srt")
+        try FileManager.default.copyItem(at: translated, to: english)
+        await library.importURLs([english, video, japanese], openForPlayback: true, translation: english)
+        XCTAssertEqual(library.requestedPlayback?.movie.subtitleName, japanese.lastPathComponent)
+        library.requestedPlayback = nil
+        try "1\n00:00:01,000 --> 00:00:03,000\nWrong".write(to: translated, atomically: true, encoding: .utf8)
+        await library.importURLs([video, japanese, translated], openForPlayback: true)
+        XCTAssertNil(library.requestedPlayback)
+        XCTAssertNotNil(library.error)
+        #if targetEnvironment(simulator)
+        if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_FIXTURES"] {
+            let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil)
+            let videos = files.filter(VideoOpenedFile.isVideo)
+            XCTAssertFalse(videos.isEmpty)
+            for file in videos {
+                let stem = file.deletingPathExtension().lastPathComponent
+                try await exerciseLocalMedia([try XCTUnwrap(SubtitleSelection.translationSidecar(for: stem, files: files)),
+                                              file, try XCTUnwrap(SubtitleSelection.best(for: stem, files: files))])
+            }
+        }
+        #endif
+    }
+
+    @MainActor private func exerciseLocalMedia(_ selection: [URL]) async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder)
+        await library.importURLs(selection, openForPlayback: true)
+        XCTAssertNil(library.error)
+        let movie = try XCTUnwrap(library.requestedPlayback?.movie)
+        let track = try XCTUnwrap(library.track(for: movie))
+        let lines = try await library.translatedLines(for: movie, track: track)
+        XCTAssertFalse(lines.isEmpty)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        try await Self.wait(25, "decoded video, audio and timed text") {
+            playback.hasVideo && playback.isPlaying && playback.time > 0.5 && playback.duration > 0
+                && !playback.audioChoices.isEmpty && playback.track?.fingerprint == track.fingerprint
+                && playback.displayedPictures >= 2 && playback.decodedAudioBlocks > 0
+        }
+        let cue = try XCTUnwrap(track.cues.last(where: { $0.start < playback.duration * 0.5 && lines[$0.id] != nil }))
+        let before = playback.displayedPictures
+        playback.seek(cue.start)
+        try await Self.wait(15, "translated cue after seeking") {
+            playback.hasVideo && playback.isPlaying && playback.displayedPictures > before && playback.displayedCues.contains(where: { lines[$0.id] != nil })
+                && playback.time > cue.start + 0.25 && playback.time < cue.start + 5
+        }
+        print("Playback QA: \(selection[1].pathExtension), \(playback.videoSize), \(lines.count)/\(track.cues.count) translations, \(playback.displayedPictures) frames, \(playback.decodedAudioBlocks) audio blocks, seek \(cue.start) to \(playback.time)")
+        XCTAssertNil(playback.error)
     }
 
     private static func folder() throws -> URL {

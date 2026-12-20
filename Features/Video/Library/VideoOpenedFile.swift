@@ -12,9 +12,9 @@ import ViewerCore
 /// A file another app hands over, from Files, a share sheet or Finder: does it belong to Video
 /// rather than to the bookshelf?
 nonisolated enum VideoOpenedFile {
-    /// Containers iOS has no type for. The app declares the first two, but a file can still
+    /// Supported file types shared by Files, folder imports and Book Sync. The app declares the first two, but a file can still
     /// arrive with its type unresolved, so the extension decides as well.
-    private static let containers: Set<String> = ["mkv", "webm", "flv", "wmv", "ogv"]
+    private static let containers: Set<String> = ["mkv", "webm", "flv", "wmv", "ogv", "avi", "ts", "m2ts", "mp4", "mov", "m4v"]
 
     static func isVideo(_ url: URL) -> Bool {
         let name = url.pathExtension.lowercased()
