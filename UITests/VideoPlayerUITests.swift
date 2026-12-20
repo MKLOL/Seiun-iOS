@@ -142,6 +142,14 @@ final class VideoPlayerUITests: XCTestCase {
                 done.tap()
                 XCTAssertTrue(wait { !done.exists && play.label == "Pause" })
                 capture(app, "closed-\(video.pathExtension)")
+                // Optional fixture check for files with default embedded subtitles later in the movie.
+                if let target = ProcessInfo.processInfo.environment["HOSHI_VIDEO_CHECK_TIME"] {
+                    XCTAssertTrue(wait(35) { clock.label == target }, "Did not reach the requested subtitle check")
+                    play.tap()
+                    XCTAssertTrue(wait { play.label == "Play" })
+                    XCTAssertFalse(done.exists)
+                    capture(app, "embedded-\(video.pathExtension)")
+                }
                 app.terminate()
             }
         }
