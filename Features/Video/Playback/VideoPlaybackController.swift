@@ -289,7 +289,11 @@ final class VideoPlaybackController: NSObject {
                         guard sessionID == openedSession, !Task.isCancelled else { return }
                     }
                 }
+                let reader = await Self.movieReader(url)
+                guard sessionID == openedSession, !Task.isCancelled else { return }
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
+                if reader != .standard { media.addOption(":demux=avformat") }
+                if reader == .trimmed { media.addOption(":avformat-options={advanced_editlist=0}") }
                 media.addOption(":sub-track=-1")
                 media.addOption(":no-sub-autodetect-file")
                 player.media = media
@@ -560,6 +564,54 @@ final class VideoPlaybackController: NSObject {
         } else if now - lastDiagnosticTick >= 5 {
             lastDiagnosticTick = now; logStatus("playback.heartbeat")
         }
+    }
+    // The MP4 demuxer can jump the clock or stall at successive AVFoundation edits.
+    // Ask the system for the picture timeline and leave ordinary movies alone.
+    nonisolated enum MovieReader: Sendable { case standard, edited, trimmed }
+    @concurrent static func movieReader(_ url: URL) async -> MovieReader {
+        guard ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) else { return .standard }
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video), !Task.isCancelled else { return .standard }
+        for track in tracks {
+            guard let segments = try? await track.load(.segments),
+                  segments.lazy.filter({ !$0.isEmpty }).prefix(2).count > 1 else { continue }
+            // A cut between keyframes can expose negative timestamps to VLCKit's
+            // timer. Use simple edit processing when decoding requires preroll.
+            return await hasPreroll(asset, track) ? .trimmed : .edited
+        }
+        return .standard
+    }
+
+    @concurrent private static func hasPreroll(_ asset: AVURLAsset, _ track: AVAssetTrack) async -> Bool {
+        guard let reader = try? AVAssetReader(asset: asset) else { return true }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        guard reader.canAdd(output) else { return true }
+        defer { reader.cancelReading() }
+        // Skip empty edit markers. Inspect only the first compressed picture.
+        func preroll(_ sample: CMSampleBuffer) -> Bool? {
+            guard CMSampleBufferGetTotalSampleSize(sample) > 0 else { return nil }
+            let flags = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
+            return flags?.first?[kCMSampleAttachmentKey_DoNotDisplay as String] as? Bool == true
+                || CMSampleBufferGetPresentationTimeStamp(sample).seconds < 0
+        }
+        if #available(iOS 26.0, *) {
+            let provider = reader.outputProvider(for: output)
+            do {
+                try reader.start()
+                for _ in 0..<8 {
+                    guard let sample = try await provider.next() else { break }
+                    if let value = sample.withUnsafeSampleBuffer({ preroll($0) }) { return value }
+                }
+            } catch { return true }
+        } else {
+            reader.add(output)
+            guard reader.startReading() else { return true }
+            for _ in 0..<8 {
+                guard let sample = output.copyNextSampleBuffer() else { break }
+                if let value = preroll(sample) { return value }
+            }
+        }
+        return true
     }
     private func observeClock(state: VLCMediaPlayerState) {
         let clock = Double(player.time.intValue) / 1000

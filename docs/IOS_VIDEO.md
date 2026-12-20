@@ -59,6 +59,10 @@ The movie bytes stay unchanged. Japanese SRTs keep their original encoding. ASS,
 are exported to a timed Japanese SRT with text and readings, without the source typography.
 The translated SRT includes all imported cues, including multiline study notes.
 
+If the shelf entry survives a device restore without its local video, use **Restore missing
+video** in the Book Sync list. A local subtitle track keeps its study data and position.
+The app leaves linked drives and existing video copies alone.
+
 ## Pieces
 
 | Piece | File | What it does |
@@ -133,6 +137,11 @@ Set `TEST_RUNNER_HOSHI_LARGE_VIDEO_TEST=1` for a 1 GiB plus 37 byte transfer ins
 normal two-part boundary test. Set `HOSHI_IOS_DEVICE_FAMILY="iPhone Duo"` to include the live
 fold and rotation scenarios.
 
+On an iPhone 17 Pro, the player matched 423 Japanese and translated lines from an MKV,
+decoded a portrait VP9 WebM and played 3840 × 2160 HEVC Main 10 MP4s. Each of two
+five-minute 4K files was sampled for about two minutes with six seeks. Device tests used
+silent audio output. Duo checks use a simulator.
+
 ## Known limits
 
 - In the simulator, VLC draws the padding rows an H.264 encoder adds when the height is not a
@@ -145,4 +154,7 @@ fold and rotation scenarios.
 - The video pauses when the app goes to the background and comes back at the same place.
 - With the controls shown on a sideways iPhone the picture is small: title, picture and transport
   are stacked, as on an iPad. The controls do not hide by themselves.
-- Not run on a device or on a Mac. A signed Release archive and local App Store export passed verification.
+- The player uses the alternate demuxer bundled with VLCKit for MP4 and QuickTime movies
+  with multiple picture segments. If playback requires frames before the first cut, it uses
+  simple edit handling to avoid invalid player timestamps. Check subtitle timing around
+  non-keyframe cuts in heavily edited exports.

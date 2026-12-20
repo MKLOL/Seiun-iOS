@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 import UIKit
 import ViewerCore
@@ -159,6 +160,50 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.videoSize, CGSize(width: 3840, height: 2160))
         playback.pause()
         XCTAssertGreaterThan(library.state(for: movie).position.value, 3)
+    }
+
+    @MainActor func testEditedMovieKeepsItsClockThroughCutsAndBackwardSeek() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("source.mp4")
+        try await VideoTestClip.write(to: video, seconds: 4)
+        let single = await VideoPlaybackController.movieReader(video)
+        XCTAssertEqual(single, .standard)
+        // Non-keyframe cuts require separate time mappings in the passthrough export.
+        let asset = AVURLAsset(url: video)
+        let composition = AVMutableComposition()
+        let range = CMTimeRange(start: CMTime(value: 1, timescale: 2), duration: CMTime(value: 2, timescale: 1))
+        for index in 0..<5 {
+            try await composition.insertTimeRange(range, of: asset, at: CMTime(value: Int64(2 * index), timescale: 1))
+        }
+        let edited = folder.appendingPathComponent("cuts.mp4")
+        let export = try XCTUnwrap(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        try await export.export(to: edited, as: .mp4)
+        let multiple = await VideoPlaybackController.movieReader(edited)
+        XCTAssertEqual(multiple, .trimmed)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let added = await library.importURLs([edited])
+        let movie = try XCTUnwrap(added)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        try await Self.wait(12, "edited movie to begin") { playback.isPlaying && playback.displayedPictures > 2 && playback.time > 0.1 }
+        let started = ProcessInfo.processInfo.systemUptime
+        let initial = playback.time
+        try await Self.wait(8, "pictures beyond first cut") { playback.time > 2.5 && playback.displayedPictures > 24 }
+        XCTAssertEqual(playback.time - initial, ProcessInfo.processInfo.systemUptime - started, accuracy: 0.8)
+        let displayed = playback.displayedPictures
+        playback.seek(0.5)
+        try await Self.wait(10, "decoded frames after backward seek") {
+            playback.time > 1 && playback.time < 2.5 && playback.displayedPictures > displayed + 5
+        }
+        XCTAssertNil(playback.error)
     }
 
     @MainActor func testUnreadableVideoReleasesAudioAndAllowsAnotherMovieToPlay() async throws {
