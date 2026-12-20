@@ -1260,19 +1260,20 @@ struct HttpSyncReconciler {
                     + "but its key requires \(format.rawValue)."
                 )
             }
-            if manifest.sizeBytes > 0 {
-                // 3× the compressed zip size: zip on disk during download + the unzipped copy
-                // (which can be larger for text/JSON) + headroom.
-                let needed = Int64(Double(manifest.sizeBytes) * 3.0)
-                if let free = availableCapacityBytes(at: booksDir), free < needed {
-                    let needGB = String(format: "%.1f", Double(needed) / 1_000_000_000)
-                    let freeGB = String(format: "%.1f", Double(free) / 1_000_000_000)
-                    throw HttpSyncError(
-                        "Skipped \(syncId): need ~\(needGB) GB free to import, "
-                        + "only \(freeGB) GB available.",
-                        skip: true
-                    )
-                }
+            // Allow for the ZIP, the unpacked copy and headroom. A damaged manifest
+            // can contain any Int64, including a size whose triple would overflow.
+            let (needed, overflow) = manifest.sizeBytes.multipliedReportingOverflow(by: 3)
+            guard !overflow, needed >= 0 else {
+                throw HttpSyncError("Skipped \(syncId): invalid archive size in the book manifest.", skip: true)
+            }
+            if needed > 0, let free = availableCapacityBytes(at: booksDir), free < needed {
+                let needGB = String(format: "%.1f", Double(needed) / 1_000_000_000)
+                let freeGB = String(format: "%.1f", Double(free) / 1_000_000_000)
+                throw HttpSyncError(
+                    "Skipped \(syncId): need ~\(needGB) GB free to import, "
+                    + "only \(freeGB) GB available.",
+                    skip: true
+                )
             }
         }
         let targetRoot = booksDir.appendingPathComponent(syncId, isDirectory: true)

@@ -55,6 +55,30 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         _ = HttpSyncRevisionStore.bumpForLocalEdit(SyncKeys.metadata(try XCTUnwrap(book.syncId)))
     }
 
+    @MainActor func testImpossibleArchiveSizesSkipDownloadsAndAllowTheRestOfSync() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV()
+        let sizes = [Int64.max, Int64.max / 3 + 1, -1]
+        for (index, size) in sizes.enumerated() {
+            let id = "bad-size-\(index)"
+            let manifest = HttpSyncPayloadManifest(sha256: "sha256:" + String(repeating: "0", count: 64),
+                                                    sizeBytes: size, originalName: id, format: .epub)
+            await transport.seed(SyncKeys.epubManifest(id), body: try JSONEncoder().encode(manifest))
+        }
+        let id = "valid-manga"
+        let source = env.scratch.appendingPathComponent(id)
+        _ = try makeBook(id, root: source)
+        _ = try await publish(id, root: source, transport: transport)
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        for index in sizes.indices {
+            XCTAssertTrue(result.errors.contains { $0.contains("bad-size-\(index)") && $0.contains("invalid archive size") },
+                          "\(result.errors)")
+        }
+        let downloads = await transport.downloadedKeys()
+        XCTAssertTrue(downloads.isEmpty)
+        XCTAssertTrue(try BookStorage.loadAllBooks().isEmpty)
+        XCTAssertNotNil(env.cloud.record(syncId: id))
+    }
+
     @MainActor func testQueuedMangaDeletedWhileEarlierMangaDownloadsCannotResurrect() async throws {
         let env = try prepare(), transport = ReconcileRaceKV()
         for id in ["queue-a", "queue-b"] {
