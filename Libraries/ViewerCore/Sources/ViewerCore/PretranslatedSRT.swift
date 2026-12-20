@@ -22,14 +22,24 @@ public enum PretranslatedSRT {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
         let blocks = text.replacingOccurrences(of: #"\n(?:[ \t]*\n)+"#, with: "\n\n", options: .regularExpression).components(separatedBy: "\n\n").filter { !$0.isEmpty }
+        // Hoshi's templates number cues in playback order. A translator working
+        // from the original file can instead preserve file order. Validate one
+        // numbering scheme for the whole import, including partial translations.
+        do { return try parse(blocks, cues: source.cues) }
+        catch {
+            guard let sourceOrder = source.sourceOrder else { throw error }
+            return try parse(blocks, cues: sourceOrder)
+        }
+    }
+    private static func parse(_ blocks: [String], cues: [SubtitleCue]) throws -> [Line] {
         var seen = Set<Int>(), result: [Line] = []
         for block in blocks {
             let lines = block.components(separatedBy: "\n")
-            guard lines.count >= 3, let number = Int(lines[0]), number > 0, number <= source.cues.count else {
+            guard lines.count >= 3, let number = Int(lines[0]), number > 0, number <= cues.count else {
                 throw InvalidFile(reason: "Every block needs a valid source cue number, a timing line, and translation text.")
             }
             guard seen.insert(number).inserted else { throw InvalidFile(reason: "Cue \(number) appears more than once.") }
-            let cue = source.cues[number - 1]
+            let cue = cues[number - 1]
             guard lines[1] == timing(cue) else { throw InvalidFile(reason: "The timestamps for cue \(number) do not match the Japanese subtitles.") }
             let translation = lines.dropFirst(2).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !translation.isEmpty, !translation.contains("-->"), !translation.contains("```") else {

@@ -58,6 +58,9 @@ public struct SubtitleTrack: Sendable {
     public let fingerprint: String
     public let cues: [SubtitleCue]
     private let maxEnds: [Double]
+    /// A translated SRT can retain the original cue numbers even when playback
+    /// orders simultaneous lines by end time. Keep that order only when it differs.
+    let sourceOrder: [SubtitleCue]?
 
     public init(data: Data, filename: String) throws {
         let text: String?
@@ -71,9 +74,11 @@ public struct SubtitleTrack: Sendable {
         if ["ass", "ssa"].contains(URL(fileURLWithPath: filename).pathExtension.lowercased()) {
             parsed = Self.parseASS(normalized)
         } else { parsed = Self.parseSRT(normalized) }
-        cues = parsed.filter { $0.end > $0.start && !$0.text.isEmpty }.sorted {
+        let valid = parsed.filter { $0.end > $0.start && !$0.text.isEmpty }
+        cues = valid.sorted {
             $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start
         }
+        sourceOrder = valid.elementsEqual(cues, by: { $0.id == $1.id }) ? nil : valid
         guard !cues.isEmpty else { throw SubtitleError.empty }
         fingerprint = ContentHash.text(normalized)
         var maximum = 0.0

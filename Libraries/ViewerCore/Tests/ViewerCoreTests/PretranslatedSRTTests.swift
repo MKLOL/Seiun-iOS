@@ -12,6 +12,24 @@ final class PretranslatedSRTTests: XCTestCase {
         XCTAssertEqual(lines.count, 1); XCTAssertEqual(lines[0].cue.text, "同時")
         XCTAssertTrue(lines[0].translation.contains("Note:"))
     }
+    func testOverlappingSourceOrderAndPlaybackTemplateBothMatchWholeTracks() throws {
+        let japanese = "1\n00:00:01,000 --> 00:00:08,000\n看板\n\n2\n00:00:01,000 --> 00:00:03,000\n挨拶"
+        let track = try SubtitleTrack(data: Data(japanese.utf8), filename: "episode.ja.srt")
+        XCTAssertEqual(track.cues.map(\.text), ["挨拶", "看板"])
+        let first = "1\n00:00:01,000 --> 00:00:08,000\nSign"
+        let second = "2\n00:00:01,000 --> 00:00:03,000\nGreeting"
+        let imported = try PretranslatedSRT.parse(Data((first + "\n\n" + second).utf8), source: track)
+        let lines = Dictionary(uniqueKeysWithValues: imported.map { ($0.cue.id, $0.translation) })
+        XCTAssertEqual(lines, [track.cues[0].id: "Greeting", track.cues[1].id: "Sign"])
+        let partial = try PretranslatedSRT.parse(Data(second.utf8), source: track)
+        XCTAssertEqual(partial.first?.cue, track.cues.first)
+        let exported = PretranslatedSRT.render(source: track, translations: lines)
+        let reread = try PretranslatedSRT.parse(Data(exported.utf8), source: track)
+        XCTAssertEqual(reread.map(\.translation), ["Greeting", "Sign"])
+        // Picking an order per block would accept both numbers for the same cue.
+        let mixed = first + "\n\n2\n00:00:01,000 --> 00:00:08,000\nAlso sign"
+        XCTAssertThrowsError(try PretranslatedSRT.parse(Data(mixed.utf8), source: track))
+    }
     func testTemplateAndPartialExportRoundTrip() throws {
         let track = try source()
         XCTAssertEqual(try PretranslatedSRT.parse(Data(PretranslatedSRT.render(source: track).utf8), source: track).count, 3)
