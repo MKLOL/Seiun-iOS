@@ -93,7 +93,13 @@ final class BookshelfNavigationUITests: XCTestCase {
             XCTAssertTrue(app.buttons["settings-manga"].waitForExistence(timeout: 5))
             app.buttons["settings-manga"].tap()
             XCTAssertTrue(app.navigationBars["Manga"].waitForExistence(timeout: 5), app.debugDescription)
-            app.navigationBars["Manga"].buttons.firstMatch.tap()
+            // The Duo cover can expose the system back control outside the
+            // navigation bar's accessibility subtree during the push animation.
+            let inline = app.navigationBars["Manga"].buttons.firstMatch
+            let systemBack = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Back'")).firstMatch
+            let back = inline.waitForExistence(timeout: 2) ? inline : systemBack
+            XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable, app.debugDescription)
+            back.tap()
             XCTAssertTrue(app.buttons["settings-manga"].waitForExistence(timeout: 5), app.debugDescription)
             app.hoshiTabButton("Books").tap()
             let add = app.buttons["bookshelf-add-manga"]

@@ -160,9 +160,17 @@ final class VideoPlayerUITests: XCTestCase {
         if !play.isHittable {
             // A phone on its side gives the screen to the picture; one button brings the controls back.
             app.buttons["video-toggle-controls"].tap()
-            XCTAssertTrue(wait { play.isHittable }, "The controls come back: \(app.debugDescription)")
+            let restored = app.buttons["video-play-pause"]
+            XCTAssertTrue(wait { restored.exists && restored.label == "Pause" && app.frame.contains(restored.frame) },
+                          "Play control must be visible after expanding the controls: \(app.debugDescription)")
             assertPictureFillsItsPlace(surface, in: app, "on its side with the controls shown")
             capture(app, "video-landscape-controls")
+            // Rotation can leave XCTest reporting the old hidden state for isHittable.
+            // Prove the actual visible button handles taps in both directions.
+            restored.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(wait { restored.label == "Play" }, "Tapping the restored control must pause playback.")
+            restored.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(wait { restored.label == "Pause" }, "A second tap must resume playback.")
         }
 
         XCUIDevice.shared.orientation = .portrait

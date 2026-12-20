@@ -695,13 +695,11 @@ private struct VideoTranslationPage: Identifiable {
 
 /// Each original line in a study SRT is meaningful. Keep the Markdown library’s
 /// tables and styles while preserving breaks between vocabulary notes.
-private struct VideoStudyNotesParser: MarkupParser {
+struct VideoStudyNotesParser: MarkupParser {
     func attributedString(for input: String) throws -> AttributedString {
-        var text = try TranslationMarkdownParser().attributedString(for: input)
-        for run in text.runs where run.inlinePresentationIntent?.contains(.softBreak) == true {
-            text[run.range].inlinePresentationIntent = .lineBreak
-        }
-        return text
+        // Foundation replaces a soft break with a literal space during parsing.
+        // Request Markdown hard breaks up front so Textual receives real newlines.
+        try TranslationMarkdownParser().attributedString(for: input.replacingOccurrences(of: "\n", with: "  \n"))
     }
 }
 

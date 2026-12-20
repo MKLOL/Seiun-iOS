@@ -17,6 +17,13 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     /// A new video and its subtitle file, added together, play through VLC inside the app: the
     /// clock runs, the line on screen follows it, a pause holds, a seek lands, and what was set
     /// for the video is still there when the library is read again.
+    @MainActor func testStudyNotesPreserveVocabularyLinesAndRemoveRemoteLinks() throws {
+        let notes = "I read a book.\n• 本 — book\n• 読む — read\n[More](https://example.com)"
+        let content = try VideoStudyNotesParser().attributedString(for: notes)
+        XCTAssertEqual(String(content.characters), "I read a book.\n• 本 — book\n• 読む — read\nMore")
+        XCTAssertNil(content.link)
+    }
+
     func testOptionalSampleMediaRequiresEveryVideoCompanion() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
