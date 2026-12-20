@@ -26,15 +26,23 @@ nonisolated enum VideoTestClip {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height])
+        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        defer { if writer.status == .writing { writer.cancelWriting() } }
         writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         let frames = seconds * Int(framesPerSecond)
         for frame in 0..<frames {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try Task.checkCancellation()
+            // Reuse encoder buffers. Each 4K BGRA frame would otherwise allocate another 32 MB.
             var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
-            guard let buffer else { throw CocoaError(.fileWriteUnknown) }
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+                  let buffer else { throw CocoaError(.fileWriteUnknown) }
             CVPixelBufferLockBaseAddress(buffer, [])
             memset(CVPixelBufferGetBaseAddress(buffer), Int32(110 + 130 * frame / frames), CVPixelBufferGetDataSize(buffer))
             CVPixelBufferUnlockBaseAddress(buffer, [])

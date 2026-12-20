@@ -10,6 +10,7 @@ import Observation
 
     enum State: Equatable {
         case waiting
+        case extractingAudio
         case preparingModel(Double?)
         case transcribing(Double)
         case failed(String)
@@ -19,6 +20,7 @@ import Observation
     private let library: LocalPodcastLibrary
     private let transcriber: any PodcastTranscribing
     private var queue: [String] = []
+    private var videoJobs: [String: VideoSpeechJob] = [:]
     private var running: (id: String, runID: UUID, task: Task<Void, Never>)?
     /// Lets a waiting caller, such as a test, observe the queue emptying.
     private(set) var completed = 0
@@ -33,7 +35,7 @@ import Observation
 
     func isBusy(_ id: String) -> Bool {
         switch states[id] {
-        case .waiting, .preparingModel, .transcribing: true
+        case .waiting, .extractingAudio, .preparingModel, .transcribing: true
         case .failed, nil: false
         }
     }
@@ -46,11 +48,27 @@ import Observation
         advance()
     }
 
-    /// Starts by itself only when nothing has to be downloaded first; fetching the speech
-    /// model is left for the reader to ask for.
-    func startIfModelInstalled(_ id: String) async {
-        guard isSupported, await transcriber.isModelInstalled() else { return }
-        start(id)
+    /// An installed model is not consent to analyse a new recording.
+    func startConfirmedRecordings(_ ids: [String]) {
+        for id in ids where !library.hasTranscript(id) { start(id) }
+    }
+
+    func startVideo(_ movie: LocalMovie, store: VideoLibraryStore) {
+        guard isSupported, let current = store.movies.first(where: { $0.id == movie.id }),
+              current.addedAt == movie.addedAt, current.subtitleFile == nil else { return }
+        let id = VideoSpeechJob.key(movie.id)
+        guard !isBusy(id) else { return }
+        videoJobs[id] = VideoSpeechJob(movie: current, store: store)
+        states[id] = .waiting
+        queue.append(id)
+        advance()
+    }
+
+    func cancelVideo(_ movieID: String) {
+        let id = VideoSpeechJob.key(movieID)
+        guard states[id] != nil else { return }
+        videoJobs[id] = nil
+        cancel(id)
     }
 
     func cancel(_ id: String) {
@@ -65,7 +83,10 @@ import Observation
             return
         }
         let id = queue.removeFirst()
-        guard let audio = library.audioURL(id), states[id] != nil else { states[id] = nil; advance(); return }
+        let video = videoJobs.removeValue(forKey: id)
+        let audio = video == nil ? library.audioURL(id) : nil
+        guard video != nil || audio != nil, states[id] != nil else { states[id] = nil; advance(); return }
+        if video != nil { states[id] = .extractingAudio }
         // A long recording takes minutes; a locked screen would suspend it.
         ScreenAwake.set(.transcription, true)
         let runID = UUID()
@@ -73,11 +94,16 @@ import Observation
         let task = Task { [weak self] in
             let outcome: Result<SpeechTranscription, Error>
             do {
-                outcome = .success(try await transcriber.transcribe(audio: audio) { stage in
+                let progress: @Sendable (SpeechTranscriptionStage) -> Void = { [weak self] stage in
                     Task { @MainActor in self?.report(stage, for: id, runID: runID) }
-                })
+                }
+                if let video {
+                    outcome = .success(try await video.run(using: transcriber, progress: progress))
+                } else if let audio {
+                    outcome = .success(try await transcriber.transcribe(audio: audio, progress: progress))
+                } else { throw CancellationError() }
             } catch { outcome = .failure(error) }
-            self?.finish(id, runID: runID, outcome)
+            self?.finish(id, runID: runID, outcome, video: video != nil)
         }
         running = (id, runID, task)
     }
@@ -92,7 +118,7 @@ import Observation
         }
     }
 
-    private func finish(_ id: String, runID: UUID, _ outcome: Result<SpeechTranscription, Error>) {
+    private func finish(_ id: String, runID: UUID, _ outcome: Result<SpeechTranscription, Error>, video: Bool) {
         guard running?.id == id, running?.runID == runID else { return }
         let reQueued = queue.contains(id)
         let cancelled = reQueued || states[id] == nil || running?.task.isCancelled == true
@@ -100,7 +126,9 @@ import Observation
         switch outcome {
         case .success(let result) where !cancelled:
             do {
-                try library.saveTranscript(PodcastTranscript(episode: id, duration: result.duration, lines: result.lines), id: id)
+                if !video {
+                    try library.saveTranscript(PodcastTranscript(episode: id, duration: result.duration, lines: result.lines), id: id)
+                }
                 states[id] = nil
             } catch { states[id] = .failed(Self.message(error)) }
         case .failure(let error) where !cancelled && !(error is CancellationError):
