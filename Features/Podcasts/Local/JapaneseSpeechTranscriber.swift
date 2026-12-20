@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFAudio
 import CoreMedia
 import Foundation
@@ -38,6 +39,47 @@ nonisolated protocol PodcastTranscribing: Sendable {
     /// True when no download is needed before the first transcription.
     func isModelInstalled() async -> Bool
     func transcribe(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription
+}
+
+/// SpeechAnalyzer's file initializer can fail at EOF on exact-length AAC exports on iOS 26.
+/// Read PCM on demand in the recognizer's native format. Core Audio converts the sample
+/// rate and channel layout as it decodes, without staging an uncompressed copy on disk.
+@available(iOS 26, *)
+actor SpeechFileInput {
+    private let file: ExtAudioFileRef
+    private let format: AVAudioFormat
+
+    init(url: URL, format: AVAudioFormat) throws {
+        var opened: ExtAudioFileRef?
+        guard ExtAudioFileOpenURL(url as CFURL, &opened) == noErr, let opened else {
+            throw SpeechTranscriptionError.unreadableAudio
+        }
+        guard ExtAudioFileSetProperty(opened, kExtAudioFileProperty_ClientDataFormat,
+                                      UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+                                      format.streamDescription) == noErr else {
+            ExtAudioFileDispose(opened)
+            throw SpeechTranscriptionError.unreadableAudio
+        }
+        self.file = opened
+        self.format = format
+    }
+
+    isolated deinit { ExtAudioFileDispose(file) }
+
+    func next() throws -> AnalyzerInput? {
+        try Task.checkCancellation()
+        var frames: AVAudioFrameCount = 8192
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+            throw SpeechTranscriptionError.unreadableAudio
+        }
+        pcm.frameLength = frames
+        guard ExtAudioFileRead(file, &frames, pcm.mutableAudioBufferList) == noErr else {
+            throw SpeechTranscriptionError.unreadableAudio
+        }
+        guard frames > 0 else { return nil }
+        pcm.frameLength = frames
+        return AnalyzerInput(buffer: pcm)
+    }
 }
 
 /// Apple's on-device Japanese recogniser. The audio is analysed on the device; the only
@@ -100,38 +142,43 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         text: @escaping @Sendable (Module.Result) -> AttributedString
     ) async throws -> SpeechTranscription {
         try await installModel(for: module, progress: progress)
-        // The simulator reports an installed model that accepts no audio at all.
-        guard await !module.availableCompatibleAudioFormats.isEmpty else { throw SpeechTranscriptionError.languageUnavailable }
+        // Some simulators report an installed model with no usable audio format.
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
+            throw SpeechTranscriptionError.languageUnavailable
+        }
         try Task.checkCancellation()
         let file: AVAudioFile
         do { file = try AVAudioFile(forReading: audio) } catch { throw SpeechTranscriptionError.unreadableAudio }
         let rate = file.fileFormat.sampleRate
         let duration = rate > 0 ? Double(file.length) / rate : 0
         progress(.transcribing(0))
-        let analyzer: SpeechAnalyzer
-        do { analyzer = try await SpeechAnalyzer(inputAudioFile: file, modules: [module], finishAfterFile: true) }
-        catch is CancellationError { throw CancellationError() }
-        catch {
-            // Apple's description names no file, text or person.
-            log.error("Speech analysis could not start: \(error.localizedDescription, privacy: .private)")
-            throw SpeechTranscriptionError.analysisFailed
-        }
-
+        let reader = try SpeechFileInput(url: audio, format: format)
+        let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { try await reader.next() })
+        let analyzer = SpeechAnalyzer(inputSequence: input, modules: [module])
         var lines: [PodcastTranscriptLine] = []
-        try await withTaskCancellationHandler {
-            // The sequence ends by itself once the analyser has read the whole file.
-            for try await result in module.results {
-                for var line in SpeechLineSegmenter.lines(from: tokens(in: text(result), fallback: result.range)) {
-                    // Passages arrive in order; keep that true of the lines for the highlighter.
-                    line.start = max(line.start, lines.last?.start ?? 0)
-                    line.end = max(line.end, line.start)
-                    lines.append(line)
+        do {
+            try await withTaskCancellationHandler {
+                async let finish: Void = analyzer.finalizeAndFinishThroughEndOfInput()
+                for try await result in module.results {
+                    for var line in SpeechLineSegmenter.lines(from: tokens(in: text(result), fallback: result.range)) {
+                        // Passages arrive in order; keep that true of the lines for the highlighter.
+                        line.start = max(line.start, lines.last?.start ?? 0)
+                        line.end = max(line.end, line.start)
+                        lines.append(line)
+                    }
+                    let read = result.range.end.seconds
+                    if duration > 0, read.isFinite { progress(.transcribing(min(1, max(0, read / duration)))) }
                 }
-                let read = result.range.end.seconds
-                if duration > 0, read.isFinite { progress(.transcribing(min(1, max(0, read / duration)))) }
+                try await finish
+            } onCancel: {
+                Task { await analyzer.cancelAndFinishNow() }
             }
-        } onCancel: {
-            Task { await analyzer.cancelAndFinishNow() }
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if let error = error as? SpeechTranscriptionError { throw error }
+            log.error("Speech analysis failed: \(error.localizedDescription, privacy: .private)")
+            throw SpeechTranscriptionError.analysisFailed
         }
         try Task.checkCancellation()
         guard !lines.isEmpty else { throw SpeechTranscriptionError.noSpeech }

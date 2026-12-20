@@ -1,5 +1,6 @@
 import CloudKit
 import AVFoundation
+import Speech
 import ViewerCore
 import XCTest
 import SwiftUI
@@ -403,6 +404,53 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
             print("Speech audio QA \(file.pathExtension) to \(extracted.pathExtension): \(Double(audio.length) / audio.fileFormat.sampleRate) seconds")
         }
         #endif
+    }
+
+    /// iOS 26 can fail at the end of an exact ten-second M4A when the recognizer
+    /// reads the file itself. Exercise our decoder without downloading a speech model.
+    func testSpeechInputDrainsExactDurationAACIncludingItsFinalPartialBuffer() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Speech input requires iOS 26.") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let output = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 96_000
+        ])
+        let second = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: 48_000))
+        second.frameLength = second.frameCapacity
+        for channel in 0..<Int(second.format.channelCount) {
+            try XCTUnwrap(second.floatChannelData)[channel].update(repeating: 0, count: Int(second.frameLength))
+        }
+        for _ in 0..<10 { try output.write(from: second) }
+        output.close()
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                                 channels: 1, interleaved: false))
+        let reader = try SpeechFileInput(url: url, format: format)
+        var seconds: [Double] = []
+        while let input = try await reader.next() {
+            if #available(iOS 27, *) {
+                XCTAssertEqual(input.bufferFormat, format)
+                seconds.append(input.bufferDuration.seconds)
+            } else {
+                XCTAssertEqual(input.buffer.format, format)
+                seconds.append(Double(input.buffer.frameLength) / format.sampleRate)
+            }
+            guard seconds.count < 100 else { return XCTFail("Missing end of audio") }
+        }
+        XCTAssertTrue(seconds.allSatisfy { $0 > 0 && $0 < 1 })
+        XCTAssertLessThan(try XCTUnwrap(seconds.last), try XCTUnwrap(seconds.first))
+        XCTAssertEqual(seconds.reduce(0, +), 10, accuracy: 0.01)
+    }
+
+    func testSpeechInputRejectsInvalidAudio() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Speech input requires iOS 26.") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("invalid".utf8).write(to: url)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        XCTAssertThrowsError(try SpeechFileInput(url: url, format: format)) {
+            XCTAssertEqual($0 as? SpeechTranscriptionError, .unreadableAudio)
+        }
     }
 
     /// Runs Apple's speech model, which the release gate's simulator may not have. Set
