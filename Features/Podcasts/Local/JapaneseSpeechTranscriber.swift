@@ -113,7 +113,7 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         catch is CancellationError { throw CancellationError() }
         catch {
             // Apple's description names no file, text or person.
-            log.error("Speech analysis could not start: \(error.localizedDescription, privacy: .public)")
+            log.error("Speech analysis could not start: \(error.localizedDescription, privacy: .private)")
             throw SpeechTranscriptionError.analysisFailed
         }
 

@@ -95,6 +95,7 @@ struct LocalPodcastsView: View {
                 case .failure: importError = LocalPodcastError.unreadable.errorDescription
                 }
             }
+            .onChange(of: backups.scopeKey) { removingBackup = nil }
             .task(id: backups.scopeKey) { await backups.refresh() }
             .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
                    isPresented: Binding(get: { importing == 0 && !transcriptionOffer.isEmpty },

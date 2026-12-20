@@ -718,6 +718,36 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(library.episodes.isEmpty, "A response from the previous account cannot install a recording.")
     }
 
+    @MainActor func testICloudAccountChangeClearsRecordingListAndCancelsPreviousDownload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = String(repeating: "c", count: 64)
+        let meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let kv = RecordingMemoryKV()
+        await kv.seed("recordings/\(id)/meta.json", try RecordingBackupCoding.encode(meta))
+        await kv.seed("recordings/\(id)/audio.wav", Self.silentWAV(seconds: 5))
+        let library = LocalPodcastLibrary(root: root)
+        let notifications = NotificationCenter()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let backups = LocalPodcastBackups(library: library, notifications: notifications) { (store, .iCloud, "icloud") }
+        await backups.refresh()
+        let oldScope = backups.scopeKey
+        XCTAssertEqual(backups.remoteOnly.first?.meta.title, meta.title)
+
+        await kv.onDownload { notifications.post(name: .CKAccountChanged, object: nil) }
+        backups.download(id)
+        try await settle(backups)
+        XCTAssertNotEqual(backups.scopeKey, oldScope)
+        XCTAssertTrue(backups.remote.isEmpty)
+        XCTAssertTrue(backups.activity.isEmpty)
+        XCTAssertTrue(library.episodes.isEmpty)
+
+        await kv.fail(HttpSyncError("Offline"))
+        await backups.refresh()
+        XCTAssertNotNil(backups.listError)
+        XCTAssertTrue(backups.remoteOnly.isEmpty, "A failed refresh must not reveal the previous account’s titles.")
+    }
+
     func testICloudRecordingBackupTranslatesPartialFailures() {
         func partial(_ inner: CKError.Code) -> CKError {
             let recordID = CKRecord.ID(recordName: "rec")

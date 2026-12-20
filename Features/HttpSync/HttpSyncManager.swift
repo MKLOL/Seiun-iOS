@@ -177,7 +177,7 @@ final class HttpSyncManager {
         // A pass that changed nothing on this device must not reload the whole shelf.
         var libraryChanged = false
 
-        log.info("syncNow starting (cursor=\(cursor ?? "nil", privacy: .public))")
+        log.info("syncNow starting (cursor=\(cursor ?? "nil", privacy: .private))")
         isSyncing = true
         transferMeter = HttpSyncTransferMeter()
         // Gives the small reconciliation steps time to finish while background URLSession owns
@@ -242,7 +242,7 @@ final class HttpSyncManager {
                 lastErrors = [message]
                 lastError = lastErrors.first
                 noteFullReconcileOutcome(errors: lastErrors)
-                log.error("map preflight failed: \(message, privacy: .public)")
+                log.error("map preflight failed: \(message, privacy: .private)")
                 return
             }
         }
@@ -358,7 +358,6 @@ final class HttpSyncManager {
         } else {
             lastError = result.errors.first
             log.error("syncNow finished with \(result.errors.count) error(s): \(result.summary(), privacy: .public)")
-            for err in result.errors { log.error("syncNow error: \(err, privacy: .public)") }
         }
     }
 
@@ -542,7 +541,7 @@ final class HttpSyncManager {
             let config = settings.currentConfig()
             _ = try await batchState.syncLegacyBookmark(book: book, config: config, stillCurrent: { self.settings.currentConfig() == config })
         } catch {
-            log.error("legacy bookmark bootstrap failed: \(error.localizedDescription, privacy: .public)")
+            log.error("legacy bookmark bootstrap failed: \(error.localizedDescription, privacy: .private)")
         }
     }
 
@@ -675,7 +674,7 @@ final class HttpSyncManager {
             settings.rejectIfUnauthorized((error as? HttpSyncError)?.statusCode, for: config)
             notePushOutcome(success: false)
             HttpStatisticsLane.shared.markFailed(error)
-            log.error("map exchange failed: \(error.localizedDescription, privacy: .public)")
+            log.error("map exchange failed: \(error.localizedDescription, privacy: .private)")
             return nil
         }
     }

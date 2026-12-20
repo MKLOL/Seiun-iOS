@@ -61,7 +61,7 @@ nonisolated enum StatisticsMerge {
             guard let indexes = value as? [Int] else { throw invalidResponse }
             return batch.unchanged + indexes.map { candidates[$0] }
         } catch {
-            log.error("Manga text merge failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Manga text merge failed: \(error.localizedDescription, privacy: .private)")
             return rows
         }
     }
@@ -98,7 +98,7 @@ nonisolated enum StatisticsMerge {
                 return row
             }
         } catch {
-            log.error("Reading history merge failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Reading history merge failed: \(error.localizedDescription, privacy: .private)")
             return rows
         }
     }
@@ -122,7 +122,7 @@ nonisolated enum StatisticsMerge {
             let rows = try JSONDecoder().decode([LegacyHours].self, from: encoded)
             return Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         } catch {
-            log.error("Legacy hourly order unavailable: \(error.localizedDescription, privacy: .public)")
+            log.error("Legacy hourly order unavailable: \(error.localizedDescription, privacy: .private)")
             return [:]
         }
     }

@@ -1,3 +1,5 @@
+import CloudKit
+import Combine
 import Foundation
 import Observation
 
@@ -23,25 +25,44 @@ import Observation
     private(set) var errors: [String: String] = [:]
     private(set) var listError: String?
     private let library: LocalPodcastLibrary
-    private let source: @MainActor () -> Source
+    private let selectedStore: @MainActor () -> Source
+    private var cloudGeneration = 0
+    @ObservationIgnored private var accountObserver: AnyCancellable?
     private static let iCloud = ICloudRecordingBackup()
     /// Whose backup `remote` describes. Connecting or leaving an account changes it.
     private var scope: String?
     private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
 
-    init(library: LocalPodcastLibrary? = nil, source: (@MainActor () -> Source)? = nil) {
+    init(library: LocalPodcastLibrary? = nil, notifications: NotificationCenter = .default,
+         source: (@MainActor () -> Source)? = nil) {
         self.library = library ?? .shared
-        self.source = source ?? {
+        selectedStore = source ?? {
             let config = HttpSyncSettingsStore.shared.currentConfig()
             if config.isConfigured {
                 return (BookSyncRecordingBackup(config: config), .library, PodcastRules.account(baseURL: config.baseURL, token: config.token))
             }
             return (Self.iCloud, .iCloud, "icloud")
         }
+        // The private database keeps the same container ID across Apple Account changes.
+        // Invalidate pending results immediately, even when the Podcasts tab is offscreen.
+        let observer = notifications.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.cloudGeneration &+= 1
+                self.adopt(self.source())
+            }
+        }
+        accountObserver = AnyCancellable { notifications.removeObserver(observer) }
+    }
+
+    private func source() -> Source {
+        var current = selectedStore()
+        if current.destination == .iCloud { current.scope += ":\(cloudGeneration)" }
+        return current
     }
 
     var destination: Destination { source().destination }
-    /// Changes when the reader connects, leaves or switches their library account.
+    /// The view refreshes the list when either the library or the Apple Account changes.
     var scopeKey: String { source().scope }
     var isIdle: Bool { tasks.isEmpty }
 
