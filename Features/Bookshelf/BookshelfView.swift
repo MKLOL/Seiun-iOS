@@ -23,6 +23,8 @@ struct BookshelfView: View {
     @State private var showAdvanced = false
     @State private var showAbout = false
     @State private var showShelfManagement = false
+    @State private var showMangaURL = false
+    @State private var downloadedManga: URL?
     @State private var selectedTab = 0
     @State private var focusDictionarySearch = false
     @State private var setInitialTab = false
@@ -37,7 +39,14 @@ struct BookshelfView: View {
     @Binding var pendingTab: Int?
     @Binding var pendingTutorialBook: BookMetadata?
     
-    var body: some View {
+    private func importDownloadedManga() {
+        // Wait until the sheet is gone so the recognition prompt can appear immediately.
+        guard let url = downloadedManga else { return }
+        downloadedManga = nil
+        viewModel.importMangaBundles(result: .success([url]))
+    }
+
+    private var tabs: some View {
         TabView(selection: Binding(get: { selectedTab }, set: { newTab in
             if newTab == 1 && selectedTab == 1 {
                 focusDictionarySearch.toggle()
@@ -52,7 +61,7 @@ struct BookshelfView: View {
                             ContentUnavailableView {
                                 Label("No Books", systemImage: "books.vertical")
                             } description: {
-                                Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder with Mokuro text and page images.")
+                                Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a Mokuro link.")
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 160)
@@ -99,6 +108,9 @@ struct BookshelfView: View {
                         allowsMultipleSelection: true,
                         onCompletion: viewModel.importBooks
                     )
+                    .sheet(isPresented: $showMangaURL, onDismiss: importDownloadedManga) {
+                        MokuroLinkSheet { downloadedManga = $0 }
+                    }
                     .sheet(isPresented: $showShelfManagement) {
                         ShelfManagementView(viewModel: viewModel)
                     }
@@ -228,6 +240,10 @@ struct BookshelfView: View {
         // unfolded iPhone Duo (where `contentSizeClass` is `.regular`). Restore the real size
         // class inside every tab so readers and split layouts retain their normal dimensions.
         .environment(\.horizontalSizeClass, .compact)
+    }
+
+    var body: some View {
+        tabs
         .task { await privateLibrary.restoreLegacyAccess() }
         .onChange(of: privateLibrary.currentConfig(), initial: true) { old, config in
             if old != config {
@@ -292,6 +308,24 @@ struct BookshelfView: View {
                 pendingImportURL = nil
             }
         }
+        .alert("Recognize Japanese text?", isPresented: Binding(
+            get: { viewModel.pendingOCRConfirmation != nil },
+            set: { visible in
+                if !visible, let pending = viewModel.pendingOCRConfirmation {
+                    // Let an explicit button resolve its choice before handling a system dismissal.
+                    Task { @MainActor in
+                        if viewModel.pendingOCRConfirmation == pending { viewModel.cancelOCR() }
+                    }
+                }
+            }
+        )) {
+            Button("Fast recognition") { viewModel.confirmOCR(fast: true) }
+            Button("Accurate recognition") { viewModel.confirmOCR(fast: false) }
+            Button("Import images only") { viewModel.declineOCR() }
+            Button("Cancel", role: .cancel) { viewModel.cancelOCR() }
+        } message: {
+            Text("This manga has images but no Mokuro text. Recognize Japanese on this device to look up words by tapping them. Fast scans each page once. Accurate takes longer and checks smaller text in detail.")
+        }
         .alert("Error", isPresented: $viewModel.shouldShowError) {
             Button("OK", role: .cancel) { }
         } message: {
@@ -308,6 +342,13 @@ struct BookshelfView: View {
             }
             if let importBooksProgress = viewModel.importBooksProgress {
                 LoadingOverlay(importBooksProgress)
+                    .safeAreaInset(edge: .bottom) {
+                        if viewModel.isRecognizingManga {
+                            Button("Cancel recognition", role: .cancel) { viewModel.cancelOCR() }
+                                .buttonStyle(.borderedProminent)
+                                .padding()
+                        }
+                    }
             }
         }
         .onAppear {
@@ -407,7 +448,12 @@ struct BookshelfView: View {
                 .accessibilityIdentifier("bookshelf-options")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { viewModel.isImporting = true } label: {
+                Menu {
+                    Button("From Files…", systemImage: "folder") { viewModel.isImporting = true }
+                        .accessibilityIdentifier("bookshelf-manga-files")
+                    Button("From URL…", systemImage: "link") { showMangaURL = true }
+                        .accessibilityIdentifier("bookshelf-manga-url")
+                } label: {
                     Label("Add manga", systemImage: "plus")
                         .labelStyle(.iconOnly)
                 }
@@ -432,5 +478,90 @@ private struct DictionaryRoute {
     init(query: String = "", autofocus: Bool = true) {
         self.query = query
         self.autofocus = autofocus
+    }
+}
+
+private struct MokuroLinkSheet: View {
+    let onDownload: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var input = ""
+    @State private var failure: String?
+    @State private var transfer: Task<Void, Never>?
+    @State private var received: Int64 = 0
+    @State private var expected: Int64 = 0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://mokuro.moe/…", text: $input, axis: .vertical)
+                        .accessibilityLabel("Manga URL")
+                        .accessibilityIdentifier("manga-url-input")
+                        .lineLimit(2...5)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .disabled(transfer != nil)
+                        .onChange(of: input) { failure = nil }
+                } header: {
+                    Text("Manga URL")
+                } footer: {
+                    Text("Paste a mokuro.moe CBZ or ZIP link, or a reader link containing one. Encoded links work too. Only download manga you have permission to use.")
+                }
+                Section {
+                    if let url = try? MokuroLinkDownload.archiveURL(input) {
+                        Label(url.lastPathComponent, systemImage: "doc.zipper")
+                            .font(.subheadline)
+                    }
+                    if let failure {
+                        Text(failure).foregroundStyle(.red).accessibilityIdentifier("manga-url-error")
+                    }
+                    if transfer == nil {
+                        Button("Download and import", systemImage: "arrow.down.circle") { download() }
+                            .accessibilityIdentifier("manga-url-download")
+                            .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        let fraction = expected > 0 ? min(1, Double(received) / Double(expected)) : nil
+                        ProgressView(value: fraction) {
+                            Text("Downloading manga…")
+                        } currentValueLabel: {
+                            Text(ByteCountFormatter.string(fromByteCount: received, countStyle: .file))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Import from URL")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { transfer?.cancel(); dismiss() }
+                }
+            }
+        }
+        .interactiveDismissDisabled(transfer != nil)
+        .onDisappear { transfer?.cancel() }
+    }
+
+    private func download() {
+        guard transfer == nil else { return }
+        received = 0
+        expected = 0
+        failure = nil
+        transfer = Task {
+            defer { transfer = nil }
+            do {
+                let local = try await MokuroLinkDownload.fetch(input) { bytes, total in
+                    Task { @MainActor in
+                        received = bytes
+                        expected = total
+                    }
+                }
+                guard !Task.isCancelled else { MokuroLinkDownload.removeConsumedFile(local); return }
+                onDownload(local)
+                dismiss()
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+        }
     }
 }

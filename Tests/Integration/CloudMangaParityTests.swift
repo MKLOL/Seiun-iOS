@@ -189,3 +189,83 @@ nonisolated final class CloudMangaParityTests: XCTestCase {
         XCTAssertEqual(image.size.height, 384)
     }
 }
+
+nonisolated final class MokuroLinkDownloadTests: XCTestCase {
+    private let direct = "https://mokuro.moe/mokuro-reader/Test%20Series/%E7%8C%AB%20%26%20%E6%9C%AC.cbz"
+    private let encoded = "https%3A%2F%2Fmokuro.moe%2Fmokuro-reader%2FTest%2520Series%2F%25E7%258C%25AB%2520%2526%2520%25E6%259C%25AC.cbz&manifest=https%3A%2F%2Fother.invalid%2Fmanifest%3Fq%3D1&cover=猫.webp"
+
+    func testEncodedReaderFragmentAndFullLinksResolveOnlyTheArchive() throws {
+        for input in [direct, encoded, "  \(encoded)\n", "volume=\(encoded)", "https://reader.example/?volume=\(encoded)"] {
+            let url = try MokuroLinkDownload.archiveURL(input)
+            XCTAssertEqual(url.absoluteString, direct)
+            XCTAssertEqual(url.lastPathComponent, "猫 & 本.cbz")
+        }
+    }
+
+    func testRejectsUntrustedHostsCredentialsTraversalAndMetadataOnly() {
+        for input in ["http://mokuro.moe/mokuro-reader/a.cbz", "https://mokuro.moe.evil.invalid/mokuro-reader/a.cbz",
+                      "https://mokuro.moe@evil.invalid/mokuro-reader/a.cbz", "https://x@mokuro.moe/mokuro-reader/a.cbz",
+                      "https://mokuro.moe:8888/mokuro-reader/a.cbz", "https://mokuro.moe/mokuro-reader/%2E%2E/a.cbz",
+                      "https://mokuro.moe/mokuro-reader/a%2Fb.cbz", "https://mokuro.moe/mokuro-reader/a.exe",
+                      "https://mokuro.moe/catalog/api/manifest?volume=demo", "file:///tmp/a.cbz", ""] {
+            XCTAssertThrowsError(try MokuroLinkDownload.archiveURL(input))
+        }
+    }
+
+    @MainActor func testDownloadedArchiveImportsRealPagesAndCleansOnlyItsStagingFolder() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MokuroLinkProtocol.self]
+        let local = try await MokuroLinkDownload.fetch(encoded, configuration: config)
+        defer { MokuroLinkDownload.removeConsumedFile(local) }
+        XCTAssertEqual(local.lastPathComponent, "猫 & 本.cbz")
+        let books = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: books) }
+        let imported = try await MokuroImportWorker.shared.importBundle(from: local, booksDirectory: books)
+        let folder = try XCTUnwrap(imported.folder)
+        let json = books.appendingPathComponent(folder).appendingPathComponent(FileNames.mokuro)
+        MokuroLinkDownload.removeConsumedFile(local)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: local.deletingLastPathComponent().path))
+        MokuroLinkDownload.removeConsumedFile(json)
+        let manga = try JSONDecoder().decode(RawMokuro.self, from: Data(contentsOf: json))
+        XCTAssertEqual(manga.pages.count, 3)
+        XCTAssertTrue(manga.pages.allSatisfy { !$0.blocks.isEmpty })
+    }
+
+    func testHTTPFailureHTMLAndOversizedResponsesNeverReachImporter() async throws {
+        for name in ["missing", "html", "huge"] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [MokuroLinkProtocol.self]
+            do {
+                let staged = try await MokuroLinkDownload.fetch("https://mokuro.moe/mokuro-reader/\(name).cbz", configuration: config)
+                MokuroLinkDownload.removeConsumedFile(staged)
+                XCTFail("Accepted invalid archive: \(name)")
+            } catch let failure as MokuroLinkDownload.Failure {
+                switch (name, failure) {
+                case ("missing", .badResponse), ("html", .notArchive), ("huge", .tooLarge): break
+                default: XCTFail("Unexpected result for \(name): \(failure)")
+                }
+            }
+        }
+    }
+}
+
+private nonisolated final class MokuroLinkProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.host == "mokuro.moe", url.query == nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let name = url.lastPathComponent
+        let status = name == "missing.cbz" ? 404 : 200
+        let headers = name == "huge.cbz" ? ["Content-Length": "2000000000"] : [:]
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        let body = name == "猫 & 本.cbz" ? NSDataAsset(name: "BookmarkCat")?.data : Data("<html>".utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body ?? Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
