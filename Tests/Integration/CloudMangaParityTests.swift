@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import UIKit
 @testable import Sui_Manga
@@ -232,6 +233,70 @@ nonisolated final class MokuroLinkDownloadTests: XCTestCase {
         XCTAssertTrue(manga.pages.allSatisfy { !$0.blocks.isEmpty })
     }
 
+    private func fetchCatalog(_ scenario: String) async throws -> URL {
+        // This mirrors a pasted reader fragment with an encoded URL and an encoded
+        // query inside it. The book name has spaces, Japanese text and a literal '&'.
+        let series = "Test%2520" + scenario
+        let volume = "%25E7%258C%25AB%2520%2526%2520%25E6%259C%25AC"
+        let input = "https%3A%2F%2Fmokuro.moe%2Fmokuro-reader%2F\(series)%2F\(volume).cbz" +
+            "&manifest=https%3A%2F%2Fmokuro.moe%2Fcatalog%2Fapi%2Fmanifest%3Fseries%3D\(series)%26volume%3D\(volume)&cover=unused.webp"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MokuroCatalogProtocol.self]
+        return try await MokuroLinkDownload.fetch(input, configuration: configuration)
+    }
+
+    @MainActor func testManifestTextImportsFromOutsideImageOnlyCBZWithoutAnOCROffer() async throws {
+        let local = try await fetchCatalog("Good")
+        defer { MokuroLinkDownload.removeConsumedFile(local) }
+        let companion = try XCTUnwrap(MokuroLinkDownload.companion(for: local))
+        XCTAssertEqual(companion.lastPathComponent, "猫 & 本.mokuro")
+        let books = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: books) }
+        let book = try await MokuroImportWorker.shared.importForShelf(from: local, booksDirectory: books, consent: {
+            XCTFail("Supplied text must skip recognition")
+            return .images
+        }, progress: { _, _ in XCTFail("Recognition ran despite supplied text") })
+        MokuroLinkDownload.removeConsumedFile(local)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: companion.path))
+        let root = books.appendingPathComponent(try XCTUnwrap(book.folder))
+        let page = try XCTUnwrap(MokuroBookParser.shared.parse(bookRoot: root).pages.first)
+        XCTAssertEqual(page.imagePath, "images/0001.png")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(page.imagePath).path))
+        XCTAssertEqual(page.textBoxes.first?.lines, ["猫と本"])
+    }
+
+    @MainActor func testMissingCatalogTextStillOffersLocalRecognition() async throws {
+        for scenario in ["NoText", "MissingText", "NoManifest"] {
+            let local = try await fetchCatalog(scenario)
+            defer { MokuroLinkDownload.removeConsumedFile(local) }
+            XCTAssertNil(MokuroLinkDownload.companion(for: local))
+            let books = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: books) }
+            var asked = false
+            _ = try await MokuroImportWorker.shared.importForShelf(from: local, booksDirectory: books, consent: {
+                asked = true
+                return .images
+            }, progress: { _, _ in })
+            XCTAssertTrue(asked, scenario)
+        }
+    }
+
+    func testUntrustedOrMismatchedCatalogResourcesCannotReachTheShelf() async throws {
+        for scenario in ["OtherBook", "OtherStem", "Foreign", "BadHash", "MissingHash", "TooLarge", "WrongSize", "WrongArchiveSize", "ForeignResponse"] {
+            do {
+                let local = try await fetchCatalog(scenario)
+                MokuroLinkDownload.removeConsumedFile(local)
+                XCTFail("Accepted invalid catalog resource: \(scenario)")
+            } catch let failure as MokuroLinkDownload.Failure {
+                switch failure {
+                case .invalidCompanion: XCTAssertNotEqual(scenario, "ForeignResponse")
+                case .badResponse: XCTAssertEqual(scenario, "ForeignResponse")
+                default: XCTFail("Unexpected failure for \(scenario): \(failure)")
+                }
+            }
+        }
+    }
+
     func testHTTPFailureHTMLAndOversizedResponsesNeverReachImporter() async throws {
         for name in ["missing", "html", "huge"] {
             let config = URLSessionConfiguration.ephemeral
@@ -265,6 +330,86 @@ private nonisolated final class MokuroLinkProtocol: URLProtocol, @unchecked Send
         let body = name == "猫 & 本.cbz" ? NSDataAsset(name: "BookmarkCat")?.data : Data("<html>".utf8)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body ?? Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+/// A real ZIP of one synthetic page, with the source text delivered by a separate request.
+private nonisolated final class MokuroCatalogProtocol: URLProtocol, @unchecked Sendable {
+    private static let volume = "猫 & 本"
+    private static let text = Data("""
+    {"version":"0.2.0","volume":"猫 & 本","pages":[{"img_path":"猫 & 本/0001.png","img_width":128,"img_height":256,
+      "blocks":[{"box":[1,2,40,80],"vertical":false,"font_size":16,"lines":["猫と本"]}]}]}
+    """.utf8)
+
+    private static let archive: Data? = {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent(volume)
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png?.write(to: folder.appendingPathComponent("0001.png"))
+            var error: NSError?, bytes: Data?
+            NSFileCoordinator().coordinate(readingItemAt: folder, options: .forUploading, error: &error) {
+                bytes = try? Data(contentsOf: $0)
+            }
+            return bytes
+        } catch { return nil }
+    }()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.host == "mokuro.moe", let archive = Self.archive else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        var status = 200
+        var finalURL = url
+        let body: Data
+        if url.path == "/catalog/api/manifest" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            guard let series = items?.first(where: { $0.name == "series" })?.value,
+                  items?.first(where: { $0.name == "volume" })?.value == Self.volume else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let scenario = String(series.dropFirst("Test ".count))
+            let path = "/mokuro-reader/Test%20\(scenario)/%E7%8C%AB%20%26%20%E6%9C%AC"
+            let archiveURL = scenario == "OtherBook" ? path + "-other.cbz" : path + ".cbz"
+            let archiveSize = archive.count + (scenario == "WrongArchiveSize" ? 1 : 0)
+            var catalog: [String: Any] = ["version": 1, "series": series, "volume": Self.volume,
+                                          "archive": ["url": archiveURL, "size": archiveSize]]
+            var ocr: [String: Any] = ["url": path + ".mokuro", "size": Self.text.count,
+                                      "sha256": SHA256.hash(data: Self.text).map { String(format: "%02x", $0) }.joined()]
+            switch scenario {
+            case "OtherStem": ocr["url"] = path + "-other.mokuro"
+            case "Foreign": ocr["url"] = "https://foreign.invalid" + path + ".mokuro"
+            case "BadHash": ocr["sha256"] = String(repeating: "0", count: 64)
+            case "MissingHash": ocr["sha256"] = nil
+            case "TooLarge": ocr["size"] = 100_000_000
+            case "WrongSize": ocr["size"] = Self.text.count + 1
+            case "NoManifest": status = 404
+            default: break
+            }
+            if scenario != "NoText" { catalog["ocr"] = ocr }
+            body = (try? JSONSerialization.data(withJSONObject: catalog)) ?? Data()
+        } else if url.lastPathComponent == Self.volume + ".mokuro" {
+            let series = url.deletingLastPathComponent().lastPathComponent
+            if series == "Test MissingText" { status = 404 }
+            if series == "Test ForeignResponse" { finalURL = URL(string: "https://foreign.invalid/other.mokuro")! }
+            body = Self.text
+        } else if url.lastPathComponent == Self.volume + ".cbz" {
+            body = archive
+        } else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let response = HTTPURLResponse(url: finalURL, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

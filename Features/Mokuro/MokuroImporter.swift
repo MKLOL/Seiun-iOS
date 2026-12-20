@@ -139,14 +139,20 @@ nonisolated struct MokuroImporter {
             title = (temporary ? source.deletingPathExtension() : source).lastPathComponent.nonBlank ?? "Manga"
         }
 
-        var sidecar: URL? { findMokuroFile(in: root, files: files) }
+        var sidecar: URL? {
+            findMokuroFile(in: root, files: files) ?? (temporary ? MokuroLinkDownload.companion(for: source) : nil)
+        }
 
         func publish(sidecar: URL, books: URL) throws -> BookMetadata {
             let data: Data
             do { data = try Data(contentsOf: sidecar) }
             catch { throw MokuroImportError.unreadable(error) }
-            return try assembleBook(staging: root, sourceRoot: sidecar.deletingLastPathComponent(),
-                                    rawData: data, fallbackName: sidecar.deletingPathExtension().lastPathComponent,
+            // Catalog text sits beside the downloaded CBZ. Its page references are relative
+            // to the extracted archive, never to the external download directory.
+            let parent = sidecar.deletingLastPathComponent()
+            let external = temporary && parent == source.deletingLastPathComponent()
+            return try assembleBook(staging: root, sourceRoot: external ? root : parent, rawData: data,
+                                    fallbackName: sidecar.deletingPathExtension().lastPathComponent,
                                     booksDirectory: books)
         }
 

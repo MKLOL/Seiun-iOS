@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import CryptoKit
 import Foundation
 
-/// Reader links can contain the CBZ URL, a manifest URL and a cover name. Only the
-/// explicit archive is needed by the local importer. Never fetch the wrapper or other fields.
+/// A reader link may pair an image-only archive with a catalog manifest. Derive every
+/// requested URL from the validated book, never from arbitrary paths in the manifest.
 nonisolated enum MokuroLinkDownload {
     enum Failure: LocalizedError {
-        case invalidLink, badResponse, tooLarge, notArchive
+        case invalidLink, badResponse, tooLarge, notArchive, invalidCompanion
 
         var errorDescription: String? {
             switch self {
+            case .invalidCompanion: "The text layer doesn't match this manga or is damaged. Check the link and try again."
             case .invalidLink: "Paste a mokuro.moe CBZ or ZIP link, or a reader link that contains one."
             case .badResponse: "The manga could not be downloaded. Check that the link opens a public archive."
             case .tooLarge: "This manga exceeds the 1 GB download limit. Import it from Files instead."
@@ -43,6 +45,11 @@ nonisolated enum MokuroLinkDownload {
     }
 
     private static func archive(_ value: String) -> URL? {
+        guard let url = readerFile(value), ["cbz", "zip"].contains(url.pathExtension.lowercased()) else { return nil }
+        return url
+    }
+
+    private static func readerFile(_ value: String) -> URL? {
         guard var components = URLComponents(string: value),
               components.scheme?.lowercased() == "https",
               let host = components.host?.lowercased(), ["mokuro.moe", "www.mokuro.moe"].contains(host),
@@ -58,8 +65,53 @@ nonisolated enum MokuroLinkDownload {
                   !name.contains("/"), !name.contains("\\"), !name.contains("%"),
                   name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         }
-        guard let url = components.url, ["cbz", "zip"].contains(url.pathExtension.lowercased()) else { return nil }
-        return url
+        return components.url
+    }
+
+    private static let manifestLimit: Int64 = 1_000_000
+    private static let textLimit: Int64 = 16_000_000
+
+    private struct Manifest: Decodable, Sendable {
+        struct Resource: Decodable, Sendable {
+            let url: String
+            let size: Int64
+            let sha256: String?
+
+            func matches(_ expected: URL) -> Bool {
+                guard !url.contains("?"), !url.contains("#") else { return false }
+                let full = url.hasPrefix("/") ? "https://\(expected.host ?? "")" + url : url
+                guard let file = readerFile(full) else { return false }
+                return file.host?.lowercased() == expected.host?.lowercased() && file.path == expected.path
+            }
+        }
+        let version: Int
+        let archive: Resource
+        let ocr: Resource?
+    }
+
+    private static func catalogURL(in input: String, archive: URL) -> URL? {
+        let parts = input.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "&manifest=")
+        guard parts.count == 2, let parameter = parts[1].split(separator: "&", omittingEmptySubsequences: false).first,
+              let link = parameter.removingPercentEncoding, let supplied = URLComponents(string: link),
+              supplied.scheme?.lowercased() == "https", supplied.host?.lowercased() == archive.host?.lowercased(),
+              supplied.user == nil, supplied.password == nil, supplied.port == nil || supplied.port == 443,
+              supplied.percentEncodedPath == "/catalog/api/manifest", supplied.fragment == nil,
+              let items = supplied.queryItems, items.count == 2,
+              items.contains(URLQueryItem(name: "series", value: archive.deletingLastPathComponent().lastPathComponent)),
+              items.contains(URLQueryItem(name: "volume", value: archive.deletingPathExtension().lastPathComponent))
+        else { return nil }
+        return supplied.url
+    }
+
+    /// The archive and its verified companion stay in a private, per-download directory.
+    /// A similarly named sibling in Files is never read implicitly.
+    static func companion(for archive: URL) -> URL? {
+        guard owns(archive) else { return nil }
+        let text = archive.deletingPathExtension().appendingPathExtension("mokuro")
+        guard let info = try? text.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let length = info.fileSize, length > 0, length <= textLimit else { return nil }
+        return text
     }
 
     /// Use a foreground download task so cancellation and the size limit apply to streamed
@@ -79,13 +131,36 @@ nonisolated enum MokuroLinkDownload {
         let local = folder.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         do {
-            let task = session.downloadTask(with: url)
-            let (events, completion) = AsyncThrowingStream<Never, Error>.makeStream()
-            task.delegate = Transfer(destination: local, progress: progress, completion: completion)
-            try await withTaskCancellationHandler {
-                task.resume()
-                for try await _ in events {}
-            } onCancel: { task.cancel() }
+            var manifest: Manifest?
+            if let catalog = catalogURL(in: input, archive: url) {
+                let file = folder.appendingPathComponent("manifest.json")
+                if try await download(catalog, to: file, session: session, limit: manifestLimit, optional: true) {
+                    guard let info = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file)),
+                          info.version == 1, info.archive.matches(url), info.archive.size > 0,
+                          info.archive.size <= maximumBytes else { throw Failure.invalidCompanion }
+                    manifest = info
+                    if let ocr = info.ocr {
+                        let textURL = url.deletingPathExtension().appendingPathExtension("mokuro")
+                        guard ocr.matches(textURL), ocr.size > 0, ocr.size <= textLimit,
+                              let hash = ocr.sha256, hash.utf8.count == 64, hash.allSatisfy(\.isHexDigit) else {
+                            throw Failure.invalidCompanion
+                        }
+                        let text = local.deletingPathExtension().appendingPathExtension("mokuro")
+                        if try await download(textURL, to: text, session: session, limit: ocr.size, optional: true) {
+                            let bytes = try Data(contentsOf: text)
+                            guard bytes.count == ocr.size,
+                                  SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == hash.lowercased()
+                            else { throw Failure.invalidCompanion }
+                        }
+                    }
+                }
+            }
+            _ = try await download(url, to: local, session: session, limit: manifest?.archive.size ?? maximumBytes,
+                                   optional: false, progress: progress)
+            if let size = manifest?.archive.size {
+                let actual = try local.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard actual == size else { throw Failure.invalidCompanion }
+            }
             try Task.checkCancellation()
             return local
         } catch {
@@ -94,41 +169,72 @@ nonisolated enum MokuroLinkDownload {
         }
     }
 
+    private struct Absent: Error {}
+
+    private static func download(_ url: URL, to local: URL, session: URLSession, limit: Int64, optional: Bool,
+                                 progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> Bool {
+        try Task.checkCancellation()
+        let task = session.downloadTask(with: url)
+        let (events, completion) = AsyncThrowingStream<Never, Error>.makeStream()
+        task.delegate = Transfer(requested: url, destination: local, limit: limit, optional: optional,
+                                 progress: progress, completion: completion)
+        do {
+            try await withTaskCancellationHandler {
+                task.resume()
+                for try await _ in events {}
+            } onCancel: { task.cancel() }
+            try Task.checkCancellation()
+            return true
+        } catch is Absent {
+            try Task.checkCancellation()
+            return false
+        }
+    }
+
+    private static func owns(_ url: URL) -> Bool {
+        let folder = url.deletingLastPathComponent()
+        return url.isFileURL && UUID(uuidString: folder.lastPathComponent) != nil &&
+            folder.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL
+    }
+
     /// Called by the serialized manga queue only after extraction and any OCR have finished.
     static func removeConsumedFile(_ url: URL) {
-        let folder = url.deletingLastPathComponent()
-        guard url.isFileURL, UUID(uuidString: folder.lastPathComponent) != nil,
-              folder.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL else { return }
-        try? FileManager.default.removeItem(at: folder)
+        guard owns(url) else { return }
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
     // Each delegate belongs to one task on URLSession's serial delegate queue.
     private final class Transfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        let requested: URL
         let destination: URL
+        let limit: Int64
+        let optional: Bool
+        private var sizeError: Failure { limit == maximumBytes ? .tooLarge : .invalidCompanion }
         let progress: @Sendable (Int64, Int64) -> Void
         let completion: AsyncThrowingStream<Never, Error>.Continuation
         private var failure: Error?
         private var lastUpdate: TimeInterval = 0
 
-        init(destination: URL, progress: @escaping @Sendable (Int64, Int64) -> Void, completion: AsyncThrowingStream<Never, Error>.Continuation) {
+        init(requested: URL, destination: URL, limit: Int64, optional: Bool,
+             progress: @escaping @Sendable (Int64, Int64) -> Void, completion: AsyncThrowingStream<Never, Error>.Continuation) {
+            self.requested = requested
             self.destination = destination
+            self.limit = limit
+            self.optional = optional
             self.progress = progress
             self.completion = completion
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            guard let target = request.url, let safe = archive(target.absoluteString) else {
-                completionHandler(nil)
-                return
-            }
-            completionHandler(URLRequest(url: safe))
+            // Never redirect a catalog lookup or the file pair to a different resource.
+            completionHandler(nil)
         }
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                         totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-            if max(totalBytesWritten, totalBytesExpectedToWrite) > maximumBytes {
-                failure = Failure.tooLarge
+            if max(totalBytesWritten, totalBytesExpectedToWrite) > limit {
+                failure = sizeError
                 downloadTask.cancel()
                 return
             }
@@ -142,14 +248,17 @@ nonisolated enum MokuroLinkDownload {
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
             guard failure == nil else { return }
             do {
-                guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200,
-                      let received = http.url, archive(received.absoluteString) != nil else { throw Failure.badResponse }
+                guard let http = downloadTask.response as? HTTPURLResponse, http.url == requested else { throw Failure.badResponse }
+                if optional && (http.statusCode == 404 || http.statusCode == 410) { throw Absent() }
+                guard http.statusCode == 200 else { throw Failure.badResponse }
                 let length = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard max(Int64(length), http.expectedContentLength) <= maximumBytes else { throw Failure.tooLarge }
-                let file = try FileHandle(forReadingFrom: location)
-                defer { try? file.close() }
-                // Some servers return an HTML error page with a 200 status.
-                guard try file.read(upToCount: 4) == Data([0x50, 0x4b, 3, 4]) else { throw Failure.notArchive }
+                guard max(Int64(length), http.expectedContentLength) <= limit else { throw sizeError }
+                if !optional {
+                    let file = try FileHandle(forReadingFrom: location)
+                    defer { try? file.close() }
+                    // Some servers return an HTML error page with a 200 status.
+                    guard try file.read(upToCount: 4) == Data([0x50, 0x4b, 3, 4]) else { throw Failure.notArchive }
+                }
                 try FileManager.default.moveItem(at: location, to: destination)
             } catch { failure = error }
         }

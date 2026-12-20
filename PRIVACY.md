@@ -2,7 +2,7 @@
 
 Updated December 19, 2026. Contact the Seiun maintainer at ristachedragos@gmail.com for support, privacy questions or data removal requests.
 
-**Your library.** Imported books, dictionaries, reading history and the built-in tutorial are stored on your device. The sample and its glossary work offline. When you import a link, Seiun contacts mokuro.moe to download the archive. Optional text recognition for manga images runs on this device.
+**Your library.** Imported books, dictionaries, reading history and the built-in tutorial are stored on your device. The sample and its glossary work offline. When you import a link, Seiun contacts mokuro.moe to download the archive and, for supported reader links, its catalogue information and matching text file. Optional text recognition for manga images runs on this device.
 
 **Japanese Podcasts.** Recordings you add are copied into the app and stay on your device. They are transcribed there with Apple’s on-device Japanese speech model, which iOS downloads from Apple the first time. Your audio and its transcript are not sent to Apple, to dragos.games or to anyone else unless you back a recording up. **Back up** in a recording’s menu sends that recording’s audio, title, length and transcript to your private library at dragos.games if you have connected a library token, and otherwise to your own private iCloud database, where it counts against your iCloud storage. Nothing is backed up until you choose it for a recording, and **Remove backup** deletes that copy.
 
