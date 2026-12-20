@@ -100,6 +100,15 @@ final class CloudMangaDownloadUITests: XCTestCase {
         let movie = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-row-'")).firstMatch
         XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
         movie.tap()
+        // XCUI can wait for the entire clip to finish while synchronizing animations.
+        // Verify the downloaded Japanese track, then seek to the exact translated cue.
+        let transcript = app.buttons["video-subtitle-list"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 20), app.debugDescription)
+        waitUntil(transcript, "enabled == true")
+        transcript.tap()
+        let line = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本を読みます。")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10), app.debugDescription)
+        line.tap()
         XCTAssertTrue(reveal.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10))
         reveal.tap()
