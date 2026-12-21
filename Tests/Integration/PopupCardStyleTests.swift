@@ -254,21 +254,21 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
     /// The settings page offers sizes for the window it is in, also after a fold, a rotation or a
     /// resized iPad window changes it. The preview is drawn at the card's real size.
     @MainActor func testPopupCardSettingsFollowTheWindow() async throws {
-        let keys = ["popupWidth", "popupHeight", "popupFullWidth"], saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        let settings: [String: Any?] = ["popupWidth": 320, "popupHeight": 250, "popupFullWidth": false, "dictionaryCardStyle": nil]
+        let saved = settings.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
-        let config = UserConfig(), card = config.dictionaryCard
         defer {
             window.isHidden = true
             previous?.makeKeyAndVisible()
-            config.dictionaryCard = card
-            for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) }
+            for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) }
+            // It would otherwise write these sizes back at the next launch.
+            ReaderPreferencesStore.shared.reset()
         }
-        config.dictionaryCard = .init()
-        config.popupWidth = 320
-        config.popupHeight = 250
-        config.popupFullWidth = false
+        for (key, value) in settings { UserDefaults.standard.set(value, forKey: key) }
+        ReaderPreferencesStore.shared.reset()
+        let config = UserConfig()
         func open() { window.rootViewController = UIHostingController(rootView: NavigationStack { PopupCardsView(userConfig: config) }.environment(config)) }
         func previewSize() -> CGSize? {
             func webView(in view: UIView) -> WKWebView? {

@@ -419,6 +419,9 @@ final class IPhoneDuoUITests: XCTestCase {
         }
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        // The app's own sizes, whatever is stored: a card of a chosen height can fit both displays.
+        app.launchArguments += ["-popupWidth", "<integer>240</integer>", "-popupHeight", "<integer>170</integer>",
+                                "-popupFullWidth", "<false/>", "-dictionaryCardStyle", "none"]
         hinge.angle = .pi
         XCUIDevice.shared.orientation = .portrait
         app.launch()
