@@ -192,12 +192,7 @@ struct SeiunApp: App {
             if VideoOpenedFile.accepts(url) {
                 // A video or subtitle file opened from Files or Finder goes to Video and plays.
                 pendingTab = 5
-                Task {
-                    await VideoLibraryStore.shared.importURLs([url], openForPlayback: true)
-                    if !VideoLibraryStore.shared.hasQueuedImport(for: url) {
-                        VideoOpenedFile.removeInboxCopy(url)
-                    }
-                }
+                Task { await VideoLibraryStore.shared.openReceivedFile(url) }
             } else if !pendingImportURLs.contains(url) {
                 pendingImportURLs.append(url)
             }

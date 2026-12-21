@@ -339,6 +339,15 @@ final class VideoLibraryStore {
         }
     }
 
+    /// Imports a file the system handed over and plays it. The copy iOS left in `Documents/Inbox` can be
+    /// the only one there is, so it goes only once the library holds the file.
+    func openReceivedFile(_ url: URL, documentsDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first) async {
+        let movie = await importURLs([url], openForPlayback: true)
+        if movie != nil, error == nil, !hasQueuedImport(for: url) {
+            VideoOpenedFile.removeInboxCopy(url, documentsDirectory: documentsDirectory)
+        }
+    }
+
     private func performImportURLs(_ urls: [URL], storage: VideoStorage, translation: URL?) async -> LocalMovie? {
         let started = ProcessInfo.processInfo.systemUptime
         Diagnostics.record("import.started", ["count": .count(urls.count), "external": .flag(storage == .external)])

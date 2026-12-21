@@ -470,6 +470,47 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: externalClip.path), "Files outside Documents/Inbox must never be deleted.")
     }
 
+    /// AirDrop leaves the only copy of a file in Documents/Inbox. A failed import must not delete it.
+    @MainActor func testReceivedFileStaysInTheInboxUntilItsImportSucceeds() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let documents = folder.appendingPathComponent("Documents"), inbox = documents.appendingPathComponent("Inbox")
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let subtitle = inbox.appendingPathComponent("Episode.srt"), video = inbox.appendingPathComponent("Episode.mp4")
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        try Data([1, 2, 3]).write(to: video)
+        let root = folder.appendingPathComponent("Library")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = VideoLibraryStore(directory: root)
+
+        await library.openReceivedFile(subtitle, documentsDirectory: documents)
+        XCTAssertNotNil(library.error, "There is no video for it yet.")
+        XCTAssertTrue(fm.fileExists(atPath: subtitle.path))
+
+        // The library cannot take the video: a file stands where its folder belongs.
+        library.error = nil
+        let media = root.appendingPathComponent("Media")
+        try Data().write(to: media)
+        await library.openReceivedFile(video, documentsDirectory: documents)
+        XCTAssertNotNil(library.error)
+        XCTAssertTrue(library.movies.isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: video.path))
+
+        library.error = nil
+        try fm.removeItem(at: media)
+        await library.openReceivedFile(video, documentsDirectory: documents)
+        XCTAssertNil(library.error)
+        let movie = try XCTUnwrap(library.movies.first)
+        XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id)
+        XCTAssertFalse(fm.fileExists(atPath: video.path), "The library has its own copy now.")
+        XCTAssertEqual(try Data(contentsOf: library.resolve(movie)), Data([1, 2, 3]))
+        XCTAssertNotNil(movie.subtitleFile, "The subtitles that waited in the Inbox belong to it.")
+        await library.openReceivedFile(subtitle, documentsDirectory: documents)
+        XCTAssertNil(library.error)
+        XCTAssertFalse(fm.fileExists(atPath: subtitle.path))
+    }
+
     /// Opening a standalone subtitle attaches and opens the matching video, or explains when none matches.
     @MainActor func testStandaloneSubtitleImportMatchesExistingVideoOrReportsMissingMatch() async throws {
         let folder = try Self.folder()
