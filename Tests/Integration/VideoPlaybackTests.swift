@@ -422,6 +422,33 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.error)
     }
 
+    /// A copied video whose file is missing for now is not given up: Play tries again.
+    @MainActor func testPlayTriesAgainAfterACopiedVideoCouldNotBeOpened() async throws {
+        let (playback, movie, library) = try await playing(seconds: 8)
+        playback.close()
+        library.update(movie.id) { $0.position = library.stamp(3) }
+        let copy = try library.resolve(movie), aside = copy.appendingPathExtension("aside")
+        try FileManager.default.moveItem(at: copy, to: aside)
+
+        playback.open(movie, store: library)
+        try await Self.wait(10, "the missing file to be reported") { playback.error != nil }
+        XCTAssertFalse(playback.isOpening)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+        XCTAssertEqual(library.state(for: movie).position.value, 3, "The place is not lost.")
+        playback.error = nil
+        playback.play()
+        try await Self.wait(10, "the file to be reported missing again") { playback.error != nil }
+        XCTAssertFalse(playback.intendsToPlay)
+
+        try FileManager.default.moveItem(at: aside, to: copy)
+        playback.play()
+        XCTAssertNil(playback.error)
+        try await Self.wait(20, "playback to continue from its place") { playback.isPlaying && playback.time > 3.2 }
+        XCTAssertLessThan(playback.time, 5)
+        XCTAssertNil(playback.error)
+    }
+
     /// Consumed files that arrived through Documents/Inbox are removed after import; files elsewhere stay untouched.
     func testOpenedVideoInboxCleanupRemovesOnlyInboxCopies() throws {
         let root = try Self.folder()

@@ -319,7 +319,11 @@ final class VideoPlaybackController: NSObject {
                 if movie.isExternal {
                     externalVideoBecameUnavailable(message: (error as NSError).domain == "HoshiVideo" && (error as NSError).code == 3
                                                   ? error.localizedDescription : ExternalVideoAccess.reconnectMessage)
-                } else { close(); self.error = error.localizedDescription }
+                } else {
+                    // Keep the movie, so Play can try again once the file is back.
+                    finishPlayback(failed: false)
+                    self.error = error.localizedDescription
+                }
             }
         }
     }
@@ -716,7 +720,7 @@ final class VideoPlaybackController: NSObject {
             wantsPlayback = true
             return
         }
-        if externalUnavailable, let movie, let store {
+        if externalUnavailable || player.media == nil, let movie, let store {
             open(store.movies.first(where: { $0.id == movie.id }) ?? movie, store: store)
             return
         }
