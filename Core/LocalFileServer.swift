@@ -18,7 +18,7 @@ class LocalFileServer {
     static let shared = LocalFileServer()
     
     nonisolated static let port: UInt16 = 8765
-    static let localAudioPath = "Audio/android.db"
+    nonisolated static let localAudioPath = "Audio/android.db"
     static let localAudioURL = "http://localhost:\(port)/localaudio/get/?term={term}&reading={reading}"
     
     private var listener: NWListener?

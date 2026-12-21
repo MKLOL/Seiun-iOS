@@ -49,7 +49,7 @@ extension Data {
 }
 
 extension URL {
-    mutating func excludeFromBackup() throws {
+    nonisolated mutating func excludeFromBackup() throws {
         var resource = URLResourceValues()
         resource.isExcludedFromBackup = true
         try self.setResourceValues(resource)

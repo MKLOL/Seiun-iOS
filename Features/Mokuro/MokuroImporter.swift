@@ -216,19 +216,19 @@ nonisolated struct MokuroImporter {
         }
 
         // A higher-quality text layer deserves its own volume without overwriting
-        // bookmarks, translations or the sync identity of the existing one. Check
-        // suffixed destinations too, so an upgrade only creates one additional copy.
+        // bookmarks, translations or the sync identity of the existing one. Check every
+        // book, so an upgrade only creates one additional copy and a volume that sync
+        // installed under its sync ID is found too.
         let booksDir = booksDirectory
         let safeTitle = sanitizeFileName(title)
         let incoming = TextSource(seiunTextSource: rootObject["seiunTextSource"] as? String)
-        var folderName = safeTitle
-        var suffix = 1
-        while folderName.caseInsensitiveCompare(FileNames.shelves) == .orderedSame
-                || fileManager.fileExists(atPath: booksDir.appendingPathComponent(folderName).path(percentEncoded: false)) {
+        var usedSyncIds: Set<String> = []
+        let folders = try? fileManager.contentsOfDirectory(at: booksDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        for candidate in folders ?? [] {
             try Task.checkCancellation()
-            let candidate = booksDir.appendingPathComponent(folderName)
-            if let existing = loadSidecar(BookMetadata.self, root: candidate, name: FileNames.metadata),
-               existing.title == title, existing.resolvedContentType == .mokuro,
+            guard let existing = loadSidecar(BookMetadata.self, root: candidate, name: FileNames.metadata) else { continue }
+            if let id = syncId(for: existing) { usedSyncIds.insert(id) }
+            if existing.title == title, existing.resolvedContentType == .mokuro,
                loadSidecar(BookInfo.self, root: candidate, name: FileNames.bookinfo)?.characterCount == plannedBasenames.count,
                let previous = loadSidecar(TextSource.self, root: candidate, name: FileNames.mokuro),
                previous.quality >= incoming.quality {
@@ -240,6 +240,14 @@ nonisolated struct MokuroImporter {
                 }
                 if sameScans { return existing }
             }
+        }
+        // A folder whose sync ID another book holds is taken as well: the two would share a
+        // reading position, and deleting either would delete both.
+        var folderName = safeTitle
+        var suffix = 1
+        while folderName.caseInsensitiveCompare(FileNames.shelves) == .orderedSame
+                || fileManager.fileExists(atPath: booksDir.appendingPathComponent(folderName).path(percentEncoded: false))
+                || deriveSyncId(title, folderName: folderName).map(usedSyncIds.contains) == true {
             folderName = "\(safeTitle)-\(suffix)"
             suffix += 1
         }

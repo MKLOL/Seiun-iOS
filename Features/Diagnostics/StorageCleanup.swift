@@ -46,16 +46,19 @@ nonisolated struct StorageCleanup: Sendable {
     }
 
     func scan() -> [Category] {
-        var imports = children(of: books).filter { $0.lastPathComponent.hasPrefix(MokuroImporter.stagingPrefix) }
+        var imports = children(of: books).filter { BookStorage.unfinishedPrefixes.contains(where: $0.lastPathComponent.hasPrefix) }
         for type in ["Term", "Frequency", "Pitch"] {
             imports += children(of: dictionaries?.appendingPathComponent(type)).filter { $0.lastPathComponent.hasPrefix(DictionaryDownloads.stagingPrefix) }
         }
+        // A manga from a link can also wait in the import queue behind large ones.
+        let links = children(of: temporary.appendingPathComponent(MokuroLinkDownload.folderName))
+            .filter { now.timeIntervalSince(measure($0).modified) >= Self.receivedIdle }
         return [
             category(.temporary, "Temporary files",
                      "Backup archives, restore and sync staging, import copies and shared clips that were not removed when their work ended.",
-                     children(of: temporary).filter { Self.isAppTemporary($0.lastPathComponent) }, idle: Self.idle),
+                     children(of: temporary).filter { Self.isAppTemporary($0.lastPathComponent) } + links, idle: Self.idle),
             category(.imports, "Interrupted imports",
-                     "Manga and dictionaries that were only partly unpacked.", imports, idle: Self.idle),
+                     "Books and dictionaries that were only partly unpacked or removed.", imports, idle: Self.idle),
             category(.received, "Files received from other apps",
                      "Copies iOS made of files opened in Seiun, left behind after their import.",
                      children(of: received), idle: Self.receivedIdle)
@@ -80,7 +83,7 @@ nonisolated struct StorageCleanup: Sendable {
         let prefixes = ["hoshi-restore-", "hoshi-sync-stage-", "hoshi-sync-upload-",
                         "hoshi-diagnostics-", "sui-manga-diagnostics-", "seiun-diagnostics-",
                         "hoshi-picture-", "recording-restore-", "recording-backup-",
-                        "sui-dictionary-",
+                        "sui-dictionary-", "EPUB-", "anki-backup-",
                         "NewsImport-", "MokuroImport-", "sasayaki-", "podcast-"]
         if prefixes.contains(where: name.hasPrefix) || name.hasSuffix(".hoshi") || name.hasSuffix(".suimanga") { return true }
         // Import copies and unpacked Anki packages are named by a bare UUID.

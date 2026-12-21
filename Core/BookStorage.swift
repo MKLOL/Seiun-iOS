@@ -43,10 +43,20 @@ nonisolated enum FileNames: Sendable {
 }
 
 struct BookStorage {
-    /// Looked up once: sync asks for it dozens of times on every five-second poll.
-    private static let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    /// Hidden folders in Books for work that is not finished: a synced book being unpacked, a
+    /// changed one being checked, a book being deleted. When the app closes during that work its
+    /// folder stays behind, and nothing in it is wanted.
+    nonisolated static let syncImportPrefix = ".hoshi-sync-import-"
+    nonisolated static let syncUpdatePrefix = ".hoshi-sync-update-"
+    nonisolated static let deletedPrefix = ".hoshi-deleted-"
+    nonisolated static let unfinishedPrefixes = [MokuroImporter.stagingPrefix, syncImportPrefix, syncUpdatePrefix, deletedPrefix]
+    /// Hidden copies beside a file that is being replaced.
+    nonisolated static let replacementPrefix = ".hoshi-copy-"
 
-    static func getAppDirectory() throws -> URL {
+    /// Looked up once: sync asks for it dozens of times on every five-second poll.
+    nonisolated private static let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+
+    nonisolated static func getAppDirectory() throws -> URL {
         guard let url = applicationSupport else {
             throw BookStorageError.appDirectoryNotFound
         }
@@ -115,7 +125,7 @@ struct BookStorage {
     }
     
     @discardableResult
-    static func copySecurityScopedFile(from fileURL: URL, to destinationPath: String? = nil) throws -> URL {
+    nonisolated static func copySecurityScopedFile(from fileURL: URL, to destinationPath: String? = nil) throws -> URL {
         guard fileURL.startAccessingSecurityScopedResource() else {
             throw BookStorageError.accessDenied
         }
@@ -151,9 +161,18 @@ struct BookStorage {
         return destinationURL
     }
     
-    private static func replaceFile(at destination: URL, with source: URL) throws {
-        try delete(at: destination)
-        try FileManager.default.copyItem(at: source, to: destination)
+    /// Copies beside `destination` first, so a source that cannot be read to its end, or a full
+    /// disk, leaves the existing file as it was.
+    nonisolated private static func replaceFile(at destination: URL, with source: URL) throws {
+        let files = FileManager.default
+        let copy = destination.deletingLastPathComponent().appendingPathComponent("\(replacementPrefix)\(UUID().uuidString)")
+        defer { try? files.removeItem(at: copy) }
+        try files.copyItem(at: source, to: copy)
+        if files.fileExists(atPath: destination.path(percentEncoded: false)) {
+            _ = try files.replaceItemAt(destination, withItemAt: copy)
+        } else {
+            try files.moveItem(at: copy, to: destination)
+        }
     }
     
     /// Removes the staging folders that imports interrupted by the app closing left in
@@ -172,10 +191,17 @@ struct BookStorage {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
             return
         }
-        let wasBook = loadMetadata(root: url) != nil
-        if wasBook { try StatisticsHistory.retain(root: url) }
-        try FileManager.default.removeItem(at: url)
-        if wasBook { NotificationCenter.default.post(name: .readingStatisticsChanged, object: nil) }
+        guard loadMetadata(root: url) != nil else {
+            try FileManager.default.removeItem(at: url)
+            return
+        }
+        try StatisticsHistory.retain(root: url)
+        // Deleting takes one step per file. Hidden first, a book the app closes on halfway is
+        // gone from the shelf and from backups, and the next launch removes the rest.
+        let hidden = url.deletingLastPathComponent().appendingPathComponent("\(deletedPrefix)\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.moveItem(at: url, to: hidden)
+        try? FileManager.default.removeItem(at: hidden)
+        NotificationCenter.default.post(name: .readingStatisticsChanged, object: nil)
     }
     
     static func save<T: Encodable>(_ object: T, inside directory: URL, as fileName: String) throws {
@@ -259,6 +285,14 @@ struct BookStorage {
         return load([BookShelf].self, from: booksDirectory.appendingPathComponent(FileNames.shelves))
     }
     
+    /// Every complete book in `directory`, as stored.
+    static func books(in directory: URL) -> [BookMetadata] {
+        let folders = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )
+        return (folders ?? []).compactMap { loadMetadata(root: $0) }
+    }
+
     static func loadAllBooks() throws -> [BookMetadata] {
         let booksDirectory = try getBooksDirectory()
         

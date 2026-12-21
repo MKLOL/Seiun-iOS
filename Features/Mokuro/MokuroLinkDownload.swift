@@ -19,7 +19,9 @@ nonisolated enum MokuroLinkDownload {
         }
     }
 
-    private static let root = FileManager.default.temporaryDirectory.appendingPathComponent("MokuroLinks", isDirectory: true)
+    /// Each link download has its own folder here, in the temporary directory.
+    static let folderName = "MokuroLinks"
+    private static let root = FileManager.default.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
     static let maximumBytes: Int64 = 1_000_000_000
 
     static func archiveURL(_ input: String) throws -> URL {

@@ -171,6 +171,20 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         try make(manga, bytes: 300, modified: old)
         try fm.setAttributes([.modificationDate: old], ofItemAtPath: manga.deletingLastPathComponent().path)
         try fm.setAttributes([.modificationDate: old], ofItemAtPath: manga.deletingLastPathComponent().deletingLastPathComponent().path)
+        // What a closed app leaves of an import, a link download, a sync and a deletion.
+        let leftovers = [temporary.appendingPathComponent("EPUB-1"), temporary.appendingPathComponent("anki-backup-1"),
+                         books.appendingPathComponent(".hoshi-sync-import-1"), books.appendingPathComponent(".hoshi-sync-update-1"),
+                         books.appendingPathComponent(".hoshi-deleted-1")]
+        let links = temporary.appendingPathComponent("MokuroLinks")
+        let staleLink = links.appendingPathComponent("stale"), waitingLink = links.appendingPathComponent("waiting")
+        for (folder, modified) in leftovers.map({ ($0, old) }) + [(staleLink, now.addingTimeInterval(-2 * 86_400)), (waitingLink, old)] {
+            try make(folder.appendingPathComponent("page.jpg"), bytes: 1, modified: modified)
+            try fm.setAttributes([.modificationDate: modified], ofItemAtPath: folder.path)
+        }
+        // Sync's rollback copy of a book is never offered.
+        let rollback = books.appendingPathComponent(".hoshi-sync-backup-1/page.jpg")
+        try make(rollback, modified: old)
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: rollback.deletingLastPathComponent().path)
         let book = books.appendingPathComponent("A Book/metadata.json")
         try make(book, modified: old)
         let hidden = books.appendingPathComponent(".hack/metadata.json")
@@ -188,21 +202,21 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         let cleanup = StorageCleanup(temporary: temporary, books: books, dictionaries: dictionaries, received: received, now: now)
         let shown = cleanup.scan()
         XCTAssertEqual(shown.map(\.id), [.temporary, .imports, .received])
-        XCTAssertEqual(Set(shown[0].targets.map(\.lastPathComponent)), [restore.lastPathComponent, export.lastPathComponent, copy.lastPathComponent])
-        XCTAssertEqual(shown[0].size, 1350)
-        XCTAssertEqual(shown[0].count, 4)
-        XCTAssertEqual(shown[1].size, 340)
-        XCTAssertEqual(shown[1].count, 2)
+        XCTAssertEqual(Set(shown[0].targets.map(\.lastPathComponent)), [restore.lastPathComponent, export.lastPathComponent, copy.lastPathComponent, "EPUB-1", "anki-backup-1", "stale"])
+        XCTAssertEqual(shown[0].size, 1353)
+        XCTAssertEqual(shown[0].count, 7)
+        XCTAssertEqual(shown[1].size, 343)
+        XCTAssertEqual(shown[1].count, 5)
         XCTAssertEqual(shown[2].targets.map(\.lastPathComponent), ["old.epub"])
 
         // An import picked the export up again while the list was on screen.
         try fm.setAttributes([.modificationDate: now], ofItemAtPath: export.path)
         let after = cleanup.clean(shown)
         XCTAssertEqual(after, [])
-        for kept in [export, running.appendingPathComponent("page.jpg"), foreign, system, book, hidden, installed, waiting] {
+        for kept in [export, running.appendingPathComponent("page.jpg"), foreign, system, book, hidden, installed, waiting, waitingLink, rollback] {
             XCTAssertTrue(fm.fileExists(atPath: kept.path), kept.lastPathComponent)
         }
-        for removed in [restore, copy, manga.deletingLastPathComponent().deletingLastPathComponent(), dictionary.deletingLastPathComponent(), stale] {
+        for removed in [restore, copy, manga.deletingLastPathComponent().deletingLastPathComponent(), dictionary.deletingLastPathComponent(), stale, staleLink] + leftovers {
             XCTAssertFalse(fm.fileExists(atPath: removed.path), removed.lastPathComponent)
         }
         XCTAssertTrue(StorageCleanup.isAppTemporary("recording-restore-123.mp3"))

@@ -15,6 +15,8 @@ struct AudioView: View {
     @State private var urlInput = ""
     @State private var isImporting = false
     @State private var importedSize: String?
+    @State private var isCopying = false
+    @State private var importError: String?
     
     var body: some View {
         @Bindable var userConfig = userConfig
@@ -105,6 +107,15 @@ struct AudioView: View {
         .onAppear {
             calcAudioDbSize()
         }
+        .disabled(isCopying)
+        .overlay {
+            if isCopying { LoadingOverlay("Importing...") }
+        }
+        .alert("Could not import the audio database", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
+        }
         .navigationTitle("Audio")
     }
     
@@ -119,13 +130,22 @@ struct AudioView: View {
     }
     
     private func importAudioDb(result: Result<URL, Error>) {
-        guard let sourceURL = try? result.get(),
-              let _ = try? BookStorage.copySecurityScopedFile(from: sourceURL, to: LocalFileServer.localAudioPath) else {
-            return
+        isCopying = true
+        Task {
+            do {
+                try await Self.installAudioDb(from: result.get())
+            } catch {
+                importError = "The database already on this device was kept. \(error.localizedDescription)"
+            }
+            isCopying = false
+            calcAudioDbSize()
         }
-        var url = audioDbURL
+    }
+
+    /// These databases can be several gigabytes, on a drive or a network share.
+    @concurrent nonisolated private static func installAudioDb(from source: URL) async throws {
+        var url = try BookStorage.copySecurityScopedFile(from: source, to: LocalFileServer.localAudioPath)
         try? url.excludeFromBackup()
-        calcAudioDbSize()
     }
     
     private func calcAudioDbSize() {

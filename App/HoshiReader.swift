@@ -34,8 +34,13 @@ struct SeiunApp: App {
         }
         if let books = try? BookStorage.getBooksDirectory() {
             HttpSyncPayloadCodec().recoverInterruptedReplacements(booksDirectory: books)
-            // A manga import the app was closed during leaves its whole staged volume behind.
-            BookStorage.removeInterruptedStaging(in: books, prefix: MokuroImporter.stagingPrefix)
+            // An import, sync or deletion the app was closed during leaves a whole book behind.
+            for prefix in BookStorage.unfinishedPrefixes { BookStorage.removeInterruptedStaging(in: books, prefix: prefix) }
+        }
+        if let appDirectory = try? BookStorage.getAppDirectory() {
+            for folder in ["Audio", "Fonts"] {
+                BookStorage.removeInterruptedStaging(in: appDirectory.appendingPathComponent(folder), prefix: BookStorage.replacementPrefix)
+            }
         }
         WebViewPreloader.shared.warmup()
         _ = DictionaryManager.shared
