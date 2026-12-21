@@ -228,8 +228,12 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         let unfinished = term.appendingPathComponent("Unfinished-\(UUID().uuidString)")
         try fm.createDirectory(at: unfinished, withIntermediateDirectories: true)
         try fm.copyItem(at: index, to: unfinished.appendingPathComponent("index.json"))
+        // Every file is there and can be read, but the index makes no sense.
+        let corrupt = term.appendingPathComponent("Corrupt-\(UUID().uuidString)")
+        try fm.copyItem(at: installed, to: corrupt)
+        try Data("not json".utf8).write(to: corrupt.appendingPathComponent("index.json"))
         defer {
-            for url in [archive, staging, installed, unfinished] { try? fm.removeItem(at: url) }
+            for url in [archive, staging, installed, unfinished, corrupt] { try? fm.removeItem(at: url) }
             if let previous { try? previous.write(to: config, options: .atomic) } else { try? fm.removeItem(at: config) }
             manager.loadDictionaries()
             manager.rebuildLookupQuery()
@@ -237,6 +241,7 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         func shown() -> DictionaryInfo? { manager.termDictionaries.first { $0.path.lastPathComponent == name } }
         manager.loadDictionaries()
         XCTAssertFalse(fm.fileExists(atPath: unfinished.path), "an import that never finished is still removed")
+        XCTAssertFalse(fm.fileExists(atPath: corrupt.path), "one that can never be shown is not left taking up space")
         manager.toggleDictionary(id: try XCTUnwrap(shown()).id, enabled: false, type: .term)
 
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: index.path)

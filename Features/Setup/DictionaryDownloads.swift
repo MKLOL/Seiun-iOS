@@ -19,14 +19,18 @@ nonisolated extension YomitanDownload {
         }
     }
 
-    /// True only when part of the dictionary is known not to exist, as after an import the app
-    /// was closed during. Before the first unlock after a restart its files are there but cannot
-    /// be read, and that must never pass for a missing file.
+    /// True only when the dictionary is known to be incomplete, as after an import the app was
+    /// closed during: a part does not exist or is empty, or its index was read and makes no sense.
+    /// Before the first unlock after a restart the files are there but cannot be read, and that
+    /// must never pass for a damaged dictionary.
     static func isUnfinished(at directory: URL) -> Bool {
-        ["index.json", ".hoshidicts_1", "blobs.bin", "hash.table"].contains { name in
+        let incomplete = ["index.json", ".hoshidicts_1", "blobs.bin", "hash.table"].contains { name in
             var info = stat()
-            return lstat(directory.appendingPathComponent(name).path(percentEncoded: false), &info) != 0 && errno == ENOENT
+            guard lstat(directory.appendingPathComponent(name).path(percentEncoded: false), &info) == 0 else { return errno == ENOENT }
+            return info.st_size == 0 && name != ".hoshidicts_1"
         }
+        guard !incomplete, let index = try? Data(contentsOf: directory.appendingPathComponent("index.json")) else { return incomplete }
+        return (try? JSONDecoder().decode(DictionaryIndex.self, from: index)) == nil
     }
 
     static func index(from url: URL) async throws -> DictionaryIndex {
