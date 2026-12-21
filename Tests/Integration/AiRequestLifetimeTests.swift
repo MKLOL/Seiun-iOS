@@ -100,6 +100,52 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         XCTAssertFalse(controller.isShowingPretranslation)
     }
 
+    /// Every provider reports a reply that ended at a length limit in its own way. Such a reply is
+    /// shown and saved with a note, and is an error when no answer had begun.
+    @MainActor func testAReplyCutOffAtALengthLimitSaysSoAndIsSavedThatWay() async throws {
+        func anthropic(_ text: String, _ reason: String) throws -> String {
+            try AnthropicChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
+                "content": text.isEmpty ? [] : [["type": "text", "text": text]], "stop_reason": reason]))
+        }
+        func openAi(_ text: String, _ reason: String) throws -> String {
+            try OpenAiChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
+                "choices": [["message": ["content": text], "finish_reason": reason]]]))
+        }
+        func gemini(_ text: String, _ reason: String) throws -> String {
+            try GeminiChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
+                "candidates": [["content": text.isEmpty ? ["role": "model"] : ["parts": [["text": text]]], "finishReason": reason]]]))
+        }
+        let clients: [(name: String, parse: (String, String) throws -> String, complete: String, limits: [String])] = [
+            ("Anthropic", anthropic, "end_turn", ["max_tokens", "model_context_window_exceeded"]),
+            ("OpenAI", openAi, "stop", ["length"]),
+            ("Gemini", gemini, "STOP", ["MAX_TOKENS"]),
+        ]
+        for client in clients {
+            XCTAssertEqual(try client.parse("The cat sleeps.", client.complete), "The cat sleeps.", client.name)
+            for limit in client.limits {
+                let reply = try client.parse("The cat", limit)
+                XCTAssertTrue(reply.hasPrefix("The cat\n"), client.name)
+                let shown = String(try TranslationMarkdownParser().attributedString(for: AiThinkingTextSanitizer.strip(reply)).characters)
+                XCTAssertTrue(shown.contains("This reply was cut off"), "\(client.name): \(shown)")
+                // A model can spend the whole limit before it answers.
+                for empty in ["", "<think>The bubble says"] {
+                    XCTAssertThrowsError(try client.parse(empty, limit), client.name) { error in
+                        XCTAssertTrue(error.localizedDescription.contains("length limit"), "\(client.name): \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+
+        let (settings, book, root) = try translationFixture()
+        let controller = MangaAiController(settings: settings, isWorker: true) { _, _, _, _, _ in try anthropic("The cat", "max_tokens") }
+        controller.ask(bubbleText: "猫が", book: book)
+        try await finished(controller)
+        guard case .result(let entry) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertTrue(entry.response.contains("This reply was cut off"))
+        let saved = AiChatHistoryStore.shared.load(folder: root.lastPathComponent).entries
+        XCTAssertEqual(saved.map(\.response), [entry.response], "the saved reply carries the note as well")
+    }
+
     /// A book folder in the library and settings allowed to translate with a made-up key.
     @MainActor private func translationFixture() throws -> (AiChatSettingsStore, BookMetadata, URL) {
         let folder = "AiRequestTest-\(UUID().uuidString)", suite = folder

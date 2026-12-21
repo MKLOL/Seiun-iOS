@@ -88,6 +88,10 @@ nonisolated struct GeminiChatClient {
             }
             throw GeminiError(message: "Google (Gemini) request failed (HTTP \(code)).")
         }
+        return try Self.parseResponse(data)
+    }
+
+    static func parseResponse(_ data: Data) throws -> String {
         guard let decoded = try? JSONDecoder().decode(GenerateResponse.self, from: data) else {
             throw GeminiError(message: "Could not read the Google (Gemini) response.")
         }
@@ -98,6 +102,10 @@ nonisolated struct GeminiChatClient {
             }
         }
         reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        if decoded.candidates.contains(where: { $0.finishReason == "MAX_TOKENS" }) {
+            guard let marked = CloudChat.markCutOff(reply) else { throw GeminiError(message: CloudChat.cutOffBeforeAnswer) }
+            return marked
+        }
         guard !reply.isEmpty else {
             throw GeminiError(message: "Google (Gemini) returned an empty response.")
         }
@@ -148,8 +156,12 @@ nonisolated struct GeminiChatClient {
         }
         private enum CodingKeys: String, CodingKey { case candidates }
     }
-    private struct Candidate: Decodable { let content: ResponseContent? }
-    private struct ResponseContent: Decodable { let parts: [ResponsePart] }
+    private struct Candidate: Decodable {
+        let content: ResponseContent?
+        let finishReason: String?
+    }
+    /// A candidate that ran out of tokens while thinking has content without any parts.
+    private struct ResponseContent: Decodable { let parts: [ResponsePart]? }
     private struct ResponsePart: Decodable { let text: String? }
     private struct ErrorEnvelope: Decodable { let error: ApiError? }
     private struct ApiError: Decodable { let message: String? }

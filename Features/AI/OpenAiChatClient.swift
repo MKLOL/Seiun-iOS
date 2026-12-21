@@ -165,6 +165,10 @@ nonisolated struct OpenAiChatClient {
             throw OpenAiError(message: "Could not read the \(serviceName) response.")
         }
         let content = response.choices.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if response.choices.first?.finishReason == "length" {
+            guard let marked = CloudChat.markCutOff(content ?? "") else { throw OpenAiError(message: CloudChat.cutOffBeforeAnswer) }
+            return marked
+        }
         guard let content, !content.isEmpty else {
             throw OpenAiError(message: "\(serviceName) returned an empty response.")
         }
@@ -236,6 +240,12 @@ nonisolated struct OpenAiChatClient {
 
     private struct Choice: Decodable {
         let message: ChoiceMessage?
+        let finishReason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case message
+            case finishReason = "finish_reason"
+        }
     }
 
     private struct ChoiceMessage: Decodable {

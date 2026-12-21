@@ -150,6 +150,10 @@ nonisolated struct AnthropicChatClient {
             .compactMap { $0.text }
             .joined()
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if response.stopReason == "max_tokens" || response.stopReason == "model_context_window_exceeded" {
+            guard let marked = CloudChat.markCutOff(text) else { throw AnthropicError(message: CloudChat.cutOffBeforeAnswer) }
+            return marked
+        }
         guard !text.isEmpty else {
             // A safety refusal returns 200 with stop_reason "refusal" and no text.
             if response.stopReason == "refusal" {

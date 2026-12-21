@@ -205,6 +205,18 @@ nonisolated enum ChatModelCatalog {
 /// Routes a translation request to the right client for a provider's wire format. `nonisolated` so
 /// it can run off the main actor from the controller's background task.
 nonisolated enum CloudChat {
+    /// Shown when a length limit ended a reply before any of the answer was written.
+    static let cutOffBeforeAnswer = "The reply reached the model's length limit before it gave an answer."
+
+    /// A reply that a length limit cut short says so, wherever it is shown, saved or synced, and
+    /// so never passes for a complete one. Nil when it ends before the answer begins.
+    static func markCutOff(_ reply: String) -> String? {
+        // Without the thinking: an unclosed tag would hide the note along with it.
+        let answer = AiThinkingTextSanitizer.strip(reply)
+        guard !answer.isEmpty else { return nil }
+        return answer + "\n\n---\n\n**This reply was cut off because it reached the model's length limit.**"
+    }
+
     static func complete(provider: ChatProvider, apiKey: String, model: String,
                          prompt: String, bubbleText: String) async throws -> String {
         switch provider.wireFormat {
