@@ -58,12 +58,16 @@ nonisolated enum VideoSpeechAudio {
         guard source.isFileURL, try ContentHash.movie(at: source) == movie.id else {
             throw SpeechTranscriptionError.unreadableAudio
         }
-        return try await extract(source, folder: folder, selection: selection)
+        let audio = try await extract(source, folder: folder, selection: selection)
+        // Losing the file partway, as with a drive, only ends the recording early. Subtitles for
+        // part of a movie must not be saved as if they were complete.
+        guard (try? ContentHash.movie(at: source)) == movie.id else { throw SpeechTranscriptionError.unreadableAudio }
+        return audio
     }
 
     /// Export only the audio track. AVFoundation handles native containers and preserves
     /// track timing. VLC can demux the reader's MKV and WebM files on the same device.
-    @concurrent static func extract(_ source: URL, folder: URL, selection: Int?) async throws -> URL {
+    @concurrent static func extract(_ source: URL, folder: URL, selection: Int?, polling: Duration = .milliseconds(150)) async throws -> URL {
         try Task.checkCancellation()
         let asset = AVURLAsset(url: source)
         let output = folder.appendingPathComponent("Speech.m4a")
@@ -95,7 +99,7 @@ nonisolated enum VideoSpeechAudio {
         }
         try Task.checkCancellation()
         let wav = folder.appendingPathComponent("Speech.wav")
-        try await exportWithVLC(source, output: wav, selection: selection)
+        try await exportWithVLC(source, output: wav, selection: selection, polling: polling)
         guard let file = try? AVAudioFile(forReading: wav), file.length > 0 else {
             throw SpeechTranscriptionError.unreadableAudio
         }
@@ -104,7 +108,7 @@ nonisolated enum VideoSpeechAudio {
 
     @MainActor private static let audioLibrary = VLCLibrary(options: ["--quiet", "--aout=adummy,none", "--no-video"])
 
-    @MainActor private static func exportWithVLC(_ source: URL, output: URL, selection: Int?) async throws {
+    @MainActor private static func exportWithVLC(_ source: URL, output: URL, selection: Int?, polling: Duration) async throws {
         guard let media = VLCMedia(url: source), !output.path.contains("'") else {
             throw SpeechTranscriptionError.unreadableAudio
         }
@@ -117,13 +121,18 @@ nonisolated enum VideoSpeechAudio {
         let player = VLCMediaPlayer(library: audioLibrary)
         player.media = media
         player.play()
-        var lastTime = Int32(-1)
-        var changed = ContinuousClock.now
+        var lastTime = Int32(-1), opened = false
+        let began = ContinuousClock.now
+        var changed = began
         do {
             while true {
-                try await Task.sleep(for: .milliseconds(150))
-                if player.state == .stopped { break }
-                if player.state == .error { throw SpeechTranscriptionError.unreadableAudio }
+                try await Task.sleep(for: polling)
+                // VLC still reports stopped for a moment after play. Only a file that was opened has
+                // a length, so a stop before that is the end only if nothing follows.
+                let state = player.state
+                if state != .stopped || media.length.intValue > 0 { opened = true }
+                if state == .stopped, opened || began.duration(to: .now) > .seconds(2) { break }
+                if state == .error { throw SpeechTranscriptionError.unreadableAudio }
                 let time = player.time.intValue
                 if time != lastTime { changed = .now; lastTime = time }
                 if changed.duration(to: .now) > .seconds(45) { throw SpeechTranscriptionError.unreadableAudio }

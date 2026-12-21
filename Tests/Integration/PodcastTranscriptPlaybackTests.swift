@@ -436,6 +436,50 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         #endif
     }
 
+    /// AVFoundation does not open an MKV, so VLC reads its audio. These bytes are a WAV that only VLC
+    /// recognises by its contents.
+    @MainActor func testVideoAudioReadByVLCIsNeitherGivenUpAtItsStartNorCutShort() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        func folder() throws -> URL {
+            let url = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
+        // Looking at VLC at once meets the stopped state it has before it opens the file.
+        let short = media.appendingPathComponent("short.mkv")
+        try Self.silentWAV(seconds: 3).write(to: short)
+        for _ in 0..<10 {
+            let audio = try await VideoSpeechAudio.extract(short, folder: folder(), selection: nil, polling: .zero)
+            XCTAssertEqual(audio.pathExtension, "wav", "VLC read it")
+            let file = try AVAudioFile(forReading: audio)
+            XCTAssertEqual(Double(file.length) / file.fileFormat.sampleRate, 3, accuracy: 0.2)
+        }
+
+        let long = media.appendingPathComponent("long.mkv")
+        try Self.silentWAV(seconds: 7200).write(to: long)
+        let movie = LocalMovie(id: try ContentHash.movie(at: long), title: "Long", bookmark: Data(), localVideoFile: "long.mkv", addedAt: Date())
+        let complete = try AVAudioFile(forReading: await VideoSpeechAudio.prepare(movie, root: root, folder: folder(), selection: nil))
+        XCTAssertEqual(Double(complete.length) / complete.fileFormat.sampleRate, 7200, accuracy: 1)
+
+        // The rest of the file disappears while it is being read.
+        let output = try folder()
+        let job = Task { try await VideoSpeechAudio.prepare(movie, root: root, folder: output, selection: nil) }
+        let wav = output.appendingPathComponent("Speech.wav")
+        func written() -> Int { (try? FileManager.default.attributesOfItem(atPath: wav.path)[.size] as? Int) ?? 0 }
+        for _ in 0..<2000 where written() < 100_000 { try await Task.sleep(for: .milliseconds(2)) }
+        let handle = try FileHandle(forWritingTo: long)
+        try handle.truncate(atOffset: 1_000_000)
+        try handle.close()
+        do {
+            let audio = try await job.value
+            let file = try AVAudioFile(forReading: audio)
+            XCTFail("\(Double(file.length) / file.fileFormat.sampleRate) of 7200 seconds were taken for the whole movie")
+        } catch { XCTAssertEqual(error as? SpeechTranscriptionError, .unreadableAudio) }
+    }
+
     /// iOS 26 can fail at the end of an exact ten-second M4A when the recognizer
     /// reads the file itself. Exercise our decoder without downloading a speech model.
     func testSpeechInputDrainsExactDurationAACIncludingItsFinalPartialBuffer() async throws {
