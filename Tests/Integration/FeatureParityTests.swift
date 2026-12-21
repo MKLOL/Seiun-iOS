@@ -252,6 +252,49 @@ nonisolated final class FeatureParityTests: XCTestCase {
         XCTAssertGreaterThan(ReadingStatisticsStore.reading(root: root).reduce(0) { $0 + $1.readingTime }, 0)
     }
 
+    /// UIKit drops a reader presented while a sheet is closing. The shelf, and the Open In files
+    /// waiting for the reader to close, must not go on treating it as open.
+    @MainActor func testAReaderThatCouldNotBePresentedDoesNotCountAsOpen() async throws {
+        let setting = UserDefaults.standard.object(forKey: ScreenAwake.settingKey)
+        UserDefaults.standard.set(true, forKey: ScreenAwake.settingKey)
+        ScreenAwake.reset()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let presenter = UIViewController(), sheet = UIViewController()
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        let readerWindow = ReaderWindow()
+        defer {
+            readerWindow.dismiss()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+            UserDefaults.standard.set(setting, forKey: ScreenAwake.settingKey)
+            ScreenAwake.reset()
+        }
+        await withCheckedContinuation { continuation in
+            presenter.present(sheet, animated: false) { continuation.resume() }
+        }
+        sheet.dismiss(animated: true)
+        readerWindow.present(content: { Text("Reader") }, onDismiss: {})
+        try await waitUntil { presenter.presentedViewController == nil }
+        try await waitUntil { !readerWindow.isPresenting }
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "no reader is open to keep the screen on")
+
+        // While a sheet is still opening UIKit only delays the reader, which then is open.
+        let opening = UIViewController()
+        presenter.present(opening, animated: true)
+        readerWindow.present(content: { Text("Reader") }, onDismiss: {})
+        try await waitUntil { opening.presentedViewController != nil }
+        XCTAssertTrue(readerWindow.isPresenting)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        let dismissed = expectation(description: "reader dismissed")
+        readerWindow.dismiss { dismissed.fulfill() }
+        await fulfillment(of: [dismissed], timeout: 5)
+        try await waitUntil { !readerWindow.isPresenting }
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
     @MainActor func testBothEpubReadersPreserveSharedTypographyRubyAndBaseText() async throws {
         let defaults = UserDefaults.standard
         let keys = ["selectedFont", "fontSize", "readerHideFurigana", "verticalWriting", "layoutAdvanced"]

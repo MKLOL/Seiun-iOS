@@ -41,6 +41,12 @@ extension EnvironmentValues {
     }
 }
 
+/// Reports when the reader's controller is gone, however that came about.
+private final class ReaderHostingController: UIHostingController<AnyView> {
+    var onEnd: (() -> Void)?
+    isolated deinit { onEnd?() }
+}
+
 @Observable @MainActor
 final class ReaderWindow {
     @ObservationIgnored private weak var hostController: UIViewController?
@@ -67,13 +73,21 @@ final class ReaderWindow {
         let dismiss: () -> Void = { self.dismiss(onDismiss: onDismiss) }
         let lifetime = ReaderWindowLifetime()
         self.lifetime = lifetime
-        let host = UIHostingController(rootView: AnyView(content()
+        let host = ReaderHostingController(rootView: AnyView(content()
             .environment(\.openURL, OpenURLAction { _ in .discarded })
             .environment(\.dismissReader, dismiss)
             .environment(\.readerWindowLifetime, lifetime)))
         host.modalPresentationStyle = .overFullScreen
         host.modalPresentationCapturesStatusBarAppearance = true
         host.view.alpha = 0
+        // UIKit refuses to present over a sheet that is still closing, and nobody then dismisses
+        // this reader. It must not count as open, or Open In files wait for it forever.
+        host.onEnd = { [weak self, weak lifetime] in
+            guard let self, let lifetime, self.lifetime === lifetime else { return }
+            ScreenAwake.readerClosed()
+            lifetime.close()
+            self.lifetime = nil
+        }
         self.hostController = host
         ScreenAwake.readerOpened()
         
