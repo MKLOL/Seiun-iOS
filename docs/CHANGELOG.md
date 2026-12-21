@@ -59,7 +59,7 @@
 
 ### Fixed
 
-- Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
+- Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; for an EPUB the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
 - Books deleted while signed out, or under another sync account, are no longer deleted from the account you connect next. A book another device imported after you deleted it here comes back instead of being deleted again.
 - A backup can be restored when it holds a book that was still syncing, or a damaged one. The rest is restored and damaged books are named. Backups also leave out partial downloads, which could be gigabytes.
 - A book you bring back by restoring a backup stays: sync no longer deletes it again, and your other devices get it back too.
