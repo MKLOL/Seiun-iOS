@@ -1053,10 +1053,12 @@ private nonisolated final class MemoryPeak: @unchecked Sendable {
     private let lock = NSLock(), done = DispatchSemaphore(value: 0)
     private var highest = 0, running = true
     init() {
-        Thread.detachNewThread { [self] in
+        let sampler = Thread { [self] in
             while lock.withLock({ highest = max(highest, Self.footprint()); return running }) { usleep(1000) }
             done.signal()
         }
+        sampler.qualityOfService = .userInteractive // the test waits for it
+        sampler.start()
     }
     func stop() -> Int {
         lock.withLock { running = false }
