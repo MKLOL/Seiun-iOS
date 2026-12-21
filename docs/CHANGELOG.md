@@ -59,6 +59,19 @@
 
 ### Fixed
 
+- Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
+- Books deleted while signed out, or under another sync account, are no longer deleted from the account you connect next. A book another device imported after you deleted it here comes back instead of being deleted again.
+- A backup can be restored when it holds a book that was still syncing, or a damaged one. The rest is restored and damaged books are named. Backups also leave out partial downloads, which could be gigabytes.
+- A book you bring back by restoring a backup stays: sync no longer deletes it again, and your other devices get it back too.
+- Dictionaries are no longer deleted when iOS starts the app before the device is first unlocked after a restart.
+- Moving a book to a shelf, or creating, reordering or deleting a shelf during a sync, no longer undoes shelf changes that had just arrived from another device.
+- Books over 900 MB continue an interrupted download where it stopped instead of starting over, and hashing a large book no longer uses as much memory as the book's size.
+- Replacing a synced book checks for free space before downloading it. A replacement the server cannot take is refused once instead of being packed again on every sync.
+- Importing a word-audio database keeps the old one until the new one is fully copied, shows progress, and reports a failure.
+- One damaged book no longer stops the reading time of your other books from being uploaded.
+- Reader settings keep saving and syncing after the device's clock was set ahead and then corrected.
+- A manga imported from Files after its download failed appears on the shelf at once.
+- Storage Cleanup also finds what interrupted EPUB, link and Anki imports and interrupted book syncs leave behind.
 - **Foldable / iPhone Duo layout and orientation**: unfolded wide screens now allow landscape rotation, keep the tab bar unobstructed, adapt dictionary and AI popups to the live window size (capping full-width popups at 600 pt), preserve search text, manga scroll/zoom, and podcast transcript scroll anchors across live fold/unfold and rotation, and dismiss stale lookups or overlays cleanly on resize.
 - **Whole-app stability and reliability hardening**: serialized `AVAudioSession` work off the main thread across video, podcasts, audiobooks, and dictionary audio; hardened EPUB/manga WebView recreation, highlights, font downloads, and corrupt-book skipping; hardened Dictionary/Anki backup imports, local media server locking, popup crash reload, and AI offline fallback; hardened backup/restore symlink rejection, interrupted-restore recovery, background download reattachment and 4xx resume cleanup, CloudKit statistics batching/retry/QoS, and atomic local podcast saves.
 - Video playback now shares audio ownership (`LongFormAudioCoordinator`) and screen-awake ownership (`ScreenAwake`) with Japanese Podcasts, audiobooks, and on-device transcription; paused foreground recovery leaves other playing audio undisturbed; background suspension stops the playback tick timer; prepared subtitle furigana is reused lazily on cue changes.
