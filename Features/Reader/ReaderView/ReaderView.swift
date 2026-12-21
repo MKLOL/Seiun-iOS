@@ -415,8 +415,12 @@ struct ReaderView: View {
                     if oldSize != .zero && oldSize != newSize {
                         viewModel.clearSelection()
                         viewModel.closePopups()
-                        topSafeArea = UIApplication.topSafeArea
-                        bottomSafeArea = UIApplication.bottomSafeArea
+                        // Halfway through a fold the window still has the insets of its other shape.
+                        // They have settled by the next turn of the main queue.
+                        DispatchQueue.main.async {
+                            topSafeArea = UIApplication.topSafeArea
+                            bottomSafeArea = UIApplication.bottomSafeArea
+                        }
                     }
                 }
             }

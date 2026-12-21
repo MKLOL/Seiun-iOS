@@ -346,25 +346,11 @@ final class IPhoneDuoUITests: XCTestCase {
             hinge.angle = 0
             XCUIDevice.shared.orientation = .portrait
         }
-        let title = "DuoLongParagraph"
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(title + ".epub")
-        try XCTUnwrap(Data(base64Encoded: Self.longParagraphBook, options: .ignoreUnknownCharacters)).write(to: file)
-
         let app = XCUIApplication()
-        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
-        app.launchArguments += ["-continuousMode", "<true/>", "-verticalWriting", "<false/>"]
         hinge.angle = 0
         XCUIDevice.shared.orientation = .portrait
-        app.launch()
-        XCTAssertTrue(tabButton("Books", in: app).waitForExistence(timeout: 20), app.debugDescription)
-        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
-        if !book.waitForExistence(timeout: 2) { app.open(file) }
-        XCTAssertTrue(book.waitForExistence(timeout: 30), app.debugDescription)
-        book.tap()
-
+        let paragraph = try openLongParagraph(in: app, continuous: true)
         let page = app.webViews.firstMatch
-        let paragraph = page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1の1。")).firstMatch
-        XCTAssertTrue(paragraph.waitForExistence(timeout: 20), app.debugDescription)
         /// How much of the first paragraph has scrolled off the top, from 0 to 1. XCUITest does not
         /// report this for text scrolled sideways; ReaderLifetimeTests covers vertical writing.
         func place() -> Double {
@@ -388,6 +374,57 @@ final class IPhoneDuoUITests: XCTestCase {
         hinge.angle = 0
         XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected the cover display: \(canvasSize(in: app))")
         XCTAssertTrue(wait(15) { abs(place() - before) < 0.05 }, "Folding moved the page from \(before) to \(place())")
+    }
+
+    /// The page takes up as much of the display it was unfolded onto as it does when opened there.
+    @MainActor func testBookFillsTheInnerDisplayAfterUnfolding() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let app = XCUIApplication()
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        _ = try openLongParagraph(in: app, continuous: false)
+        let page = app.webViews.firstMatch
+        let folded = page.frame
+
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected the inner display: \(canvasSize(in: app))")
+        _ = wait(3) { false }
+        let unfolded = page.frame
+        capture(app, "duo-24-unfolded-book")
+        hinge.angle = 0
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected the cover display: \(canvasSize(in: app))")
+        _ = wait(3) { false }
+        XCTAssertEqual(page.frame, folded, "Folding again should give the cover display's page")
+
+        app.terminate()
+        hinge.angle = .pi
+        _ = try openLongParagraph(in: app, continuous: false)
+        XCTAssertEqual(unfolded.minY, page.frame.minY, accuracy: 1, "The page starts lower than when it is opened unfolded")
+        XCTAssertEqual(unfolded.height, page.frame.height, accuracy: 1)
+        XCTAssertEqual(unfolded.width, page.frame.width, accuracy: 1)
+    }
+
+    /// Launches the app and opens the made-up book below. Returns its first paragraph.
+    @MainActor private func openLongParagraph(in app: XCUIApplication, continuous: Bool) throws -> XCUIElement {
+        let title = "DuoLongParagraph"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(title + ".epub")
+        try XCTUnwrap(Data(base64Encoded: Self.longParagraphBook, options: .ignoreUnknownCharacters)).write(to: file)
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchArguments = ["-continuousMode", continuous ? "<true/>" : "<false/>", "-verticalWriting", "<false/>"]
+        app.launch()
+        XCTAssertTrue(tabButton("Books", in: app).waitForExistence(timeout: 20), app.debugDescription)
+        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        if !book.waitForExistence(timeout: 2) { app.open(file) }
+        XCTAssertTrue(book.waitForExistence(timeout: 30), app.debugDescription)
+        book.tap()
+        let paragraph = app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1の1。")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 20), app.debugDescription)
+        return paragraph
     }
 
     /// An EPUB of made-up text: one chapter of three paragraphs, each 40 numbered sentences without
