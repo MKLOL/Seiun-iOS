@@ -74,17 +74,20 @@ nonisolated struct BookSyncVideoStore: Sendable {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// File providers may return fewer bytes than requested before EOF.
+    /// File providers may return fewer bytes than requested before EOF. FileHandle autoreleases
+    /// what it reads, so without a pool of its own a loop over a movie keeps every part in memory.
     private static func readPart(_ reader: FileHandle, count: Int) throws -> Data {
-        guard var bytes = try reader.read(upToCount: count), !bytes.isEmpty else { throw VideoTransferError.changed }
-        while bytes.count < count {
-            try Task.checkCancellation()
-            guard let more = try reader.read(upToCount: count - bytes.count), !more.isEmpty else {
-                throw VideoTransferError.changed
+        try autoreleasepool {
+            guard var bytes = try reader.read(upToCount: count), !bytes.isEmpty else { throw VideoTransferError.changed }
+            while bytes.count < count {
+                try Task.checkCancellation()
+                guard let more = try reader.read(upToCount: count - bytes.count), !more.isEmpty else {
+                    throw VideoTransferError.changed
+                }
+                bytes.append(more)
             }
-            bytes.append(more)
+            return bytes
         }
-        return bytes
     }
 
     /// A drive file can change in place after the first pass. Pin each segment

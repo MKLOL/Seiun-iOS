@@ -566,6 +566,35 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(result.received, result.sent)
     }
 
+    /// A movie can be larger than the memory the app may use. The second pass finds every part on
+    /// the server already, so nothing between two reads waits for the network.
+    @MainActor func testBookSyncReadsALargeVideoOnePartAtATime() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Large.mp4"), subtitle = folder.appendingPathComponent("Large.srt")
+        // Sparse: it takes no room on disk, and reading it still fills memory.
+        XCTAssertTrue(FileManager.default.createFile(atPath: video.path, contents: nil))
+        let writer = try FileHandle(forWritingTo: video)
+        try writer.truncate(atOffset: UInt64(16 * BookSyncVideo.partBytes))
+        try writer.close()
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let added = await library.importURLs([video, subtitle], storage: .external)
+        XCTAssertNil(library.error)
+        let movie = try XCTUnwrap(library.movies.first { $0.id == added?.id })
+        let track = try XCTUnwrap(library.track(for: movie))
+        let source = VideoTransferSource(movie: movie, root: library.root, track: track, lines: [track.cues[0].id: "I like cats."])
+        let cloud = BookSyncVideoStore(transport: MemoryVideoKV(keepsBodies: false))
+        for pass in ["first upload", "repeated upload"] {
+            let before = MemoryPeak.footprint(), peak = MemoryPeak()
+            let entry = try await cloud.upload(source) { _ in }
+            let used = peak.stop() - before
+            XCTAssertEqual(entry.partCount, 16)
+            print("Book Sync memory, \(pass): \(used / 1_048_576) MB above the start for \(entry.bytes / 1_048_576) MB")
+            XCTAssertLessThan(used, 6 * BookSyncVideo.partBytes, "The \(pass) held the file in memory")
+        }
+    }
+
     @MainActor func testBookSyncUploadsLinesWithABlankLineInside() async throws {
         let ass = """
         [Events]
@@ -783,9 +812,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 /// A library account held in memory. Like the sync server, it reports each body's SHA-256.
 private actor MemoryVideoKV: HttpSyncKvTransport {
     private(set) var bodies: [String: Data] = [:]
+    private var etags: [String: String] = [:]
+    private let keepsBodies: Bool
+    init(keepsBodies: Bool = true) { self.keepsBodies = keepsBodies }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
-        bodies[key] = body
-        return .init(key: key, lastModified: "", etag: "sha256:" + ContentHash.data(body), size: body.count)
+        let etag = "sha256:" + ContentHash.data(body)
+        etags[key] = etag
+        if keepsBodies { bodies[key] = body }
+        return .init(key: key, lastModified: "", etag: etag, size: body.count)
     }
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
         try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL))
@@ -799,8 +833,36 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
         return .init(contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data(body))
     }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
-        .init(keys: bodies.filter { $0.key.hasPrefix(prefix ?? "") }
-            .map { .init(key: $0.key, lastModified: "", etag: "sha256:" + ContentHash.data($0.value), size: $0.value.count) })
+        .init(keys: etags.filter { $0.key.hasPrefix(prefix ?? "") }
+            .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: bodies[$0.key]?.count) })
     }
-    func delete(key: String) async throws { bodies[key] = nil }
+    func delete(key: String) async throws { bodies[key] = nil; etags[key] = nil }
+}
+
+/// The most memory the process holds while a block runs, sampled from a thread of its own: the
+/// system's own peak covers the whole life of the process.
+private nonisolated final class MemoryPeak: @unchecked Sendable {
+    private let lock = NSLock(), done = DispatchSemaphore(value: 0)
+    private var highest = 0, running = true
+    init() {
+        Thread.detachNewThread { [self] in
+            while lock.withLock({ highest = max(highest, Self.footprint()); return running }) { usleep(1000) }
+            done.signal()
+        }
+    }
+    func stop() -> Int {
+        lock.withLock { running = false }
+        done.wait()
+        return highest
+    }
+    static func footprint() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return status == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+    }
 }
