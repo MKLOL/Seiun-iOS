@@ -583,7 +583,9 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                         try checkCurrent()
                     }
                     readThisPass.insert(meta.key)
-                    index.applied[meta.key] = fetched.etag
+                    // Applied only when every row was saved. Which ones were not is not kept across
+                    // launches, so the month is read again before anything replaces it.
+                    index.applied[meta.key] = unsavedError == nil ? fetched.etag : nil
                     index.hashes[meta.key] = sha(fetched.body)
                     if let unsavedError {
                         fail(meta.key, meta.etag, unsavedError)
@@ -654,7 +656,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                         noteUploaded(response, key: key, scope: scope, observed: listing[key])
                         try await HttpStatisticsDisk.cache(shard.body, key: key, scope: scope, booksDirectory: booksDirectory)
                         try checkCurrent()
-                        index.applied[key] = response.etag; index.hashes[key] = shard.sha
+                        index.applied[key] = unsaved.isEmpty ? response.etag : nil; index.hashes[key] = shard.sha
                         if unsaved.isEmpty { failures.removeValue(forKey: key) } else { failures[key]?.etag = response.etag }
                         listedAfter[key] = Self.listed(response)
                     } catch { try checkCurrent(); fail(key, listing[key]?.etag, error) }

@@ -150,6 +150,37 @@ nonisolated final class ReaderPreferencesParityTests: XCTestCase {
         XCTAssertEqual(reopened["fontSize"]?.value, .number(24))
     }
 
+    /// With the clock two days behind, choices made at the right time look like future ones. They
+    /// must keep their dates, or an older choice from another device would win.
+    @MainActor func testAClockThatIsBehindDoesNotRedateChoices() async throws {
+        let suiteName = "clock-behind-" + UUID().uuidString
+        let isolated = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { isolated.removePersistentDomain(forName: suiteName) }
+        // From this device's view, the real time is two days ahead.
+        let real = Date().addingTimeInterval(2 * 86_400), chosen = Int64(real.timeIntervalSince1970 * 1000) - 60_000
+        isolated.set("this-device", forKey: "readerPreferencesDeviceId")
+        let records = ["fontSize": ReaderPreferenceRecord(value: .number(30), editedAt: chosen, deviceId: "this-device")]
+        isolated.set(try JSONEncoder().encode(records), forKey: "readerPreferencesJournal.v1")
+        isolated.set(real.timeIntervalSince1970, forKey: "readerPreferencesServerTime") // Noted by an earlier sync.
+        let kv = PreferencesMemoryKV()
+        await kv.listed(at: rfc3339(from: real))
+        try await kv.seed(.init(deviceId: "this-device", records: records))
+        let store = ReaderPreferencesStore(defaults: isolated)
+        let result = await HttpReaderPreferencesLane(store: store).run(transport: kv)
+        XCTAssertFalse(result.uploaded, "settings wait until the clock is right")
+        let writes = await kv.writes
+        XCTAssertEqual(writes, [])
+        func journal() throws -> [String: ReaderPreferenceRecord] {
+            try JSONDecoder().decode([String: ReaderPreferenceRecord].self, from: try XCTUnwrap(isolated.data(forKey: "readerPreferencesJournal.v1")))
+        }
+        XCTAssertEqual(try journal(), records)
+        // A server that was last written before those dates shows that they are the wrong ones.
+        await kv.listed(at: rfc3339(from: Date().addingTimeInterval(-60)))
+        let corrected = await HttpReaderPreferencesLane(store: store).run(transport: kv)
+        XCTAssertTrue(corrected.uploaded, "\(corrected.errors)")
+        XCTAssertLessThan(try XCTUnwrap(journal()["fontSize"]?.editedAt), chosen)
+    }
+
     @MainActor func testAnotherDevicesFutureRecordsAreLeftOutAndThisDevicesAreReplaced() async throws {
         let store = PreferencesMemoryStore(), kv = PreferencesMemoryKV()
         let ahead = Int64(Date().timeIntervalSince1970 * 1000) + 366 * 86_400_000
@@ -316,6 +347,8 @@ nonisolated final class ReaderPreferencesParityTests: XCTestCase {
 @MainActor private final class PreferencesMemoryStore: ReaderPreferencesSyncing {
     let deviceId = "ios-a"
     var records: [String: ReaderPreferenceRecord] = [:]
+    var now = Date()
+    func noteServerTime(_ latest: Date?) { now = max(Date(), latest ?? .distantPast) }
     func snapshot() throws -> [String: ReaderPreferenceRecord] { records }
     func merge(_ remote: [String: ReaderPreferenceRecord]) throws -> Bool {
         let old = records
@@ -329,6 +362,8 @@ private actor PreferencesMemoryKV: HttpSyncKvTransport {
     var writes: [String] = []
     func seed(_ blob: ReaderPreferencesBlob) throws { bodies[ReaderPreferencesProtocol.prefix + blob.deviceId] = try JSONEncoder().encode(blob) }
     func seedRaw(key: String, data: Data) { bodies[key] = data }
+    private var lastModified = ""
+    func listed(at date: String) { lastModified = date }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
         bodies[key] = body; writes.append(key)
         return .init(key: key, lastModified: "2026-10-31T00:00:00Z", etag: "write-\(writes.count)", size: body.count)
@@ -341,7 +376,7 @@ private actor PreferencesMemoryKV: HttpSyncKvTransport {
     }
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
-        .init(keys: bodies.keys.filter { $0.hasPrefix(prefix ?? "") }.map { .init(key: $0, lastModified: "") })
+        .init(keys: bodies.keys.filter { $0.hasPrefix(prefix ?? "") }.map { .init(key: $0, lastModified: lastModified) })
     }
     func delete(key: String) async throws { bodies.removeValue(forKey: key) }
 }

@@ -7,6 +7,9 @@ protocol ReaderPreferencesSyncing: AnyObject {
     var deviceId: String { get }
     func snapshot() throws -> [String: ReaderPreferenceRecord]
     func merge(_ records: [String: ReaderPreferenceRecord]) throws -> Bool
+    /// The time, or the server's latest write when this device's clock is behind it.
+    var now: Date { get }
+    func noteServerTime(_ latest: Date?)
 }
 
 /// The journal stores values and clocks together. Replaying it before displaying settings
@@ -40,7 +43,7 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
             do {
                 records = try JSONDecoder().decode([String: ReaderPreferenceRecord].self, from: data)
                 correctFutureRecords()
-                try ReaderPreferencesProtocol.validate(records)
+                try ReaderPreferencesProtocol.validate(records, now: now)
             } catch { readError = error }
         }
     }
@@ -57,7 +60,10 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
     /// Changes made while this device's clock was ahead stop every later one from being recorded
     /// once the clock is right. This device's own are stamped again as made now. Another device's
     /// are dropped: the setting keeps its value here until that device sends it with a real time.
-    private func correctFutureRecords(now: Date = Date()) {
+    /// A clock that is behind makes true dates look like that. The server's writes tell the two
+    /// apart, so those dates are left alone.
+    private func correctFutureRecords() {
+        let now = now
         var kept = ReaderPreferencesProtocol.withoutFutureRecords(records, now: now)
         guard kept.count != records.count,
               let clock = ReaderPreferencesProtocol.nextTimestamp(now: now, previous: kept.values.map(\.editedAt).max() ?? 0) else { return }
@@ -66,6 +72,13 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
         }
         records = kept
         try? persist()
+    }
+
+    private static let serverTimeKey = "readerPreferencesServerTime"
+    var now: Date { max(Date(), Date(timeIntervalSince1970: defaults.double(forKey: Self.serverTimeKey))) }
+    func noteServerTime(_ latest: Date?) {
+        let seconds = latest?.timeIntervalSince1970 ?? 0
+        if seconds != defaults.double(forKey: Self.serverTimeKey) { defaults.set(seconds, forKey: Self.serverTimeKey) }
     }
 
     func attach(_ config: UserConfig) {

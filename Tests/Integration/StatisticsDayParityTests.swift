@@ -465,6 +465,115 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertEqual(published["broken"], 120, damaged)
     }
 
+    /// 1. The server's month of this device holds one more day of "locked" than this device does,
+    ///    as after restoring an older backup.
+    /// 2. A pass reads the month but cannot save that day: the book's folder is read-only.
+    /// 3. The events a test chose happen, then one more pass runs with the folder still read-only.
+    /// 4. The folder works again and three more passes run.
+    /// `during` and `after` are the server's days of "locked" after steps 3 and 4, `local` this device's.
+    @MainActor private func unsavedOwnMonth(failGet: Bool, relaunch: Bool, legacyHasRow: Bool, readHealthy: Bool) async throws -> (during: Set<String>, after: Set<String>, local: Set<String>) {
+        let root = try directory(), suite = "UnsavedOwnMonth." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        func reading(_ day: String, _ seconds: Double) -> Statistics {
+            row(day, seconds: seconds, count: Int(seconds), device: "ios", stamp: Int(seconds))
+        }
+        func install(_ id: String, _ rows: [Statistics]) throws -> URL {
+            let folder = root.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try BookStorage.save(BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, syncId: id), inside: folder, as: FileNames.metadata)
+            try ReadingStatisticsStore.save(rows, root: folder, scheduleSync: false)
+            return folder
+        }
+        let locked = try install("locked", [reading("2026-10-01", 120)])
+        defer {
+            // A read-only folder cannot be emptied, so make it writable before removing the library.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let healthy = try install("healthy", [reading("2026-10-01", 60)])
+        let device = ReadingDevice(id: "ios", name: "iOS"), kv = FailingGetKV(), month = HttpStatisticsLane.prefix + "ios/2026-10.json"
+        var lane = HttpStatisticsLane(directory: root, device: device, defaults: defaults)
+
+        // Two passes, so the lane has accepted the files on disk as matching what it published
+        // (`validatedDisk`). That is what hides the missing day from the later passes.
+        for _ in 0..<2 {
+            let errors = await lane.run(transport: kv, listing: try await kv.listing(), flush: true)
+            XCTAssertEqual(errors, [])
+        }
+
+        // Step 1.
+        let published = [reading("2026-10-01", 120), reading("2026-10-05", 600)]
+        let shard = HttpStatisticsShard(deviceId: "ios", month: "2026-10", books: [
+            "locked": HttpStatisticsShardBook(title: "locked", contentType: "Epub", reading: published),
+            "healthy": HttpStatisticsShardBook(title: "healthy", contentType: "Epub", reading: [reading("2026-10-01", 60)]),
+        ])
+        _ = try await kv.put(key: month, contentType: "application/json", body: JSONEncoder().encode(shard))
+        if legacyHasRow {
+            _ = try await kv.put(key: "books/locked/statistics", contentType: "application/json",
+                                 body: JSONEncoder().encode(ReadingStatisticsBlob(syncId: "locked", entries: published)))
+        }
+        // Reads past the fake, so looking at the server never uses up a failure set for the lane.
+        func serverDays() async throws -> Set<String> {
+            let fetched = try await kv.base.get(key: month)
+            let shard = try JSONDecoder().decode(HttpStatisticsShard.self, from: try XCTUnwrap(fetched).body)
+            return Set(shard.books["locked"]?.reading.map(\.dateKey) ?? [])
+        }
+
+        // Step 2.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        let refused = await lane.run(transport: kv, listing: try await kv.listing(), flush: true, retryFailed: true)
+        XCTAssertFalse(refused.isEmpty, "the day could not be saved")
+        let kept = try await serverDays()
+        XCTAssertEqual(kept, ["2026-10-01", "2026-10-05"], "the server still has both days")
+
+        // Step 3.
+        if relaunch { lane = HttpStatisticsLane(directory: root, device: device, defaults: defaults) }
+        if readHealthy { try ReadingStatisticsStore.save([reading("2026-10-01", 90)], root: healthy, scheduleSync: false) }
+        if failGet { await kv.failNextGet(month) }
+        _ = await lane.run(transport: kv, listing: try await kv.listing(), flush: true, retryFailed: true)
+        let during = try await serverDays()
+
+        // Step 4.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        for _ in 0..<3 { _ = await lane.run(transport: kv, listing: try await kv.listing(), flush: true, retryFailed: true) }
+        let after = try await serverDays()
+        return (during, after, Set(ReadingStatisticsStore.reading(root: locked).map(\.dateKey)))
+    }
+
+    @MainActor private func checkUnsavedOwnMonth(failGet: Bool = false, relaunch: Bool = false, legacyHasRow: Bool = false, readHealthy: Bool = false) async throws {
+        let both: Set<String> = ["2026-10-01", "2026-10-05"]
+        let days = try await unsavedOwnMonth(failGet: failGet, relaunch: relaunch, legacyHasRow: legacyHasRow, readHealthy: readHealthy)
+        XCTAssertEqual(days.during, both, "on the server after the next pass")
+        XCTAssertEqual(days.after, both, "on the server once the folder can be written")
+        XCTAssertEqual(days.local, both, "on this device once the folder can be written")
+    }
+
+    /// The month counted as applied, so the day never reached this device.
+    @MainActor func testADayThatCouldNotBeSavedIsTriedAgain() async throws {
+        try await checkUnsavedOwnMonth()
+    }
+
+    /// The books with unsaved rows were remembered only in memory, while the
+    /// month was recorded on disk as applied, so the next pass publishes the month without the day.
+    @MainActor func testADayThatCouldNotBeSavedStaysOnTheServerAfterARelaunch() async throws {
+        try await checkUnsavedOwnMonth(relaunch: true)
+    }
+
+    @MainActor func testADayThatCouldNotBeSavedStaysOnTheServerAfterARelaunchWithTheOlderKey() async throws {
+        try await checkUnsavedOwnMonth(relaunch: true, legacyHasRow: true)
+    }
+
+    /// Reading another book changes the files on disk, so the month is read again. When that request
+    /// failed, the books with unsaved rows were forgotten, and the same pass published.
+    @MainActor func testADayThatCouldNotBeSavedStaysOnTheServerWhenReadingTheMonthAgainFails() async throws {
+        try await checkUnsavedOwnMonth(failGet: true, readHealthy: true)
+    }
+
+    @MainActor func testADayThatCouldNotBeSavedIsKeptWhenAnotherBookIsRead() async throws {
+        try await checkUnsavedOwnMonth(readHealthy: true)
+    }
+
     func testConsecutiveLocalReadingDatesKeepStreakAcrossTravelAfterMoreThan24Hours() throws {
         let eastern = StatisticsZone.legacyZone
         let honolulu = try XCTUnwrap(TimeZone(identifier: "Pacific/Honolulu"))
@@ -682,6 +791,25 @@ private actor DayParityKV: HttpSyncKvTransport {
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList { HttpSyncKvList(keys: bodies.keys.compactMap(metadata)) }
     func delete(key: String) async throws { bodies[key] = nil }
+}
+
+/// DayParityKV whose next GET of a chosen key fails like a lost connection.
+private actor FailingGetKV: HttpSyncKvTransport {
+    let base = DayParityKV()
+    private var failing: Set<String> = []
+    func failNextGet(_ key: String) { failing.insert(key) }
+    func listing() async throws -> [String: HttpSyncKvKeyMeta] {
+        Dictionary(uniqueKeysWithValues: try await base.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map { ($0.key, $0) })
+    }
+    func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse { try await base.put(key: key, contentType: contentType, body: body) }
+    func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse { try await base.putFile(key: key, contentType: contentType, fileURL: fileURL) }
+    func get(key: String) async throws -> HttpSyncKvFetched? {
+        if failing.remove(key) != nil { throw URLError(.timedOut) }
+        return try await base.get(key: key)
+    }
+    func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
+    func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList { try await base.list(prefix: prefix, since: since, cursor: cursor, limit: limit) }
+    func delete(key: String) async throws { try await base.delete(key: key) }
 }
 
 

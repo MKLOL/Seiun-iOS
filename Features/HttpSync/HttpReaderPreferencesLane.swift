@@ -32,7 +32,6 @@ final class HttpReaderPreferencesLane {
         do {
             try Task.checkCancellation()
             guard stillCurrent() else { return outcome }
-            let initial = try store.snapshot()
             guard ReaderPreferencesProtocol.validDevice(store.deviceId) else { throw HttpSyncError("Invalid reader preferences identity.") }
             let ownKey = ReaderPreferencesProtocol.prefix + store.deviceId
             var keys = Set<String>()
@@ -53,6 +52,8 @@ final class HttpReaderPreferencesLane {
                 cursor = next
             } while true }
             guard keys.union([ownKey]).count <= 256 else { throw HttpSyncError("Too many reader preferences devices.") }
+            store.noteServerTime(metadata.values.compactMap { parseRfc3339($0.lastModified) }.max())
+            let initial = try store.snapshot()
             if let scope, let previous = lastSuccessful, previous.scope == scope,
                previous.metadata == metadata, previous.records == initial { return outcome }
             var merged = initial
@@ -79,7 +80,7 @@ final class HttpReaderPreferencesLane {
                     }
                     var blob = try JSONDecoder().decode(ReaderPreferencesBlob.self, from: fetched.body)
                     guard blob.deviceId == id else { throw HttpSyncError("Invalid reader preferences identity.") }
-                    let usable = ReaderPreferencesProtocol.withoutFutureRecords(blob.records)
+                    let usable = ReaderPreferencesProtocol.withoutFutureRecords(blob.records, now: store.now)
                     if key == ownKey { ownHasFutureRecords = usable.count != blob.records.count }
                     blob.records = usable
                     try ReaderPreferencesProtocol.validate(blob.records)
