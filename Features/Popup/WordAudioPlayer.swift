@@ -18,9 +18,20 @@ import os
     static let shared = LongFormAudioCoordinator()
     private var owner: UUID?
     private var pauseCurrent: (() -> Void)?
-    private struct AudioState {
+    private nonisolated struct AudioState {
         var active = false
         var generation: UInt64 = 0
+        /// A word can be played while a long-form player starts. It must not replace that request,
+        /// which would never be answered and leave the player waiting.
+        var longFormGeneration: UInt64 = 0
+        mutating func next(forLongForm: Bool) -> UInt64 {
+            generation &+= 1
+            if forLongForm { longFormGeneration &+= 1 }
+            return forLongForm ? longFormGeneration : generation
+        }
+        func isCurrent(_ request: UInt64, forLongForm: Bool) -> Bool {
+            forLongForm ? (active && longFormGeneration == request) : generation == request
+        }
     }
     private nonisolated static let audioState = OSAllocatedUnfairLock(initialState: AudioState())
     private nonisolated static let sessionQueue = DispatchQueue(label: "com.ristache.seiun.audio-session", qos: .userInitiated)
@@ -36,15 +47,10 @@ import os
         options: AVAudioSession.CategoryOptions = [],
         forLongForm: Bool = true
     ) async throws {
-        let generation: UInt64 = audioState.withLock { state in
-            state.generation &+= 1
-            return state.generation
-        }
+        let generation = audioState.withLock { $0.next(forLongForm: forLongForm) }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             sessionQueue.async {
-                let isCurrent = audioState.withLock { state in
-                    forLongForm ? (state.active && state.generation == generation) : (state.generation == generation)
-                }
+                let isCurrent = audioState.withLock { $0.isCurrent(generation, forLongForm: forLongForm) }
                 guard isCurrent else {
                     continuation.resume()
                     return
@@ -70,14 +76,9 @@ import os
         forLongForm: Bool = true,
         completion: (@MainActor @Sendable (Error?) -> Void)? = nil
     ) {
-        let generation: UInt64 = audioState.withLock { state in
-            state.generation &+= 1
-            return state.generation
-        }
+        let generation = audioState.withLock { $0.next(forLongForm: forLongForm) }
         sessionQueue.async {
-            let isCurrent = audioState.withLock { state in
-                forLongForm ? (state.active && state.generation == generation) : (state.generation == generation)
-            }
+            let isCurrent = audioState.withLock { $0.isCurrent(generation, forLongForm: forLongForm) }
             guard isCurrent else { return }
             do {
                 if forLongForm || !isAudioActive {
@@ -116,7 +117,7 @@ import os
         self.owner = owner; pauseCurrent = pause
         Self.audioState.withLock {
             $0.active = true
-            $0.generation &+= 1
+            _ = $0.next(forLongForm: true)
         }
         previous?()
     }
@@ -125,7 +126,7 @@ import os
         self.owner = nil; pauseCurrent = nil
         Self.audioState.withLock {
             $0.active = false
-            $0.generation &+= 1
+            _ = $0.next(forLongForm: true)
         }
     }
 }

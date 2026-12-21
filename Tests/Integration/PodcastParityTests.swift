@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import XCTest
 @testable import Sui_Manga
 
@@ -110,6 +111,62 @@ nonisolated final class PodcastParityTests: XCTestCase {
         XCTAssertFalse(coordinator.isActive)
         XCTAssertFalse(LongFormAudioCoordinator.isAudioActive)
     }
+    /// Tapping a word while a podcast, audiobook or video starts must not cancel its start.
+    @MainActor func testWordAudioDoesNotCancelALongFormPlayerThatIsStarting() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let blocked = OSAllocatedUnfairLock(initialState: false)
+        // Hold the audio queue at its first request, so that the next two wait behind it together.
+        let session = AudioSessionProbe { _ in
+            if blocked.withLock({ first in defer { first = true }; return !first }) { gate.wait() }
+        }
+        defer { session.stop() }
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio, forLongForm: false) { _ in }
+        while !blocked.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+
+        let podcast = UUID()
+        LongFormAudioCoordinator.shared.begin(owner: podcast) {}
+        defer {
+            LongFormAudioCoordinator.shared.end(owner: podcast)
+            LongFormAudioCoordinator.deactivateAudioIfInactive()
+        }
+        var started = false
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio) { error in
+            XCTAssertNil(error)
+            started = true
+        }
+        let word = expectation(description: "The word plays too")
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio, options: .mixWithOthers, forLongForm: false) { _ in word.fulfill() }
+        gate.signal()
+        await fulfillment(of: [word], timeout: 10)
+        XCTAssertTrue(started, "The podcast shows as playing and must not stay silent.")
+        XCTAssertFalse(AVAudioSession.sharedInstance().categoryOptions.contains(.mixWithOthers), "The podcast keeps its own session.")
+    }
+
+    /// Stopping, or another player taking over, still cancels a start that is waiting.
+    @MainActor func testAPlayerThatWasStoppedOrReplacedDoesNotStartLate() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let blocked = OSAllocatedUnfairLock(initialState: false)
+        let session = AudioSessionProbe { _ in
+            if blocked.withLock({ first in defer { first = true }; return !first }) { gate.wait() }
+        }
+        defer { session.stop() }
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio, forLongForm: false) { _ in }
+        while !blocked.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+
+        let podcast = UUID(), video = UUID()
+        var started: [String] = []
+        LongFormAudioCoordinator.shared.begin(owner: podcast) {}
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio) { _ in started.append("podcast") }
+        LongFormAudioCoordinator.shared.begin(owner: video) {}
+        let playing = expectation(description: "The video starts")
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { _ in started.append("video"); playing.fulfill() }
+        gate.signal()
+        await fulfillment(of: [playing], timeout: 10)
+        XCTAssertEqual(started, ["video"])
+        LongFormAudioCoordinator.shared.end(owner: video)
+        LongFormAudioCoordinator.deactivateAudioIfInactive()
+    }
+
     @MainActor func testFinishedAudiobookReleasesTheAudioSessionAndPlaysAgainFromTheStart() async throws {
         let player = try audiobook(cues: [(0, 1, 0), (1, 3, 0)])
         let recording = player.rootURL.appendingPathComponent("recording.wav")
