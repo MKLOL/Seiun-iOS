@@ -832,15 +832,18 @@ struct ReaderWebView: UIViewRepresentable {
         }
         
         private func navigate(_ direction: NavigationDirection) {
-            guard let webView = webView else { return }
+            // A hidden page is one whose chapter is still being replaced: it has no turn to give.
+            guard let webView = webView, webView.alpha > 0 else { return }
             
             clearSelection()
             parent.onPageTurn()
             
             let script = paginationScript(direction: direction)
+            let chapter = currentURL
             
             webView.evaluateJavaScript(script) { [weak self] result, _ in
-                guard let self, !self.isDismantled else { return }
+                // An earlier swipe can have turned the chapter this answer is about.
+                guard let self, !self.isDismantled, self.parent.bridge.chapterURL == chapter else { return }
                 
                 switch result as? String {
                 case "scrolled":

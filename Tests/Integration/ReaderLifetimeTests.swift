@@ -536,6 +536,29 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    /// Swipes made faster than the page answers turn one chapter, not one each.
+    @MainActor func testFastSwipesAtAChapterEndTurnOneChapter() async throws {
+        let chapters = (1...6).map { "<p>みじかいしょうの\($0)ばんめです。</p>" }
+        let reader = try await OpenBook(chapters: chapters, continuous: false, vertical: false, size: CGSize(width: 400, height: 640))
+        defer { reader.close() }
+        let gesture = UISwipeGestureRecognizer()
+        for _ in 0..<3 { try reader.pageCoordinator().handleSwipeLeft(gesture) }
+        try await reader.settle("the chapter to turn") { reader.model.index > 0 }
+        // The old page has not been replaced yet, so this swipe has nothing to turn.
+        try reader.pageCoordinator().handleSwipeLeft(gesture)
+        try await Task.sleep(for: .milliseconds(1_000))
+        try await reader.shown()
+        XCTAssertEqual(reader.model.index, 1, "forward")
+        try reader.pageCoordinator().handleSwipeLeft(gesture)
+        try await reader.settle("a later swipe to turn the next chapter") { reader.model.index == 2 }
+        try await Task.sleep(for: .milliseconds(1_000))
+        try await reader.shown()
+        for _ in 0..<2 { try reader.pageCoordinator().handleSwipeRight(gesture) }
+        try await Task.sleep(for: .milliseconds(1_000))
+        try await reader.shown()
+        XCTAssertEqual(reader.model.index, 1, "backward")
+    }
+
     /// iOS discards a page's process while the app waits in the background. The paged reader must
     /// come back at the reader's last saved page, and a swipe on the page that is gone or still
     /// loading must never count as the end of the chapter: that saved the next chapter as the
