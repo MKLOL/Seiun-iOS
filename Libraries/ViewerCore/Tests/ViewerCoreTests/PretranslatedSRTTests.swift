@@ -64,6 +64,27 @@ final class PretranslatedSRTTests: XCTestCase {
         XCTAssertThrowsError(try read([cue(1, 5, "Three")], restarted))
         XCTAssertEqual(try read([cue(3, 5, "Three")], restarted), ["三": "Three"])
     }
+    func testPartialTranslationThatFitsTwoSimultaneousLinesIsRefusedInsteadOfGuessed() throws {
+        let long = "1\n00:00:00,000 --> 00:00:05,000\n", second = "2\n00:00:00,000 --> 00:00:03,000\n"
+        let third = "3\n00:00:00,000 --> 00:00:03,000\n"
+        let track = try SubtitleTrack(data: Data((long + "甲\n\n" + second + "乙\n\n" + third + "丙").utf8), filename: "ja.srt")
+        XCTAssertEqual(track.cues.map(\.text), ["乙", "丙", "甲"])
+        // Line 2 is 乙 in the file and 丙 in playback order. Both share these timestamps.
+        XCTAssertThrowsError(try PretranslatedSRT.parse(Data((second + "Second").utf8), source: track)) {
+            XCTAssertTrue($0 is PretranslatedSRT.InvalidFile)
+            XCTAssertTrue($0.localizedDescription.contains("Cue 2"), $0.localizedDescription)
+        }
+        // A number or timestamp that fits one order settles it for the whole file.
+        for text in [second + "Second\n\n" + third + "Third", long + "First\n\n" + second + "Second"] {
+            let lines = try PretranslatedSRT.parse(Data(text.utf8), source: track)
+            XCTAssertEqual(lines.first { $0.translation == "Second" }?.cue.text, "乙")
+        }
+        // Book Sync writes playback numbers, so its partial copies are never ambiguous.
+        let exported = PretranslatedSRT.render(source: track, translations: [track.cues[1].id: "Third"])
+        XCTAssertTrue(exported.hasPrefix("2\n"))
+        XCTAssertEqual(try PretranslatedSRT.parse(Data(exported.utf8), source: track, exported: true).map(\.cue.text), ["丙"])
+        XCTAssertEqual(try PretranslatedSRT.parse(Data((third + "Third").utf8), source: track, exported: true).map(\.cue.text), ["丙"])
+    }
     func testTemplateAndPartialExportRoundTrip() throws {
         let track = try source()
         XCTAssertEqual(try PretranslatedSRT.parse(Data(PretranslatedSRT.render(source: track).utf8), source: track).count, 3)

@@ -513,6 +513,59 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(merged, [track.cues[0].id: "Updated", track.cues[1].id: "Keep"])
     }
 
+    /// Uploads a small video with `japanese` and `translated` through Book Sync, installs it in a
+    /// second library, and returns what each side shows: Japanese text and its translation.
+    @MainActor private func throughBookSync(_ japanese: String, extension ext: String, translated: String)
+        async throws -> (sent: [[String]], received: [[String]], cloud: MemoryVideoKV) {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Episode.mp4")
+        let source = folder.appendingPathComponent("Episode.ja." + ext)
+        let translation = folder.appendingPathComponent("Episode.translated.srt")
+        try Data([1, 2, 3]).write(to: video)
+        try japanese.write(to: source, atomically: true, encoding: .utf8)
+        try translated.write(to: translation, atomically: true, encoding: .utf8)
+        func shown(_ library: VideoLibraryStore) async throws -> [[String]] {
+            let movie = try XCTUnwrap(library.movies.first)
+            let track = try XCTUnwrap(library.track(for: movie))
+            let lines = try await library.translatedLines(for: movie, track: track)
+            return track.cues.map { [$0.text, lines[$0.id] ?? ""] }
+        }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        await library.importURLs([video, source, translation])
+        XCTAssertNil(library.error)
+        let sent = try await shown(library)
+        let cloud = MemoryVideoKV(), store = BookSyncVideoStore(transport: cloud)
+        let upload = try await library.transferSource(for: XCTUnwrap(library.movies.first))
+        let entry = try await store.upload(upload) { _ in }
+        let download = try await store.download(entry, to: folder.appendingPathComponent("Staging")) { _ in }
+        let other = VideoLibraryStore(directory: folder.appendingPathComponent("Other"))
+        try await other.install(download) { true }
+        return (sent, try await shown(other), cloud)
+    }
+
+    @MainActor func testBookSyncKeepsAPartialTranslationOfSimultaneousLines() async throws {
+        let japanese = """
+        1
+        00:00:00,000 --> 00:00:05,000
+        甲
+
+        2
+        00:00:00,000 --> 00:00:03,000
+        乙
+
+        3
+        00:00:00,000 --> 00:00:03,000
+        丙
+        """
+        // 丙 is line 2 in playback order, the number 乙 has in the file. A copy Hoshi wrote always
+        // means playback order, so it is neither refused nor attached to 乙.
+        let result = try await throughBookSync(japanese, extension: "srt", translated: "3\n00:00:00,000 --> 00:00:03,000\nThird")
+        XCTAssertEqual(result.sent, [["乙", ""], ["丙", "Third"], ["甲", ""]])
+        XCTAssertEqual(result.received, result.sent)
+    }
+
     @MainActor func testSelectedVideoAndJapaneseTrackStayTogetherDespiteFilenames() async throws {
         let root = try Self.folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -651,4 +704,29 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
     }
+}
+
+/// A library account held in memory. Like the sync server, it reports each body's SHA-256.
+private actor MemoryVideoKV: HttpSyncKvTransport {
+    private(set) var bodies: [String: Data] = [:]
+    func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
+        bodies[key] = body
+        return .init(key: key, lastModified: "", etag: "sha256:" + ContentHash.data(body), size: body.count)
+    }
+    func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
+        try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL))
+    }
+    func get(key: String) async throws -> HttpSyncKvFetched? {
+        bodies[key].map { .init(body: $0, contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data($0)) }
+    }
+    func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
+        guard let body = bodies[key] else { return nil }
+        try body.write(to: targetURL)
+        return .init(contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data(body))
+    }
+    func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
+        .init(keys: bodies.filter { $0.key.hasPrefix(prefix ?? "") }
+            .map { .init(key: $0.key, lastModified: "", etag: "sha256:" + ContentHash.data($0.value), size: $0.value.count) })
+    }
+    func delete(key: String) async throws { bodies[key] = nil }
 }

@@ -15,7 +15,9 @@ public enum PretranslatedSRT {
         public init(reason: String) { self.reason = reason }
         public var errorDescription: String? { "Could not import translations: \(reason) Use the cue numbers and timestamps from the matching Japanese subtitles." }
     }
-    public static func parse(_ data: Data, source: SubtitleTrack) throws -> [Line] {
+    /// `exported` marks a file `render` wrote, as Book Sync stores them. Its numbers follow playback
+    /// order, so a partial file that would also fit another order is not ambiguous.
+    public static func parse(_ data: Data, source: SubtitleTrack, exported: Bool = false) throws -> [Line] {
         guard var text = String(data: data, encoding: .utf8) else { throw InvalidFile(reason: "Use UTF-8 encoding.") }
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         text = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -32,6 +34,11 @@ public enum PretranslatedSRT {
             catch { failure = error }
         }
         guard let lines = fitting.first else { throw failure! }
+        // Simultaneous lines share their timestamps, so a few of them can fit two schemes.
+        // Attaching the text to the wrong line is worse than asking for the rest of the file.
+        if !exported, let index = lines.indices.first(where: { index in fitting.contains { $0[index].cue.id != lines[index].cue.id } }) {
+            throw InvalidFile(reason: "Cue \(blocks[index].prefix { $0 != "\n" }) fits more than one Japanese line with the same timestamps. Import the complete translation instead.")
+        }
         let shown = lines.filter(\.cue.isShown)
         guard !shown.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
         return shown

@@ -32,10 +32,10 @@ actor VideoTranslationFiles {
         return merge.count
     }
 
-    private func merged(_ source: URL, root: URL, movieID: String, track: SubtitleTrack) throws
+    private func merged(_ source: URL, root: URL, movieID: String, track: SubtitleTrack, exported: Bool = false) throws
         -> (count: Int, destination: URL, data: Data?) {
         try Task.checkCancellation()
-        let lines = try PretranslatedSRT.parse(MediaImporter.subtitle(source), source: track)
+        let lines = try PretranslatedSRT.parse(MediaImporter.subtitle(source), source: track, exported: exported)
         let existing = try read(root: root, movieID: movieID, fingerprint: track.fingerprint)
         var updated = existing
         for line in lines { updated[line.cue.id] = line.translation }
@@ -48,7 +48,7 @@ actor VideoTranslationFiles {
     /// The movie is absent while the merge is prepared. Keep the result in the download's
     /// private staging directory until the caller has rechecked the account and movie.
     func stage(_ download: DownloadedVideo, root: URL) throws -> Install {
-        let merge = try merged(download.translation, root: root, movieID: download.entry.id, track: download.track)
+        let merge = try merged(download.translation, root: root, movieID: download.entry.id, track: download.track, exported: true)
         guard let data = merge.data else { return Install(destination: merge.destination, staged: nil) }
         let staged = download.translation.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".json")
         try Task.checkCancellation()

@@ -142,7 +142,7 @@ nonisolated struct BookSyncVideoStore: Sendable {
                   abs(a.start - b.start) <= 0.00051 && abs(a.end - b.end) <= 0.00051
               }), japanese.count <= BookSyncVideo.textLimit,
               translated.count <= BookSyncVideo.textLimit,
-              try PretranslatedSRT.parse(translated, source: source).count == input.lines.count else {
+              try PretranslatedSRT.parse(translated, source: source, exported: true).count == input.lines.count else {
             throw VideoTransferError.invalid
         }
         let url: URL
@@ -214,7 +214,7 @@ nonisolated struct BookSyncVideoStore: Sendable {
         let japanese = try await text(item.sourceKey, item.japanese, "episode.ja.srt")
         let translated = try await text(item.translationKey, item.translated, "episode.translated.srt")
         let track = try SubtitleTrack(data: Data(contentsOf: japanese), filename: japanese.lastPathComponent)
-        _ = try PretranslatedSRT.parse(Data(contentsOf: translated), source: track)
+        _ = try PretranslatedSRT.parse(Data(contentsOf: translated), source: track, exported: true)
         let output = staging.appendingPathComponent("episode." + item.container)
         guard fm.createFile(atPath: output.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         let writer = try FileHandle(forWritingTo: output)
