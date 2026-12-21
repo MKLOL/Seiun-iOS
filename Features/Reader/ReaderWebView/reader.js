@@ -92,11 +92,34 @@ window.hoshiReader = {
         this.nodeStartRawOffsets = rawOffsets;
     },
     
+    // The counted characters of a node on the pages before this one. Text runs in order, so the
+    // first character of this page is found by halving.
+    countCharsBeforePage(node, vertical) {
+        const text = node.textContent, offsets = [], range = document.createRange();
+        for (let offset = 0; offset < text.length;) {
+            const character = String.fromCodePoint(text.codePointAt(offset));
+            if (this.isMatchableChar(character)) offsets.push(offset);
+            offset += character.length;
+        }
+        let low = 0, high = offsets.length;
+        while (low < high) {
+            const middle = (low + high) >>> 1;
+            range.setStart(node, offsets[middle]);
+            range.setEnd(node, offsets[middle] + String.fromCodePoint(text.codePointAt(offsets[middle])).length);
+            const rect = this.getRect(range);
+            if ((vertical ? rect.top : rect.left) < 0) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    },
+    
     calculateProgress() {
         var vertical = this.isVertical();
         var walker = this.createWalker();
         var totalChars = 0;
         var exploredChars = 0;
+        var openedNode = null;
+        var nextStart = null;
         var node;
         // One range for the whole walk. A page turn reads every text node of the chapter, and a
         // range made for each one stays registered with the document until it is collected.
@@ -109,9 +132,27 @@ window.hoshiReader = {
             if (nodeLen > 0) {
                 range.selectNodeContents(node);
                 var rect = this.getRect(range);
-                if ((vertical ? rect.top : rect.left) < 0) {
+                var start = vertical ? rect.top : rect.left;
+                if (start < 0) {
                     exploredChars += nodeLen;
+                    openedNode = node;
+                    nextStart = null;
+                } else if (nextStart === null) {
+                    nextStart = start;
                 }
+            }
+        }
+        
+        // Text that began on an earlier page counts as read, unless no other text begins on this
+        // page: reopening would then skip the rest of it. Such text counts up to this page.
+        if (openedNode) {
+            range.selectNodeContents(openedNode);
+            if (nextStart === null) {
+                var last = Array.from(range.getClientRects()).pop();
+                nextStart = last ? (vertical ? last.top : last.left) : 0;
+            }
+            if (nextStart >= this.getScrollContext().pageSize) {
+                exploredChars += this.countCharsBeforePage(openedNode, vertical) - this.countChars(openedNode.textContent);
             }
         }
         
@@ -491,7 +532,7 @@ window.hoshiReader = {
             return;
         }
         
-        if (progress >= 0.99) {
+        if (progress >= 0.999999) {
             var lastPage = Math.floor(context.maxScroll / context.pageSize) * context.pageSize;
             lastPage = Math.max(0, lastPage);
             this.setScrollOffset(context, lastPage);
@@ -517,7 +558,8 @@ window.hoshiReader = {
             return;
         }
         
-        var targetCharCount = Math.ceil(totalChars * progress);
+        // A saved fraction times the total can land just above the count it was made from.
+        var targetCharCount = Math.min(totalChars - 1, Math.ceil(totalChars * progress - 1e-6));
         var runningSum = 0;
         var targetNode = null;
         
@@ -534,11 +576,12 @@ window.hoshiReader = {
             // A node can open with whitespace that the layout collapsed. It has no box, so a range
             // over it reads as the origin and would restore the position to the first page.
             var text = targetNode.textContent;
+            var charsBefore = targetCharCount - (runningSum - this.countChars(text));
             var range = document.createRange();
             var rect = null;
-            // The first counted character is nearly always drawn. A node that is not displayed at
-            // all has no box anywhere, so only its first few characters are tried.
-            for (var offset = this.textOffsetForCharCount(targetNode, 0), tries = 0; offset < text.length && tries < 16 && !rect; tries++) {
+            // The counted character is nearly always drawn. A node that is not displayed at
+            // all has no box anywhere, so only a few of its characters are tried.
+            for (var offset = this.textOffsetForCharCount(targetNode, charsBefore), tries = 0; offset < text.length && tries < 16 && !rect; tries++) {
                 var length = String.fromCodePoint(text.codePointAt(offset)).length;
                 range.setStart(targetNode, offset);
                 range.setEnd(targetNode, offset + length);

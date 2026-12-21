@@ -248,7 +248,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         private let window: UIWindow
         private let host: UIHostingController<AnyView>
         private let previous: UIWindow?
-        private static let settings = ["continuousMode", "verticalWriting"]
+        private static let settings = ["continuousMode", "verticalWriting", "fontSize"]
         private let savedSettings = OpenBook.settings.map { UserDefaults.standard.object(forKey: $0) }
 
         /// [root] reopens a book an earlier reader left there, at its saved place.
@@ -258,6 +258,8 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             self.root = folder
             UserDefaults.standard.set(continuous, forKey: "continuousMode")
             UserDefaults.standard.set(vertical, forKey: "verticalWriting")
+            // How much text a page holds must not depend on a size an earlier test left behind.
+            UserDefaults.standard.set(22, forKey: "fontSize")
             ReaderPreferencesStore.shared.reset()
             book = BookMetadata(title: "Open book", cover: nil, folder: folder.lastPathComponent, lastAccess: .now, contentType: .epub)
             model = ReaderViewModel(book: book, document: try EPUBParser().parse(documentAt: folder), rootURL: folder,
@@ -343,6 +345,10 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             try XCTUnwrap(try page().navigationDelegate as? ScrollReaderWebView.Coordinator)
         }
 
+        func pageCoordinator() throws -> ReaderWebView.Coordinator {
+            try XCTUnwrap(try page().navigationDelegate as? ReaderWebView.Coordinator)
+        }
+
         /// How many characters of the chapter come before the text drawn at the page's leading
         /// edge, found by hit-testing the page and not through the reader's own progress.
         func place() async throws -> Int {
@@ -357,6 +363,17 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
                 return before.toString().length;
                 """, arguments: [:], in: nil, contentWorld: .page)
             return try XCTUnwrap(value as? Int)
+        }
+
+        /// Turns the page as a swipe does and waits for the new place to be saved.
+        func turnPage() async throws {
+            let coordinator = try pageCoordinator()
+            let gesture = UISwipeGestureRecognizer(), before = try await place()
+            let saved = model.currentProgress
+            if coordinator.parent.userConfig.verticalWriting { coordinator.handleSwipeRight(gesture) } else { coordinator.handleSwipeLeft(gesture) }
+            try await settle("the page to turn") { try await self.place() != before }
+            let deadline = Date().addingTimeInterval(1)
+            while model.currentProgress == saved, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         }
 
         /// Scrolls a continuous page this many views on from its start and lifts the finger.
@@ -445,6 +462,45 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
                 """, arguments: ["progress": reader.model.currentProgress], in: nil, contentWorld: .page)
             let after = try await reader.place()
             XCTAssertEqual(Double(after), Double(before), accuracy: 60, "\(name): with the width still unsettled")
+        }
+    }
+
+    /// A chapter over 120,000 characters keeps its paragraphs whole, so one can run on for pages.
+    /// Such a paragraph used to count as read from its second page on: a fold, a rotation or a
+    /// reopen then skipped the rest of it. Past 99% of a chapter it went on to the last page.
+    @MainActor func testPagedReaderKeepsItsPageInAVeryLongChapter() async throws {
+        let sentence = "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。"
+        let text = (1...60).map { "\($0)。" + sentence }.joined(), paragraph = "<p>" + text + "</p>"
+        let folded = CGSize(width: 400, height: 640), unfolded = CGSize(width: 640, height: 420)
+        for vertical in [false, true] {
+            let reader = try await OpenBook(chapters: [String(repeating: paragraph, count: 52)], continuous: false, vertical: vertical, size: folded)
+            defer { reader.close() }
+            let total = reader.model.bookInfo.characterCount
+            XCTAssertGreaterThan(total, 120_000, "the chapter must be long enough to stay in one piece")
+            // The saved count leaves out punctuation, which place() includes.
+            let scale = Double(text.count * 52) / Double(total)
+            for (where_, start) in [("in the middle", total / 2), ("close to the end", total - 1_000)] {
+                let name = "\(vertical ? "vertical" : "horizontal") \(where_)"
+                reader.model.jumpToCharacter(start)
+                try await reader.settle("the jump") { abs(Double(try await reader.place()) - Double(start) * scale) < 2_600 }
+                try await Task.sleep(for: .milliseconds(200))
+                let landed = try await reader.place()
+                XCTAssertEqual(Double(landed), Double(start) * scale, accuracy: 500, "\(name): the jump opened another page")
+                try await reader.turnPage()
+                let first = try await reader.place()
+                try await reader.turnPage()
+                let before = try await reader.place(), length = before - first
+                XCTAssertGreaterThan(length, 100, "\(name): a page holds more text than that")
+                XCTAssertLessThan(length, 500, "\(name): one swipe must turn one page")
+                // At another size the page holding the same text begins up to a page earlier.
+                try await reader.resize(unfolded)
+                let wide = try await reader.place()
+                XCTAssertLessThanOrEqual(wide, before + 30, "\(name): unfolding skipped ahead")
+                XCTAssertGreaterThan(wide, before - 500, "\(name): unfolding went back")
+                try await reader.resize(folded)
+                let back = try await reader.place()
+                XCTAssertEqual(Double(back), Double(before), accuracy: 30, "\(name): after folding again")
+            }
         }
     }
 
