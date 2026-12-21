@@ -239,6 +239,215 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    /// The real reader, its model and its page on a book of made-up chapters, in a window whose
+    /// size a test can change as a fold or a rotation does.
+    @MainActor private final class OpenBook {
+        let model: ReaderViewModel
+        let root: URL
+        private let book: BookMetadata
+        private let window: UIWindow
+        private let host: UIHostingController<AnyView>
+        private let previous: UIWindow?
+        private static let settings = ["continuousMode", "verticalWriting"]
+        private let savedSettings = OpenBook.settings.map { UserDefaults.standard.object(forKey: $0) }
+
+        /// [root] reopens a book an earlier reader left there, at its saved place.
+        init(chapters: [String] = [], reopening root: URL? = nil, continuous: Bool, vertical: Bool, size: CGSize) async throws {
+            let folder = root ?? FileManager.default.temporaryDirectory.appendingPathComponent("open-book-\(UUID())", isDirectory: true)
+            if root == nil { try Self.write(chapters, to: folder) }
+            self.root = folder
+            UserDefaults.standard.set(continuous, forKey: "continuousMode")
+            UserDefaults.standard.set(vertical, forKey: "verticalWriting")
+            ReaderPreferencesStore.shared.reset()
+            book = BookMetadata(title: "Open book", cover: nil, folder: folder.lastPathComponent, lastAccess: .now, contentType: .epub)
+            model = ReaderViewModel(book: book, document: try EPUBParser().parse(documentAt: folder), rootURL: folder,
+                enableStatistics: false, autostartStatistics: false, showSentenceTranslations: false,
+                usageLog: UsageLog(directory: folder.appendingPathComponent("usage")))
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            previous = scene.windows.first(where: \.isKeyWindow)
+            window = UIWindow(windowScene: scene)
+            let container = UIViewController()
+            host = UIHostingController(rootView: AnyView(ReaderView(viewModel: model).environment(UserConfig())))
+            container.addChild(host)
+            host.view.frame = CGRect(origin: .zero, size: size)
+            container.view.addSubview(host.view)
+            host.didMove(toParent: container)
+            window.rootViewController = container
+            window.makeKeyAndVisible()
+            try await shown()
+        }
+
+        private static func write(_ chapters: [String], to root: URL) throws {
+            let names = chapters.indices.map { "chapter\($0)" }
+            var files = [
+                "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>",
+                "content.opf": "<package xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><metadata><dc:title>Open book</dc:title></metadata><manifest>"
+                    + names.map { "<item id=\"\($0)\" href=\"\($0).xhtml\" media-type=\"application/xhtml+xml\"/>" }.joined()
+                    + "<item id=\"nav\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/></manifest><spine toc=\"nav\">"
+                    + names.map { "<itemref idref=\"\($0)\"/>" }.joined() + "</spine></package>",
+                "toc.ncx": "<ncx><docTitle><text>Open book</text></docTitle><navMap><navPoint id=\"first\"><navLabel><text>One</text></navLabel><content src=\"chapter0.xhtml\"/></navPoint></navMap></ncx>",
+            ]
+            for (name, body) in zip(names, chapters) {
+                files[name + ".xhtml"] = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>x</title></head><body>\(body)</body></html>"
+            }
+            for (path, content) in files {
+                let file = root.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try content.write(to: file, atomically: true, encoding: .utf8)
+            }
+            try BookStorage.save(BookProcessor.process(document: EPUBParser().parse(documentAt: root)), inside: root, as: FileNames.bookinfo)
+        }
+
+        func close(deletingBook: Bool = true) {
+            model.finish()
+            host.rootView = AnyView(EmptyView())
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+            for (key, value) in zip(Self.settings, savedSettings) {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            ReaderPreferencesStore.shared.reset()
+            if deletingBook { try? FileManager.default.removeItem(at: root) }
+        }
+
+        func settle(_ description: String, _ condition: @MainActor () async throws -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(30)
+            while Date() < deadline {
+                if try await condition() { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("Timed out waiting for " + description)
+        }
+
+        /// Waits for a page other than [old] that has finished opening.
+        func shown(after old: WKWebView? = nil) async throws {
+            try await settle("the page to be shown") {
+                guard let page = self.webView(in: self.host.view), page !== old, page.alpha == 1, !self.model.isLoading else { return false }
+                return (page.navigationDelegate as? ScrollReaderWebView.Coordinator)?.isRestoring != true
+            }
+        }
+
+        func resize(_ size: CGSize) async throws {
+            let old = try page()
+            host.view.frame = CGRect(origin: .zero, size: size)
+            try await shown(after: old)
+        }
+
+        private func webView(in view: UIView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap(webView(in:)).first
+        }
+
+        func page() throws -> WKWebView { try XCTUnwrap(webView(in: host.view)) }
+
+        func scrollCoordinator() throws -> ScrollReaderWebView.Coordinator {
+            try XCTUnwrap(try page().navigationDelegate as? ScrollReaderWebView.Coordinator)
+        }
+
+        /// How many characters of the chapter come before the text drawn at the page's leading
+        /// edge, found by hit-testing the page and not through the reader's own progress.
+        func place() async throws -> Int {
+            let value = try await page().callAsyncJavaScript("""
+                const vertical = getComputedStyle(document.body).writingMode === 'vertical-rl';
+                const at = vertical ? document.caretRangeFromPoint(innerWidth - 24, innerHeight / 2)
+                                    : document.caretRangeFromPoint(innerWidth / 2, 24);
+                if (!at) return -1;
+                const before = document.createRange();
+                before.setStart(document.body, 0);
+                before.setEnd(at.startContainer, at.startOffset);
+                return before.toString().length;
+                """, arguments: [:], in: nil, contentWorld: .page)
+            return try XCTUnwrap(value as? Int)
+        }
+
+        /// Scrolls a continuous page this many views on from its start and lifts the finger.
+        func scroll(views: Double) async throws {
+            let coordinator = try scrollCoordinator(), scroll = try page().scrollView
+            let vertical = coordinator.parent.userConfig.verticalWriting, before = model.currentProgress
+            // The native size follows the page's, and the page's offset follows the native one.
+            try await settle("the native size") {
+                let size = try await self.page().evaluateJavaScript(vertical ? "document.documentElement.scrollWidth" : "document.documentElement.scrollHeight")
+                return abs((size as? Double ?? 0) - (vertical ? scroll.contentSize.width : scroll.contentSize.height)) < 1
+            }
+            try await settle("the page to scroll") {
+                scroll.contentOffset = vertical
+                    ? CGPoint(x: scroll.contentSize.width - scroll.bounds.width * (1 + views), y: scroll.contentOffset.y)
+                    : CGPoint(x: scroll.contentOffset.x, y: scroll.bounds.height * views)
+                let moved = try await self.page().evaluateJavaScript(vertical ? "-scrollX / innerWidth" : "scrollY / innerHeight")
+                return abs((moved as? Double ?? 0) - views) < 0.05
+            }
+            coordinator.scrollViewDidEndDecelerating(scroll)
+            try await settle("the place to be saved") { self.model.currentProgress != before }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    /// Scrolling keeps the reading place inside a paragraph taller than the page when the reader
+    /// is folded, unfolded, rotated or opened again. The page used to return to the paragraph's
+    /// first line. A paragraph without kanji is a single text node; one with kanji is many, whose
+    /// kana still belong to the paragraph itself.
+    @MainActor func testContinuousReaderKeepsItsPlaceInsideALongParagraph() async throws {
+        let sentences = [("kana", "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。"),
+                         ("kanji", "猫が本を読んでいるあいだに雨が降り始めて庭の木がゆっくりと揺れていました。")]
+        let folded = CGSize(width: 400, height: 640), unfolded = CGSize(width: 640, height: 420)
+        for vertical in [false, true] {
+            for (kind, sentence) in sentences {
+                let name = "\(vertical ? "vertical" : "horizontal") \(kind)"
+                let paragraph = "<p>" + (1...60).map { "\($0)。" + sentence }.joined() + "</p>"
+                let reader = try await OpenBook(chapters: [String(repeating: paragraph, count: 3)], continuous: true, vertical: vertical, size: folded)
+                var open = reader
+                defer { open.close() }
+                try await reader.scroll(views: 2)
+                let before = try await reader.place()
+                XCTAssertGreaterThan(before, 400, "\(name): the place must be far inside the first paragraph")
+                XCTAssertLessThan(before, 2_200, "\(name): the place must be far inside the first paragraph")
+                try await reader.resize(unfolded)
+                let wide = try await reader.place()
+                // Lines wrap elsewhere at the new size, so the first one can differ by a line.
+                XCTAssertEqual(Double(wide), Double(before), accuracy: 60, "\(name): after unfolding")
+                try await reader.resize(folded)
+                let back = try await reader.place()
+                XCTAssertEqual(Double(back), Double(before), accuracy: 60, "\(name): after folding again")
+                reader.close(deletingBook: false)
+                open = try await OpenBook(reopening: reader.root, continuous: true, vertical: vertical, size: folded)
+                let reopened = try await open.place()
+                XCTAssertEqual(Double(reopened), Double(before), accuracy: 60, "\(name): after opening the book again")
+            }
+        }
+    }
+
+    /// The line the reader returns to keeps the furigana drawn above it, or beside it in vertical
+    /// writing, and is found while WebKit still reports the page's width as its default 980 points.
+    @MainActor func testContinuousReaderReturnsToAWholeLineWithItsFurigana() async throws {
+        let sentence = "<ruby>猫<rt>ねこ</rt></ruby>がほんをよんでいるあいだに<ruby>雨<rt>あめ</rt></ruby>がふりはじめてにわの<ruby>木<rt>き</rt></ruby>がゆっくりとゆれていました。"
+        let paragraph = "<p>" + (1...60).map { "\($0)。" + sentence }.joined() + "</p>"
+        for vertical in [false, true] {
+            let name = vertical ? "vertical" : "horizontal"
+            let reader = try await OpenBook(chapters: [String(repeating: paragraph, count: 3)], continuous: true, vertical: vertical, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            try await reader.scroll(views: 2)
+            let before = try await reader.place()
+            for size in [CGSize(width: 640, height: 420), CGSize(width: 400, height: 640)] {
+                try await reader.resize(size)
+                let cut = try await reader.page().callAsyncJavaScript("""
+                    return Array.from(document.querySelectorAll('rt')).filter(rt => {
+                        const box = rt.getClientRects()[0], base = rt.parentElement.getClientRects()[0];
+                        return vertical ? base.right <= innerWidth && base.right > innerWidth - 20 && box.right > innerWidth + 1
+                                        : base.top >= 0 && base.top < 20 && box.top < -1;
+                    }).length;
+                    """, arguments: ["vertical": vertical], in: nil, contentWorld: .page)
+                XCTAssertEqual(cut as? Int, 0, "\(name): the top line's furigana is cut off at \(size)")
+            }
+            _ = try await reader.page().callAsyncJavaScript("""
+                const width = innerWidth;
+                Object.defineProperty(window, 'innerWidth', { value: 980, configurable: true, writable: true });
+                await window.hoshiReader.restoreProgress(progress);
+                window.innerWidth = width;
+                """, arguments: ["progress": reader.model.currentProgress], in: nil, contentWorld: .page)
+            let after = try await reader.place()
+            XCTAssertEqual(Double(after), Double(before), accuracy: 60, "\(name): with the width still unsettled")
+        }
+    }
+
     /// iOS discards a page's process while the app waits in the background. The paged reader must
     /// come back at the reader's last saved page, and a swipe on the page that is gone or still
     /// loading must never count as the end of the chapter: that saved the next chapter as the

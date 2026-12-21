@@ -337,6 +337,84 @@ final class IPhoneDuoUITests: XCTestCase {
         capture(app, "duo-21-halfopen-podcast")
     }
 
+    /// Scrolling a book whose paragraphs are taller than the screen, a live unfold and fold return to
+    /// the sentence that was being read, not to the start of its paragraph.
+    @MainActor func testScrollingBookKeepsItsPlaceInsideALongParagraphAcrossFold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let title = "DuoLongParagraph"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(title + ".epub")
+        try XCTUnwrap(Data(base64Encoded: Self.longParagraphBook, options: .ignoreUnknownCharacters)).write(to: file)
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchArguments += ["-continuousMode", "<true/>", "-verticalWriting", "<false/>"]
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(tabButton("Books", in: app).waitForExistence(timeout: 20), app.debugDescription)
+        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        if !book.waitForExistence(timeout: 2) { app.open(file) }
+        XCTAssertTrue(book.waitForExistence(timeout: 30), app.debugDescription)
+        book.tap()
+
+        let page = app.webViews.firstMatch
+        let paragraph = page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1の1。")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 20), app.debugDescription)
+        /// How much of the first paragraph has scrolled off the top, from 0 to 1. XCUITest does not
+        /// report this for text scrolled sideways; ReaderLifetimeTests covers vertical writing.
+        func place() -> Double {
+            guard page.exists, paragraph.exists else { return -1 }
+            return (page.frame.minY - paragraph.frame.minY) / max(1, paragraph.frame.height)
+        }
+        // A second run finds the book where the first one left it.
+        for _ in 0..<6 where place() < 0.3 {
+            page.swipeUp(velocity: .slow)
+            _ = wait(1.5) { false }
+        }
+        let before = place()
+        XCTAssertGreaterThan(before, 0.3, "The page should have scrolled into the paragraph")
+        XCTAssertLessThan(before, 0.9, "The page should still be inside the paragraph")
+        capture(app, "duo-22-folded-paragraph")
+
+        hinge.angle = .pi
+        XCTAssertTrue(waitForCanvas(app, expanded: true), "Expected the inner display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(15) { abs(place() - before) < 0.05 }, "Unfolding moved the page from \(before) to \(place())")
+        capture(app, "duo-23-unfolded-paragraph")
+        hinge.angle = 0
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected the cover display: \(canvasSize(in: app))")
+        XCTAssertTrue(wait(15) { abs(place() - before) < 0.05 }, "Folding moved the page from \(before) to \(place())")
+    }
+
+    /// An EPUB of made-up text: one chapter of three paragraphs, each 40 numbered sentences without
+    /// kanji, which the reader keeps as one piece of text.
+    private static let longParagraphBook = """
+    UEsDBBQAAAAAAAAAIQBvYassFAAAABQAAAAIAAAAbWltZXR5cGVhcHBsaWNhdGlvbi9lcHViK3ppcFBLAwQUAAAACAAAACEANchXmooAAADRAAAAFgAA
+    AE1FVEEtSU5GL2NvbnRhaW5lci54bWxVjUEOwiAQRa9CZmtadEsAzzLSqRJhhgA1enuJi6q7n/yX9+z5mZN6UG1R2MFpPsLZ2yDcMTLV/0cNlpuDrbIR
+    bLEZxkzN9GCkEC8StkzczQczuwS8rSJ9jYnad6p1S2kq2G8OwixlBZVpiTj1VyEHWEqKAfuIa6FLaQMNd7zSYdhBe6t/nHpv+TdQSwMEFAAAAAgAAAAh
+    AICQizUcAQAACAIAAAUAAABjLm9wZo2Ru07EMBBFfyVyi5LZQAFaJdkGUVFQwAeM7Eky4NjGmewuf4+T7IPt6GzdM0fX42p3HGy2pziyd7Uqi43KyGlv
+    2HW1+nh/yZ/UrqkC6i/sKEuwG2vVi4QtwOFwKNiEtvCxg/vN5hF8aNXV9jDbJsffE+VsyAm3TLFWbFRTDSRoUHB1bo2+aMMU7aI0GsjSkAZHKIsS0pTR
+    26spY7PKzORz612XB4zYRQx9BTfkMigslprnyb8m9O2GXKMZsui6KT21+cQludwrODdO3dFxS6M0FQsNSw2nsj5Smw7FsZfBqmwgw5jLT6BaYQiWNUpa
+    Cyzx3XFGQvSBojClnTrcK/gj1Geh/r8Q5paXbmNgR6sxiZJ01S3UKYPTxza/UEsDBBQAAAAIAAAAIQA3vfspqgAAAPIAAAAHAAAAbi54aHRtbFXNvQ6D
+    IBDA8Vcxt9fTdmg1B25du7QPgIJKYoEo9ePtC2XqQsjxuz/U7O8pW9W8aGsYlHkBmTKdldoMDF7P++kGDafRBxWkWRiM3rsacdu2fLvkdh6wrKoK92gg
+    oVq5T/sntXT9z56L4orWLRCiSkhOXvtJcUOYLoRp3Fp5cDJizWKr9odTDLztwp6dOE2ak8jGWfUMujz9zR9GEYqQiK8YGYZAOFMMo+JfUEsDBBQAAAAI
+    AAAAIQB9F8gAYAIAANQ/AAAHAAAAYy54aHRtbM3bwWoTURiG4b1XUWZvpuf7qjZlMt15BXoBsQltJCahDabuPAcR0UrBLnSnIKgg6sqV4M38N+JMchG+
+    u5PJn8m/ekkemOb48sl87+n0/GK2XIyqNNiv9qaLk+VktjgdVQ8f3L99WB23zdm6m+omFxej6my9Xh3V9WazGWw8WJ6f1mk4HNaX/UzVDx3Nx/2HH4+r
+    7oPT8aRt1rP1fNqeNPXu0NS7y4+Wk2dts2pT5J8pnpfIPyLfRL6K/CfKTZR3UV71h/w18osobyKX/pA/Rf7en0veDv+O8jryr8gftle+9O+W6+6mkd/2
+    A+Vl5M+Rr7dj3/qX5Wo71t3qb+T3kT92395vIcQWRmxxgNjiDmKLu4gt7iG2OERsMURskfYZazDqmRj5TIx+JkZAE6OgiZHQxGhoYkQ0MSoqRkUF+Q3K
+    qKgYFRWjomJUVIyKilFRMSoqRkXNqKgZFTXkrzyjomZU1IyKmlFRMypqRkXNqOjB/69oU6/aW82qFYJFhWBRIVhUCBYVgkWFYFEhWFQIFhWCRcVgUTFY
+    VAwWFYNFxWBRMVhUDBYVg0XFYFExWFQMFhWDRcVgUTFYVAwWFYNFxWBRMVhUDBYVg0XFYFExWFQMFhWDRcVgUTFYVAwWFYNFxWBRMVhULBY1gkWNYFEj
+    WNQIFjWCRY1gUSNY1AgWNYJFzWBRM1jUDBY1g0XNYFEzWNQMFjWDRc1gUTNY1AwWNYNFzWBRM1jUDBY1g0XNYFEzWNQMFjWDRc1gUTNY1AwWNYNFzWBR
+    M1jUDBY1g0XNYFEzWNQcFm3q3aP0df8MfvsPUEsBAhQDFAAAAAAAAAAhAG9hqywUAAAAFAAAAAgAAAAAAAAAAAAAAIABAAAAAG1pbWV0eXBlUEsBAhQD
+    FAAAAAgAAAAhADXIV5qKAAAA0QAAABYAAAAAAAAAAAAAAIABOgAAAE1FVEEtSU5GL2NvbnRhaW5lci54bWxQSwECFAMUAAAACAAAACEAgJCLNRwBAAAI
+    AgAABQAAAAAAAAAAAAAAgAH4AAAAYy5vcGZQSwECFAMUAAAACAAAACEAN737KaoAAADyAAAABwAAAAAAAAAAAAAAgAE3AgAAbi54aHRtbFBLAQIUAxQA
+    AAAIAAAAIQB9F8gAYAIAANQ/AAAHAAAAAAAAAAAAAACAAQYDAABjLnhodG1sUEsFBgAAAAAFAAUAFwEAAIsFAAAAAA==
+    """
+
     // MARK: - Helpers
 
     @MainActor private func requireHinge() throws -> XCUIHinge {

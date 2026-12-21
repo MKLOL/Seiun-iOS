@@ -114,6 +114,44 @@ window.hoshiReader = {
         this.nodeStartRawOffsets = rawOffsets;
     },
     
+    textOffsetForCharCount(node, count) {
+        const text = node.textContent;
+        let running = 0;
+        for (let offset = 0; offset < text.length;) {
+            const character = String.fromCodePoint(text.codePointAt(offset));
+            if (this.isMatchableChar(character) && running++ >= count) return offset;
+            offset += character.length;
+        }
+        return text.length;
+    },
+    
+    characterRange(node, offset) {
+        const range = document.createRange();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + String.fromCodePoint(node.textContent.codePointAt(offset)).length);
+        return range;
+    },
+    
+    // The counted characters of a node that have scrolled out of view, as on Android. A
+    // paragraph without kanji is one node, however long it is. Text runs in order, so the first
+    // character still in view is found by halving.
+    countCharsBeforeView(node, vertical) {
+        const text = node.textContent, offsets = [];
+        for (let offset = 0; offset < text.length;) {
+            const character = String.fromCodePoint(text.codePointAt(offset));
+            if (this.isMatchableChar(character)) offsets.push(offset);
+            offset += character.length;
+        }
+        let low = 0, high = offsets.length;
+        while (low < high) {
+            const middle = (low + high) >>> 1;
+            const rect = this.getRect(this.characterRange(node, offsets[middle]));
+            if (vertical ? rect.left > window.innerWidth : rect.bottom < 0) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    },
+    
     calculateProgress() {
         var vertical = this.isVertical();
         var walker = this.createWalker();
@@ -131,6 +169,8 @@ window.hoshiReader = {
                 var rect = range.getBoundingClientRect();
                 if (vertical ? (rect.left > window.innerWidth) : (rect.bottom < 0)) {
                     exploredChars += nodeLen;
+                } else if (vertical ? (rect.right > window.innerWidth) : (rect.top < 0)) {
+                    exploredChars += this.countCharsBeforeView(node, vertical);
                 }
             }
         }
@@ -397,14 +437,32 @@ window.hoshiReader = {
             }
         }
         
-        if (targetNode) {
-            var el = targetNode.parentElement;
-            if (el) {
-                el.scrollIntoView({
-                    block: progress >= 0.999999 ? 'end' : 'start',
-                    behavior: 'instant'
-                });
-            }
+        var el = targetNode?.parentElement;
+        if (el && (progress >= 0.999999 || runningSum <= targetCharCount)) {
+            el.scrollIntoView({
+                block: progress >= 0.999999 ? 'end' : 'start',
+                behavior: 'instant'
+            });
+        } else if (el) {
+            var charsBefore = targetCharCount - (runningSum - this.countChars(targetNode.textContent));
+            var targetOffset = this.textOffsetForCharCount(targetNode, charsBefore);
+            // The character itself, not its element: that can be a paragraph longer than the view.
+            var rect = this.getRect(this.characterRange(targetNode, targetOffset));
+            var edge = vertical ? rect.right : rect.top;
+            // The line's furigana is drawn outside its characters, against this edge.
+            document.querySelectorAll('rt').forEach(rt => {
+                var box = this.getRect(rt);
+                if (vertical && box.right > edge && box.left < edge + box.width / 2) edge = box.right;
+                if (!vertical && box.top < edge && box.bottom > edge - box.height / 2) edge = box.top;
+            });
+            // Measured from the document's own start: innerWidth can still be the default 980
+            // points while a chapter opens.
+            var start = document.documentElement.getBoundingClientRect();
+            window.scrollTo({
+                left: vertical ? edge - start.right : window.scrollX,
+                top: vertical ? window.scrollY : edge - start.top,
+                behavior: 'instant'
+            });
         }
         
         requestAnimationFrame(() => {
