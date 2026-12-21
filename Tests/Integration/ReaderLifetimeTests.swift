@@ -504,6 +504,38 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    /// The page is measured in its own process, so a chapter can turn before the answer arrives.
+    /// The old chapter's progress must not become the place in the new one.
+    @MainActor func testProgressMeasuredBeforeAChapterTurnIsNotSavedInTheNextChapter() async throws {
+        let paragraph = "<p>" + String(repeating: "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。", count: 80) + "</p>"
+        for continuous in [true, false] {
+            let name = continuous ? "scrolling" : "paged"
+            let reader = try await OpenBook(chapters: [paragraph, paragraph], continuous: continuous, vertical: false, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            if continuous {
+                try await reader.scroll(views: 3)
+                let coordinator = try reader.scrollCoordinator(), scroll = try reader.page().scrollView
+                coordinator.scrollViewDidScroll(scroll)
+                coordinator.saveBookmark()
+                // The finger lifts well past the end of the chapter.
+                scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height + 200
+                var target = scroll.contentOffset
+                coordinator.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
+            } else {
+                try await reader.turnPage()
+                try await reader.pageCoordinator().saveBookmark()
+                XCTAssertTrue(reader.model.nextChapter())
+            }
+            XCTAssertEqual(reader.model.index, 1, name)
+            try await reader.shown(after: nil)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(reader.model.currentProgress, 0, "\(name): the new chapter opens at its start")
+            let bookmark = try XCTUnwrap(BookStorage.loadBookmark(root: reader.root))
+            XCTAssertEqual(bookmark.chapterIndex, 1, name)
+            XCTAssertEqual(bookmark.progress, 0, "\(name): the saved place is the start of the new chapter")
+        }
+    }
+
     /// iOS discards a page's process while the app waits in the background. The paged reader must
     /// come back at the reader's last saved page, and a swipe on the page that is gone or still
     /// loading must never count as the end of the chapter: that saved the next chapter as the

@@ -924,8 +924,11 @@ struct ReaderWebView: UIViewRepresentable {
                 return
             }
             
-            webView.evaluateJavaScript("window.hoshiReader.calculateProgress()") { result, _ in
-                guard let progress = result as? Double else {
+            // The chapter can turn while its page is measured. The answer is about the old one.
+            let chapter = currentURL
+            webView.evaluateJavaScript("window.hoshiReader.calculateProgress()") { [weak self] result, _ in
+                guard let progress = result as? Double,
+                      let self, self.parent.bridge.chapterURL == chapter else {
                     return
                 }
                 completion(progress)

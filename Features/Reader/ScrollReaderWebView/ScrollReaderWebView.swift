@@ -646,7 +646,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         
         func saveBookmark() {
             fetchCurrentProgress { [weak self] progress in
-                guard let self, !self.isDismantled else { return }
+                guard let self, !self.isDismantled, !self.isRestoring else { return }
                 self.parent.onSaveBookmark(progress)
             }
         }
@@ -674,8 +674,11 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 return
             }
             
-            webView.evaluateJavaScript("window.hoshiReader.calculateProgress()") { result, _ in
-                guard let progress = result as? Double else {
+            // The chapter can turn while its page is measured. The answer is about the old one.
+            let chapter = currentURL
+            webView.evaluateJavaScript("window.hoshiReader.calculateProgress()") { [weak self] result, _ in
+                guard let progress = result as? Double,
+                      let self, self.parent.bridge.chapterURL == chapter else {
                     return
                 }
                 completion(progress)
@@ -759,7 +762,8 @@ struct ScrollReaderWebView: UIViewRepresentable {
             guard now - lastProgressUpdate >= 0.05 else { return }
             lastProgressUpdate = now
             fetchCurrentProgress { [weak self] progress in
-                self?.parent.onProgressChanged(progress)
+                guard let self, !self.isRestoring else { return }
+                self.parent.onProgressChanged(progress)
             }
         }
         
