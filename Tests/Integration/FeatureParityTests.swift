@@ -71,6 +71,34 @@ nonisolated final class FeatureParityTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: shelves), Data("[]".utf8))
     }
 
+    /// Sync names a book's folder after its sync ID, so the title alone does not find it.
+    @MainActor func testEPUBImportRecognizesASyncedCopyAndNeverSharesASyncID() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let books = root.appendingPathComponent("Books"), source = root.appendingPathComponent("test.epub")
+        try makePathFixture(source)
+        let shelf = BookshelfViewModel()
+        let id = try XCTUnwrap(deriveSyncId("Path fixture", folderName: "Path fixture"))
+        func install(_ type: ContentType) throws -> URL {
+            let folder = books.appendingPathComponent("synced-\(type.rawValue)")
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try BookStorage.save(BookMetadata(title: "Path fixture", cover: nil, folder: folder.lastPathComponent,
+                                              lastAccess: .now, contentType: type, syncId: id), inside: folder, as: FileNames.metadata)
+            return folder
+        }
+        // The manga of the same name is another book, and must not share a reading position.
+        let manga = try install(.mokuro)
+        let added = try XCTUnwrap(shelf.importEPUB(from: source, into: books))
+        XCTAssertNotEqual(syncId(for: added), id)
+        XCTAssertNotNil(syncId(for: added))
+        try files.removeItem(at: books.appendingPathComponent(try XCTUnwrap(added.folder)))
+        try files.removeItem(at: manga)
+        _ = try install(.epub)
+        XCTAssertNil(try shelf.importEPUB(from: source, into: books), "the synced copy is this book")
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: books.path), ["synced-epub"])
+    }
+
     func testEpubResourceContainmentRejectsTraversalAndSymlinks() throws {
         let parent = FileManager.default.temporaryDirectory.appendingPathComponent("epub-containment-\(UUID())", isDirectory: true)
         let root = parent.appendingPathComponent("book", isDirectory: true)

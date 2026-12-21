@@ -259,4 +259,6 @@ nonisolated struct HttpSyncConfig: Sendable, Equatable {
         self.baseURL = baseURL; self.token = token; self.generation = generation
     }
     var isConfigured: Bool { !baseURL.isEmpty && !token.isEmpty && HttpSyncSettingsStore.isSecureBaseURL(baseURL) }
+    /// Names the library in files on this device without storing its token.
+    var account: String { PodcastRules.account(baseURL: baseURL, token: token) }
 }

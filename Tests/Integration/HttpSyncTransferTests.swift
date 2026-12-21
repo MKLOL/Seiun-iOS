@@ -184,7 +184,8 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         _ = try await base.put(key: payload, contentType: "application/json", body: Data("payload".utf8))
         let ignored = ["app/reader_settings/device", "books/fixture/statistics",
                        "books/fixture/manga_statistics", "books/fixture/bookmark",
-                       "sync/maps/books.json", "sync/maps/bookmarks/device.json"]
+                       "sync/maps/books.json", "sync/maps/bookmarks/device.json",
+                       "book-parts/fixture/digest/0.part"]
         for key in ignored {
             _ = try await base.put(key: key, contentType: "application/json", body: Data("before".utf8))
         }
@@ -340,6 +341,39 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         let after = try await logs(base: base, token: token).filter { ($0["path"] as? String) == "/v1/kv/" + keys.zip && ($0["method"] as? String) == "GET" }.count
         XCTAssertEqual(after, before)
     }
+    /// Every read of a file returned an autoreleased buffer, so hashing a large book held all of
+    /// it in memory and iOS closed the app.
+    func testHashingALargeBookDoesNotHoldItInMemory() async throws {
+        let book = try temporaryDirectory(), page = book.appendingPathComponent("page.bin")
+        try Data().write(to: page)
+        let file = try FileHandle(forWritingTo: page)
+        try file.truncate(atOffset: 512 * 1024 * 1024)
+        try file.close()
+        @Sendable func footprint() -> UInt64 {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return result == KERN_SUCCESS ? info.phys_footprint : 0
+        }
+        let before = footprint()
+        XCTAssertGreaterThan(before, 0)
+        let sampler = Task.detached {
+            var peak: UInt64 = 0
+            while !Task.isCancelled { peak = max(peak, footprint()); try? await Task.sleep(for: .milliseconds(2)) }
+            return peak
+        }
+        let sha = try await Task.detached { try HttpSyncPayloadCodec.contentSha(bookRoot: book) }.value
+        sampler.cancel()
+        let peak = await sampler.value
+        XCTAssertTrue(sha.hasPrefix("sha256:"))
+        XCTAssertGreaterThan(peak, 0)
+        XCTAssertLessThan(Int64(peak) - Int64(before), 128 * 1024 * 1024)
+    }
+
     func testPayloadReplacementDiscardsStaleCoverButKeepsReadingState() throws {
         let parent = try temporaryDirectory(), book = parent.appendingPathComponent("book"), staging = parent.appendingPathComponent("staged")
         for folder in [book, staging] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }

@@ -318,6 +318,349 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(cancelled, [SyncKeys.payloadZip(id)])
     }
 
+    /// Connects the app's own settings to an address nothing listens on, for edits that publish.
+    /// Returns the account those edits belong to.
+    @MainActor @discardableResult private func connect(_ token: String) -> String {
+        let settings = HttpSyncSettingsStore.shared, previous = settings.baseURL
+        settings.baseURL = "http://localhost:9/\(UUID().uuidString)"
+        settings.token = token
+        addTeardownBlock {
+            await MainActor.run {
+                HttpSyncManager.shared.suspendPolling()
+                settings.token = ""
+                settings.baseURL = previous
+            }
+        }
+        return settings.currentConfig().account
+    }
+
+    @MainActor private func remoteMetadata(_ id: String, _ transport: ReconcileRaceKV) async throws -> HttpSyncMetadataBlob {
+        let fetched = try await transport.get(key: SyncKeys.metadata(id))
+        return try JSONDecoder().decode(HttpSyncMetadataBlob.self, from: try XCTUnwrap(fetched).body)
+    }
+
+    /// Sync installs a novel under its sync ID, so an import of the same file could add a second
+    /// copy with that ID. Deleting one copy published a deletion that removed the other everywhere.
+    @MainActor func testDeletingOneOfTwoCopiesDoesNotDeleteTheSyncedBook() throws {
+        let env = try prepare(), account = connect("duplicate-copies")
+        for folder in ["dup", "dup_"] {
+            let root = env.books.appendingPathComponent(folder)
+            _ = try makeBook("dup", root: root)
+            try BookStorage.save(BookMetadata(title: "dup", cover: nil, folder: folder, lastAccess: .now, contentType: .mokuro, syncId: "dup"),
+                                 inside: root, as: FileNames.metadata)
+        }
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        XCTAssertEqual(shelf.books.compactMap(\.syncId), ["dup", "dup"])
+        shelf.deleteBook(try XCTUnwrap(shelf.books.first { $0.folder == "dup_" }))
+        XCTAssertEqual(try BookStorage.loadAllBooks().map(\.folder), ["dup"])
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty, "the remaining copy is still the synced book")
+        shelf.deleteBook(try XCTUnwrap(shelf.books.first))
+        XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account).keys.sorted(), ["dup"], "deleting the last copy is a deletion")
+    }
+
+    @MainActor func testDeletionsStayWithTheAccountTheyWereMadeIn() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "mine"
+        // Builds before accounts were recorded kept one list for whichever account came next.
+        let earlier = [id: HttpSyncDeletedBookRecord(title: id, contentType: .mokuro, deletedAt: rfc3339Now())]
+        try BookStorage.save(earlier, inside: env.books, as: ".http_sync_deleted_books.json")
+        let account = connect("first-account")
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
+
+        let source = env.scratch.appendingPathComponent("source")
+        _ = try makeBook(id, root: source)
+        _ = try await publish(id, root: source, transport: transport)
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id))
+        _ = try makeBook(id, root: env.books.appendingPathComponent(id))
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        shelf.deleteBook(try XCTUnwrap(shelf.books.first))
+        XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account).keys.sorted(), [id])
+
+        let other = await HttpSyncReconciler(transport: transport, account: "another-account", cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(other.errors.isEmpty, "\(other.errors)")
+        var remote = try await remoteMetadata(id, transport)
+        XCTAssertNil(remote.deletedAt, "another account keeps its copy")
+        XCTAssertNotNil(env.cloud.record(syncId: id))
+        XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account).keys.sorted(), [id], "it still waits for its own account")
+
+        let own = await HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(own.errors.isEmpty, "\(own.errors)")
+        remote = try await remoteMetadata(id, transport)
+        XCTAssertNotNil(remote.deletedAt)
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
+
+        // Freeing space while signed out must not delete books from the next account.
+        HttpSyncSettingsStore.shared.token = ""
+        _ = try makeBook("offline", root: env.books.appendingPathComponent("offline"))
+        shelf.loadBooks()
+        shelf.deleteBook(try XCTUnwrap(shelf.books.first))
+        XCTAssertTrue(try BookStorage.loadAllBooks().isEmpty)
+        let staged = try Data(contentsOf: env.books.appendingPathComponent(".http_sync_deleted_books.json"))
+        XCTAssertFalse(String(decoding: staged, as: UTF8.self).contains("offline"))
+    }
+
+    @MainActor func testABookImportedElsewhereAfterItsDeletionHereComesBack() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "imported-again"
+        let source = env.scratch.appendingPathComponent("source")
+        _ = try makeBook(id, root: source)
+        _ = try await publish(id, root: source, transport: transport)
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id)) // imported 2026-01-01
+        HttpSyncDeletedBookStore.record(account: "a", syncId: id, title: id, contentType: .mokuro, deletedAt: "2025-12-31T00:00:00Z")
+        let result = await HttpSyncReconciler(transport: transport, account: "a", cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.isEmpty, "\(result.errors)")
+        let remote = try await remoteMetadata(id, transport)
+        XCTAssertNil(remote.deletedAt)
+        XCTAssertNotNil(env.cloud.record(syncId: id), "the same pass lists it again")
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: "a").isEmpty)
+    }
+
+    /// Sync writes shelves.json while the shelf is on screen with an older list.
+    @MainActor func testShelfEditsKeepPlacementsSyncMadeMeanwhile() throws {
+        let env = try prepare()
+        let mine = try makeBook("mine", root: env.books.appendingPathComponent("mine"))
+        let synced = try makeBook("synced", root: env.books.appendingPathComponent("synced"))
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        func syncPlaces(on name: String) throws {
+            var shelves = BookStorage.loadShelves() ?? []
+            for index in shelves.indices { shelves[index].bookIds.removeAll { $0 == synced.id } }
+            if let index = shelves.firstIndex(where: { $0.name == name }) { shelves[index].bookIds.append(synced.id) }
+            else { shelves.append(BookShelf(name: name, bookIds: [synced.id])) }
+            try BookStorage.save(shelves, inside: env.books, as: FileNames.shelves)
+        }
+        func placement() -> String? { BookStorage.loadShelves()?.first { $0.bookIds.contains(synced.id) }?.name }
+
+        try syncPlaces(on: "One")
+        shelf.createShelf(name: "Mine")
+        XCTAssertEqual(placement(), "One", "creating a shelf")
+        XCTAssertEqual(shelf.shelves.map(\.name), ["One", "Mine"])
+        try syncPlaces(on: "Two")
+        shelf.moveBook(mine.id, to: "Mine")
+        XCTAssertEqual(placement(), "Two", "moving a book")
+        XCTAssertEqual(BookStorage.loadShelves()?.first { $0.name == "Mine" }?.bookIds, [mine.id])
+        try syncPlaces(on: "Three")
+        shelf.moveShelves(from: [2], to: 0) // Two, One, Mine
+        XCTAssertEqual(placement(), "Three", "reordering shelves")
+        XCTAssertEqual(BookStorage.loadShelves()?.map(\.name), ["Two", "One", "Mine", "Three"])
+        try syncPlaces(on: "Four")
+        shelf.deleteBook(mine)
+        XCTAssertEqual(placement(), "Four", "deleting a book")
+        XCTAssertEqual(BookStorage.loadShelves()?.first { $0.name == "Mine" }?.bookIds, [])
+        try syncPlaces(on: "Five")
+        shelf.deleteShelf(name: "Mine")
+        XCTAssertEqual(placement(), "Five", "deleting a shelf")
+        XCTAssertEqual(BookStorage.loadShelves()?.map(\.name), ["Two", "One", "Three", "Four", "Five"])
+    }
+
+    @MainActor func testAnInterruptedLargeDownloadContinuesAfterItsLastWholePart() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "resumed-epub"
+        let codec = HttpSyncPayloadCodec(parts: HttpSyncBookParts(threshold: 32, partBytes: 16))
+        let source = env.scratch.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let contents = Data((0...255).map { UInt8($0) })
+        try contents.write(to: source.appendingPathComponent("chapter.xhtml"))
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source, originalName: id, format: .epub)
+        let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id, split: true)
+        let published = try await codec.fetchManifest(transport: transport, keys: keys)
+        let manifest = try XCTUnwrap(published)
+        let prefix = HttpSyncBookParts.prefix(id, digest: manifest.sha256)
+        let missing = prefix + "3.part"
+        let fetched = try await transport.get(key: missing)
+        let part = try XCTUnwrap(fetched).body
+        let destination = env.scratch.appendingPathComponent("restored")
+        func download() async throws {
+            _ = try await codec.downloadAndUnpack(transport: transport, syncId: id, keys: keys, expectedFormat: .epub, targetDir: destination)
+        }
+        try await transport.delete(key: missing)
+        do { try await download(); XCTFail("A missing part cannot finish the book.") } catch is HttpSyncError {}
+        let before = await transport.downloadedKeys()
+        XCTAssertEqual(before, (0...3).map { prefix + "\($0).part" })
+        // Closed while appending the next part: only whole parts count.
+        let partial = HttpSyncDownloadCache.shared.directory(books: env.scratch, key: keys.zip, archiveSHA: manifest.sha256)
+            .appendingPathComponent("payload.zip.assembling")
+        XCTAssertEqual(try Data(contentsOf: partial).count, 48)
+        let handle = try FileHandle(forWritingTo: partial)
+        try handle.seekToEnd(); try handle.write(contentsOf: Data([1, 2, 3])); try handle.close()
+        await transport.seed(missing, body: part)
+        try await download()
+        let after = await transport.downloadedKeys().dropFirst(before.count)
+        XCTAssertEqual(after.first, missing, "parts already on this device are not downloaded again")
+        XCTAssertEqual(Set(after).count, Int((manifest.sizeBytes + 15) / 16) - 3)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("chapter.xhtml")), contents)
+    }
+
+    @MainActor func testReplacingABookChecksFreeSpaceBeforeDownloading() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "no-room"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let manifest = HttpSyncPayloadManifest(sha256: "sha256:" + String(repeating: "1", count: 64), sizeBytes: 1 << 60,
+                                               originalName: id, format: .mokuro, contentSha256: "sha256:" + String(repeating: "2", count: 64))
+        await transport.seed(SyncKeys.payloadManifest(id), body: try JSONEncoder().encode(manifest))
+        await transport.seed(SyncKeys.payloadZip(id), body: Data("archive".utf8))
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id))
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.contains { $0.contains(id) && $0.contains("GB free") }, "\(result.errors)")
+        let downloads = await transport.downloadedKeys()
+        XCTAssertEqual(downloads, [])
+        XCTAssertEqual(try BookStorage.loadAllBooks().count, 1)
+    }
+
+    /// Learning that a replacement crosses the size limit takes zipping the whole book, and the
+    /// refused book was zipped again on every sync.
+    @MainActor func testARefusedReplacementIsNotZippedAgainUntilItChanges() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "refused"
+        let codec = HttpSyncPayloadCodec(parts: HttpSyncBookParts(threshold: 4096, partBytes: 1024))
+        let root = env.scratch.appendingPathComponent(id), page = root.appendingPathComponent("page.bin")
+        _ = try makeBook(id, root: root)
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: root, originalName: id, format: .mokuro)
+        try Data((0..<20_000).map { _ in UInt8.random(in: 0...255) }).write(to: page)
+        _ = try await codec.refreshPayloadContentSha(bookRoot: root)
+        codec.markPayloadContentDirty(bookRoot: root)
+        func refusal() async -> String {
+            do { _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: root, originalName: id, format: .mokuro); return "" }
+            catch { return error.localizedDescription }
+        }
+        let first = await refusal()
+        XCTAssertTrue(first.contains("storage format"), first)
+        // Zipping would now fail with a different message.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: page.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: page.path) }
+        let second = await refusal()
+        XCTAssertEqual(second, first)
+        codec.markPayloadContentDirty(bookRoot: root) // Imported again.
+        let third = await refusal()
+        XCTAssertNotEqual(third, first, "a new import is tried")
+    }
+
+    /// The app can be closed while it unpacks. Half a book in Books was never shown, never
+    /// removed, and made every later backup impossible to restore.
+    @MainActor func testASyncedNovelIsUnpackedOutOfSight() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "synced-novel"
+        let source = env.scratch.appendingPathComponent("source")
+        for (path, content) in [
+            "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>",
+            "content.opf": """
+            <package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Novel</dc:title></metadata><manifest>
+            <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+            <item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="cover" href="images/front.png" media-type="image/png"/>
+            </manifest><spine toc="nav"><itemref idref="one"/></spine></package>
+            """,
+            "toc.ncx": "<ncx><docTitle><text>Novel</text></docTitle><navMap><navPoint id=\"one\"><navLabel><text>One</text></navLabel><content src=\"one.xhtml\"/></navPoint></navMap></ncx>",
+            "one.xhtml": "<html><body><p>日本語を読みます。</p></body></html>",
+            "images/front.png": "cover",
+        ] {
+            let file = source.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: file)
+        }
+        let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id)
+        _ = try await HttpSyncPayloadCodec().uploadIfChanged(transport: transport, syncId: id, bookRoot: source, originalName: "Novel", format: .epub)
+        let published = try await HttpSyncPayloadCodec().fetchManifest(transport: transport, keys: keys)
+        let manifest = try XCTUnwrap(published)
+        // A wrong content hash makes the codec read the manifest again right after unpacking.
+        await transport.seed(keys.manifest, body: try JSONEncoder().encode(HttpSyncPayloadManifest(
+            sha256: manifest.sha256, sizeBytes: manifest.sizeBytes, originalName: "Novel", format: .epub,
+            contentSha256: "sha256:" + String(repeating: "0", count: 64))))
+        let checked = expectation(description: "looked at Books while the novel was unpacked but not installed")
+        let counts = await transport.gets(keys.manifest)
+        await transport.beforeGet(keys.manifest, number: counts + 3) {
+            let folders = try FileManager.default.contentsOfDirectory(atPath: env.books.path)
+            XCTAssertEqual(folders.filter { !$0.hasPrefix(".") }, [])
+            XCTAssertTrue(folders.contains { $0.hasPrefix(BookStorage.syncImportPrefix) }, "\(folders)")
+            checked.fulfill()
+        }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        await fulfillment(of: [checked], timeout: 1)
+        XCTAssertTrue(result.errors.isEmpty, "\(result.errors)")
+        let book = try XCTUnwrap(BookStorage.loadAllBooks().first)
+        XCTAssertEqual(book.folder, id)
+        XCTAssertEqual(book.title, "Novel")
+        let cover = try XCTUnwrap(book.cover)
+        XCTAssertTrue(cover.hasPrefix("Books/\(id)/"), cover)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try BookStorage.getAppDirectory().appendingPathComponent(cover).path))
+        XCTAssertNotNil(BookStorage.loadBookInfo(root: env.books.appendingPathComponent(id)))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: env.books.path).contains { $0.hasPrefix(BookStorage.syncImportPrefix) })
+        let again = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(again.downloadedPayloads + again.uploadedPayloads, 0, "the installed copy matches the server's")
+    }
+
+    /// A book is many files. One that cannot be removed stands in for the app closing halfway.
+    @MainActor func testAHalfDeletedBookLeavesTheShelf() throws {
+        let env = try prepare(), root = env.books.appendingPathComponent("deleted")
+        _ = try makeBook("deleted", root: root)
+        let page = root.appendingPathComponent("images/1.jpg")
+        try FileManager.default.createDirectory(at: page.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: page)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: page.path)
+        defer {
+            let files = FileManager.default.enumerator(at: env.books, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+            for file in files { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path) }
+        }
+        try BookStorage.delete(at: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        let left = try FileManager.default.contentsOfDirectory(atPath: env.books.path).filter { !$0.hasPrefix(".reading") }
+        XCTAssertTrue(left.allSatisfy { name in BookStorage.unfinishedPrefixes.contains(where: name.hasPrefix) }, "\(left)")
+        XCTAssertFalse(left.isEmpty, "the page could not be removed, so its folder waits for the next launch")
+    }
+
+    /// The deletion is newer than the backup's import date, and won over the restored book.
+    @MainActor func testSyncDoesNotDeleteARestoredBook() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "restored"
+        let staging = env.scratch.appendingPathComponent("staging"), root = staging.appendingPathComponent(id)
+        let page = root.appendingPathComponent("images/1.jpg")
+        _ = try makeBook(id, root: root)
+        try FileManager.default.createDirectory(at: page.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: page)
+        _ = try await publish(id, root: root, transport: transport)
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id, deleted: rfc3339(from: Date().addingTimeInterval(-60))))
+        XCTAssertTrue(backupMatches("Books", staging: staging, fileManager: .default))
+        XCTAssertEqual(try prepareRestoredFolder("Books", staging: staging, fileManager: .default), [])
+        try replaceRestoredFolder(staging: staging, destination: env.books, fileManager: .default)
+        BookStorage.clearDecodedFiles()
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.isEmpty, "\(result.errors)")
+        XCTAssertEqual(try BookStorage.loadAllBooks().compactMap(\.syncId), [id])
+        let remote = try await remoteMetadata(id, transport)
+        XCTAssertNil(remote.deletedAt, "other devices get it back too")
+    }
+
+    @MainActor func testAnImportedMangaIsNotHiddenBehindItsFailedDownload() throws {
+        _ = try prepare()
+        let cloud = HttpSyncCloudBooks.shared, id = "failed-" + UUID().uuidString.lowercased()
+        let manifest = HttpSyncPayloadManifest(sha256: "sha256:" + String(repeating: "3", count: 64), sizeBytes: 1, originalName: id, format: .mokuro)
+        defer { cloud.remove(syncId: id) }
+        let book = BookMetadata(title: id, cover: nil, folder: nil, lastAccess: .now, contentType: .mokuro, syncId: id)
+        cloud.recordListed(syncId: id, manifest: manifest, shelfName: nil)
+        cloud.failDownload(syncId: id, message: "Offline")
+        XCTAssertTrue(cloud.hiddenInstalledSyncIds.contains(id))
+        HttpSyncManager.shared.onBookImported(book: book)
+        XCTAssertFalse(cloud.hiddenInstalledSyncIds.contains(id))
+        // A manga whose bookmarks are still being applied stays hidden until they are.
+        cloud.recordListed(syncId: id, manifest: manifest, shelfName: nil)
+        cloud.markAwaitingBookmarkMap(syncId: id)
+        HttpSyncManager.shared.onBookImported(book: book)
+        XCTAssertTrue(cloud.hiddenInstalledSyncIds.contains(id))
+        // One being transferred is only cancelled: the running pass still writes its files.
+        cloud.remove(syncId: id)
+        cloud.recordListed(syncId: id, manifest: manifest, shelfName: nil)
+        cloud.requestDownload(syncId: id)
+        cloud.beginDownload(syncId: id)
+        HttpSyncManager.shared.onBookImported(book: book)
+        XCTAssertFalse(cloud.hiddenInstalledSyncIds.contains(id))
+        XCTAssertNotNil(cloud.record(syncId: id))
+    }
+
+    @MainActor func testTheLargestServerRevisionDoesNotCrashTheNextEdit() throws {
+        _ = try prepare()
+        let key = SyncKeys.metadata("largest")
+        HttpSyncRevisionStore.noteRemote(key, rev: .max, appliedLocally: true)
+        XCTAssertEqual(HttpSyncRevisionStore.bumpForLocalEdit(key), .max)
+        HttpSyncRevisionStore.noteRemote("other", rev: 4, appliedLocally: false)
+        XCTAssertEqual(HttpSyncRevisionStore.bumpForLocalEdit("other"), 5)
+    }
+
     @MainActor func testUnchangedFullReconcileDoesNotReportLibraryChange() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "unchanged"
         let root = env.books.appendingPathComponent(id)
@@ -357,6 +700,7 @@ private actor ReconcileRaceKV: HttpSyncKvTransport {
     func beforeDownload(_ key: String, hook: @escaping Hook) { downloadHooks[key] = hook }
     func beforePut(_ key: String, hook: @escaping Hook) { putHooks[key] = hook }
     func downloadedKeys() -> [String] { downloads }
+    func gets(_ key: String) -> Int { getCounts[key, default: 0] }
     func cancelledDownloads() -> [String] { cancelled }
     func failListing() { listingFails = true }
     private func meta(_ key: String) -> HttpSyncKvKeyMeta? {

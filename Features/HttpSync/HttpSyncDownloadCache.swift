@@ -11,6 +11,12 @@ nonisolated final class HttpSyncDownloadCache: @unchecked Sendable {
         let digest = SHA256.hash(data: Data((key + "\n" + archiveSHA).utf8)).map { String(format: "%02x", $0) }.joined()
         return books.appendingPathComponent(".http-sync-downloads", isDirectory: true).appendingPathComponent(digest, isDirectory: true)
     }
+    /// Bytes already on disk for one archive, whole or partial.
+    func bytes(books: URL, key: String, archiveSHA: String) -> Int64 {
+        let files = try? FileManager.default.contentsOfDirectory(
+            at: directory(books: books, key: key, archiveSHA: archiveSHA), includingPropertiesForKeys: [.fileSizeKey])
+        return (files ?? []).reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    }
     func acquire(_ directory: URL, now: Date = Date()) throws {
         try lock.withLock {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

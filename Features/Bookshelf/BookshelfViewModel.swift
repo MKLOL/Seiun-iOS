@@ -12,10 +12,12 @@ import EPUBKit
 nonisolated enum BookshelfActionError: LocalizedError {
     case epubRequired
     case missingTitle
+    case alreadyInLibrary
 
     var errorDescription: String? {
         switch self {
         case .epubRequired: "This action is available for EPUB books only."
+        case .alreadyInLibrary: "A book with this title is already in your library."
         case .missingTitle: "The EPUB has no title and could not be imported."
         }
     }
@@ -160,18 +162,30 @@ class BookshelfViewModel {
         try? BookStorage.save(shelves, inside: booksDirectory, as: FileNames.shelves)
     }
     
+    /// Sync places books on shelves while the list is on screen, so every edit starts from the
+    /// file. Saving the list in memory would undo those placements, then upload the loss.
+    private func editShelves(_ edit: (inout [BookShelf]) -> Void) {
+        var current = BookStorage.loadShelves() ?? shelves
+        edit(&current)
+        shelves = current
+        saveShelves()
+    }
+    
     func createShelf(name: String) {
-        if !shelves.contains(where: { $0.name == name }) {
-            shelves.append(BookShelf(name: name, bookIds: []))
-            saveShelves()
+        editShelves { shelves in
+            if !shelves.contains(where: { $0.name == name }) {
+                shelves.append(BookShelf(name: name, bookIds: []))
+            }
         }
     }
     
     func deleteShelf(name: String) {
         // Books on the deleted shelf become unshelved — a placement change for each of them.
-        let orphanedIds = shelves.first(where: { $0.name == name })?.bookIds ?? []
-        shelves.removeAll(where: { $0.name == name })
-        saveShelves()
+        var orphanedIds: [UUID] = []
+        editShelves { shelves in
+            orphanedIds = shelves.first(where: { $0.name == name })?.bookIds ?? []
+            shelves.removeAll(where: { $0.name == name })
+        }
         for id in orphanedIds {
             if let book = books.first(where: { $0.id == id }) {
                 HttpSyncManager.shared.onShelfPlacementChanged(book: book, shelfName: nil)
@@ -180,19 +194,26 @@ class BookshelfViewModel {
     }
     
     func moveShelves(from source: IndexSet, to destination: Int) {
-        shelves.move(fromOffsets: source, toOffset: destination)
-        saveShelves()
+        // The offsets describe the list on screen; a shelf sync has added since goes last.
+        var order = shelves
+        order.move(fromOffsets: source, toOffset: destination)
+        let names = order.map(\.name)
+        editShelves { shelves in
+            shelves = names.compactMap { name in shelves.first { $0.name == name } }
+                + shelves.filter { !names.contains($0.name) }
+        }
     }
     
     func moveBook(_ id: UUID, to name: String?) {
-        for i in shelves.indices {
-            shelves[i].bookIds.removeAll { $0 == id }
+        editShelves { shelves in
+            for i in shelves.indices {
+                shelves[i].bookIds.removeAll { $0 == id }
+            }
+            if let name,
+               let index = shelves.firstIndex(where: { $0.name == name }) {
+                shelves[index].bookIds.append(id)
+            }
         }
-        if let name,
-           let index = shelves.firstIndex(where: { $0.name == name }) {
-            shelves[index].bookIds.append(id)
-        }
-        saveShelves()
         // Metadata edits sync immediately (fire-and-forget; no-op when sync is off).
         if let book = books.first(where: { $0.id == id }) {
             HttpSyncManager.shared.onShelfPlacementChanged(book: book, shelfName: name)
@@ -305,20 +326,14 @@ class BookshelfViewModel {
             // `deletedAt` to the server (propagating the delete to other devices) and skips
             // re-importing this book before that push runs. Mirrors Android's
             // BookshelfRepository.recordHttpSyncTombstone. Only books with a derivable syncId
-            // participate in sync, so skip the record when the title yields no syncId.
-            if let title = book.title, let bookSyncId = syncId(for: book) {
-                let deletedAt = rfc3339Now()
-                HttpSyncDeletedBookStore.record(
-                    syncId: bookSyncId,
-                    title: title,
-                    contentType: book.resolvedContentType,
-                    deletedAt: deletedAt
-                )
-                // Push the tombstone immediately; the staged record above stays as the
-                // retry path for the next manual sync.
+            // participate in sync, so skip the record when the title yields no syncId. Another
+            // copy with the same syncId is still the synced book: a tombstone would delete it
+            // here and on every other device.
+            if let title = book.title, let bookSyncId = syncId(for: book),
+               try !BookStorage.loadAllBooks().contains(where: { $0.id != book.id && syncId(for: $0) == bookSyncId }) {
                 HttpSyncManager.shared.onBookDeleted(
                     syncId: bookSyncId, title: title,
-                    contentType: book.resolvedContentType, deletedAt: deletedAt
+                    contentType: book.resolvedContentType, deletedAt: rfc3339Now()
                 )
             }
             if let folder = book.folder {
@@ -326,10 +341,11 @@ class BookshelfViewModel {
                 try BookStorage.delete(at: bookURL)
             }
             books.removeAll { $0.id == book.id }
-            for i in shelves.indices {
-                shelves[i].bookIds.removeAll { $0 == book.id }
+            editShelves { shelves in
+                for i in shelves.indices {
+                    shelves[i].bookIds.removeAll { $0 == book.id }
+                }
             }
-            saveShelves()
         } catch {
             showError(message: error.localizedDescription)
         }
@@ -390,11 +406,13 @@ class BookshelfViewModel {
                 defer { importBooksProgress = nil; release() }
                 await Task.yield()
                 
-                var failed: [String] = []
+                var failed: [String] = [], skipped: [String] = []
                 for (index, url) in urls.enumerated() {
                     autoreleasepool {
                         do {
                             try importBook(from: url)
+                        } catch BookshelfActionError.alreadyInLibrary {
+                            skipped.append(url.lastPathComponent)
                         } catch {
                             failed.append(url.lastPathComponent)
                         }
@@ -407,9 +425,10 @@ class BookshelfViewModel {
                 }
                 loadBooks()
                 
-                if !failed.isEmpty {
-                    showError(message: "Failed to import:\n\(failed.joined(separator: "\n"))")
-                }
+                var problems: [String] = []
+                if !failed.isEmpty { problems.append("Failed to import:\n\(failed.joined(separator: "\n"))") }
+                if !skipped.isEmpty { problems.append("Already in your library:\n\(skipped.joined(separator: "\n"))") }
+                if !problems.isEmpty { showError(message: problems.joined(separator: "\n\n")) }
             }
         } catch {
             showError(message: error.localizedDescription)
@@ -529,6 +548,8 @@ class BookshelfViewModel {
                 let (tempURL, _) = try await URLSession.shared.download(from: url)
                 try processImport(sourceURL: tempURL)
                 loadBooks()
+            } catch let error as BookshelfActionError {
+                showError(message: error.localizedDescription)
             } catch {
                 showError(message: "Download failed: \(error.localizedDescription)")
             }
@@ -611,13 +632,15 @@ class BookshelfViewModel {
     }
     
     private func processImport(sourceURL: URL) throws {
-        if let book = try importEPUB(from: sourceURL, into: BookStorage.getBooksDirectory()) {
-            HttpSyncManager.shared.onBookImported(book: book)
+        guard let book = try importEPUB(from: sourceURL, into: BookStorage.getBooksDirectory()) else {
+            throw BookshelfActionError.alreadyInLibrary
         }
+        HttpSyncManager.shared.onBookImported(book: book)
     }
 
     /// Publish a complete EPUB in one move. Neither the title nor its sanitized form
     /// gives permission to remove an existing book, shelf file, or unfinished download.
+    /// Returns nil when the library already has an EPUB with this title.
     func importEPUB(from source: URL, into books: URL) throws -> BookMetadata? {
         let files = FileManager.default
         let staging = files.temporaryDirectory.appendingPathComponent("EPUB-\(UUID())", isDirectory: true)
@@ -632,13 +655,18 @@ class BookshelfViewModel {
         guard let title = document.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BookshelfActionError.missingTitle
         }
+        // Sync installs a book under its sync ID rather than its title, so look at every book.
+        // A folder is also taken while its sync ID belongs to another book: two books sharing
+        // one would share a reading position, and deleting either would delete both.
+        let installed = BookStorage.books(in: books)
+        if installed.contains(where: { $0.resolvedContentType == .epub && $0.title == title }) { return nil }
+        let usedSyncIds = Set(installed.compactMap { syncId(for: $0) })
         let safeTitle = MokuroImporter.sanitizeFileName(title)
         var bookFolder = books.appendingPathComponent(safeTitle, isDirectory: true)
         var suffix = 0
         while bookFolder.lastPathComponent.caseInsensitiveCompare(FileNames.shelves) == .orderedSame
-                || files.fileExists(atPath: bookFolder.path) {
-            if let existing = BookStorage.loadMetadata(root: bookFolder),
-               existing.resolvedContentType == .epub, existing.title == title { return nil }
+                || files.fileExists(atPath: bookFolder.path)
+                || deriveSyncId(title, folderName: bookFolder.lastPathComponent).map(usedSyncIds.contains) == true {
             suffix += 1
             bookFolder = books.appendingPathComponent("\(safeTitle)-\(suffix)", isDirectory: true)
         }

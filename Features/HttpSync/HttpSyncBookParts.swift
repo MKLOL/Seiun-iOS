@@ -55,11 +55,14 @@ nonisolated struct HttpSyncBookParts: Sendable {
         let prefix = Self.prefix(id, digest: manifest.sha256)
         let fm = FileManager.default
         let partial = zip.appendingPathExtension("assembling")
-        try Data().write(to: partial, options: .atomic)
-        defer { try? fm.removeItem(at: partial) }
+        // An interrupted download continues after the last whole part it appended. This folder
+        // belongs to one archive, and the caller deletes it when the finished ZIP does not match.
+        if !fm.fileExists(atPath: partial.path) { try Data().write(to: partial) }
         let output = try FileHandle(forWritingTo: partial)
         defer { try? output.close() }
-        var offset: Int64 = 0
+        let kept = Int64(try output.seekToEnd())
+        var offset = kept == manifest.sizeBytes ? kept : min(kept, manifest.sizeBytes) / Int64(partBytes) * Int64(partBytes)
+        try output.truncate(atOffset: UInt64(offset))
         while offset < manifest.sizeBytes {
             try Task.checkCancellation()
             let name = "\(offset / Int64(partBytes)).part"

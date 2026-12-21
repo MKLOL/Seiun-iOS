@@ -55,8 +55,9 @@ nonisolated struct HttpSyncLocalLibrary: Sendable {
     }
 }
 
+/// The parts of a large book mean nothing until its manifest is published under `books/`.
 nonisolated func httpNeedsFullReconcile(_ key: String) -> Bool {
-    !key.hasPrefix("app/reader_settings/") && !key.hasPrefix("sync/maps/") && !(key.hasPrefix("books/") && ["/statistics", "/manga_statistics", "/bookmark"].contains { key.hasSuffix($0) })
+    !key.hasPrefix("app/reader_settings/") && !key.hasPrefix("book-parts/") && !key.hasPrefix("sync/maps/") && !(key.hasPrefix("books/") && ["/statistics", "/manga_statistics", "/bookmark"].contains { key.hasSuffix($0) })
 }
 nonisolated let httpSyncBookmarksMapKey = "sync/maps/bookmarks.json"
 nonisolated let httpSyncBookmarksMapPrefix = "sync/maps/bookmarks/"

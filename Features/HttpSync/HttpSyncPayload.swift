@@ -187,10 +187,12 @@ nonisolated struct HttpSyncPayloadCodec {
     }
 
     func markPayloadContentDirty(bookRoot: URL) {
-        try? Data("1".utf8).write(
-            to: bookRoot.appendingPathComponent(".payload.content.local_dirty"),
-            options: .atomic
-        )
+        writeDirtyMarker("1", bookRoot: bookRoot)
+    }
+
+    private func dirtyMarker(_ bookRoot: URL) -> URL { bookRoot.appendingPathComponent(".payload.content.local_dirty") }
+    private func writeDirtyMarker(_ note: String, bookRoot: URL) {
+        try? Data(note.utf8).write(to: dirtyMarker(bookRoot), options: .atomic)
     }
 
     func hasPayloadContentDirty(bookRoot: URL) -> Bool {
@@ -317,6 +319,8 @@ nonisolated struct HttpSyncPayloadCodec {
         let standard = HttpSyncPayloadKeys.forFormat(format, syncId: syncId)
         let split = HttpSyncPayloadKeys.forFormat(format, syncId: syncId, split: true)
         let existing = try await fetchManifest(transport: transport, keys: listedSplit ? split : standard)
+        let storageFormatChanged = HttpSyncError("This replacement changes the book’s storage format. Import it with a different title.")
+        var refusal: String?
         if let remoteManifest = existing {
             // Server already has this book — refuse to re-upload regardless of local mtime drift.
             let contentSha = try await ensurePayloadContentSha(bookRoot: bookRoot)
@@ -327,6 +331,11 @@ nonisolated struct HttpSyncPayloadCodec {
                     at: bookRoot.appendingPathComponent(".payload.content.local_dirty")
                 )
             }
+            // Learning the size takes zipping the whole book. The marker names the bytes and the
+            // server copy it was refused for, so nothing is zipped again until one of them changes.
+            let note = "refused \(contentSha) \(remoteManifest.sha256)"
+            if forceReplacement, (try? String(contentsOf: dirtyMarker(bookRoot), encoding: .utf8)) == note { throw storageFormatChanged }
+            refusal = note
             if !forceReplacement {
                 if format == .mokuro, remoteManifest.contentSha256 == contentSha || cachedZipSha(bookRoot: bookRoot) == remoteManifest.sha256 {
                     await publishCloudCover(transport: transport, syncId: syncId, bookRoot: bookRoot, archiveSHA: remoteManifest.sha256)
@@ -356,7 +365,8 @@ nonisolated struct HttpSyncPayloadCodec {
         try Task.checkCancellation()
         let large = size > parts.threshold
         guard existing == nil || listedSplit == large else {
-            throw HttpSyncError("This replacement changes the book’s storage format. Import it with a different title.")
+            if let refusal { writeDirtyMarker(refusal, bookRoot: bookRoot) }
+            throw storageFormatChanged
         }
         let keys = large ? split : standard
         if large {
@@ -660,13 +670,19 @@ nonisolated struct HttpSyncPayloadCodec {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-        }
+        try hash(handle, into: &hasher)
         let digest = hasher.finalize()
         return "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Each read returns an autoreleased buffer. Without a pool per read they all stay in memory
+    /// until the file ends, and a book of a gigabyte or more gets the app killed.
+    private static func hash(_ handle: FileHandle, into hasher: inout SHA256) throws {
+        while try autoreleasepool(invoking: {
+            guard let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty else { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
     }
 
     /// Hashes sorted relative path + length + bytes; identical content hashes the same on iOS
@@ -716,11 +732,7 @@ nonisolated struct HttpSyncPayloadCodec {
             withUnsafeBytes(of: &size) { hasher.update(data: Data($0)) }
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
-            while true {
-                let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
-                if chunk.isEmpty { break }
-                hasher.update(data: chunk)
-            }
+            try hash(handle, into: &hasher)
         }
         return "sha256:" + hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

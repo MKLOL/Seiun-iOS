@@ -125,6 +125,15 @@ final class HttpSyncCloudBooks {
         save()
     }
 
+    /// The user imported their own copy of a listed manga, so it must not stay hidden behind
+    /// the failed or waiting download it replaces. A manga that is installed and waiting for
+    /// its bookmarks keeps its record until it is revealed.
+    func localCopyImported(syncId: String) {
+        guard let record = record(syncId: syncId), !record.awaitingBookmarkMap else { return }
+        // A running pass is still writing this manga's files and drops them once it notices.
+        if transferringSyncId == syncId { cancelRequest(syncId: syncId) } else { remove(syncId: syncId) }
+    }
+
     func withdrawRequests() {
         for index in records.indices { records[index].downloadRequestedAt = nil }
         downloads = [:]

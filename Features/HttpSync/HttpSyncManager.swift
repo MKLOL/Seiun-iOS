@@ -303,7 +303,7 @@ final class HttpSyncManager {
             log.info("syncNow done from maps: \(result.summary(), privacy: .public)")
             return
         }
-        let reconciler = HttpSyncReconciler(transport: transport, exchangeLegacyBookmarks: mapChanges.needsBootstrap,
+        let reconciler = HttpSyncReconciler(transport: transport, account: config.account, exchangeLegacyBookmarks: mapChanges.needsBootstrap,
             stillCurrent: { self.settings.currentConfig() == config })
         var revealedPositions = 0
         var result = await reconciler.syncOnce(sinceCursor: cursor, onProgress: { [weak self] update in
@@ -728,6 +728,7 @@ final class HttpSyncManager {
     /// devices see it; the (large) payload still uploads on the next manual sync only.
     func onBookImported(book: BookMetadata) {
         guard let bookSyncId = syncId(for: book) else { return }
+        HttpSyncCloudBooks.shared.localCopyImported(syncId: bookSyncId)
         let localRev = HttpSyncRevisionStore.bumpForLocalEdit(SyncKeys.metadata(bookSyncId))
         if let folder = book.folder, let books = try? BookStorage.getBooksDirectory() {
             let root = books.appendingPathComponent(folder)
@@ -754,9 +755,14 @@ final class HttpSyncManager {
         }
     }
 
-    /// Call after a local delete has been staged in HttpSyncDeletedBookStore. Pushes the
-    /// tombstone immediately (the staged record stays as the retry path for manual sync).
+    /// Call before removing a book the user deleted. Stages the tombstone for the connected
+    /// account, then pushes it immediately (the staged record is the retry path for the next
+    /// sync). Books deleted while no account is connected only leave this device: whichever
+    /// account connects next must not lose its copy.
     func onBookDeleted(syncId bookSyncId: String, title: String, contentType: ContentType, deletedAt: String) {
+        guard settings.isConfigured else { return }
+        HttpSyncDeletedBookStore.record(account: settings.currentConfig().account, syncId: bookSyncId,
+                                        title: title, contentType: contentType, deletedAt: deletedAt)
         let localRev = HttpSyncRevisionStore.bumpForLocalEdit(SyncKeys.metadata(bookSyncId))
         syncInBackground()
         guard autoPushReady else { return }

@@ -66,12 +66,14 @@ enum HttpSyncRevisionStore {
     }
 
     /// Registers a deliberate local edit of `key` and returns the new local rev:
-    /// `max(localRev, baseRev) + 1`. Monotonic even if the subsequent push fails.
+    /// `max(localRev, baseRev) + 1`. Monotonic even if the subsequent push fails. A server can
+    /// hold any number, so the largest stays where it is: timestamps still decide such an edit.
     @discardableResult
     static func bumpForLocalEdit(_ key: String) -> Int {
         var state = load()
         var record = state[key] ?? HttpSyncRevisionRecord(localRev: 0, baseRev: 0)
-        record.localRev = max(record.localRev, record.baseRev) + 1
+        let latest = max(record.localRev, record.baseRev)
+        record.localRev = latest == .max ? latest : latest + 1
         state[key] = record
         save(state)
         return record.localRev

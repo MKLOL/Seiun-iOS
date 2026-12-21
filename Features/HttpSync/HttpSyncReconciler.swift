@@ -132,6 +132,7 @@ struct HttpSyncReconciler {
     private let transport: HttpSyncKvTransport
     private let stillCurrent: @MainActor () -> Bool
     private let exchangeLegacyBookmarks: Bool
+    private let account: String?
     private let payloadCodec: HttpSyncPayloadCodec
     private let cloudBooks: HttpSyncCloudBooks
 
@@ -140,17 +141,22 @@ struct HttpSyncReconciler {
 
     private static let jsonContentType = "application/json; charset=utf-8"
 
-    init(transport: HttpSyncKvTransport, exchangeLegacyBookmarks: Bool = true, cloudBooks: HttpSyncCloudBooks = .shared,
+    /// `account` selects the staged deletions to publish; without one, none are.
+    init(transport: HttpSyncKvTransport, account: String? = nil, exchangeLegacyBookmarks: Bool = true, cloudBooks: HttpSyncCloudBooks = .shared,
          parts: HttpSyncBookParts = HttpSyncBookParts(),
          stillCurrent: @escaping @MainActor () -> Bool = { true }) {
         self.payloadCodec = HttpSyncPayloadCodec(parts: parts)
         self.transport = HttpSyncCurrentTransport(base: transport, stillCurrent: stillCurrent)
         self.stillCurrent = stillCurrent
+        self.account = account
         self.exchangeLegacyBookmarks = exchangeLegacyBookmarks
         self.cloudBooks = cloudBooks
     }
 
     private var isCurrent: Bool { !Task.isCancelled && stillCurrent() }
+    private func pendingDeletions() -> [String: HttpSyncDeletedBookRecord] {
+        account.map(HttpSyncDeletedBookStore.all) ?? [:]
+    }
     private func checkCurrent() throws {
         try Task.checkCancellation()
         guard stillCurrent() else { throw CancellationError() }
@@ -398,7 +404,7 @@ struct HttpSyncReconciler {
         // book resurrects, the outbound push then sees a live local book, prunes the tombstone, and
         // overwrites the server with `deletedAt = null`. The outbound pass in this same syncOnce
         // turns the remote metadata into a tombstone instead. Mirrors Android's pendingTombstoneSyncIds.
-        let pendingTombstoneSyncIds = Set(HttpSyncDeletedBookStore.all().keys)
+        var pendingTombstones = pendingDeletions()
 
         // Pass 1: always list the complete namespace. A timestamp cursor alone is unsafe when the
         // server paginates, when equal timestamps straddle a page, or when an older client stored a
@@ -501,6 +507,13 @@ struct HttpSyncReconciler {
                         markHandled(meta)
                     }
                 } else {
+                    // Another device imported this book after it was deleted here: the older
+                    // deletion no longer applies, and the book is installed again below.
+                    if let pending = pendingTombstones[parsed.syncId], let account,
+                       localImportedAtOverridesRemoteDeletion(localImportedAt: remote.blob.importedAt, remoteDeletedAt: pending.deletedAt) {
+                        HttpSyncDeletedBookStore.remove(account: account, syncId: parsed.syncId)
+                        pendingTombstones[parsed.syncId] = nil
+                    }
                     placementMetadataKeys.append((parsed, meta))
                 }
             } catch {
@@ -595,7 +608,7 @@ struct HttpSyncReconciler {
                 total: allManifests.count
             ))
             if deletedSyncIds.contains(parsed.syncId) { markHandled(meta); continue }
-            if pendingTombstoneSyncIds.contains(parsed.syncId) { markHandled(meta); continue }
+            if pendingTombstones[parsed.syncId] != nil { markHandled(meta); continue }
             if let declared = remoteFormatBySyncId[parsed.syncId], declared != format {
                 result.errors.append(
                     "payload \(parsed.syncId): metadata declares \(declared.rawValue), "
@@ -690,7 +703,7 @@ struct HttpSyncReconciler {
         var retainedCloudIds: Set<String> = []
         for (meta, format) in allManifests where format == .mokuro {
             if let parsed = parseBookKey(meta.key), !deletedSyncIds.contains(parsed.syncId),
-               !pendingTombstoneSyncIds.contains(parsed.syncId),
+               pendingTombstones[parsed.syncId] == nil,
                (rootsBySyncId[parsed.syncId] == nil || requestedCloudIds.contains(parsed.syncId) || stagedCloudIds.contains(parsed.syncId) || cloudBooks.record(syncId: parsed.syncId)?.awaitingBookmarkMap == true) {
                 retainedCloudIds.insert(parsed.syncId)
             }
@@ -753,7 +766,7 @@ struct HttpSyncReconciler {
             }
         }
 
-        for (id, root) in rootsBySyncId where !deletedSyncIds.contains(id) && !pendingTombstoneSyncIds.contains(id) {
+        for (id, root) in rootsBySyncId where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             do {
                 try await HttpReadingStatisticsSync.shared.exchange(root: root, syncId: id, transport: transport, listing: statisticsMetas, stillCurrent: stillCurrent)
@@ -1262,10 +1275,6 @@ struct HttpSyncReconciler {
         // A deletion arriving while a long transfer runs must be newer than this import.
         let importStartedAt = rfc3339Now()
         let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId, split: split)
-        // Free-space preflight: refuse a multi-GB download we could never unpack. Without this, a
-        // low-storage device downloads the whole payload, fails to unzip (disk full), deletes it,
-        // and — because the cursor never advances past it — re-downloads the SAME GB on every sync,
-        // forever. Throwing `skip: true` makes Pass 3 advance the cursor and surface an error instead.
         if let manifest = try await payloadCodec.fetchManifest(transport: transport, keys: keys) {
             guard manifest.format == format else {
                 throw HttpSyncError(
@@ -1273,25 +1282,11 @@ struct HttpSyncReconciler {
                     + "but its key requires \(format.rawValue)."
                 )
             }
-            // Allow for the ZIP, the unpacked copy and headroom. A damaged manifest
-            // can contain any Int64, including a size whose triple would overflow.
-            let (needed, overflow) = manifest.sizeBytes.multipliedReportingOverflow(by: 3)
-            guard !overflow, needed >= 0 else {
-                throw HttpSyncError("Skipped \(syncId): invalid archive size in the book manifest.", skip: true)
-            }
-            if needed > 0, let free = availableCapacityBytes(at: booksDir), free < needed {
-                let needGB = String(format: "%.1f", Double(needed) / 1_000_000_000)
-                let freeGB = String(format: "%.1f", Double(free) / 1_000_000_000)
-                throw HttpSyncError(
-                    "Skipped \(syncId): need ~\(needGB) GB free to import, "
-                    + "only \(freeGB) GB available.",
-                    skip: true
-                )
-            }
+            try requireFreeSpace(for: manifest, syncId: syncId, keys: keys, booksDir: booksDir)
         }
-        let targetRoot = booksDir.appendingPathComponent(syncId, isDirectory: true)
-        // Avoid colliding with an existing directory; uniquify if needed.
-        let root = stagingRoot ?? uniqueDirectory(base: targetRoot)
+        // Unpack out of sight. The app can close at any point, and half a book in Books would
+        // stay there unseen and be copied into every backup.
+        let root = stagingRoot ?? booksDir.appendingPathComponent("\(BookStorage.syncImportPrefix)\(UUID().uuidString)", isDirectory: true)
         do {
             let manifest = try await payloadCodec.downloadAndUnpack(
                 transport: transport,
@@ -1327,11 +1322,14 @@ struct HttpSyncReconciler {
             let cover = resolveImportedCoverPath(root: root, folder: root.lastPathComponent)
                 ?? epubCoverPath(document: epubDocument, root: root)
                 ?? generateMokuroCoverIfMissing(root: root, contentType: detected)
+            // Avoid colliding with an existing directory; uniquify if needed. A staged manga is
+            // given its folder when it is installed.
+            let installed = stagingRoot ?? uniqueDirectory(base: booksDir.appendingPathComponent(syncId, isDirectory: true))
             let metadata = BookMetadata(
                 id: UUID(),
                 title: stagingRoot != nil ? cloudBooks.record(syncId: syncId)?.title ?? manifest.originalName : manifest.originalName,
-                cover: cover,
-                folder: root.lastPathComponent,
+                cover: cover.map { "Books/\(installed.lastPathComponent)/\(($0 as NSString).lastPathComponent)" },
+                folder: installed.lastPathComponent,
                 lastAccess: Date(timeIntervalSince1970: 0),
                 contentType: detected,
                 importedAt: importStartedAt,
@@ -1352,7 +1350,8 @@ struct HttpSyncReconciler {
                     try? BookStorage.save(info, inside: root, as: FileNames.bookinfo)
                 }
             }
-            return root
+            if stagingRoot == nil { try FileManager.default.moveItem(at: root, to: installed) }
+            return installed
         } catch {
             try? FileManager.default.removeItem(at: root)
             throw error
@@ -1415,8 +1414,9 @@ struct HttpSyncReconciler {
             }
         }
         guard let booksDir = try? BookStorage.getBooksDirectory() else { return false }
+        try requireFreeSpace(for: remote, syncId: syncId, keys: keys, booksDir: booksDir)
         let staging = uniqueDirectory(
-            base: booksDir.appendingPathComponent(".hoshi-sync-update-\(UUID().uuidString)", isDirectory: true)
+            base: booksDir.appendingPathComponent("\(BookStorage.syncUpdatePrefix)\(UUID().uuidString)", isDirectory: true)
         )
         do {
             let manifest = try await payloadCodec.downloadAndUnpack(
@@ -1496,6 +1496,29 @@ struct HttpSyncReconciler {
             return "Books/\(root.lastPathComponent)/\(FileNames.generatedCover)"
         } catch {
             return nil
+        }
+    }
+
+    /// Refuses a multi-GB download we could never unpack. Without this, a low-storage device
+    /// downloads the whole payload, fails to unzip (disk full), deletes it, and re-downloads the
+    /// SAME GB on every sync, forever.
+    private func requireFreeSpace(for manifest: HttpSyncPayloadManifest, syncId: String, keys: HttpSyncPayloadKeys, booksDir: URL) throws {
+        // Allow for the ZIP, the unpacked copy and headroom. A damaged manifest
+        // can contain any Int64, including a size whose triple would overflow.
+        let (total, overflow) = manifest.sizeBytes.multipliedReportingOverflow(by: 3)
+        guard !overflow, total >= 0 else {
+            throw HttpSyncError("Skipped \(syncId): invalid archive size in the book manifest.", skip: true)
+        }
+        // What an interrupted download left is already part of the ZIP.
+        let needed = total - min(manifest.sizeBytes, HttpSyncDownloadCache.shared.bytes(books: booksDir, key: keys.zip, archiveSHA: manifest.sha256))
+        if needed > 0, let free = availableCapacityBytes(at: booksDir), free < needed {
+            let needGB = String(format: "%.1f", Double(needed) / 1_000_000_000)
+            let freeGB = String(format: "%.1f", Double(free) / 1_000_000_000)
+            throw HttpSyncError(
+                "Skipped \(syncId): need ~\(needGB) GB free to import, "
+                + "only \(freeGB) GB available.",
+                skip: true
+            )
         }
     }
 
@@ -1593,12 +1616,12 @@ struct HttpSyncReconciler {
         // only after a successful PUT (so a transient failure retries next sync). A tombstone whose
         // syncId now matches a live local book (delete-then-re-import before sync) is pruned without
         // a push so the live book's normal metadata push wins. Mirrors Android's tombstone loop.
-        let pendingDeleted = HttpSyncDeletedBookStore.all()
-        if !pendingDeleted.isEmpty {
+        let pendingDeleted = pendingDeletions()
+        if let account, !pendingDeleted.isEmpty {
             var liveLocalSyncIds: Set<String> = []
             for b in localBooks { liveLocalSyncIds.insert(b.syncId) }
             for syncId in pendingDeleted.keys where liveLocalSyncIds.contains(syncId) {
-                HttpSyncDeletedBookStore.remove(syncId: syncId)
+                HttpSyncDeletedBookStore.remove(account: account, syncId: syncId)
                 shelfState.removeValue(forKey: syncId)
             }
             for (syncId, record) in pendingDeleted where !liveLocalSyncIds.contains(syncId) {
@@ -1618,7 +1641,7 @@ struct HttpSyncReconciler {
                     }
                     if let remoteBlob, remoteBlob.deletedAt == record.deletedAt {
                         HttpSyncRevisionStore.noteRemote(metadataKey, rev: remoteBlob.rev, appliedLocally: true)
-                        HttpSyncDeletedBookStore.remove(syncId: syncId)
+                        HttpSyncDeletedBookStore.remove(account: account, syncId: syncId)
                         shelfState.removeValue(forKey: syncId)
                         continue
                     }
@@ -1639,7 +1662,7 @@ struct HttpSyncReconciler {
                     result.uploadedMetadata += 1
                     // Only clear after the PUT succeeds — atomic remove re-reads disk so a delete
                     // staged for a different syncId mid-sync survives.
-                    HttpSyncDeletedBookStore.remove(syncId: syncId)
+                    HttpSyncDeletedBookStore.remove(account: account, syncId: syncId)
                     shelfState.removeValue(forKey: syncId)
                 } catch {
                     guard isCurrent else { return }
@@ -2224,10 +2247,14 @@ nonisolated struct HttpSyncDeletedBookRecord: Codable, Equatable {
     var deletedAt: String
 }
 
-/// Per-syncId pending book deletions. When the user deletes a book locally we stage a record here
-/// so the next `pushAllLocal` PUTs `books/{syncId}/metadata` with `deletedAt` set (propagating the
-/// delete to other devices) and so `pullChangedKeys` Pass 3 skips re-importing it before the push
-/// runs. Mirrors Android's `HttpSyncDeletedBookStateStore` + `.http_sync_deleted_books.json`.
+/// Per-account, per-syncId pending book deletions. When the user deletes a book locally we stage a
+/// record here so the next `pushAllLocal` PUTs `books/{syncId}/metadata` with `deletedAt` set
+/// (propagating the delete to other devices) and so `pullChangedKeys` Pass 3 skips re-importing it
+/// before the push runs. Mirrors Android's `HttpSyncDeletedBookStateStore` + `.http_sync_deleted_books.json`.
+///
+/// Records belong to the account the book was deleted from. Earlier builds kept one flat map for
+/// whichever account connected next; such a file does not decode here, so its records are never
+/// published to an account they may not belong to.
 ///
 /// The atomic `record`/`remove` helpers re-read disk before writing so a delete staged mid-sync
 /// (e.g. while `pushAllLocal` is clearing other records) is not clobbered — the iOS analogue of
@@ -2239,32 +2266,34 @@ enum HttpSyncDeletedBookStore {
         (try? BookStorage.getBooksDirectory())?.appendingPathComponent(filename)
     }
 
-    static func load() -> [String: HttpSyncDeletedBookRecord] {
+    /// Staged deletions by account, then by syncId.
+    private static func load() -> [String: [String: HttpSyncDeletedBookRecord]] {
         guard let url = fileURL() else { return [:] }
         guard let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: HttpSyncDeletedBookRecord].self, from: data)) ?? [:]
+        return (try? JSONDecoder().decode([String: [String: HttpSyncDeletedBookRecord]].self, from: data)) ?? [:]
     }
 
-    static func save(_ state: [String: HttpSyncDeletedBookRecord]) {
+    private static func save(_ state: [String: [String: HttpSyncDeletedBookRecord]]) {
         guard let url = fileURL() else { return }
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: url, options: .atomic)
     }
 
-    /// All staged tombstones (convenience for iterating in the push pass).
-    static func all() -> [String: HttpSyncDeletedBookRecord] { load() }
+    /// The deletions staged under `account`.
+    static func all(account: String) -> [String: HttpSyncDeletedBookRecord] { load()[account] ?? [:] }
 
     /// Atomically add (or replace) the tombstone for `syncId`, re-reading disk first.
-    static func record(syncId: String, title: String, contentType: ContentType, deletedAt: String) {
+    static func record(account: String, syncId: String, title: String, contentType: ContentType, deletedAt: String) {
         var state = load()
-        state[syncId] = HttpSyncDeletedBookRecord(title: title, contentType: contentType, deletedAt: deletedAt)
+        state[account, default: [:]][syncId] = HttpSyncDeletedBookRecord(title: title, contentType: contentType, deletedAt: deletedAt)
         save(state)
     }
 
     /// Atomically remove the tombstone for `syncId` (no-op if absent), re-reading disk first.
-    static func remove(syncId: String) {
+    static func remove(account: String, syncId: String) {
         var state = load()
-        guard state.removeValue(forKey: syncId) != nil else { return }
+        guard state[account]?.removeValue(forKey: syncId) != nil else { return }
+        if state[account]?.isEmpty == true { state[account] = nil }
         save(state)
     }
 }
