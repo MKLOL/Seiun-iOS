@@ -1,7 +1,7 @@
 // Hoshi Video’s Hoshi SRT v1 format. SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
-/// A translation sidecar uses the source track's 1-based cue numbers and exact millisecond timings.
+/// A translation sidecar uses the source track's cue numbers and exact millisecond timings.
 /// Partial files are allowed; duplicate numbers, changed timings, and malformed blocks are rejected.
 public enum PretranslatedSRT {
     public static let model = "Imported SRT"
@@ -23,26 +23,31 @@ public enum PretranslatedSRT {
         guard !text.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
         let blocks = text.replacingOccurrences(of: #"\n(?:[ \t]*\n)+"#, with: "\n\n", options: .regularExpression).components(separatedBy: "\n\n").filter { !$0.isEmpty }
         // Hoshi's templates number cues in playback order. A translator working
-        // from the original file can instead preserve file order. Validate one
-        // numbering scheme for the whole import, including partial translations.
-        do { return try parse(blocks, cues: source.cues) }
-        catch {
-            guard let sourceOrder = source.sourceOrder else { throw error }
-            return try parse(blocks, cues: sourceOrder)
+        // from the original file can instead preserve file order or the file's own
+        // numbers. Validate one numbering scheme for the whole import, including
+        // partial translations.
+        var fitting: [[Line]] = [], failure: Error?
+        for numbering in [Dictionary(uniqueKeysWithValues: zip(1..., source.cues))] + source.otherNumberings {
+            do { fitting.append(try parse(blocks, cues: numbering)) }
+            catch { failure = error }
         }
+        guard let lines = fitting.first else { throw failure! }
+        let shown = lines.filter(\.cue.isShown)
+        guard !shown.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
+        return shown
     }
-    private static func parse(_ blocks: [String], cues: [SubtitleCue]) throws -> [Line] {
+    /// One entry per block, including those for cues the Japanese file holds but never shows.
+    private static func parse(_ blocks: [String], cues: [Int: SubtitleCue]) throws -> [Line] {
         var seen = Set<Int>(), result: [Line] = []
         for block in blocks {
             let lines = block.components(separatedBy: "\n")
-            guard lines.count >= 3, let number = Int(lines[0]), number > 0, number <= cues.count else {
+            guard lines.count >= 2, let number = Int(lines[0]), let cue = cues[number] else {
                 throw InvalidFile(reason: "Every block needs a valid source cue number, a timing line, and translation text.")
             }
             guard seen.insert(number).inserted else { throw InvalidFile(reason: "Cue \(number) appears more than once.") }
-            let cue = cues[number - 1]
             guard lines[1] == timing(cue) else { throw InvalidFile(reason: "The timestamps for cue \(number) do not match the Japanese subtitles.") }
             let translation = lines.dropFirst(2).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !translation.isEmpty, !translation.contains("-->"), !translation.contains("```") else {
+            guard translation.isEmpty == cue.text.isEmpty, !translation.contains("-->"), !translation.contains("```") else {
                 throw InvalidFile(reason: "Cue \(number) has empty or malformed translation text.")
             }
             result.append(Line(cue: cue, translation: translation))

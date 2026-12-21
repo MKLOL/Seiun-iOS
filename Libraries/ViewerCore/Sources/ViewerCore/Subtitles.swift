@@ -42,6 +42,7 @@ public struct SubtitleCue: Codable, Hashable, Identifiable, Sendable {
         self.start = start; self.end = end; self.text = text; self.readings = readings
         id = ContentHash.text("\(ordinal)|\(start)|\(end)|\(text)")
     }
+    var isShown: Bool { end > start && !text.isEmpty }
 }
 
 public enum SubtitleError: LocalizedError {
@@ -58,9 +59,10 @@ public struct SubtitleTrack: Sendable {
     public let fingerprint: String
     public let cues: [SubtitleCue]
     private let maxEnds: [Double]
-    /// A translated SRT can retain the original cue numbers even when playback
-    /// orders simultaneous lines by end time. Keep that order only when it differs.
-    let sourceOrder: [SubtitleCue]?
+    /// How else a translated SRT may number these lines, besides playback order: by their order
+    /// in the file, or by the file's own cue numbers. Kept only where that differs. Only the last
+    /// can name a cue that is never shown because it has no text or no length.
+    let otherNumberings: [[Int: SubtitleCue]]
 
     public init(data: Data, filename: String) throws {
         let text: String?
@@ -70,15 +72,26 @@ public struct SubtitleTrack: Sendable {
         guard let text else { throw SubtitleError.encoding }
         let normalized = text.replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let parsed: [SubtitleCue]
+        let parsed: [(number: Int?, cue: SubtitleCue)]
         if ["ass", "ssa"].contains(URL(fileURLWithPath: filename).pathExtension.lowercased()) {
-            parsed = Self.parseASS(normalized)
+            parsed = Self.parseASS(normalized).map { (nil, $0) }
         } else { parsed = Self.parseSRT(normalized) }
-        let valid = parsed.filter { $0.end > $0.start && !$0.text.isEmpty }
+        let valid = parsed.map(\.cue).filter(\.isShown)
         cues = valid.sorted {
             $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start
         }
-        sourceOrder = valid.elementsEqual(cues, by: { $0.id == $1.id }) ? nil : valid
+        var others: [[Int: SubtitleCue]] = []
+        if !valid.elementsEqual(cues, by: { $0.id == $1.id }) {
+            others.append(Dictionary(uniqueKeysWithValues: zip(1..., valid)))
+        }
+        // A file that starts at 0, or holds blank or zero-length cues, counts differently from
+        // the lines shown here. Numbers that repeat or run backwards cannot identify a line.
+        let numbers = parsed.compactMap(\.number)
+        if numbers.count == parsed.count, zip(numbers, numbers.dropFirst()).allSatisfy(<),
+           valid.count < parsed.count || numbers.first != 1 || numbers.last != numbers.count {
+            others.append(Dictionary(uniqueKeysWithValues: zip(numbers, parsed.map(\.cue))))
+        }
+        otherNumberings = others
         guard !cues.isEmpty else { throw SubtitleError.empty }
         fingerprint = ContentHash.text(normalized)
         var maximum = 0.0
@@ -181,9 +194,9 @@ public struct SubtitleTrack: Sendable {
         return (trimmed, annotations.isEmpty ? nil : annotations)
     }
 
-    private static func parseSRT(_ text: String) -> [SubtitleCue] {
+    private static func parseSRT(_ text: String) -> [(number: Int?, cue: SubtitleCue)] {
         let lines = text.components(separatedBy: "\n")
-        var result: [SubtitleCue] = [], index = 0
+        var result: [(number: Int?, cue: SubtitleCue)] = [], index = 0
         while index < lines.count {
             let line = lines[index]
             guard line.contains("-->") else { index += 1; continue }
@@ -191,6 +204,7 @@ public struct SubtitleTrack: Sendable {
             guard timing.count == 2, let start = seconds(timing[0]),
                   let endToken = timing[1].split(whereSeparator: { $0.isWhitespace }).first,
                   let end = seconds(String(endToken)) else { index += 1; continue }
+            let number = index > 0 ? Int(lines[index - 1].trimmingCharacters(in: .whitespaces)) : nil
             index += 1
             var body: [String] = []
             while index < lines.count && !lines[index].trimmingCharacters(in: .whitespaces).isEmpty && !lines[index].contains("-->") {
@@ -199,7 +213,7 @@ public struct SubtitleTrack: Sendable {
                 body.append(lines[index]); index += 1
             }
             let parsed = cueText(body.joined(separator: "\n"))
-            result.append(SubtitleCue(start: start, end: end, text: parsed.text, ordinal: result.count, readings: parsed.readings))
+            result.append((number, SubtitleCue(start: start, end: end, text: parsed.text, ordinal: result.count, readings: parsed.readings)))
         }
         return result
     }

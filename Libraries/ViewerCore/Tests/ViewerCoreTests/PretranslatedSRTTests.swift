@@ -30,6 +30,40 @@ final class PretranslatedSRTTests: XCTestCase {
         let mixed = first + "\n\n2\n00:00:01,000 --> 00:00:08,000\nAlso sign"
         XCTAssertThrowsError(try PretranslatedSRT.parse(Data(mixed.utf8), source: track))
     }
+    func testSourceNumbersMatchWhenTheFileHasEmptyCuesOrStartsAtZero() throws {
+        func cue(_ number: Int, _ second: Int, _ text: String) -> String {
+            "\(number)\n00:00:0\(second),000 --> 00:00:0\(second + 1),000\n\(text)\n"
+        }
+        func track(_ cues: [String]) throws -> SubtitleTrack {
+            try SubtitleTrack(data: Data(cues.joined(separator: "\n").utf8), filename: "ja.srt")
+        }
+        func read(_ translated: [String], _ track: SubtitleTrack) throws -> [String: String] {
+            Dictionary(uniqueKeysWithValues: try PretranslatedSRT.parse(Data(translated.joined(separator: "\n").utf8), source: track)
+                .map { ($0.cue.text, $0.translation) })
+        }
+        let blank = try track([cue(1, 1, "一"), cue(2, 3, ""), cue(3, 5, "三"), "4\n00:00:07,000 --> 00:00:07,000\n長さなし\n", cue(5, 8, "五")])
+        XCTAssertEqual(try read([cue(1, 1, "One"), cue(3, 5, "Three"), cue(5, 8, "Five")], blank), ["一": "One", "三": "Three", "五": "Five"])
+        XCTAssertEqual(try read([cue(5, 8, "Five")], blank), ["五": "Five"], "A partial file keeps the same numbers")
+        let faithful = [cue(1, 1, "One"), cue(2, 3, ""), cue(3, 5, "Three"), "4\n00:00:07,000 --> 00:00:07,000\nNo length\n", cue(5, 8, "Five")]
+        XCTAssertEqual(try read(faithful, blank), ["一": "One", "三": "Three", "五": "Five"], "The cues never shown may be translated or left blank too")
+        XCTAssertThrowsError(try read([cue(1, 1, "One"), cue(2, 3, "Not blank"), cue(3, 5, "Three")], blank))
+        XCTAssertThrowsError(try read([cue(1, 1, ""), cue(3, 5, "Three")], blank), "A line that is shown needs its translation")
+        XCTAssertThrowsError(try read([cue(2, 3, "")], blank), "Nothing to import")
+        let zero = try track([cue(0, 1, "零"), cue(1, 3, "一"), cue(2, 5, "二")])
+        XCTAssertEqual(try read([cue(0, 1, "Zero"), cue(1, 3, "One"), cue(2, 5, "Two")], zero), ["零": "Zero", "一": "One", "二": "Two"])
+        for source in [blank, zero] {
+            let words = Dictionary(uniqueKeysWithValues: source.cues.map { ($0.id, "Line \($0.text)") })
+            let exported = PretranslatedSRT.render(source: source, translations: words)
+            XCTAssertTrue(exported.hasPrefix("1\n"), "Hoshi still numbers its own files from 1")
+            let reread = try PretranslatedSRT.parse(Data(exported.utf8), source: source)
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: reread.map { ($0.cue.id, $0.translation) }), words)
+        }
+        XCTAssertThrowsError(try read([cue(0, 1, "Zero"), cue(1, 4, "Wrong time")], zero))
+        // Numbers that repeat or run backwards cannot identify a line.
+        let restarted = try track([cue(1, 1, "一"), cue(2, 3, "二"), cue(1, 5, "三")])
+        XCTAssertThrowsError(try read([cue(1, 5, "Three")], restarted))
+        XCTAssertEqual(try read([cue(3, 5, "Three")], restarted), ["三": "Three"])
+    }
     func testTemplateAndPartialExportRoundTrip() throws {
         let track = try source()
         XCTAssertEqual(try PretranslatedSRT.parse(Data(PretranslatedSRT.render(source: track).utf8), source: track).count, 3)
