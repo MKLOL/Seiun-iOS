@@ -1270,6 +1270,10 @@ struct HttpSyncReconciler {
 
     // MARK: - Remote-only import
 
+    private func isInstalled(_ id: String) throws -> Bool {
+        try BookStorage.loadAllBooks().contains { syncId(for: $0) == id }
+    }
+
     private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil, split: Bool) async throws -> URL? {
         guard let booksDir = try? BookStorage.getBooksDirectory() else { return nil }
         // A deletion arriving while a long transfer runs must be newer than this import.
@@ -1350,7 +1354,13 @@ struct HttpSyncReconciler {
                     try? BookStorage.save(info, inside: root, as: FileNames.bookinfo)
                 }
             }
-            if stagingRoot == nil { try FileManager.default.moveItem(at: root, to: installed) }
+            guard stagingRoot == nil else { return installed }
+            // The same book may have been imported here since this pass listed the library.
+            if try isInstalled(syncId) {
+                try? FileManager.default.removeItem(at: root)
+                return nil
+            }
+            try FileManager.default.moveItem(at: root, to: installed)
             return installed
         } catch {
             try? FileManager.default.removeItem(at: root)

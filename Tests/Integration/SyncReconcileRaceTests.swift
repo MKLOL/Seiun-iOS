@@ -1,5 +1,6 @@
 import CryptoKit
 import XCTest
+import ZipArchive
 @testable import Sui_Manga
 
 /// Suspended transport hooks make local edits and remote deletes occur at exact network waits.
@@ -586,6 +587,57 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(again.downloadedPayloads + again.uploadedPayloads, 0, "the installed copy matches the server's")
     }
 
+    /// The pass listed the local books before the import, and did not look again before installing.
+    @MainActor func testImportingANovelWhileSyncDownloadsItLeavesOneBook() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV()
+        let source = env.scratch.appendingPathComponent("source")
+        for (path, content) in [
+            "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>",
+            "content.opf": """
+            <package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>青い空 One</dc:title></metadata><manifest>
+            <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+            <item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="cover" href="images/front.png" media-type="image/png"/>
+            </manifest><spine toc="nav"><itemref idref="one"/></spine></package>
+            """,
+            "toc.ncx": "<ncx><docTitle><text>Novel</text></docTitle><navMap><navPoint id=\"one\"><navLabel><text>One</text></navLabel><content src=\"one.xhtml\"/></navPoint></navMap></ncx>",
+            "one.xhtml": "<html><body><p>日本語を読みます。</p></body></html>",
+            "images/front.png": "cover",
+        ] {
+            let file = source.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: file)
+        }
+        // Its folder name and its sync ID differ in more than case, which the simulator's files ignore.
+        let archive = env.scratch.appendingPathComponent("Novel.epub")
+        XCTAssertTrue(SSZipArchive.createZipFile(atPath: archive.path, withContentsOfDirectory: source.path))
+
+        // Import it once outside the library to learn the sync ID an import of this file gets, and
+        // publish the server's copy under that ID.
+        let probe = env.scratch.appendingPathComponent("probe")
+        try FileManager.default.createDirectory(at: probe, withIntermediateDirectories: true)
+        let model = BookshelfViewModel()
+        let imported = try XCTUnwrap(try model.importEPUB(from: archive, into: probe))
+        let id = try XCTUnwrap(syncId(for: imported))
+        let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id)
+        _ = try await HttpSyncPayloadCodec().uploadIfChanged(transport: transport, syncId: id, bookRoot: source, originalName: "Novel", format: .epub)
+
+        // The user imports the file while sync downloads the archive.
+        await transport.beforeDownload(keys.zip) {
+            let local = try model.importEPUB(from: archive, into: env.books)
+            XCTAssertEqual(local.flatMap { syncId(for: $0) }, id, "both copies are the same book to sync")
+        }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.isEmpty, "\(result.errors)")
+        let downloads = await transport.downloadedKeys()
+        XCTAssertTrue(downloads.contains(keys.zip), "the download ran")
+        XCTAssertEqual(try BookStorage.loadAllBooks().count, 1)
+
+        // A second copy is not cleaned up by a later pass either.
+        _ = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(try BookStorage.loadAllBooks().count, 1)
+    }
+
     /// A book is many files. One that cannot be removed stands in for the app closing halfway.
     @MainActor func testAHalfDeletedBookLeavesTheShelf() throws {
         let env = try prepare(), root = env.books.appendingPathComponent("deleted")
@@ -616,7 +668,7 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         _ = try await publish(id, root: root, transport: transport)
         await transport.seed(SyncKeys.metadata(id), body: try metadata(id, deleted: rfc3339(from: Date().addingTimeInterval(-60))))
         XCTAssertTrue(backupMatches("Books", staging: staging, fileManager: .default))
-        XCTAssertEqual(try prepareRestoredFolder("Books", staging: staging, fileManager: .default), [])
+        XCTAssertEqual(try prepareRestoredFolder("Books", staging: staging, live: env.books, fileManager: .default).lost, [])
         try replaceRestoredFolder(staging: staging, destination: env.books, fileManager: .default)
         BookStorage.clearDecodedFiles()
         let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
