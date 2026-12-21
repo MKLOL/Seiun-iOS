@@ -378,6 +378,39 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         await opening.value
     }
 
+    /// Both pages of the last spread are on screen, so a book left there has been finished, as it
+    /// is on its last page in one-page mode. It keeps reopening at the page it was left on.
+    @MainActor func testLastSpreadFinishesAMangaInTwoPageMode() async throws {
+        let (root, book) = try mangaOpenFixture()
+        let model = MangaReaderViewModel(metadata: book), controller = MangaWebViewController()
+        defer { model.cancelPreload(); model.usage?.close(); model.twoPageEnabled = false }
+        await model.load(controller: controller, userConfig: UserConfig(), bookmarkRefresh: { _ in })
+        XCTAssertEqual(model.pageCount, 6)
+        let info = BookInfo(characterCount: 6, chapterInfo: [:])
+        func saved(_ page: Int) throws -> Bookmark {
+            model.goToPage(page)
+            let bookmark = try XCTUnwrap(BookStorage.loadBookmark(root: root))
+            XCTAssertEqual(bookmark.chapterIndex, page, "the page to reopen at")
+            return bookmark
+        }
+        model.twoPageEnabled = true
+        model.isLandscape = true
+        let middle = try saved(2)
+        XCTAssertEqual(middle.characterCount, 3)
+        XCTAssertFalse(StatisticsMath.isFinished(bookmark: middle, info: info, isManga: true))
+        let last = try saved(4)
+        XCTAssertEqual(last.characterCount, 6)
+        XCTAssertEqual(last.progress, 1)
+        XCTAssertTrue(StatisticsMath.isFinished(bookmark: last, info: info, isManga: true))
+
+        // The same page alone on a portrait screen leaves one to read.
+        _ = try saved(2)
+        model.isLandscape = false
+        let alone = try saved(4)
+        XCTAssertEqual(alone.characterCount, 5)
+        XCTAssertFalse(StatisticsMath.isFinished(bookmark: alone, info: info, isManga: true))
+    }
+
     @MainActor func testLateBookmarkMapMovesAnAlreadyReadyMangaToItsRemoteWinner() async throws {
         try await assertLateMangaBookmark(navigateBeforeRefresh: false)
     }

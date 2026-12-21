@@ -510,10 +510,13 @@ final class MangaReaderViewModel {
     private func writeBookmark(page: Int, action: String = "pageTurn") {
         guard let bookRoot, pageCount > 0 else { return }
         let total = pageCount
+        // The last spread shows the last page too, so the book is finished there. It still reopens
+        // at the page it was left on.
+        let read = twoPageActive && Self.spreadStart(page) + 2 >= total ? total : page + 1
         let bookmark = Bookmark(
             chapterIndex: page,
-            progress: Double(page + 1) / Double(total),
-            characterCount: page + 1,
+            progress: Double(read) / Double(total),
+            characterCount: read,
             lastModified: Date()
         )
         if let positionSession {
