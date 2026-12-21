@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Sui_Manga
 
@@ -109,6 +110,39 @@ nonisolated final class PodcastParityTests: XCTestCase {
         XCTAssertFalse(coordinator.isActive)
         XCTAssertFalse(LongFormAudioCoordinator.isAudioActive)
     }
+    /// A fold, a rotation or a lost web process draws the chapter again without its highlight.
+    @MainActor func testAudiobookHighlightReturnsWhenTheChapterIsDrawnAgain() throws {
+        let bridge = WebViewBridge()
+        let player = try audiobook(cues: [(0, 2, 0), (2, 4, 0), (4, 6, 1)], bridge: bridge)
+        func sent() -> [String] {
+            defer { bridge.pendingCommands = [] }
+            return bridge.pendingCommands.map {
+                switch $0 {
+                case .highlightSasayakiCue(let id, let reveal): "\(id)\(reveal ? " revealed" : "")"
+                case .clearSasayakiCue: "clear"
+                default: "other"
+                }
+            }
+        }
+        player.hasPlayedOnce = true
+        player.currentTime = 3
+        player.prepareTransition()
+        player.handleRestoreCompleted(currentIndex: 0)
+        XCTAssertEqual(sent(), ["cue 1 revealed"], "A new chapter turns to its line.")
+        player.handleRestoreCompleted(currentIndex: 0)
+        XCTAssertEqual(sent(), ["cue 1"], "The same chapter drawn again shows the line without turning the page.")
+        player.handleRestoreCompleted(currentIndex: 1)
+        XCTAssertEqual(sent(), [], "Another chapter does not hold this line.")
+
+        player.visualUpdatesSuspended = true
+        player.currentTime = 1
+        player.handleRestoreCompleted(currentIndex: 0)
+        XCTAssertEqual(sent(), [], "Sentence mode covers the page.")
+        player.visualUpdatesSuspended = false
+        player.handleRestoreCompleted(currentIndex: 0)
+        XCTAssertEqual(sent(), ["cue 0"], "Leaving it shows the line reached meanwhile.")
+    }
+
     func testRequestsUseBearerHeadersAndRejectCredentialURLs() throws {
         let request = try PodcastAPI.request(config: HttpSyncConfig(baseURL: "https://example.test/api/book_sync", token: "secret"), suffix: "/access")
         XCTAssertEqual(request.url?.absoluteString, "https://example.test/api/book_sync/v1/podcasts/access")
@@ -145,6 +179,22 @@ nonisolated final class PodcastParityTests: XCTestCase {
         _ = try files.save(PodcastCatalogue(), account: account)
         try Data([1]).write(to: files.audio(account: account, id: id)!)
         XCTAssertEqual(files.load(account).episodes.first?.id, id)
+    }
+
+    /// An audiobook with `cues` given as start, end and chapter.
+    @MainActor private func audiobook(cues: [(start: Double, end: Double, chapter: Int)], bridge: WebViewBridge = WebViewBridge()) throws -> SasayakiPlayer {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("audiobook-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let matches = cues.enumerated().map { index, cue in
+            SasayakiMatch(id: "cue \(index)", startTime: cue.start, endTime: cue.end, text: "行", chapterIndex: cue.chapter, start: index, length: 1)
+        }
+        try BookStorage.save(SasayakiMatchData(matches: matches, unmatched: 0), inside: root, as: FileNames.sasayakiMatch)
+        let player = SasayakiPlayer(rootURL: root, bridge: bridge, loadChapter: { _, _ in }, getCurrentIndex: { 0 })
+        addTeardownBlock { @MainActor in
+            player.teardown()
+            try? FileManager.default.removeItem(at: root)
+        }
+        return player
     }
 }
 

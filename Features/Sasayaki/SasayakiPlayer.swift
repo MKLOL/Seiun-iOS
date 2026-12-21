@@ -205,7 +205,15 @@ class SasayakiPlayer {
     }
     
     func handleRestoreCompleted(currentIndex: Int) {
-        guard hasMatch, chapterTransition, !visualUpdatesSuspended else { return }
+        guard hasMatch, !visualUpdatesSuspended else { return }
+        guard chapterTransition else {
+            // The same chapter was drawn again, as after a fold, a rotation or a lost web process.
+            // The new page has no highlight; bring it back without moving the reading place.
+            if currentCue != nil, let cue = timeline.cue(at: currentTime - delay), cue.chapterIndex == currentIndex {
+                displayCue(cue, reveal: false)
+            }
+            return
+        }
         
         let cue: SasayakiMatch?
         if let active = timeline.cue(at: currentTime - delay), active.chapterIndex == currentIndex {
