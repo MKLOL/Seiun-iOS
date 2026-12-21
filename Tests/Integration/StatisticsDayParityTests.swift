@@ -413,6 +413,9 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
 
     /// One unreadable book stopped every other book's reading from being uploaded.
     @MainActor func testAnUnreadableBookDoesNotHoldBackTheOthersReading() async throws {
+        for damaged in [FileNames.metadata, FileNames.statistics] { try await publishBesideADamagedBook(damaged) }
+    }
+    @MainActor private func publishBesideADamagedBook(_ damaged: String) async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         func install(_ id: String) throws -> URL {
             let folder = root.appendingPathComponent(id)
@@ -436,31 +439,30 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         func listing() async throws -> [String: HttpSyncKvKeyMeta] {
             Dictionary(uniqueKeysWithValues: try await kv.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map { ($0.key, $0) })
         }
-        try Data("broken".utf8).write(to: broken.appendingPathComponent(FileNames.metadata))
+        try Data("broken".utf8).write(to: broken.appendingPathComponent(damaged))
         try ReadingStatisticsStore.save([row("2026-10-01", seconds: 300, device: "ios", stamp: 2), row("2026-11-02", seconds: 60, device: "ios")],
                                         root: healthy, scheduleSync: false)
         var errors = await lane.run(transport: kv, listing: try await listing(), flush: true)
         XCTAssertFalse(errors.isEmpty, "the unreadable book is still reported")
         var published = try await rows(october)
-        XCTAssertEqual(published, ["broken": 120, "healthy": 300])
+        XCTAssertEqual(published, ["broken": 120, "healthy": 300], damaged)
         published = try await rows(november)
-        XCTAssertEqual(published, ["healthy": 60])
+        XCTAssertEqual(published, ["healthy": 60], damaged)
         // The same rows are not sent again on every pass.
         let before = try await kv.get(key: october)
         let listed = try await listing(), requests = await kv.requests
         errors = await lane.run(transport: kv, listing: listed, flush: true)
         let after = try await kv.get(key: october), later = await kv.requests
         XCTAssertEqual(after?.body, before?.body)
-        XCTAssertEqual(later - requests, 1, "only this test's own read")
+        XCTAssertEqual(later - requests, 1, "only this test's own read, \(damaged)")
         // Without its own copy of the published month, the app cannot tell what it would erase.
         let caches = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
-        let scope = HttpStatisticsLane.prefix + "ios"
-        XCTAssertFalse(caches.isEmpty, scope)
+        XCTAssertFalse(caches.isEmpty)
         for file in caches where (try? Data(contentsOf: file)) == before?.body { try FileManager.default.removeItem(at: file) }
         try ReadingStatisticsStore.save([row("2026-10-01", seconds: 900, device: "ios", stamp: 3)], root: healthy, scheduleSync: false)
         _ = await lane.run(transport: kv, listing: try await listing(), flush: true)
         published = try await rows(october)
-        XCTAssertEqual(published["broken"], 120)
+        XCTAssertEqual(published["broken"], 120, damaged)
     }
 
     func testConsecutiveLocalReadingDatesKeepStreakAcrossTravelAfterMoreThan24Hours() throws {

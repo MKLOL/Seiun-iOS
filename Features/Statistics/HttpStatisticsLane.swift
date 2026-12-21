@@ -282,15 +282,17 @@ nonisolated struct HttpStatisticsDisk: Sendable {
     }
 
     /// A published month replaces the server's copy. When a book on this device cannot be read,
-    /// its last published rows are added back so the upload does not erase them. Returns nil when
-    /// those rows are not known here; the server's month is then left as it is.
-    @concurrent static func keepingPublished(_ body: Data, key: String, scope: String, hash: String?, booksDirectory: URL) async -> (body: Data, sha: String)? {
+    /// its last published rows are added back so the upload does not erase them. `books` keep
+    /// theirs even when this device has rows for them. Returns nil when the published rows are
+    /// not known here; the server's month is then left as it is.
+    @concurrent static func keepingPublished(_ body: Data, books: Set<String>, key: String, scope: String, hash: String?, booksDirectory: URL) async -> (body: Data, sha: String)? {
         let decoder = JSONDecoder()
         guard let published = try? Data(contentsOf: cacheURL(key: key, scope: scope, booksDirectory: booksDirectory)),
               SHA256.hash(data: published).lowercaseHex == hash,
               let before = try? decoder.decode(HttpStatisticsShard.self, from: published),
               var shard = try? decoder.decode(HttpStatisticsShard.self, from: body) else { return nil }
         shard.books.merge(before.books) { current, _ in current }
+        for id in books { shard.books[id] = before.books[id] }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(shard)).map { ($0, SHA256.hash(data: $0).lowercaseHex) }
     }
@@ -345,7 +347,12 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         /// The local file signature last checked against the cached, accepted shard evidence.
         var validatedDisk: String?
     }
-    private struct Failure { var etag: String?; var retry: Date; var attempts: Int; var message: String? }
+    private struct Failure {
+        var etag: String?; var retry: Date; var attempts: Int; var message: String?
+        /// Books of this device's own month whose published rows could not be saved here. The
+        /// month was read, so it can still be published with those rows left as they are.
+        var books: Set<String> = []
+    }
     private var failures: [String: Failure] = [:]
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -530,6 +537,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             try checkCurrent()
             for meta in listing.values.filter({ $0.key.hasPrefix(Self.prefix) }).sorted(by: { $0.key < $1.key }) {
                 guard let parsed = Self.parse(meta.key), index.applied[meta.key] != meta.etag || meta.etag == nil || disk.invalidShards.contains(meta.key), !blocked(meta.key, meta.etag) else { continue }
+                var unsaved: Set<String> = [], unsavedError: Error?
                 do {
                     try checkCurrent()
                     guard let fetched = try await transport.getBounded(key: meta.key, maxBytes: parsed.month == "settings" ? 65_536 : 4 * 1024 * 1024) else {
@@ -545,9 +553,9 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     } else {
                         let shard = try await HttpStatisticsDecode.shard(fetched.body, device: parsed.device, month: parsed.month)
                         try checkCurrent()
-                        for (id, value) in shard.books.sorted(by: { $0.key < $1.key }) {
+                        func save(_ id: String, _ value: HttpStatisticsShardBook) async throws {
                             let reading = value.reading, text = value.mangaText
-                            guard !reading.isEmpty || !text.isEmpty else { continue }
+                            guard !reading.isEmpty || !text.isEmpty else { return }
                             var committed = false
                             for _ in 0..<8 {
                                 try checkCurrent()
@@ -564,13 +572,23 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                             }
                             guard committed else { throw HttpSyncError("Reading history changed during sync; it will be retried.") }
                         }
+                        for (id, value) in shard.books.sorted(by: { $0.key < $1.key }) {
+                            do { try await save(id, value) } catch {
+                                try checkCurrent()
+                                guard parsed.device == own.id else { throw error }
+                                unsaved.insert(id); unsavedError = error
+                            }
+                        }
                         try await HttpStatisticsDisk.cache(fetched.body, key: meta.key, scope: scope, booksDirectory: booksDirectory)
                         try checkCurrent()
                     }
                     readThisPass.insert(meta.key)
                     index.applied[meta.key] = fetched.etag
                     index.hashes[meta.key] = sha(fetched.body)
-                    failures.removeValue(forKey: meta.key)
+                    if let unsavedError {
+                        fail(meta.key, meta.etag, unsavedError)
+                        failures[meta.key]?.books = unsaved
+                    } else { failures.removeValue(forKey: meta.key) }
                 } catch { try checkCurrent(); fail(meta.key, meta.etag, error, quiet: (error as? HttpSyncError)?.skip == true) }
             }
             // Legacy keys for every book on the server, regardless of payload availability or tombstones.
@@ -621,21 +639,23 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 for (month, shard) in shards.months.sorted(by: { $0.key < $1.key }) {
                     let key = Self.prefix + own.id + "/" + month + ".json"
                     var shard = shard
-                    if !complete, listing[key] != nil {
-                        guard let kept = await HttpStatisticsDisk.keepingPublished(shard.body, key: key, scope: scope, hash: index.hashes[key], booksDirectory: booksDirectory) else { continue }
+                    let unsaved = failures[key]?.books ?? []
+                    if !complete || !unsaved.isEmpty, listing[key] != nil {
+                        guard let kept = await HttpStatisticsDisk.keepingPublished(shard.body, books: unsaved, key: key, scope: scope, hash: index.hashes[key], booksDirectory: booksDirectory) else { continue }
                         try checkCurrent()
                         shard = kept
                     }
                     guard index.hashes[key] != shard.sha || listing[key] == nil else { continue }
                     // Never overwrite a server month this install has not successfully read.
-                    guard listing[key] == nil || readThisPass.contains(key) || (index.applied[key] != nil && index.applied[key] == listing[key]?.etag), !blocked(key, listing[key]?.etag) else { continue }
+                    guard listing[key] == nil || readThisPass.contains(key) || (index.applied[key] != nil && index.applied[key] == listing[key]?.etag), !unsaved.isEmpty || !blocked(key, listing[key]?.etag) else { continue }
                     do {
                         let response = try await transport.put(key: key, contentType: "application/json; charset=utf-8", body: shard.body)
                         try checkCurrent()
                         noteUploaded(response, key: key, scope: scope, observed: listing[key])
                         try await HttpStatisticsDisk.cache(shard.body, key: key, scope: scope, booksDirectory: booksDirectory)
                         try checkCurrent()
-                        index.applied[key] = response.etag; index.hashes[key] = shard.sha; failures.removeValue(forKey: key)
+                        index.applied[key] = response.etag; index.hashes[key] = shard.sha
+                        if unsaved.isEmpty { failures.removeValue(forKey: key) } else { failures[key]?.etag = response.etag }
                         listedAfter[key] = Self.listed(response)
                     } catch { try checkCurrent(); fail(key, listing[key]?.etag, error) }
                 }
