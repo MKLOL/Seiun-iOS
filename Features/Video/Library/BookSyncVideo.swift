@@ -140,8 +140,9 @@ nonisolated struct BookSyncVideoStore: Sendable {
         let lines = Dictionary(uniqueKeysWithValues: pairs)
         let translated = Data(PretranslatedSRT.render(source: source, translations: lines).utf8)
         guard source.cues.count == input.track.cues.count,
-              zip(source.cues, input.track.cues).allSatisfy({ a, b in
-                  a.text == b.text && a.readings == b.readings &&
+              zip(source.cues, input.track.cues).allSatisfy({
+                  let a = $0.withoutBlankLines, b = $1.withoutBlankLines
+                  return a.text == b.text && a.readings == b.readings &&
                   abs(a.start - b.start) <= 0.00051 && abs(a.end - b.end) <= 0.00051
               }), japanese.count <= BookSyncVideo.textLimit,
               translated.count <= BookSyncVideo.textLimit,

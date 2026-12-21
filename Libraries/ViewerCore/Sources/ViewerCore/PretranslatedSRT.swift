@@ -88,7 +88,8 @@ public enum PretranslatedSRT {
                 .replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
         }
-        return source.cues.enumerated().map { number, cue in
+        return source.cues.enumerated().map { number, line in
+            let cue = line.withoutBlankLines
             let text = cue.text as NSString
             var cursor = 0
             var result = ""

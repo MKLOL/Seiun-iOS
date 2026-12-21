@@ -566,6 +566,19 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(result.received, result.sent)
     }
 
+    @MainActor func testBookSyncUploadsLinesWithABlankLineInside() async throws {
+        let ass = """
+        [Events]
+        Format: Start, End, Text
+        Dialogue: 0:00:01.00,0:00:02.00,上\\N\\N下
+        Dialogue: 0:00:03.00,0:00:04.00,次
+        """
+        let translated = "1\n00:00:01,000 --> 00:00:02,000\nUp and down\n\n2\n00:00:03,000 --> 00:00:04,000\nNext"
+        let result = try await throughBookSync(ass, extension: "ass", translated: translated)
+        XCTAssertEqual(result.sent, [["上\n\n下", "Up and down"], ["次", "Next"]])
+        XCTAssertEqual(result.received, [["上\n下", "Up and down"], ["次", "Next"]], "An SRT cannot hold the gap, but it keeps every word")
+    }
+
     /// A line of nothing but `{\an8}` is hidden, yet versions that show it still count it.
     @MainActor func testBookSyncNumbersLinesAroundOneHoldingOnlyTagsAsOlderVersionsDo() async throws {
         let srt = #"""

@@ -43,6 +43,23 @@ public struct SubtitleCue: Codable, Hashable, Identifiable, Sendable {
         self.start = start; self.end = end; self.text = text; self.readings = readings
         id = ContentHash.text("\(ordinal)|\(start)|\(end)|\(identity ?? text)")
     }
+    /// The line as an SRT file can hold it: there, a blank line would end the cue. Compare text and
+    /// readings only; the copy does not keep the ID.
+    public var withoutBlankLines: SubtitleCue {
+        var kept = "", moved: [SubtitleReading] = [], start = 0
+        for line in text.components(separatedBy: "\n") {
+            let end = start + line.utf16.count
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !kept.isEmpty { kept += "\n" }
+                let shift = kept.utf16.count - start
+                moved += (readings ?? []).filter { (start..<end).contains($0.offset) }
+                    .map { SubtitleReading(offset: $0.offset + shift, surface: $0.surface, reading: $0.reading) }
+                kept += line
+            }
+            start = end + 1
+        }
+        return SubtitleCue(start: self.start, end: self.end, text: kept, readings: moved.isEmpty ? nil : moved)
+    }
 }
 
 public enum SubtitleError: LocalizedError {

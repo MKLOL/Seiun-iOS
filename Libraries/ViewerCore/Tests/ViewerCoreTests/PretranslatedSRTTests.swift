@@ -101,6 +101,20 @@ final class PretranslatedSRTTests: XCTestCase {
         XCTAssertEqual(received.cues.first?.readings?.count, 2)
         XCTAssertEqual(received.cues.first?.text, "🌙 <笑> 星&雲。")
     }
+    func testJapaneseSidecarKeepsWholeLinesAroundABlankOne() throws {
+        let ass = "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,上\\N\\N\\h\\N下\nDialogue: 0:00:03.00,0:00:04.00,次"
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\n<ruby>星<rt>ほし</rt></ruby>\n<c></c>\nと<ruby>雲<rt>くも</rt></ruby>\n"
+        for (text, name, expected) in [(ass, "ja.ass", ["上\n下", "次"]), (vtt, "ja.vtt", ["星\nと雲"])] {
+            let source = try SubtitleTrack(data: Data(text.utf8), filename: name)
+            XCTAssertTrue(source.cues[0].text.contains("\n\n"), "The player still shows the gap")
+            let received = try SubtitleTrack(data: Data(PretranslatedSRT.japaneseSRT(source: source).utf8), filename: "ja.srt")
+            XCTAssertEqual(received.cues.map(\.text), expected)
+            XCTAssertEqual(received.cues.map(\.start), source.cues.map(\.start))
+            XCTAssertEqual(received.cues.map(\.readings), source.cues.map(\.withoutBlankLines.readings))
+        }
+        let moved = try SubtitleTrack(data: Data(vtt.utf8), filename: "ja.vtt").cues[0].withoutBlankLines
+        XCTAssertEqual(moved.readings, [SubtitleReading(offset: 0, surface: "星", reading: "ほし"), SubtitleReading(offset: 3, surface: "雲", reading: "くも")])
+    }
     func testWrongTimingsRejectWholeFile() throws {
         let text = "1\n00:00:01,100 --> 00:00:04,200\nValid\n\n3\n00:00:08,100 --> 00:00:09,001\nWrong\n"
         XCTAssertThrowsError(try PretranslatedSRT.parse(Data(text.utf8), source: source()))
