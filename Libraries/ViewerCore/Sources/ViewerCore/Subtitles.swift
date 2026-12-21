@@ -38,11 +38,11 @@ public struct SubtitleCue: Codable, Hashable, Identifiable, Sendable {
     public let end: Double
     public let text: String
     public let readings: [SubtitleReading]?
-    public init(start: Double, end: Double, text: String, ordinal: Int = 0, readings: [SubtitleReading]? = nil) {
+    /// `identity` is the text the ID is made from, where that is not the text shown.
+    public init(start: Double, end: Double, text: String, ordinal: Int = 0, readings: [SubtitleReading]? = nil, identity: String? = nil) {
         self.start = start; self.end = end; self.text = text; self.readings = readings
-        id = ContentHash.text("\(ordinal)|\(start)|\(end)|\(text)")
+        id = ContentHash.text("\(ordinal)|\(start)|\(end)|\(identity ?? text)")
     }
-    var isShown: Bool { end > start && !text.isEmpty }
 }
 
 public enum SubtitleError: LocalizedError {
@@ -58,6 +58,9 @@ public enum SubtitleError: LocalizedError {
 public struct SubtitleTrack: Sendable {
     public let fingerprint: String
     public let cues: [SubtitleCue]
+    /// The lines a translated SRT counts, in playback order: `cues`, and any line holding nothing
+    /// but positioning tags. Earlier versions showed those tags as text and numbered the line.
+    let numberedCues: [SubtitleCue]
     private let maxEnds: [Double]
     /// How else a translated SRT may number these lines, besides playback order: by their order
     /// in the file, or by the file's own cue numbers. Kept only where that differs. Only the last
@@ -73,15 +76,17 @@ public struct SubtitleTrack: Sendable {
         let normalized = text.replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let parsed: [(number: Int?, cue: SubtitleCue)]
+        var tagsOnly: Set<String> = []
         if ["ass", "ssa"].contains(URL(fileURLWithPath: filename).pathExtension.lowercased()) {
             parsed = Self.parseASS(normalized).map { (nil, $0) }
-        } else { parsed = Self.parseSRT(normalized) }
-        let valid = parsed.map(\.cue).filter(\.isShown)
-        cues = valid.sorted {
+        } else { parsed = Self.parseSRT(normalized, tagsOnly: &tagsOnly) }
+        let valid = parsed.map(\.cue).filter { $0.end > $0.start && !$0.text.isEmpty }
+        numberedCues = valid.sorted {
             $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start
         }
+        cues = tagsOnly.isEmpty ? numberedCues : numberedCues.filter { !tagsOnly.contains($0.id) }
         var others: [[Int: SubtitleCue]] = []
-        if !valid.elementsEqual(cues, by: { $0.id == $1.id }) {
+        if !valid.elementsEqual(numberedCues, by: { $0.id == $1.id }) {
             others.append(Dictionary(uniqueKeysWithValues: zip(1..., valid)))
         }
         // A file that starts at 0, or holds blank or zero-length cues, counts differently from
@@ -194,7 +199,12 @@ public struct SubtitleTrack: Sendable {
         return (trimmed, annotations.isEmpty ? nil : annotations)
     }
 
-    private static func parseSRT(_ text: String) -> [(number: Int?, cue: SubtitleCue)] {
+    /// ASS positioning such as `{\an8}` that converters leave in SRT text, and WebVTT's names for
+    /// the invisible direction marks.
+    private static let positioning = #"\{\\[^}\n]*\}|&(?:lrm|rlm);"#
+
+    /// `tagsOnly` receives the IDs of lines with nothing to show; those keep their tags as text.
+    private static func parseSRT(_ text: String, tagsOnly: inout Set<String>) -> [(number: Int?, cue: SubtitleCue)] {
         let lines = text.components(separatedBy: "\n")
         var result: [(number: Int?, cue: SubtitleCue)] = [], index = 0
         while index < lines.count {
@@ -212,8 +222,15 @@ public struct SubtitleTrack: Sendable {
                 if index + 1 < lines.count && lines[index + 1].contains("-->") && Int(lines[index]) != nil { break }
                 body.append(lines[index]); index += 1
             }
-            let parsed = cueText(body.joined(separator: "\n"))
-            result.append((number, SubtitleCue(start: start, end: end, text: parsed.text, ordinal: result.count, readings: parsed.readings)))
+            let tagged = body.joined(separator: "\n")
+            let plain = tagged.replacingOccurrences(of: positioning, with: "", options: .regularExpression)
+            let parsed = cueText(plain)
+            // Saved translations are keyed by an ID made when the tags were still part of the text.
+            let identity = plain == tagged ? parsed.text : cueText(tagged).text
+            let cue = SubtitleCue(start: start, end: end, text: parsed.text.isEmpty ? identity : parsed.text,
+                                  ordinal: result.count, readings: parsed.readings, identity: identity)
+            if parsed.text.isEmpty { tagsOnly.insert(cue.id) }
+            result.append((number, cue))
         }
         return result
     }

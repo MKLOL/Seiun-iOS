@@ -29,7 +29,7 @@ public enum PretranslatedSRT {
         // numbers. Validate one numbering scheme for the whole import, including
         // partial translations.
         var fitting: [[Line]] = [], failure: Error?
-        for numbering in [Dictionary(uniqueKeysWithValues: zip(1..., source.cues))] + source.otherNumberings {
+        for numbering in [Dictionary(uniqueKeysWithValues: zip(1..., source.numberedCues))] + source.otherNumberings {
             do { fitting.append(try parse(blocks, cues: numbering)) }
             catch { failure = error }
         }
@@ -39,9 +39,10 @@ public enum PretranslatedSRT {
         if !exported, let index = lines.indices.first(where: { index in fitting.contains { $0[index].cue.id != lines[index].cue.id } }) {
             throw InvalidFile(reason: "Cue \(blocks[index].prefix { $0 != "\n" }) fits more than one Japanese line with the same timestamps. Import the complete translation instead.")
         }
-        let shown = lines.filter(\.cue.isShown)
-        guard !shown.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
-        return shown
+        let shown = Set(source.cues.map(\.id))
+        let result = lines.filter { shown.contains($0.cue.id) }
+        guard !result.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
+        return result
     }
     /// One entry per block, including those for cues the Japanese file holds but never shows.
     private static func parse(_ blocks: [String], cues: [Int: SubtitleCue]) throws -> [Line] {
@@ -67,14 +68,16 @@ public enum PretranslatedSRT {
     /// Without translations this exports Japanese source text for an LLM. With a map it exports
     /// just the available translations, retaining original numbers even when some cues are absent.
     public static func render(source: SubtitleTrack, translations: [String: String]? = nil) -> String {
-        render(cues: source.cues, translations: translations)
+        let shown = Set(source.cues.map(\.id))
+        return render(zip(1..., source.numberedCues).filter { shown.contains($1.id) }, translations: translations)
     }
-    public static func render(cues: [SubtitleCue], translations: [String: String]? = nil) -> String {
-        cues.enumerated().compactMap { index, cue -> String? in
+    public static func render(cues: [SubtitleCue]) -> String { render(Array(zip(1..., cues)), translations: nil) }
+    private static func render(_ cues: [(Int, SubtitleCue)], translations: [String: String]?) -> String {
+        cues.compactMap { number, cue -> String? in
             guard let text = translations.map({ $0[cue.id] }) ?? cue.text else { return nil }
             let body = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
             guard !body.isEmpty else { return nil }
-            return "\(index + 1)\n\(timing(cue))\n\(body)\n"
+            return "\(number)\n\(timing(cue))\n\(body)\n"
         }.joined(separator: "\n")
     }
     /// The translation template is plain text. The transferable Japanese file must

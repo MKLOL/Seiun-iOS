@@ -134,15 +134,18 @@ nonisolated struct BookSyncVideoStore: Sendable {
         } else {
             japanese = Data(PretranslatedSRT.japaneseSRT(source: input.track).utf8)
         }
-        let translated = Data(PretranslatedSRT.render(source: input.track, translations: input.lines).utf8)
         let source = try SubtitleTrack(data: japanese, filename: "episode.ja.srt")
+        // Number the translations by the Japanese file sent with them, not by an ASS or WebVTT original.
+        let pairs = zip(source.cues, input.track.cues).compactMap { a, b in input.lines[b.id].map { (a.id, $0) } }
+        let lines = Dictionary(uniqueKeysWithValues: pairs)
+        let translated = Data(PretranslatedSRT.render(source: source, translations: lines).utf8)
         guard source.cues.count == input.track.cues.count,
               zip(source.cues, input.track.cues).allSatisfy({ a, b in
                   a.text == b.text && a.readings == b.readings &&
                   abs(a.start - b.start) <= 0.00051 && abs(a.end - b.end) <= 0.00051
               }), japanese.count <= BookSyncVideo.textLimit,
               translated.count <= BookSyncVideo.textLimit,
-              try PretranslatedSRT.parse(translated, source: source, exported: true).count == input.lines.count else {
+              try PretranslatedSRT.parse(translated, source: source, exported: true).count == lines.count else {
             throw VideoTransferError.invalid
         }
         let url: URL

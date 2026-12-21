@@ -157,6 +157,47 @@ final class SubtitleTests: XCTestCase {
         XCTAssertNil(SubtitleTrack.seconds("nan:00:00"))
         XCTAssertEqual(SubtitleTrack.seconds("01:02:03.45"), 3723.45)
     }
+    func testPositioningTagsAndDirectionMarksAreNotShown() throws {
+        let t = try track(#"""
+        1
+        00:00:01,000 --> 00:00:02,000
+        {\an8}上の字幕
+
+        2
+        00:00:03,000 --> 00:00:04,000
+        &lrm;（男）はい&rlm;
+        {\an8\pos(10,20)}<i>斜体</i>です{\r}
+
+        3
+        00:00:05,000 --> 00:00:06,000
+        {\an8}彼は<ruby>食べ物<rt>たべもの</rt></ruby>と
+
+        4
+        00:00:07,000 --> 00:00:08,000
+        {笑} &amp;lrm; {\an8
+        """#)
+        XCTAssertEqual(t.cues.map(\.text), ["上の字幕", "（男）はい\n斜体です", "彼は食べ物と", #"{笑} &lrm; {\an8"#])
+        XCTAssertEqual(t.cues[2].readings, [SubtitleReading(offset: 2, surface: "食べ物", reading: "たべもの")])
+        // Translations saved while the tags were still shown must stay with their lines.
+        XCTAssertEqual(t.cues[0].id, SubtitleCue(start: 1, end: 2, text: #"{\an8}上の字幕"#, ordinal: 0).id)
+        XCTAssertEqual(t.cues[1].id, SubtitleCue(start: 3, end: 4, text: "&lrm;（男）はい&rlm;\n{\\an8\\pos(10,20)}斜体です{\\r}", ordinal: 1).id)
+        XCTAssertThrowsError(try track("1\n00:00:01,000 --> 00:00:02,000\n{\\an8}"), "Nothing but tags is nothing to read")
+    }
+    func testLineOfOnlyTagsIsHiddenButKeepsItsNumberInTranslatedFiles() throws {
+        let t = try track("1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:00:03,000 --> 00:00:04,000\n{\\an8}\n\n3\n00:00:05,000 --> 00:00:06,000\n三")
+        XCTAssertEqual(t.cues.map(\.text), ["一", "三"])
+        XCTAssertTrue(t.active(at: 3.5).isEmpty)
+        // Versions that show the tags count this line, and refuse a file numbered any other way.
+        let third = "3\n00:00:05,000 --> 00:00:06,000\nThree\n"
+        XCTAssertEqual(PretranslatedSRT.render(source: t, translations: [t.cues[1].id: "Three"]), third)
+        XCTAssertEqual(PretranslatedSRT.render(source: t), "1\n00:00:01,000 --> 00:00:02,000\n一\n\n3\n00:00:05,000 --> 00:00:06,000\n三\n")
+        // They could also hold a translation for it.
+        for exported in [true, false] {
+            let lines = try PretranslatedSRT.parse(Data(("2\n00:00:03,000 --> 00:00:04,000\n{\\an8}\n\n" + third).utf8), source: t, exported: exported)
+            XCTAssertEqual(lines.map(\.translation), ["Three"])
+            XCTAssertEqual(lines.first?.cue, t.cues[1])
+        }
+    }
     func testMissingBlankLineDoesNotLoseNextCue() throws {
         let t = try track("1\n00:00:01,000 --> 00:00:02,000\n一\n2\n00:00:03,000 --> 00:00:04,000\n二")
         XCTAssertEqual(t.cues.map(\.text), ["一", "二"])

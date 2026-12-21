@@ -566,6 +566,67 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(result.received, result.sent)
     }
 
+    /// A line of nothing but `{\an8}` is hidden, yet versions that show it still count it.
+    @MainActor func testBookSyncNumbersLinesAroundOneHoldingOnlyTagsAsOlderVersionsDo() async throws {
+        let srt = #"""
+        1
+        00:00:01,000 --> 00:00:02,000
+        {\an8}上
+
+        2
+        00:00:03,000 --> 00:00:04,000
+        {\an8}
+
+        3
+        00:00:05,000 --> 00:00:06,000
+        下
+        """#
+        let translated = #"""
+        1
+        00:00:01,000 --> 00:00:02,000
+        Up
+
+        2
+        00:00:03,000 --> 00:00:04,000
+        {\an8}
+
+        3
+        00:00:05,000 --> 00:00:06,000
+        Down
+        """#
+        func numbers(_ cloud: MemoryVideoKV, _ name: String) async throws -> [String] {
+            let bodies = await cloud.bodies
+            let file = try XCTUnwrap(bodies.first { $0.key.hasSuffix(name) }?.value)
+            return String(decoding: file, as: UTF8.self).components(separatedBy: "\n").filter { Int($0) != nil }
+        }
+        let first = try await throughBookSync(srt, extension: "srt", translated: translated)
+        XCTAssertEqual(first.sent, [["上", "Up"], ["下", "Down"]])
+        XCTAssertEqual(first.received, first.sent)
+        let original = try await numbers(first.cloud, "source.ja.srt")
+        XCTAssertEqual(original, ["1", "2", "3"], "The Japanese file is sent as it is")
+        let sent = try await numbers(first.cloud, "translation.translated.srt")
+        XCTAssertEqual(sent, ["1", "3"])
+        // A WebVTT original is written out again, without the hidden line.
+        let second = try await throughBookSync("WEBVTT\n\n" + srt.replacingOccurrences(of: ",000", with: ".000"), extension: "vtt", translated: translated)
+        XCTAssertEqual(second.received, first.sent)
+        let rewritten = try await numbers(second.cloud, "translation.translated.srt")
+        XCTAssertEqual(rewritten, ["1", "2"])
+
+        // A translation saved for that line by a version that showed it does not block the upload.
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Episode.mp4"), subtitle = folder.appendingPathComponent("Episode.srt")
+        try Data([1, 2, 3]).write(to: video)
+        try srt.write(to: subtitle, atomically: true, encoding: .utf8)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let added = await library.importURLs([video, subtitle])
+        let movie = try XCTUnwrap(library.movies.first { $0.id == added?.id })
+        let track = try XCTUnwrap(library.track(for: movie))
+        let hidden = SubtitleCue(start: 3, end: 4, text: #"{\an8}"#, ordinal: 1)
+        let source = VideoTransferSource(movie: movie, root: library.root, track: track, lines: [track.cues[0].id: "Up", hidden.id: "Tag"])
+        _ = try await BookSyncVideoStore(transport: MemoryVideoKV()).upload(source) { _ in }
+    }
+
     @MainActor func testSelectedVideoAndJapaneseTrackStayTogetherDespiteFilenames() async throws {
         let root = try Self.folder()
         defer { try? FileManager.default.removeItem(at: root) }
