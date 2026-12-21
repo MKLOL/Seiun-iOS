@@ -1359,6 +1359,11 @@ nonisolated enum MangaPageHtml {
           }, true);
         },
         hitSlopBoxAt: function(x, y) {
+          // The bubble under the finger wins, an open one first. Only a tap outside every bubble
+          // reaches for one nearby.
+          var under = this.revealedBoxAt(x, y) ||
+            this.boxFromHitSlop(document.querySelectorAll('.ocr-box'), x, y, 0);
+          if (under) return under;
           return this.revealedBoxAt(x, y, 12) ||
             this.boxFromHitSlop(document.querySelectorAll('.ocr-box'), x, y);
         },
@@ -1376,7 +1381,8 @@ nonisolated enum MangaPageHtml {
               ? fixedSlop
               : (box.classList.contains('revealed') ? 12 : 8);
             if (rect.width < 10 || rect.height < 10) {
-              slop = Math.max(slop, 20);
+              // Without any slop the finger has to be on the box, however small it is.
+              if (slop > 0) slop = Math.max(slop, 20);
             }
             var left = rect.left - slop;
             var right = rect.right + slop;

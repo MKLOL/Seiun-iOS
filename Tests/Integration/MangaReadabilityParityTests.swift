@@ -846,6 +846,65 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(fields["cleared"] as? Bool, true)
     }
 
+    /// The bubble under the finger opens, however close a smaller one is. The finger-sized margin
+    /// around bubbles is for taps that miss them all.
+    @MainActor func testTapInsideABubbleOpensItRatherThanASmallerNeighbour() async throws {
+        let viewport = CGSize(width: 500, height: 780)
+        let fixture = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 500, imageHeight: 780,
+            textBoxes: [
+                MokuroTextBox(left: 100, top: 100, width: 80, height: 120, fontSize: 16, vertical: false, lines: ["大"]),
+                MokuroTextBox(left: 184, top: 120, width: 9, height: 60, fontSize: 8, vertical: true, lines: ["細"]),
+                MokuroTextBox(left: 100, top: 400, width: 80, height: 120, fontSize: 16, vertical: false, lines: ["下"]),
+                MokuroTextBox(left: 186, top: 420, width: 30, height: 60, fontSize: 16, vertical: false, lines: ["小"])
+            ])
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
+        let script = try String(contentsOf: url, encoding: .utf8)
+        let browser = try MangaTestBrowser(viewport: viewport)
+        defer { browser.close() }
+        try await load(await MangaPageRenderCache().htmlFor(page: fixture,
+            config: config(furigana: false, viewport: viewport, selectionScript: script)), in: browser)
+        let value = try await browser.web.callAsyncJavaScript("""
+        const manga = window.hoshiManga, boxes = [...document.querySelectorAll('.ocr-box')];
+        const named = text => boxes.find(box => box.querySelector('p').textContent.includes(text));
+        const open = () => boxes.filter(box => box.classList.contains('revealed')).map(box => box.querySelector('p').textContent.trim()).join('');
+        const rect = text => named(text).getBoundingClientRect();
+        const large = rect('大'), thin = rect('細'), lower = rect('下'), small = rect('小');
+        const results = {gaps: [thin.left - large.right, small.left - lower.right, thin.width]};
+        function tap(name, x, y, opened) {
+          manga.clearRevealed();
+          if (opened) manga.handleTap(rect(opened).left + rect(opened).width / 2, rect(opened).top + rect(opened).height / 2, 16);
+          const before = open();
+          manga.handleTap(x, y, 16);
+          results[name] = opened ? before + '>' + open() : open();
+        }
+        tap('insideBesideThin', large.right - 10, 150);
+        tap('insideEdgeBesideSmall', lower.right - 1, 450);
+        tap('insideBesideOpenThin', large.right - 10, 150, '細');
+        tap('insideBesideOpenSmall', lower.right - 2, 450, '小');
+        tap('insideThin', thin.left + thin.width / 2, 150);
+        tap('outsideBesideThin', thin.right + 15, 150);
+        tap('outsideBesideSmall', small.right + 6, 450);
+        tap('outsideBesideOpenSmall', small.right + 11, 450, '小');
+        tap('farOutside', 400, 300);
+        return results;
+        """, contentWorld: .page)
+        let fields = try XCTUnwrap(value as? [String: Any])
+        let gaps = try XCTUnwrap(fields["gaps"] as? [Double])
+        XCTAssertLessThan(gaps[0], 8, "the thin bubble must be within reach of a tap in the large one")
+        XCTAssertLessThan(gaps[1], 7, "the small bubble must be within reach of a tap in the lower one")
+        XCTAssertLessThan(gaps[2], 10, "a bubble this thin takes the widest margin")
+        XCTAssertEqual(fields["insideBesideThin"] as? String, "大")
+        XCTAssertEqual(fields["insideEdgeBesideSmall"] as? String, "下")
+        XCTAssertEqual(fields["insideBesideOpenThin"] as? String, "細>大")
+        XCTAssertEqual(fields["insideBesideOpenSmall"] as? String, "小>下")
+        // Taps on or just outside a bubble still find it.
+        XCTAssertEqual(fields["insideThin"] as? String, "細")
+        XCTAssertEqual(fields["outsideBesideThin"] as? String, "細")
+        XCTAssertEqual(fields["outsideBesideSmall"] as? String, "小")
+        XCTAssertEqual(fields["outsideBesideOpenSmall"] as? String, "小>小")
+        XCTAssertEqual(fields["farOutside"] as? String, "")
+    }
+
     @MainActor func testTappingVisibleRubyScrollsItsClippedBaseIntoView() async throws {
         let viewport = CGSize(width: 500, height: 500)
         let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
