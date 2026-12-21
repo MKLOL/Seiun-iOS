@@ -10,7 +10,9 @@ nonisolated struct HttpSyncError: LocalizedError {
 nonisolated struct HttpSyncKvKeyMeta: Equatable, Sendable {
     let key: String
     var etag: String = ""
+    var lastModified: String = "2026-10-31T00:00:00Z"
 }
+nonisolated func parseRfc3339(_ value: String) -> Date? { try? Date(value, strategy: .iso8601) }
 nonisolated struct HttpSyncKvFetched: Sendable { let body: Data }
 nonisolated struct HttpSyncKvList: Sendable {
     let keys: [HttpSyncKvKeyMeta]
@@ -26,11 +28,15 @@ nonisolated protocol HttpSyncKvTransport: Sendable {
     var deviceId: String { get }
     func snapshot() throws -> [String: ReaderPreferenceRecord]
     func merge(_ records: [String: ReaderPreferenceRecord]) throws -> Bool
+    var now: Date { get }
+    func noteServerTime(_ latest: Date?)
 }
 @MainActor final class ReaderPreferencesStore: ReaderPreferencesSyncing {
     static let shared = ReaderPreferencesStore()
     let deviceId = "ios-a"
     var records: [String: ReaderPreferenceRecord] = [:]
+    var now = Date()
+    func noteServerTime(_ latest: Date?) { now = max(Date(), latest ?? .distantPast) }
     func snapshot() throws -> [String: ReaderPreferenceRecord] { records }
     func merge(_ incoming: [String: ReaderPreferenceRecord]) throws -> Bool {
         let old = records
