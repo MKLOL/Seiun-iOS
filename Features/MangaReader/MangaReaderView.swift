@@ -466,6 +466,7 @@ struct MangaReaderView: View {
                 // translation, history, settings, statistics, crop or page-jump presentation.
                 onBubbleRevealed: { text, block in model.usage?.reveal(text: text, block: block, page: model.pageIndex + 1) },
                 pageTurnEnabled: pageNavigationEnabled,
+                takesKeyboard: !showGoToPageDialog,
                 onLookupDismissed: { model.closePopups() }
             )
             // One reused WebView (matches the Android single-WebView model).

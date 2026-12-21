@@ -250,6 +250,8 @@ struct MangaReaderWebView: UIViewRepresentable {
     /// crop overlay and the go-to-page dialog so those aren't disturbed by a stray key/drag.
     var onBubbleRevealed: (String, String?) -> Void = { _, _ in }
     var pageTurnEnabled: Bool = true
+    /// Off while a text field has the keyboard, so that a page drawn behind it does not take it.
+    var takesKeyboard: Bool = true
     var onLookupDismissed: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -562,7 +564,7 @@ struct MangaReaderWebView: UIViewRepresentable {
                 guard let self, let webView else { return }
                 // Becoming first responder may change WebKit's unobscured viewport. Let
                 // that change and the new document settle before restoring the saved zoom.
-                if webView.window != nil && !webView.isFirstResponder { webView.becomeFirstResponder() }
+                if parent.takesKeyboard && webView.window != nil && !webView.isFirstResponder { webView.becomeFirstResponder() }
                 await Self.waitForPageLayout(webView)
                 for _ in 0..<2 {
                     guard token == parent.controller.loadToken, parent.controller.webView === webView else { return }
@@ -600,7 +602,7 @@ struct MangaReaderWebView: UIViewRepresentable {
             parent.onPageReady(token)
             parent.controller.pageReady(token)
             // loadHTMLString may drop first responder. Re-assert it for reader hardware keys.
-            if webView.window != nil && !webView.isFirstResponder { webView.becomeFirstResponder() }
+            if parent.takesKeyboard && webView.window != nil && !webView.isFirstResponder { webView.becomeFirstResponder() }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

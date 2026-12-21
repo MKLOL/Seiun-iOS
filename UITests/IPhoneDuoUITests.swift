@@ -454,6 +454,41 @@ final class IPhoneDuoUITests: XCTestCase {
         XCTAssertEqual(afterFold, fresh, "the page kept the unfolded display's size")
     }
 
+    /// A fold draws the manga page again. The keyboard stays with the Go to page field meanwhile.
+    @MainActor func testGoToPageKeepsItsKeyboardAcrossFold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        hinge.angle = 0
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 20), app.debugDescription)
+        fixture.tap()
+        let menu = app.descendants(matching: .any)["manga-options-menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 15), app.debugDescription)
+        menu.tap()
+        app.buttons["Go to page"].tap()
+        let field = app.textFields["manga-go-to-page-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(wait { (field.value(forKey: "hasKeyboardFocus") as? Bool) == true }, "The field should open ready to type")
+        for (angle, expanded) in [(Double.pi, true), (0, false)] {
+            hinge.angle = angle
+            XCTAssertTrue(waitForCanvas(app, expanded: expanded), "\(canvasSize(in: app))")
+            // The page is drawn again within a second or two; give it time to take the keyboard.
+            _ = wait(4) { false }
+            XCTAssertTrue(field.exists, "The dialog should stay open")
+            XCTAssertTrue((field.value(forKey: "hasKeyboardFocus") as? Bool) == true,
+                          "\(expanded ? "Unfolding" : "Folding") took the keyboard from the field")
+        }
+    }
+
     /// Launches the app and opens the made-up book below. Returns its first paragraph.
     @MainActor private func openLongParagraph(in app: XCUIApplication, continuous: Bool) throws -> XCUIElement {
         let title = "DuoLongParagraph"
