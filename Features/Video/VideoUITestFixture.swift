@@ -79,7 +79,9 @@ struct VideoUITestFixture: View {
 
     /// Writes a clip into `folder` for a test to hand to the app the way Files would. The name
     /// appears only once the file is whole. Opening it can start the app again with the same
-    /// environment, so a clip that is already there is left alone.
+    /// environment, so a clip that is already there is left alone. On an iPad the test can stall for
+    /// a minute at a time waiting for animations, so the clip outlasts the whole test; few pictures
+    /// a second keep it quick to write.
     static func writeClipToOpen(in folder: String) {
         let directory = URL(fileURLWithPath: folder, isDirectory: true)
         let partial = directory.appendingPathComponent("partial.mp4"), finished = directory.appendingPathComponent("Opened Clip.mp4")
@@ -88,7 +90,7 @@ struct VideoUITestFixture: View {
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try? FileManager.default.removeItem(at: partial)
-                try await VideoTestClip.write(to: partial, seconds: 20)
+                try await VideoTestClip.write(to: partial, seconds: 600, framesPerSecond: 6)
                 try FileManager.default.moveItem(at: partial, to: finished)
             } catch { assertionFailure("Could not write the clip to open: \(error)") }
         }
