@@ -409,6 +409,51 @@ final class IPhoneDuoUITests: XCTestCase {
         XCTAssertEqual(unfolded.width, page.frame.width, accuracy: 1)
     }
 
+    /// The Popup Cards page offers the sizes of the display it is on after a live fold.
+    @MainActor func testPopupCardSettingsFollowALiveFold() throws {
+        let hinge = try requireHinge()
+        continueAfterFailure = false
+        addTeardownBlock { @MainActor in
+            hinge.angle = 0
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        hinge.angle = .pi
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let settings = tabButton("Settings", in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 20), app.debugDescription)
+        settings.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Popup Cards")).firstMatch
+        func open() {
+            for _ in 0..<4 where !(row.exists && row.isHittable) { app.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+            row.tap()
+        }
+        let height = app.sliders["card-height"]
+        /// The height on offer once it has stopped changing.
+        func offered() -> String {
+            XCTAssertTrue(height.waitForExistence(timeout: 10), app.debugDescription)
+            _ = wait(2) { false }
+            return "\(height.value ?? "")"
+        }
+        open()
+        let unfolded = offered()
+        hinge.angle = 0
+        XCTAssertTrue(waitForCanvas(app, expanded: false), "Expected the cover display: \(canvasSize(in: app))")
+        let afterFold = offered()
+        // A fresh start on the cover display, where the page has never seen the larger one.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 20), app.debugDescription)
+        settings.tap()
+        open()
+        let fresh = offered()
+        XCTAssertNotEqual(unfolded, fresh, "the two displays must call for different cards")
+        XCTAssertEqual(afterFold, fresh, "the page kept the unfolded display's size")
+    }
+
     /// Launches the app and opens the made-up book below. Returns its first paragraph.
     @MainActor private func openLongParagraph(in app: XCUIApplication, continuous: Bool) throws -> XCUIElement {
         let title = "DuoLongParagraph"

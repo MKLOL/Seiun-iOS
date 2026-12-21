@@ -251,6 +251,54 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         XCTAssertEqual(PopupCardStyle(scale: .infinity, fontScale: 99).normalized, PopupCardStyle(fontScale: 3))
     }
 
+    /// The settings page offers sizes for the window it is in, also after a fold, a rotation or a
+    /// resized iPad window changes it. The preview is drawn at the card's real size.
+    @MainActor func testPopupCardSettingsFollowTheWindow() async throws {
+        let keys = ["popupWidth", "popupHeight", "popupFullWidth"], saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let config = UserConfig(), card = config.dictionaryCard
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+            config.dictionaryCard = card
+            for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) }
+        }
+        config.dictionaryCard = .init()
+        config.popupWidth = 320
+        config.popupHeight = 250
+        config.popupFullWidth = false
+        func open() { window.rootViewController = UIHostingController(rootView: NavigationStack { PopupCardsView(userConfig: config) }.environment(config)) }
+        func previewSize() -> CGSize? {
+            func webView(in view: UIView) -> WKWebView? {
+                (view as? WKWebView) ?? view.subviews.lazy.compactMap(webView(in:)).first
+            }
+            return webView(in: window)?.bounds.size
+        }
+        /// The preview's size once it has stopped changing.
+        func settled() async throws -> CGSize {
+            try await Task.sleep(for: .milliseconds(700))
+            return try XCTUnwrap(previewSize())
+        }
+        let unfolded = CGRect(x: 0, y: 0, width: 669, height: 951), folded = CGRect(x: 0, y: 0, width: 300, height: 420)
+        window.frame = unfolded
+        open()
+        window.makeKeyAndVisible()
+        let large = try await settled()
+        window.frame = folded
+        let afterFold = try await settled()
+        open()
+        let fresh = try await settled()
+        XCTAssertLessThan(fresh.height, large.height, "the two windows must call for different cards")
+        XCTAssertEqual(afterFold.width, fresh.width, accuracy: 0.5)
+        XCTAssertEqual(afterFold.height, fresh.height, accuracy: 0.5)
+        window.frame = unfolded
+        let afterUnfold = try await settled()
+        XCTAssertEqual(afterUnfold.width, large.width, accuracy: 0.5)
+        XCTAssertEqual(afterUnfold.height, large.height, accuracy: 0.5)
+    }
+
     @MainActor func testDuoFoldedAndUnfoldedPopupGeometry() {
         let foldedDuo = CGSize(width: 466, height: 678)
         let unfoldedDuoLandscape = CGSize(width: 951, height: 669)

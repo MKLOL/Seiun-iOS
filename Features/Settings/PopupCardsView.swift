@@ -62,7 +62,8 @@ struct PopupCardsView: View {
                 }.accessibilityIdentifier("card-controls")
             }
         }
-        .background(CardWindowReader(size: $windowSize).frame(width: 0, height: 0))
+        // Fills the page, so that it is laid out again, and measures again, whenever the window changes.
+        .background(CardWindowReader(size: $windowSize))
         .navigationTitle("Popup Cards")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $fullPreview) { fullPreviewBody }
