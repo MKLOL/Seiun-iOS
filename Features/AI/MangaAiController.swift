@@ -73,9 +73,15 @@ final class MangaAiController {
     /// crop is captured here; `State.error` carries no payload to reconstruct it from).
     private var lastRequest: (() -> Void)?
 
+    /// Sends one text request: provider, API key, model, prompt and bubble text.
+    typealias Completion = (ChatProvider, String, String, String, String) async throws -> String
+    private let complete: Completion
+
     init(settings: AiChatSettingsStore = .shared,
          history: AiChatHistoryStore = .shared,
-         isWorker: Bool = false) {
+         isWorker: Bool = false,
+         complete: @escaping Completion = CloudChat.complete) {
+        self.complete = complete
         self.isWorker = isWorker
         self.settings = settings
         self.history = history
@@ -163,9 +169,7 @@ final class MangaAiController {
                 guard let apiKey = self.settings.authorizedKey(for: provider) else {
                     throw OpenAiError(message: "Set and allow your \(provider.displayName) API key in Settings → About → Private access → Translation provider.")
                 }
-                let response = try await CloudChat.complete(
-                    provider: provider, apiKey: apiKey, model: model, prompt: prompt, bubbleText: trimmed
-                )
+                let response = try await self.complete(provider, apiKey, model, prompt, trimmed)
                 if !self.isCurrentRequest(requestGeneration) { return }
                 let entry = AiChatEntry(
                     bubbleText: trimmed,
@@ -182,7 +186,8 @@ final class MangaAiController {
                 if !self.isCurrentRequest(requestGeneration) { return }
                 // A reachability check can say "online" and the request still fail because the
                 // uplink is dead or behind a captive portal. Treat that like being offline.
-                if NetworkReachability.isNetworkFailure(error),
+                // Someone who asked for a fresh reply already has the cached one: say it failed.
+                if !forceLive, NetworkReachability.isNetworkFailure(error),
                    self.serveOfflinePretranslation(bubbleText: trimmed, blockId: blockId, sentenceId: sentenceId, book: book) {
                     return
                 }

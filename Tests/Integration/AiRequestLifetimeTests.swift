@@ -76,6 +76,59 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         XCTAssertFalse(settings.permitsRequests(to: provider))
     }
 
+    /// "Get a fresh translation" replaces a cached reply on screen. When the network fails, showing
+    /// that reply again would pass it off as the fresh one.
+    @MainActor func testFreshTranslationReportsANetworkFailureInsteadOfTheCachedReply() async throws {
+        let (settings, book, root) = try translationFixture()
+        let blob = #"{"version":1,"syncId":"s","title":"t","model":"cached-model","promptId":"p","generatedAt":"g","entries":{"p0b0":{"text":"猫だ","hash":"","translation":"It is a cat.","explanation":"Cached."}}}"#
+        try Data(blob.utf8).write(to: root.appendingPathComponent(FileNames.pretranslations))
+        PretranslationStore.invalidate(root: root)
+        var requests = 0
+        let controller = MangaAiController(settings: settings, isWorker: true) { _, _, _, _, _ in
+            requests += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        controller.ask(bubbleText: "猫だ", blockId: "p0b0", book: book)
+        guard case .result(let cached) = controller.state else { return XCTFail("\(controller.state)") }
+        XCTAssertTrue(cached.response.contains("It is a cat."))
+        XCTAssertEqual(requests, 0, "a cached reply needs no request")
+
+        controller.ask(bubbleText: "猫だ", blockId: "p0b0", book: book, forceLive: true)
+        try await finished(controller)
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(controller.state, .error(URLError(.notConnectedToInternet).localizedDescription))
+        XCTAssertFalse(controller.isShowingPretranslation)
+    }
+
+    /// A book folder in the library and settings allowed to translate with a made-up key.
+    @MainActor private func translationFixture() throws -> (AiChatSettingsStore, BookMetadata, URL) {
+        let folder = "AiRequestTest-\(UUID().uuidString)", suite = folder
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let settings = AiChatSettingsStore(defaults: defaults)
+        settings.setModel("claude-haiku-4-5")
+        let provider = settings.currentProvider, key = settings.apiKey(for: provider)
+        XCTAssertTrue(settings.setApiKey("test-key", for: provider))
+        settings.setSharingAllowed(true, for: provider)
+        addTeardownBlock { @MainActor in
+            settings.setApiKey(key, for: provider)
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let book = BookMetadata(title: "Fixture", cover: nil, folder: folder, lastAccess: .now, contentType: .mokuro)
+        try BookStorage.save(book, inside: root, as: FileNames.metadata)
+        return (settings, book, root)
+    }
+
+    @MainActor private func finished(_ controller: MangaAiController) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while case .loading = controller.state {
+            guard Date() < deadline else { return XCTFail("the request did not end") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     @MainActor func testTranslationMarkdownKeepsTextWithoutLinkOrRemoteImageActions() throws {
         let parsed = try TranslationMarkdownParser().attributedString(for:
             "**Reading** [example](https://example.org/path) ![panel](https://example.org/panel.jpg)")
