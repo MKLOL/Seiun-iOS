@@ -104,6 +104,9 @@ def build_harness_source() -> str:
         payload,
         r"static func contentSha\(bookRoot: URL, excludingRootFiles: Set<String> = \[\]\) throws -> String",
     )
+    hash_file = _extract_braced(
+        payload, r"private static func hash\(_ handle: FileHandle, into hasher: inout SHA256\) throws"
+    )
     return f"""
 import Foundation
 import CryptoKit
@@ -118,6 +121,7 @@ enum FileNames {{ static let generatedCover = {generated_cover} }}
 {excluded_dirs}
 
 enum Harness {{
+{hash_file}
 {content_sha}
 }}
 
