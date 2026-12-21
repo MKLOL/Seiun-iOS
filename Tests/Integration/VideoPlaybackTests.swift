@@ -338,6 +338,61 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
     }
 
+    @MainActor func testVideoPausesWhenHeadphonesAreRemovedAndResumesOnlyAfterAnInterruptionThatStoppedIt() async throws {
+        let (playback, _, _) = try await playing(seconds: 60)
+        func interrupt(_ type: AVAudioSession.InterruptionType, _ options: AVAudioSession.InterruptionOptions = []) async throws {
+            NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue, AVAudioSessionInterruptionOptionKey: options.rawValue])
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        func changeRoute(_ reason: AVAudioSession.RouteChangeReason) async throws {
+            NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(),
+                userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue])
+            try await Task.sleep(for: .milliseconds(300))
+        }
+
+        try await changeRoute(.newDeviceAvailable)
+        XCTAssertTrue(playback.intendsToPlay, "Connecting headphones does not pause.")
+        try await changeRoute(.oldDeviceUnavailable)
+        XCTAssertFalse(playback.intendsToPlay, "Removing headphones pauses instead of moving to the speaker.")
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+        try await interrupt(.ended, .shouldResume)
+        XCTAssertFalse(playback.intendsToPlay, "No interruption stopped it, so none resumes it.")
+
+        playback.play()
+        try await Self.wait(10, "playback to continue") { playback.isPlaying }
+        try await interrupt(.began)
+        XCTAssertFalse(playback.intendsToPlay)
+        try await interrupt(.ended, .shouldResume)
+        XCTAssertTrue(playback.intendsToPlay, "It continues when the system says so.")
+        let resumed = playback.time
+        try await Self.wait(10, "the clock to move on after the call") { playback.isPlaying && playback.time > resumed + 0.3 }
+
+        try await interrupt(.began)
+        try await interrupt(.ended)
+        XCTAssertFalse(playback.intendsToPlay, "The system did not ask for it to continue.")
+        try await interrupt(.ended, .shouldResume)
+        XCTAssertFalse(playback.intendsToPlay, "One interruption resumes at most once.")
+
+        try await interrupt(.began)
+        try await interrupt(.ended, .shouldResume)
+        XCTAssertFalse(playback.intendsToPlay, "A video that was paused before the call stays paused.")
+
+        playback.play()
+        try await interrupt(.began)
+        playback.pause()
+        try await interrupt(.ended, .shouldResume)
+        XCTAssertFalse(playback.intendsToPlay, "A pause chosen during the call holds.")
+
+        playback.play()
+        try await interrupt(.began)
+        let podcast = UUID()
+        LongFormAudioCoordinator.shared.begin(owner: podcast) {}
+        try await interrupt(.ended, .shouldResume)
+        XCTAssertFalse(playback.intendsToPlay, "Audio started meanwhile is not cut off.")
+        LongFormAudioCoordinator.shared.end(owner: podcast)
+    }
+
     /// Consumed files that arrived through Documents/Inbox are removed after import; files elsewhere stay untouched.
     func testOpenedVideoInboxCleanupRemovesOnlyInboxCopies() throws {
         let root = try Self.folder()
@@ -791,6 +846,31 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         }
         print("Playback QA: \(selection[1].pathExtension), \(playback.videoSize), \(lines.count)/\(track.cues.count) translations, \(playback.displayedPictures) frames, \(playback.decodedAudioBlocks) audio blocks, seek \(cue.start) to \(playback.time)")
         XCTAssertNil(playback.error)
+    }
+
+    /// A generated clip in a library of its own, already playing in a visible surface.
+    @MainActor private func playing(seconds: Int) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
+        let folder = try Self.folder()
+        let video = folder.appendingPathComponent("Clip.mp4")
+        try await VideoTestClip.write(to: video, seconds: seconds)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"), defaults: defaults)
+        let added = await library.importURLs([video])
+        let movie = try XCTUnwrap(added)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        let playback = VideoPlaybackController()
+        addTeardownBlock { @MainActor in
+            playback.close()
+            surface.removeFromSuperview()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        try await Self.wait(20, "playback to start") { playback.isPlaying && playback.time > 0.2 }
+        return (playback, movie, library)
     }
 
     private static func folder() throws -> URL {

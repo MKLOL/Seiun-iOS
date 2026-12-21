@@ -174,6 +174,8 @@ final class VideoPlaybackController: NSObject {
     private var resumeQueuedAt = 0.0
     @ObservationIgnored private var lastDiagnosticState = ""
     @ObservationIgnored private var lastDiagnosticTick = 0.0
+    @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var resumeAfterInterruption = false
     private var suspendedForBackground = false
     var isBackgroundSuspended: Bool { suspendedForBackground }
     /// The foreground decoder provides a paused preview only. Starting playback uses the
@@ -218,6 +220,7 @@ final class VideoPlaybackController: NSObject {
         self.movie = movie; self.store = store
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0
+        observeAudioSession()
         let openedSession = sessionID
         let waitForOpenedPlayer: @MainActor @Sendable () async -> Void = { [openedPlayer = player] in
             await Self.waitForStop(openedPlayer)
@@ -332,7 +335,7 @@ final class VideoPlaybackController: NSObject {
         logStatus("playback.external_unavailable", level: "error")
         // Freeze the last good clock before VLC clears it during an I/O failure or forced unmount.
         saveProgress(force: true)
-        externalUnavailable = true
+        externalUnavailable = true; resumeAfterInterruption = false
         previousSubtitleTarget = nil
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
         pendingSeek = nil; resumeTime = nil; restartAfterStop = false
@@ -403,6 +406,31 @@ final class VideoPlaybackController: NSObject {
         self.timer = timer
     }
 
+    /// VLC plays on through the speaker when headphones are removed, and does not resume after a call.
+    private func observeAudioSession() {
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+                let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if type == .began {
+                        let resume = self.wantsPlayback
+                        self.pause(); self.resumeAfterInterruption = resume
+                    } else if type == .ended {
+                        let resume = self.resumeAfterInterruption && AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+                        self.resumeAfterInterruption = false
+                        if resume, !LongFormAudioCoordinator.shared.isActive { self.play() }
+                    }
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            }
+        ]
+    }
     private func releaseAudioSession() {
         LongFormAudioCoordinator.shared.end(owner: audioOwner)
         LongFormAudioCoordinator.deactivateAudioIfInactive()
@@ -718,7 +746,7 @@ final class VideoPlaybackController: NSObject {
     }
     func pause() {
         logStatus("playback.pause_requested")
-        wantsPlayback = false; player.pause(); isPlaying = false
+        wantsPlayback = false; resumeAfterInterruption = false; player.pause(); isPlaying = false
         releaseAudioSession()
         saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
     }
@@ -1002,6 +1030,8 @@ final class VideoPlaybackController: NSObject {
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
         stoppedWhileStartingAt = nil
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false
+        sessionObservers.forEach(NotificationCenter.default.removeObserver); sessionObservers = []
+        resumeAfterInterruption = false
         releaseAudioSession()
         VideoPlayerChrome.idleDisabled(false)
     }
