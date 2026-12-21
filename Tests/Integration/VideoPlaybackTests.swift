@@ -1,6 +1,8 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 import UIKit
+import WebKit
 import ViewerCore
 @testable import Sui_Manga
 
@@ -278,6 +280,35 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(later.precedingText.isEmpty, "The words before a tap tell a particle from a word start.")
         XCTAssertNil(VideoSubtitleTap(text: "猫が好きです。", offset: 99, scanLength: 16))
         XCTAssertNil(VideoSubtitleTap(text: "...", offset: 0, scanLength: 16), "Punctuation is nothing to look up.")
+    }
+
+    /// iOS can end a page's process at any time. The line on screen comes back by itself, even
+    /// while a paused video offers no next one.
+    @MainActor func testSubtitleReturnsAfterItsPageProcessEnds() async throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let host = UIHostingController(rootView: TappableSubtitle(text: "猫が好きです。", fontSize: 28, showFurigana: false, onTap: { _ in }, trailing: { EmptyView() }))
+        host.view.frame = CGRect(x: 0, y: 100, width: 320, height: 200)
+        window.addSubview(host.view)
+        defer { host.view.removeFromSuperview() }
+        func page(in view: UIView) -> WKWebView? {
+            view as? WKWebView ?? view.subviews.lazy.compactMap { page(in: $0) }.first
+        }
+        func waitForLine(_ what: String) async throws {
+            var shown: String?
+            for _ in 0..<200 where shown != "猫が好きです。" {
+                try await Task.sleep(for: .milliseconds(50))
+                shown = try? await page(in: host.view)?.evaluateJavaScript("document.getElementById('subtitle')?.innerText") as? String
+            }
+            XCTAssertEqual(shown, "猫が好きです。", what)
+        }
+        try await waitForLine("The line is shown")
+        let web = try XCTUnwrap(page(in: host.view))
+        let end = NSSelectorFromString("_killWebContentProcessAndResetState")
+        try XCTSkipUnless(web.responds(to: end), "This WebKit has no test switch for ending the page process.")
+        web.perform(end)
+        try await waitForLine("The line comes back")
+        XCTAssertTrue(page(in: host.view) === web)
     }
 
     /// Video shares the idle timer with transcription and reading so pausing video cannot dim the screen under them.

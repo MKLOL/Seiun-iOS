@@ -116,6 +116,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         view.isOpaque = false; view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
         view.scrollView.pinchGestureRecognizer?.isEnabled = false
+        view.navigationDelegate = context.coordinator
         context.coordinator.webView = view
         return view
     }
@@ -133,7 +134,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         let content = Furigana.html(resolvedTokens, showReadings: showFurigana, interactive: true) {
             !JapaneseTap.scan($0, limit: 1).isEmpty
         }
-        view.loadHTMLString("""
+        context.coordinator.load("""
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
         *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
         #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:2.05;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - 32px);margin:0 auto;user-select:none;-webkit-user-select:none}
@@ -144,15 +145,39 @@ private struct SubtitleWebContent: UIViewRepresentable {
         const report=()=>{const r=root.getBoundingClientRect();webkit.messageHandlers.size.postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});};
         new ResizeObserver(report).observe(root);report();
         </script></body></html>
-        """, baseURL: nil)
+        """)
     }
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { view.configuration.userContentController.removeAllScriptMessageHandlers() }
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.navigationDelegate = nil
+        view.configuration.userContentController.removeAllScriptMessageHandlers()
+    }
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: SubtitleWebContent
         var signature = ""
         var selectedCue = false
         weak var webView: WKWebView?
-        init(parent: SubtitleWebContent) { self.parent = parent }
+        private var html = ""
+        private let recovery = LostPageRecovery()
+        init(parent: SubtitleWebContent) {
+            self.parent = parent
+            super.init()
+            LostPageRecovery.observeBecomingVisible(self, selector: #selector(subtitleBecameVisible))
+        }
+        func load(_ html: String) {
+            self.html = html
+            webView?.loadHTMLString(html, baseURL: nil)
+        }
+        /// iOS can end the page's process while the video is paused. The line would stay blank until
+        /// the next one, and WebKit's own reload cannot bring back a page made from a string.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            let visible = LostPageRecovery.isVisible(webView), reload = recovery.shouldReload(visible: visible)
+            DiagnosticsCollector.shared.pageProcessEnded("Video subtitle", visible: visible, reloaded: reload)
+            if reload { load(html) }
+        }
+        @objc private func subtitleBecameVisible() {
+            guard let webView, LostPageRecovery.isVisible(webView), recovery.becameVisible() else { return }
+            load(html)
+        }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
             if message.name == "backgroundTap" {
