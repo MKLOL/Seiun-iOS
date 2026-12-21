@@ -393,6 +393,35 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         LongFormAudioCoordinator.shared.end(owner: podcast)
     }
 
+    /// Leaving the app replaces the decoder, which must not turn "finished" into "stopped just before the end".
+    @MainActor func testFinishedVideoStartsOverOnTheFirstPlayAfterLeavingTheApp() async throws {
+        let (playback, _, _) = try await playing(seconds: 6)
+        try await Self.wait(15, "the end") { !playback.intendsToPlay }
+        XCTAssertNil(playback.error)
+        for round in 1...2 {
+            let ended = playback.time
+            XCTAssertGreaterThan(ended, 3)
+            playback.suspendForBackground()
+            playback.restoreAfterBackground()
+            XCTAssertEqual(playback.time, ended, "The place shown does not jump by itself.")
+            // Let the preview of the last frame settle in one round and press at once in the other.
+            if round == 2 { try await Task.sleep(for: .seconds(3)) }
+            playback.play()
+            try await Self.wait(15, "round \(round) to play from the start") { playback.isPlaying && playback.time > 0.3 }
+            XCTAssertLessThan(playback.time, 2, "round \(round)")
+            try await Self.wait(15, "round \(round) to reach the end again") { !playback.intendsToPlay }
+        }
+
+        // A place chosen after coming back is kept.
+        playback.suspendForBackground()
+        playback.restoreAfterBackground()
+        playback.seek(2)
+        playback.play()
+        try await Self.wait(15, "playback to start") { playback.isPlaying }
+        XCTAssertGreaterThan(playback.time, 1.5)
+        XCTAssertNil(playback.error)
+    }
+
     /// Consumed files that arrived through Documents/Inbox are removed after import; files elsewhere stay untouched.
     func testOpenedVideoInboxCleanupRemovesOnlyInboxCopies() throws {
         let root = try Self.folder()

@@ -181,6 +181,8 @@ final class VideoPlaybackController: NSObject {
     /// The foreground decoder provides a paused preview only. Starting playback uses the
     /// ordinary fresh-open path, so a decoder primed by a paused restore seek is never resumed.
     private var needsFreshPlaybackAfterRecovery = false
+    /// The movie played to its end and no other place was chosen since, so Play starts it over.
+    private var reachedEnd = false
     /// A foreground recovery replaces the native container as well as VLC's decoder.
     private(set) var videoSurfaceID = UUID()
     @ObservationIgnored private var attachedSurfaceID: UUID?
@@ -387,13 +389,13 @@ final class VideoPlaybackController: NSObject {
     }
     func restoreAfterBackground() {
         guard suspendedForBackground, let movie, let store else { return }
-        let position = time
+        let position = time, ended = reachedEnd
         // open() retires the old player, retaining external access until its async stop finishes.
         // A new UIView prevents a renderer from the old session covering the recovered picture.
         videoSurfaceID = UUID()
         open(store.movies.first(where: { $0.id == movie.id }) ?? movie,
              store: store, autoplay: false, position: position)
-        needsFreshPlaybackAfterRecovery = true
+        needsFreshPlaybackAfterRecovery = true; reachedEnd = ended
         logStatus("playback.foreground_restored")
     }
     private func startPolling() {
@@ -496,7 +498,8 @@ final class VideoPlaybackController: NSObject {
                     if now - since >= 2 { finishPlayback(failed: true) }
                 } else { stoppedWhileStartingAt = now }
             } else {
-                finishPlayback(failed: !hasStarted || (duration <= 0 && videoSize == .zero))
+                reachedEnd = hasStarted && (duration > 0 || videoSize != .zero)
+                finishPlayback(failed: !reachedEnd)
             }
             return
         }
@@ -701,7 +704,7 @@ final class VideoPlaybackController: NSObject {
         logStatus("playback.play_pressed")
         guard !suspendedForBackground else { return }
         if needsFreshPlaybackAfterRecovery, let movie, let store {
-            let position = time
+            let position = reachedEnd ? 0 : time
             videoSurfaceID = UUID()
             open(store.movies.first(where: { $0.id == movie.id }) ?? movie,
                  store: store, autoplay: true, position: position)
@@ -718,6 +721,7 @@ final class VideoPlaybackController: NSObject {
             return
         }
         guard movie != nil, player.media != nil else { return }
+        reachedEnd = false
         startPolling()
         pendingSeek?.includePlaybackRate(speed)
         if player.state == .stopping {
@@ -756,6 +760,7 @@ final class VideoPlaybackController: NSObject {
         guard !externalUnavailable else { error = ExternalVideoAccess.reconnectMessage; return }
         guard movie != nil, !suspendedForBackground else { return }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
+        reachedEnd = false
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
         if player.media == nil {
             if isOpening { time = target }
@@ -1029,7 +1034,7 @@ final class VideoPlaybackController: NSObject {
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
         stoppedWhileStartingAt = nil
-        suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false
+        suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
         sessionObservers.forEach(NotificationCenter.default.removeObserver); sessionObservers = []
         resumeAfterInterruption = false
         releaseAudioSession()
