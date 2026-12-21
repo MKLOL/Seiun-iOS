@@ -205,7 +205,7 @@ struct BackupView: View {
             let extractedSomething = staged.contains { !$0.hasPrefix(".") && $0 != "__MACOSX" }
             let restored: Bool
             var failure: String?
-            var damaged: [String] = []
+            var damaged = (kept: [String](), lost: [String]())
             if ok && extractedSomething && !Task.isCancelled {
                 // Both kinds of backup share one file type. A dictionary backup restored as
                 // books would replace the whole library with dictionary folders.
@@ -218,7 +218,7 @@ struct BackupView: View {
                         }
                     }
                     do {
-                        damaged = try prepareRestoredFolder(folder, staging: staging, fileManager: fm)
+                        damaged = try prepareRestoredFolder(folder, staging: staging, live: destination, fileManager: fm)
                         try replaceRestoredFolder(staging: staging, destination: destination, fileManager: fm)
                         restored = true
                     } catch {
@@ -238,9 +238,14 @@ struct BackupView: View {
                 alertTitle = restored ? "Restored" : "Not restored"
                 alertMessage = failure
                 if restored {
-                    if !damaged.isEmpty {
-                        alertMessage = "These \(folder.lowercased()) were already damaged when the backup was made and could not be restored:\n\(damaged.joined(separator: "\n"))"
+                    var notes: [String] = []
+                    if !damaged.kept.isEmpty {
+                        notes.append("These \(folder.lowercased()) are damaged in the backup, so the copies on this device were kept:\n\(damaged.kept.joined(separator: "\n"))")
                     }
+                    if !damaged.lost.isEmpty {
+                        notes.append("These \(folder.lowercased()) are damaged in the backup and could not be restored:\n\(damaged.lost.joined(separator: "\n"))")
+                    }
+                    if !notes.isEmpty { alertMessage = notes.joined(separator: "\n\n") }
                     if folder == "Books" {
                         BookStorage.clearDecodedFiles()
                         NotificationCenter.default.post(name: .readingStatisticsChanged, object: destination)
@@ -339,29 +344,33 @@ nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: F
     }
 }
 
-/// Removes what a restore cannot use from an unpacked backup and returns the names of the damaged
-/// books or dictionaries among it. One of them must not keep all the others from being restored.
-nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, fileManager fm: FileManager) throws -> [String] {
-    var damaged: [String] = []
+/// Removes what a restore cannot use from an unpacked backup, so one damaged book or dictionary
+/// does not keep all the others from being restored. The restore replaces everything on this
+/// device, so an intact copy in `live` takes the damaged one's place. Returns the names of the
+/// damaged ones that were kept that way and of those that are lost.
+nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL, fileManager fm: FileManager) throws -> (kept: [String], lost: [String]) {
+    var kept: [String] = [], lost: [String] = []
     try? fm.removeItem(at: staging.appendingPathComponent("__MACOSX")) // Finder adds it to a re-zipped backup.
     guard folder == "Books" else {
         for kind in try visibleDirectories(in: staging, fm) {
             for root in try visibleDirectories(in: kind, fm) where !isCompleteDictionary(at: root) {
-                damaged.append(root.lastPathComponent)
+                let name = root.lastPathComponent, intact = live.appendingPathComponent(kind.lastPathComponent).appendingPathComponent(name)
                 try fm.removeItem(at: root)
+                if isCompleteDictionary(at: intact) {
+                    try fm.copyItem(at: intact, to: root)
+                    kept.append(name)
+                } else { lost.append(name) }
             }
         }
-        return damaged.sorted()
+        return (kept.sorted(), lost.sorted())
     }
     let now = rfc3339Now()
+    var restored: [BookMetadata] = [], damaged: [(folder: String, book: BookMetadata?, listed: Bool)] = []
     for root in try visibleDirectories(in: staging, fm) {
         let metadata = root.appendingPathComponent(FileNames.metadata)
         guard var book = completeBook(at: root, fm) else {
-            // Without metadata it was never on the shelf, so there is nothing to report.
-            if fm.fileExists(atPath: metadata.path(percentEncoded: false)) {
-                let title = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(BookMetadata.self, from: $0) }?.title
-                damaged.append(title ?? root.lastPathComponent)
-            }
+            let title = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(BookMetadata.self, from: $0) }
+            damaged.append((root.lastPathComponent, title, fm.fileExists(atPath: metadata.path(percentEncoded: false))))
             try fm.removeItem(at: root)
             continue
         }
@@ -369,8 +378,27 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, fileManag
         // made since the backup and remove the book that was just brought back.
         book.importedAt = now
         try JSONEncoder().encode(book).write(to: metadata, options: .atomic)
+        restored.append(book)
     }
-    return damaged.sorted()
+    let installed = damaged.isEmpty ? [] : ((try? visibleDirectories(in: live, fm)) ?? []).compactMap { root in completeBook(at: root, fm).map { (root, $0) } }
+    for item in damaged {
+        let match = installed.first { item.book != nil && $0.1.id == item.book?.id } ?? installed.first { $0.0.lastPathComponent == item.folder }
+        if let (root, book) = match {
+            let target = staging.appendingPathComponent(root.lastPathComponent)
+            let id = syncId(for: book)
+            // The backup may hold the same book again, undamaged, in another folder.
+            if !restored.contains(where: { $0.id == book.id || (id != nil && syncId(for: $0) == id) }),
+               !fm.fileExists(atPath: target.path(percentEncoded: false)) {
+                try fm.copyItem(at: root, to: target)
+                restored.append(book)
+                kept.append(book.title ?? item.folder)
+            }
+        } else if item.listed {
+            // Without metadata it was never on the shelf, so there is nothing to report.
+            lost.append(item.book?.title ?? item.folder)
+        }
+    }
+    return (kept.sorted(), lost.sorted())
 }
 
 nonisolated func replaceRestoredFolder(staging: URL, destination: URL, fileManager fm: FileManager) throws {

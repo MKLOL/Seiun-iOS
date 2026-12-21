@@ -229,7 +229,8 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         XCTAssertTrue(paths.contains("Novel/empty"))
         for path in left.keys { XCTAssertFalse(paths.contains(path), path) }
         XCTAssertTrue(backupMatches("Books", staging: staging, fileManager: fm))
-        XCTAssertEqual(try prepareRestoredFolder("Books", staging: staging, fileManager: fm), [])
+        let nothing = root.appendingPathComponent("no library")
+        XCTAssertEqual(try prepareRestoredFolder("Books", staging: staging, live: nothing, fileManager: fm).lost, [])
 
         let dictionaries = root.appendingPathComponent("Dictionaries")
         let index = String(decoding: try JSONEncoder().encode(DictionaryIndex(title: "JMdict", format: 3, revision: "1",
@@ -251,12 +252,27 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         try write([
             "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"), "Novel/META-INF/container.xml": "<container/>",
             "Novel/bookmark.json": "{}", "broken/metadata.json": try bookMetadata("Broken novel", folder: "broken"),
+            "same/metadata.json": try bookMetadata("Kept novel", folder: "same"), "moved/metadata.json": try bookMetadata("Moved novel", folder: "moved"),
             "garbled/metadata.json": "not json", "Half/content.opf": "<package/>", "__MACOSX/Novel/metadata.json": "{}",
             "shelves.json": "[]",
         ], in: books)
         XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
-        XCTAssertEqual(try prepareRestoredFolder("Books", staging: books, fileManager: fm), ["Broken novel", "garbled"])
-        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: books.path)), ["Novel", "shelves.json"])
+        // The restore replaces this library. Books that are only damaged in the backup are safe.
+        let library = root.appendingPathComponent("Library"), dictionaryLibrary = root.appendingPathComponent("Dictionary library")
+        let renamed = try JSONDecoder().decode(BookMetadata.self, from: Data(contentsOf: books.appendingPathComponent("moved/metadata.json")))
+        let here = BookMetadata(id: renamed.id, title: "Moved novel", cover: nil, folder: "moved here", lastAccess: .now, importedAt: "2026-01-01T00:00:00Z")
+        try write([
+            "same/metadata.json": try bookMetadata("Kept novel", folder: "same"), "same/META-INF/container.xml": "<container/>", "same/highlights.json": "mine",
+            "moved here/metadata.json": String(decoding: try JSONEncoder().encode(here), as: UTF8.self), "moved here/META-INF/container.xml": "<container/>",
+            "garbled/metadata.json": "also not json", "Only here/metadata.json": try bookMetadata("Only here", folder: "Only here"),
+            "Only here/META-INF/container.xml": "<container/>",
+        ], in: library)
+        let result = try prepareRestoredFolder("Books", staging: books, live: library, fileManager: fm)
+        XCTAssertEqual(result.lost, ["Broken novel", "garbled"])
+        XCTAssertEqual(result.kept, ["Kept novel", "Moved novel"])
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: books.path)), ["Novel", "shelves.json", "same", "moved here"])
+        XCTAssertEqual(try String(contentsOf: books.appendingPathComponent("same/highlights.json"), encoding: .utf8), "mine")
+        XCTAssertTrue(fm.fileExists(atPath: library.appendingPathComponent("same/highlights.json").path), "nothing is taken from the library before the swap")
         XCTAssertTrue(fm.fileExists(atPath: books.appendingPathComponent("Novel/bookmark.json").path))
         let imported = try JSONDecoder().decode(BookMetadata.self, from: Data(contentsOf: books.appendingPathComponent("Novel/metadata.json")))
         XCTAssertEqual(imported.title, "Novel")
@@ -266,9 +282,13 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         let index = String(decoding: try JSONEncoder().encode(DictionaryIndex(title: "JMdict", format: 3, revision: "1",
                                                                             isUpdatable: false, indexUrl: "", downloadUrl: "")), as: UTF8.self)
         try write(["Term/JMdict/index.json": index, "Term/JMdict/.hoshidicts_1": "1", "Term/JMdict/blobs.bin": "1",
-                   "Term/JMdict/hash.table": "1", "Pitch/Cut/index.json": index, "__MACOSX/Term/x": ""], in: dictionaries)
+                   "Term/JMdict/hash.table": "1", "Pitch/Cut/index.json": index, "Pitch/Kept/index.json": index, "__MACOSX/Term/x": ""], in: dictionaries)
+        try write(["Pitch/Kept/index.json": index, "Pitch/Kept/.hoshidicts_1": "1", "Pitch/Kept/blobs.bin": "1", "Pitch/Kept/hash.table": "1"], in: dictionaryLibrary)
         XCTAssertTrue(backupMatches("Dictionaries", staging: dictionaries, fileManager: fm))
-        XCTAssertEqual(try prepareRestoredFolder("Dictionaries", staging: dictionaries, fileManager: fm), ["Cut"])
+        let checked = try prepareRestoredFolder("Dictionaries", staging: dictionaries, live: dictionaryLibrary, fileManager: fm)
+        XCTAssertEqual(checked.lost, ["Cut"])
+        XCTAssertEqual(checked.kept, ["Kept"])
+        XCTAssertTrue(fm.fileExists(atPath: dictionaries.appendingPathComponent("Pitch/Kept/blobs.bin").path))
         XCTAssertTrue(fm.fileExists(atPath: dictionaries.appendingPathComponent("Term/JMdict/index.json").path))
         XCTAssertFalse(fm.fileExists(atPath: dictionaries.appendingPathComponent("Pitch/Cut").path))
     }
