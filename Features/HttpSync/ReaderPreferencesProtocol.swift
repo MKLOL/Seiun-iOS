@@ -58,6 +58,15 @@ nonisolated enum ReaderPreferencesProtocol {
     static let prefix = "app/reader_settings/"
     static let maxTimestamp: Int64 = 253402300799999
     static let maxBody = 64 * 1024
+    /// `validate` rejects a record stamped further ahead of this device's clock.
+    static let clockSkew: Int64 = 86_400_000
+
+    /// A device whose clock was wrong stamps its changes in the future, where they would outrank
+    /// every later choice. They are left out, and the rest of that device's choices still count.
+    static func withoutFutureRecords(_ records: [String: ReaderPreferenceRecord], now: Date = Date()) -> [String: ReaderPreferenceRecord] {
+        let limit = Int64(clamping: now.timeIntervalSince1970 * 1000).addingReportingOverflow(clockSkew)
+        return limit.overflow ? records : records.filter { $0.value.editedAt <= limit.partialValue }
+    }
 
     static func validDevice(_ value: String) -> Bool {
         (try? HoshiCore.call("conflicts.settings-device", payload: ["id": value]) as? Bool) == true

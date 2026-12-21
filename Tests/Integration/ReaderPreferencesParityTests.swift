@@ -116,6 +116,63 @@ nonisolated final class ReaderPreferencesParityTests: XCTestCase {
         XCTAssertEqual(store.records.count, 1)
     }
 
+    /// A change made while the clock was a year ahead made every later change invalid: nothing
+    /// was recorded or synced any more, on this device and on the ones that had received it.
+    @MainActor func testChangesFromAClockThatWasAheadDoNotStopSettings() async throws {
+        let defaults = UserDefaults.standard, previous = defaults.object(forKey: "fontSize")
+        let suiteName = "clock-" + UUID().uuidString
+        let isolated = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            isolated.removePersistentDomain(forName: suiteName)
+            if let previous { defaults.set(previous, forKey: "fontSize") } else { defaults.removeObject(forKey: "fontSize") }
+        }
+        let now = Int64(Date().timeIntervalSince1970 * 1000), ahead = now + 366 * 86_400_000
+        isolated.set("this-device", forKey: "readerPreferencesDeviceId")
+        isolated.set(try JSONEncoder().encode([
+            "fontSize": ReaderPreferenceRecord(value: .number(30), editedAt: ahead, deviceId: "this-device"),
+            "future.option": ReaderPreferenceRecord(value: .string("theirs"), editedAt: ahead, deviceId: "android-a"),
+            "future.kept": ReaderPreferenceRecord(value: .string("kept"), editedAt: 7, deviceId: "android-a"),
+        ]), forKey: "readerPreferencesJournal.v1")
+        let config = UserConfig(), store = ReaderPreferencesStore(defaults: isolated)
+        store.attach(config)
+        XCTAssertEqual(config.fontSize, 30, "the choice itself is kept")
+        var records = try store.snapshot()
+        let corrected = try XCTUnwrap(records["fontSize"]?.editedAt)
+        XCTAssertTrue((now...(now + 60_000)).contains(corrected), "\(corrected)")
+        XCTAssertNil(records["future.option"])
+        XCTAssertEqual(records["future.kept"]?.editedAt, 7)
+        config.fontSize = 24
+        store.localDidChange(config)
+        records = try store.snapshot()
+        XCTAssertEqual(records["fontSize"]?.value, .number(24))
+        XCTAssertGreaterThan(try XCTUnwrap(records["fontSize"]?.editedAt), corrected)
+        let reopened = try ReaderPreferencesStore(defaults: isolated).snapshot()
+        XCTAssertEqual(reopened["fontSize"]?.value, .number(24))
+    }
+
+    @MainActor func testAnotherDevicesFutureRecordsAreLeftOutAndThisDevicesAreReplaced() async throws {
+        let store = PreferencesMemoryStore(), kv = PreferencesMemoryKV()
+        let ahead = Int64(Date().timeIntervalSince1970 * 1000) + 366 * 86_400_000
+        store.records["fontSize"] = .init(value: .number(22), editedAt: 10, deviceId: "ios-a")
+        try await kv.seed(.init(deviceId: "android-a", records: [
+            "fontSize": .init(value: .number(40), editedAt: ahead, deviceId: "android-a"),
+            "mangaShowFurigana": .init(value: .bool(false), editedAt: 20, deviceId: "android-a")]))
+        try await kv.seed(.init(deviceId: "ios-a", records: [
+            "fontSize": .init(value: .number(22), editedAt: 10, deviceId: "ios-a"),
+            "mangaShowFurigana": .init(value: .bool(false), editedAt: 20, deviceId: "android-a"),
+            "theme": .init(value: .string("Sepia"), editedAt: ahead, deviceId: "ios-a")]))
+        let result = await HttpReaderPreferencesLane(store: store).run(transport: kv)
+        XCTAssertTrue(result.errors.isEmpty, "\(result.errors)")
+        XCTAssertEqual(store.records["fontSize"]?.value, .number(22))
+        XCTAssertEqual(store.records["mangaShowFurigana"]?.value, .bool(false), "that device's other choices still arrive")
+        XCTAssertTrue(result.uploaded)
+        let bodies = await kv.bodies
+        let own = try JSONDecoder().decode(ReaderPreferencesBlob.self, from: try XCTUnwrap(bodies["app/reader_settings/ios-a"]))
+        XCTAssertNil(own.records["theme"], "the server's copy of this device no longer holds the bad date")
+        let again = await HttpReaderPreferencesLane(store: store).run(transport: kv)
+        XCTAssertFalse(again.uploaded)
+    }
+
     /// "Keep Screen On" chosen on Android arrives as a synced record. It holds the screen only
     /// while a book or manga is open, and an audiobook pausing does not dim it under the reader.
     @MainActor func testKeepScreenOnSyncsFromAndroidAndHoldsTheScreenOnlyWhileAReaderIsOpen() throws {

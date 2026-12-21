@@ -57,6 +57,7 @@ final class HttpReaderPreferencesLane {
                previous.metadata == metadata, previous.records == initial { return outcome }
             var merged = initial
             var own: ReaderPreferencesBlob?
+            var ownHasFutureRecords = false
             var canPublish = true
             for key in [ownKey] + keys.subtracting([ownKey]).sorted() {
                 try Task.checkCancellation()
@@ -76,8 +77,11 @@ final class HttpReaderPreferencesLane {
                         if key == ownKey { canPublish = false }
                         continue
                     }
-                    let blob = try JSONDecoder().decode(ReaderPreferencesBlob.self, from: fetched.body)
+                    var blob = try JSONDecoder().decode(ReaderPreferencesBlob.self, from: fetched.body)
                     guard blob.deviceId == id else { throw HttpSyncError("Invalid reader preferences identity.") }
+                    let usable = ReaderPreferencesProtocol.withoutFutureRecords(blob.records)
+                    if key == ownKey { ownHasFutureRecords = usable.count != blob.records.count }
+                    blob.records = usable
                     try ReaderPreferencesProtocol.validate(blob.records)
                     guard Set(merged.keys).union(blob.records.keys).count <= 256 else { throw HttpSyncError("Too many reader preferences.") }
                     for name in try ReaderPreferencesProtocol.winningFields(blob.records, current: merged) {
@@ -90,7 +94,7 @@ final class HttpReaderPreferencesLane {
             guard stillCurrent() else { return Outcome() }
             outcome.downloaded = try store.merge(merged)
             let latest = try store.snapshot() // Includes edits made during the network awaits.
-            if canPublish, !latest.isEmpty, latest != own?.records {
+            if canPublish, !latest.isEmpty, latest != own?.records || ownHasFutureRecords {
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
                 let body = try encoder.encode(ReaderPreferencesBlob(deviceId: store.deviceId, records: latest))
                 guard body.count <= ReaderPreferencesProtocol.maxBody else { throw HttpSyncError("Reader preferences exceed the size limit.") }

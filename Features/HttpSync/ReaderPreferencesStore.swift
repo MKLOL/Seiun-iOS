@@ -39,6 +39,7 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
         if let data = defaults.data(forKey: journalKey) {
             do {
                 records = try JSONDecoder().decode([String: ReaderPreferenceRecord].self, from: data)
+                correctFutureRecords()
                 try ReaderPreferencesProtocol.validate(records)
             } catch { readError = error }
         }
@@ -52,6 +53,20 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
         defaults.removeObject(forKey: journalKey)
     }
     #endif
+
+    /// Changes made while this device's clock was ahead stop every later one from being recorded
+    /// once the clock is right. This device's own are stamped again as made now. Another device's
+    /// are dropped: the setting keeps its value here until that device sends it with a real time.
+    private func correctFutureRecords(now: Date = Date()) {
+        var kept = ReaderPreferencesProtocol.withoutFutureRecords(records, now: now)
+        guard kept.count != records.count,
+              let clock = ReaderPreferencesProtocol.nextTimestamp(now: now, previous: kept.values.map(\.editedAt).max() ?? 0) else { return }
+        for (name, record) in records where kept[name] == nil && record.deviceId == deviceId {
+            kept[name] = .init(value: record.value, editedAt: clock, deviceId: deviceId)
+        }
+        records = kept
+        try? persist()
+    }
 
     func attach(_ config: UserConfig) {
         self.config = config
@@ -73,6 +88,7 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
 
     func localDidChange(_ config: UserConfig) {
         guard self.config === config, !applying, readError == nil else { return }
+        correctFutureRecords()
         let current = values(config)
         var changed = false
         guard let clock = ReaderPreferencesProtocol.nextTimestamp(
@@ -92,6 +108,7 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
 
     func snapshot() throws -> [String: ReaderPreferenceRecord] {
         if let readError { throw readError }
+        correctFutureRecords()
         try ReaderPreferencesProtocol.validate(records)
         return records
     }
