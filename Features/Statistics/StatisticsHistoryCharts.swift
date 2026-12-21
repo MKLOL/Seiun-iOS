@@ -79,7 +79,8 @@ struct ReadingHeatmap: View {
         // A picture of sixteen weeks: its labels stop growing so the grid keeps its cells.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .fixedSize()
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Without a minimum of its own the frame could never be narrower than the grid it measures for.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)

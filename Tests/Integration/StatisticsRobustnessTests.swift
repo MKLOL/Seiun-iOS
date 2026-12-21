@@ -1,6 +1,7 @@
 import XCTest
 import CloudKit
 import CryptoKit
+import SwiftUI
 @testable import Sui_Manga
 
 nonisolated final class StatisticsRobustnessTests: XCTestCase {
@@ -10,6 +11,47 @@ nonisolated final class StatisticsRobustnessTests: XCTestCase {
         value.mangaPageSeconds = samples
         return value
     }
+    /// Narrowing an iPad window leaves the reading grid inside its row. It is measured by what is
+    /// drawn past the row's right edge, since the grid never took part in the row's own layout.
+    @MainActor func testHeatmapShrinksWithItsRow() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene), container = UIViewController()
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+        let host = UIHostingController(rootView: ReadingHeatmap(days: []).background(.white).environment(\.colorScheme, .light))
+        host.view.backgroundColor = .white
+        container.view.backgroundColor = .white
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.didMove(toParent: container)
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+
+        /// The x position just past the last pixel that is not white.
+        func drawnWidth() throws -> CGFloat {
+            let bounds = CGRect(x: 0, y: 0, width: 760, height: 300), width = Int(bounds.width), height = Int(bounds.height)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+                container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
+            }
+            var pixels = [UInt8](repeating: 255, count: width * height)
+            let context = try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            context.draw(try XCTUnwrap(image.cgImage), in: bounds)
+            let last = (0..<width).last { x in (0..<height).contains { pixels[$0 * width + x] < 250 } }
+            return CGFloat((last ?? -1) + 1)
+        }
+        container.view.frame = CGRect(x: 0, y: 0, width: 760, height: 300)
+        for (width, minimum) in [(700, 340), (290, 250), (240, 200), (700, 340)] as [(CGFloat, CGFloat)] {
+            host.view.frame = CGRect(x: 0, y: 0, width: width, height: 260)
+            try await Task.sleep(for: .milliseconds(400))
+            let drawn = try drawnWidth()
+            XCTAssertLessThanOrEqual(drawn, width, "the grid runs past a row \(width) points wide")
+            XCTAssertGreaterThan(drawn, minimum, "the grid fills a row \(width) points wide")
+        }
+    }
+
     func testWeightedMedianKeepsExactWeightsBeyondTheIntegerTotalLimit() {
         XCTAssertEqual(row(1, samples: [30: .max, 60: .max]).medianPageSeconds, 45)
         XCTAssertEqual(row(1, samples: [10: .max, 20: .max, 30: .max]).medianPageSeconds, 20)
