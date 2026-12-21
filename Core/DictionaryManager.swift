@@ -32,6 +32,8 @@ class DictionaryManager {
     var shouldShowError = false
     var errorMessage = ""
     var currentImport = ""
+    /// Installed dictionaries that could not be read, as "Term/JMdict".
+    private var unreadable: Set<String> = []
     
     private static let configFileName = "config.json"
     private static let collapsedConfig = "collapsed.json"
@@ -46,9 +48,22 @@ class DictionaryManager {
         }
         loadDictionaries()
         rebuildLookupQuery()
+        // iOS can launch the app before the first unlock after a restart, when none of these
+        // files can be read. They can be by the time the app is on screen.
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { DictionaryManager.shared.loadUnreadableDictionaries() }
+        }
+    }
+    
+    private func loadUnreadableDictionaries() {
+        guard !unreadable.isEmpty, !isImporting, !isUpdating else { return }
+        let before = unreadable
+        loadDictionaries()
+        if unreadable != before { rebuildLookupQuery() }
     }
     
     func loadDictionaries() {
+        unreadable = []
         loadCollapsedDictionaries()
         updatableDictionaries = []
         let storedTermDicts = (try? getDictionariesFromStorage(type: .term)) ?? []
@@ -129,7 +144,8 @@ class DictionaryManager {
             }
             guard let index = BookStorage.load(DictionaryIndex.self, from: $0.appendingPathComponent("index.json")),
                   DictionaryDownloads.isImportedDictionary(at: $0) else {
-                try? BookStorage.delete(at: $0)
+                if DictionaryDownloads.isUnfinished(at: $0) { try? BookStorage.delete(at: $0) }
+                else { unreadable.insert("\(type.rawValue)/\($0.lastPathComponent)") }
                 return nil
             }
             let result = DictionaryInfo(index: index, path: $0)
@@ -169,28 +185,21 @@ class DictionaryManager {
     }
     
     private func saveDictionaryConfig() {
+        let saved = unreadable.isEmpty ? nil : try? loadDictionaryConfig()
+        // A dictionary that cannot be read now keeps its place and choice for when it can.
+        func entries(_ shown: [DictionaryInfo], _ type: DictionaryType, _ saved: [DictionaryConfig.DictionaryEntry]?) -> [DictionaryConfig.DictionaryEntry] {
+            shown.map {
+                DictionaryConfig.DictionaryEntry(
+                    fileName: $0.path.lastPathComponent,
+                    isEnabled: $0.isEnabled,
+                    order: $0.order
+                )
+            } + (saved ?? []).filter { unreadable.contains("\(type.rawValue)/\($0.fileName)") }
+        }
         let config = DictionaryConfig(
-            termDictionaries: termDictionaries.map {
-                DictionaryConfig.DictionaryEntry(
-                    fileName: $0.path.lastPathComponent,
-                    isEnabled: $0.isEnabled,
-                    order: $0.order
-                )
-            },
-            frequencyDictionaries: frequencyDictionaries.map {
-                DictionaryConfig.DictionaryEntry(
-                    fileName: $0.path.lastPathComponent,
-                    isEnabled: $0.isEnabled,
-                    order: $0.order
-                )
-            },
-            pitchDictionaries: pitchDictionaries.map {
-                DictionaryConfig.DictionaryEntry(
-                    fileName: $0.path.lastPathComponent,
-                    isEnabled: $0.isEnabled,
-                    order: $0.order
-                )
-            }
+            termDictionaries: entries(termDictionaries, .term, saved?.termDictionaries),
+            frequencyDictionaries: entries(frequencyDictionaries, .frequency, saved?.frequencyDictionaries),
+            pitchDictionaries: entries(pitchDictionaries, .pitch, saved?.pitchDictionaries)
         )
         
         guard let configURL = try? Self.getDictionariesDirectory()

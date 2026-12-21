@@ -212,6 +212,43 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         XCTAssertFalse(DictionaryDownloads.isImportedDictionary(at: root), "Missing native indexes are not usable")
     }
 
+    /// iOS can launch the app before the first unlock after a restart, when it can list its files
+    /// but not read them. Every dictionary was then deleted as an unfinished import.
+    @MainActor func testADictionaryThatCannotBeReadYetIsKeptAndComesBack() throws {
+        let fm = FileManager.default, manager = DictionaryManager.shared
+        let root = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries"), config = root.appendingPathComponent("config.json")
+        let term = root.appendingPathComponent("Term"), previous = try? Data(contentsOf: config)
+        let archive = fm.temporaryDirectory.appendingPathComponent("locked-\(UUID().uuidString).tmp")
+        try Self.fixtureArchive.write(to: archive)
+        let staging = fm.temporaryDirectory.appendingPathComponent("locked-\(UUID().uuidString)")
+        let title = try DictionaryDownloads.importArchive(at: archive, to: staging)
+        let name = "Locked-\(UUID().uuidString)", installed = term.appendingPathComponent(name), index = installed.appendingPathComponent("index.json")
+        try fm.createDirectory(at: term, withIntermediateDirectories: true)
+        try fm.moveItem(at: staging.appendingPathComponent(title), to: installed)
+        let unfinished = term.appendingPathComponent("Unfinished-\(UUID().uuidString)")
+        try fm.createDirectory(at: unfinished, withIntermediateDirectories: true)
+        try fm.copyItem(at: index, to: unfinished.appendingPathComponent("index.json"))
+        defer {
+            for url in [archive, staging, installed, unfinished] { try? fm.removeItem(at: url) }
+            if let previous { try? previous.write(to: config, options: .atomic) } else { try? fm.removeItem(at: config) }
+            manager.loadDictionaries()
+            manager.rebuildLookupQuery()
+        }
+        func shown() -> DictionaryInfo? { manager.termDictionaries.first { $0.path.lastPathComponent == name } }
+        manager.loadDictionaries()
+        XCTAssertFalse(fm.fileExists(atPath: unfinished.path), "an import that never finished is still removed")
+        manager.toggleDictionary(id: try XCTUnwrap(shown()).id, enabled: false, type: .term)
+
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: index.path)
+        manager.loadDictionaries()
+        XCTAssertNil(shown())
+        XCTAssertTrue(fm.fileExists(atPath: index.path))
+        manager.moveDictionary(from: IndexSet(), to: 0, type: .term) // Saves the list without it.
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(try XCTUnwrap(shown()).isEnabled, false, "its place and choice were kept too")
+    }
+
     func testNativeUpdatePublishesCompletedDictionaryAndPreservesOldFilesOnFailure() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
