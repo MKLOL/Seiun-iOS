@@ -21,7 +21,7 @@ struct BackupView: View {
     @State private var operation: Task<Void, Never>?
     @State private var pendingRestore: URL?
     @State private var alertTitle = "Not restored"
-    @State private var restoreFailure: String?
+    @State private var alertMessage: String?
     
     var body: some View {
         List {
@@ -84,10 +84,10 @@ struct BackupView: View {
                  ? "The books, bookmarks and reading history on this device will be replaced by “\(url.lastPathComponent)”."
                  : "The dictionaries on this device will be replaced by “\(url.lastPathComponent)”.")
         }
-        .alert(alertTitle, isPresented: Binding(get: { restoreFailure != nil }, set: { if !$0 { restoreFailure = nil } })) {
+        .alert(alertTitle, isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(restoreFailure ?? "")
+            Text(alertMessage ?? "")
         }
         .disabled(isLoading)
         .navigationBarBackButtonHidden(isLoading)
@@ -110,7 +110,7 @@ struct BackupView: View {
         guard let directory = try? BookStorage.getAppDirectory().appendingPathComponent(folder) else {
             isLoading = false
             alertTitle = "Backup failed"
-            restoreFailure = "Could not locate the \(folder.lowercased()) folder."
+            alertMessage = "Could not locate the \(folder.lowercased()) folder."
             return
         }
         operation?.cancel()
@@ -120,7 +120,7 @@ struct BackupView: View {
                 await MainActor.run {
                     isLoading = false
                     alertTitle = "Nothing to back up"
-                    restoreFailure = "There are no \(folder.lowercased()) on this device yet."
+                    alertMessage = "There are no \(folder.lowercased()) on this device yet."
                 }
                 return
             }
@@ -128,15 +128,13 @@ struct BackupView: View {
             formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
             let archiveName = "\(folder)_\(formatter.string(from: Date())).suimanga"
             let tempURL = fm.temporaryDirectory.appendingPathComponent(archiveName)
-            guard SSZipArchive.createZipFile(
-                atPath: tempURL.path(percentEncoded: false),
-                withContentsOfDirectory: directory.path(percentEncoded: false)
-            ) else {
+            guard createBackup(of: directory, folder: folder, at: tempURL, fileManager: fm) else {
                 try? fm.removeItem(at: tempURL)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     isLoading = false
                     alertTitle = "Backup failed"
-                    restoreFailure = "Could not create the backup archive. Check available storage and try again."
+                    alertMessage = "Could not create the backup archive. Check available storage and try again."
                 }
                 return
             }
@@ -161,12 +159,12 @@ struct BackupView: View {
     private func restoreFolder(from url: URL, to folder: String) {
         if folder == "Dictionaries", DictionaryManager.shared.isImporting || DictionaryManager.shared.isUpdating {
             alertTitle = "Not restored"
-            restoreFailure = "Wait for dictionary imports and updates to finish before restoring."
+            alertMessage = "Wait for dictionary imports and updates to finish before restoring."
             return
         }
         if folder == "Books", HttpSyncActiveBooks.hasAny {
             alertTitle = "Not restored"
-            restoreFailure = "Close any open book before restoring a backup."
+            alertMessage = "Close any open book before restoring a backup."
             return
         }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -176,7 +174,7 @@ struct BackupView: View {
             isLoading = false
             if scoped { url.stopAccessingSecurityScopedResource() }
             alertTitle = "Not restored"
-            restoreFailure = "Could not locate the \(folder.lowercased()) folder."
+            alertMessage = "Could not locate the \(folder.lowercased()) folder."
             return
         }
         let suspendSync = folder == "Books"
@@ -207,6 +205,7 @@ struct BackupView: View {
             let extractedSomething = staged.contains { !$0.hasPrefix(".") && $0 != "__MACOSX" }
             let restored: Bool
             var failure: String?
+            var damaged: [String] = []
             if ok && extractedSomething && !Task.isCancelled {
                 // Both kinds of backup share one file type. A dictionary backup restored as
                 // books would replace the whole library with dictionary folders.
@@ -219,6 +218,7 @@ struct BackupView: View {
                         }
                     }
                     do {
+                        damaged = try prepareRestoredFolder(folder, staging: staging, fileManager: fm)
                         try replaceRestoredFolder(staging: staging, destination: destination, fileManager: fm)
                         restored = true
                     } catch {
@@ -235,9 +235,12 @@ struct BackupView: View {
             }
             await MainActor.run {
                 isLoading = false
-                alertTitle = "Not restored"
-                restoreFailure = failure
+                alertTitle = restored ? "Restored" : "Not restored"
+                alertMessage = failure
                 if restored {
+                    if !damaged.isEmpty {
+                        alertMessage = "These \(folder.lowercased()) were already damaged when the backup was made and could not be restored:\n\(damaged.joined(separator: "\n"))"
+                    }
                     if folder == "Books" {
                         BookStorage.clearDecodedFiles()
                         NotificationCenter.default.post(name: .readingStatisticsChanged, object: destination)
@@ -255,51 +258,119 @@ struct BackupView: View {
     }
 }
 
-/// Check the same metadata and files that the bookshelf and dictionary manager will
-/// load after the swap. Empty dictionary kind folders exist even on a fresh install.
-nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: FileManager) -> Bool {
-    func directories(in root: URL) throws -> [URL] {
-        try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
-            .filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
+/// Archives `directory` without what is of no use after a restore: partial downloads, work the
+/// app has not finished, and folders in Books that are not a book.
+nonisolated func createBackup(of directory: URL, folder: String, at archive: URL, fileManager fm: FileManager = .default) -> Bool {
+    let zip = SSZipArchive(path: archive.path(percentEncoded: false))
+    guard zip.open(), let items = fm.enumerator(atPath: directory.path(percentEncoded: false)) else { return false }
+    func isDirectory(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     }
+    func isLeftOut(_ item: URL, level: Int) -> Bool {
+        let name = item.lastPathComponent
+        guard folder == "Books" else { return level == 2 && name.hasPrefix(DictionaryDownloads.stagingPrefix) }
+        guard level == 1 else { return false }
+        if name == ".http-sync-downloads" || BookStorage.unfinishedPrefixes.contains(where: name.hasPrefix) { return true }
+        return !name.hasPrefix(".") && isDirectory(item)
+            && !fm.fileExists(atPath: item.appendingPathComponent(FileNames.metadata).path(percentEncoded: false))
+    }
+    var succeeded = true
+    while succeeded, !Task.isCancelled, let path = items.nextObject() as? String {
+        let item = directory.appendingPathComponent(path)
+        if isLeftOut(item, level: items.level) { items.skipDescendants(); continue }
+        succeeded = autoreleasepool {
+            let source = item.path(percentEncoded: false)
+            guard isDirectory(item) else {
+                // Sync can replace or remove a file while the archive is being written.
+                return zip.writeFile(atPath: source, withFileName: path, withPassword: nil) || !fm.fileExists(atPath: source)
+            }
+            guard (try? fm.contentsOfDirectory(atPath: source))?.isEmpty == true else { return true }
+            return zip.writeFolder(atPath: source, withFolderName: path, withPassword: nil)
+        }
+    }
+    return zip.close() && succeeded && !Task.isCancelled
+}
+
+nonisolated private func visibleDirectories(in root: URL, _ fm: FileManager) throws -> [URL] {
+    try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
+        .filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
+}
+
+/// The book in `root` when the bookshelf could open it: its metadata and the files it needs.
+nonisolated private func completeBook(at root: URL, _ fm: FileManager) -> BookMetadata? {
     func nonemptyFile(_ file: URL) -> Bool {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
         return values.isRegularFile == true && (values.fileSize ?? 0) > 0
     }
-    guard let entries = try? directories(in: staging) else { return false }
+    guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
+          let book = try? JSONDecoder().decode(BookMetadata.self, from: data),
+          book.folder == root.lastPathComponent else { return nil }
+    switch book.resolvedContentType {
+    case .epub:
+        return nonemptyFile(root.appendingPathComponent("META-INF/container.xml")) ? book : nil
+    case .mokuro:
+        let images = root.appendingPathComponent(FileNames.mokuroImages)
+        return nonemptyFile(root.appendingPathComponent(FileNames.mokuro))
+            && (try? fm.contentsOfDirectory(at: images, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+                .contains(where: nonemptyFile)) == true ? book : nil
+    }
+}
+
+nonisolated private func isCompleteDictionary(at root: URL) -> Bool {
+    guard DictionaryDownloads.isImportedDictionary(at: root),
+          let data = try? Data(contentsOf: root.appendingPathComponent("index.json")) else { return false }
+    return (try? JSONDecoder().decode(DictionaryIndex.self, from: data)) != nil
+}
+
+/// Whether an unpacked backup holds this kind of collection, with at least one book or dictionary
+/// that can be used after the swap. Empty dictionary kind folders exist even on a fresh install.
+nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: FileManager) -> Bool {
+    guard let entries = try? visibleDirectories(in: staging, fm) else { return false }
     let roots = entries.filter { $0.lastPathComponent != "__MACOSX" }
-    let decoder = JSONDecoder()
     switch folder {
     case "Books":
-        return !roots.isEmpty && roots.allSatisfy { root in
-            guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
-                  let book = try? decoder.decode(BookMetadata.self, from: data),
-                  book.folder == root.lastPathComponent else { return false }
-            switch book.resolvedContentType {
-            case .epub: return nonemptyFile(root.appendingPathComponent("META-INF/container.xml"))
-            case .mokuro:
-                let images = root.appendingPathComponent(FileNames.mokuroImages)
-                return nonemptyFile(root.appendingPathComponent(FileNames.mokuro))
-                    && (try? fm.contentsOfDirectory(at: images, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-                        .contains(where: nonemptyFile)) == true
-            }
-        }
+        return roots.contains { completeBook(at: $0, fm) != nil }
     case "Dictionaries":
-        var hasDictionary = false
-        for kind in roots {
-            guard DictionaryType(rawValue: kind.lastPathComponent) != nil,
-                  !fm.fileExists(atPath: kind.appendingPathComponent(FileNames.metadata).path),
-                  let dictionaries = try? directories(in: kind) else { return false }
-            for dictionary in dictionaries {
-                guard DictionaryDownloads.isImportedDictionary(at: dictionary),
-                      let data = try? Data(contentsOf: dictionary.appendingPathComponent("index.json")),
-                      (try? decoder.decode(DictionaryIndex.self, from: data)) != nil else { return false }
-                hasDictionary = true
-            }
-        }
-        return hasDictionary
+        return roots.allSatisfy {
+            DictionaryType(rawValue: $0.lastPathComponent) != nil
+                && !fm.fileExists(atPath: $0.appendingPathComponent(FileNames.metadata).path)
+        } && roots.contains { ((try? visibleDirectories(in: $0, fm)) ?? []).contains(where: isCompleteDictionary) }
     default: return false
     }
+}
+
+/// Removes what a restore cannot use from an unpacked backup and returns the names of the damaged
+/// books or dictionaries among it. One of them must not keep all the others from being restored.
+nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, fileManager fm: FileManager) throws -> [String] {
+    var damaged: [String] = []
+    try? fm.removeItem(at: staging.appendingPathComponent("__MACOSX")) // Finder adds it to a re-zipped backup.
+    guard folder == "Books" else {
+        for kind in try visibleDirectories(in: staging, fm) {
+            for root in try visibleDirectories(in: kind, fm) where !isCompleteDictionary(at: root) {
+                damaged.append(root.lastPathComponent)
+                try fm.removeItem(at: root)
+            }
+        }
+        return damaged.sorted()
+    }
+    let now = rfc3339Now()
+    for root in try visibleDirectories(in: staging, fm) {
+        let metadata = root.appendingPathComponent(FileNames.metadata)
+        guard var book = completeBook(at: root, fm) else {
+            // Without metadata it was never on the shelf, so there is nothing to report.
+            if fm.fileExists(atPath: metadata.path(percentEncoded: false)) {
+                let title = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(BookMetadata.self, from: $0) }?.title
+                damaged.append(title ?? root.lastPathComponent)
+            }
+            try fm.removeItem(at: root)
+            continue
+        }
+        // Restoring a book is importing it again. With its old date, sync would apply a deletion
+        // made since the backup and remove the book that was just brought back.
+        book.importedAt = now
+        try JSONEncoder().encode(book).write(to: metadata, options: .atomic)
+    }
+    return damaged.sorted()
 }
 
 nonisolated func replaceRestoredFolder(staging: URL, destination: URL, fileManager fm: FileManager) throws {

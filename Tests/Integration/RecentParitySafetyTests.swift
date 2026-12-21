@@ -1,3 +1,4 @@
+import EPUBKit
 import XCTest
 import UIKit
 @testable import Sui_Manga
@@ -183,6 +184,115 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
     }
 
+    private func write(_ files: [String: String], in root: URL) throws {
+        for (path, content) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: url)
+        }
+    }
+
+    private func bookMetadata(_ title: String, folder: String, type: ContentType = .epub) throws -> String {
+        var book = BookMetadata(title: title, cover: nil, folder: folder, lastAccess: .now, contentType: type)
+        book.importedAt = "2026-01-01T00:00:00Z"
+        return String(decoding: try JSONEncoder().encode(book), as: UTF8.self)
+    }
+
+    /// A half-synced book has no metadata. One was enough for the restore to refuse the whole
+    /// backup, which was only noticed when the backup was needed.
+    func testABackupLeavesOutUnfinishedWorkAndCanBeRestored() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let books = root.appendingPathComponent("Books")
+        let kept = [
+            "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"), "Novel/META-INF/container.xml": "<container/>",
+            "Novel/.payload.sha256": "sha", "Manga/metadata.json": try bookMetadata("Manga", folder: "Manga", type: .mokuro),
+            "Manga/\(FileNames.mokuro)": "{}", "Manga/\(FileNames.mokuroImages)/1.jpg": "page",
+            "shelves.json": "[]", ".reading_history/a/statistics.json": "[]",
+        ]
+        let left = [
+            "Half/META-INF/container.xml": "<container/>", ".http-sync-downloads/1/payload.zip": "zip",
+            "\(MokuroImporter.stagingPrefix)1/images/1.jpg": "page", ".hoshi-sync-import-1/metadata.json": "{}",
+            ".hoshi-sync-update-1/metadata.json": "{}", ".hoshi-deleted-1/metadata.json": "{}",
+        ]
+        try write(kept.merging(left) { first, _ in first }, in: books)
+        try fm.createDirectory(at: books.appendingPathComponent("Novel/empty"), withIntermediateDirectories: true)
+        func roundTrip(_ folder: String, _ directory: URL) throws -> (URL, Set<String>) {
+            let archive = root.appendingPathComponent("\(folder).suimanga"), staging = root.appendingPathComponent("restored-\(folder)")
+            XCTAssertTrue(createBackup(of: directory, folder: folder, at: archive))
+            try ArchiveExtractor.unzip(archive, to: staging)
+            let paths = (fm.enumerator(atPath: staging.path)?.allObjects as? [String]) ?? []
+            return (staging, Set(paths))
+        }
+        let (staging, paths) = try roundTrip("Books", books)
+        for path in kept.keys { XCTAssertTrue(paths.contains(path), path) }
+        XCTAssertTrue(paths.contains("Novel/empty"))
+        for path in left.keys { XCTAssertFalse(paths.contains(path), path) }
+        XCTAssertTrue(backupMatches("Books", staging: staging, fileManager: fm))
+        XCTAssertEqual(try prepareRestoredFolder("Books", staging: staging, fileManager: fm), [])
+
+        let dictionaries = root.appendingPathComponent("Dictionaries")
+        let index = String(decoding: try JSONEncoder().encode(DictionaryIndex(title: "JMdict", format: 3, revision: "1",
+                                                                            isUpdatable: false, indexUrl: "", downloadUrl: "")), as: UTF8.self)
+        try write(["Term/JMdict/index.json": index, "Term/JMdict/.hoshidicts_1": "1", "Term/JMdict/blobs.bin": "1", "Term/JMdict/hash.table": "1",
+                   "Term/\(DictionaryDownloads.stagingPrefix)1/index.json": index, "config.json": "{}"], in: dictionaries)
+        try fm.createDirectory(at: dictionaries.appendingPathComponent("Pitch"), withIntermediateDirectories: true)
+        let (restored, names) = try roundTrip("Dictionaries", dictionaries)
+        XCTAssertTrue(names.isSuperset(of: ["Term/JMdict/index.json", "Term/JMdict/.hoshidicts_1", "config.json"]), "\(names)")
+        XCTAssertFalse(names.contains { $0.contains(DictionaryDownloads.stagingPrefix) }, "\(names)")
+        XCTAssertTrue(backupMatches("Dictionaries", staging: restored, fileManager: fm))
+        XCTAssertFalse(createBackup(of: root.appendingPathComponent("missing"), folder: "Books", at: root.appendingPathComponent("none.suimanga")))
+    }
+
+    func testOneDamagedItemDoesNotKeepTheOthersFromBeingRestored() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let books = root.appendingPathComponent("Books")
+        try write([
+            "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"), "Novel/META-INF/container.xml": "<container/>",
+            "Novel/bookmark.json": "{}", "broken/metadata.json": try bookMetadata("Broken novel", folder: "broken"),
+            "garbled/metadata.json": "not json", "Half/content.opf": "<package/>", "__MACOSX/Novel/metadata.json": "{}",
+            "shelves.json": "[]",
+        ], in: books)
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
+        XCTAssertEqual(try prepareRestoredFolder("Books", staging: books, fileManager: fm), ["Broken novel", "garbled"])
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: books.path)), ["Novel", "shelves.json"])
+        XCTAssertTrue(fm.fileExists(atPath: books.appendingPathComponent("Novel/bookmark.json").path))
+        let imported = try JSONDecoder().decode(BookMetadata.self, from: Data(contentsOf: books.appendingPathComponent("Novel/metadata.json")))
+        XCTAssertEqual(imported.title, "Novel")
+        XCTAssertGreaterThan(try XCTUnwrap(imported.importedAt), "2026-12-01", "restoring counts as importing it now")
+
+        let dictionaries = root.appendingPathComponent("Dictionaries")
+        let index = String(decoding: try JSONEncoder().encode(DictionaryIndex(title: "JMdict", format: 3, revision: "1",
+                                                                            isUpdatable: false, indexUrl: "", downloadUrl: "")), as: UTF8.self)
+        try write(["Term/JMdict/index.json": index, "Term/JMdict/.hoshidicts_1": "1", "Term/JMdict/blobs.bin": "1",
+                   "Term/JMdict/hash.table": "1", "Pitch/Cut/index.json": index, "__MACOSX/Term/x": ""], in: dictionaries)
+        XCTAssertTrue(backupMatches("Dictionaries", staging: dictionaries, fileManager: fm))
+        XCTAssertEqual(try prepareRestoredFolder("Dictionaries", staging: dictionaries, fileManager: fm), ["Cut"])
+        XCTAssertTrue(fm.fileExists(atPath: dictionaries.appendingPathComponent("Term/JMdict/index.json").path))
+        XCTAssertFalse(fm.fileExists(atPath: dictionaries.appendingPathComponent("Pitch/Cut").path))
+    }
+
+    /// The word-audio database can be gigabytes. The old one was deleted before the new one was
+    /// known to be readable.
+    @MainActor func testAFailedCopyKeepsTheExistingFile() throws {
+        let fm = FileManager.default, folder = "copy-\(UUID().uuidString)"
+        let directory = try BookStorage.getAppDirectory().appendingPathComponent(folder)
+        let source = fm.temporaryDirectory.appendingPathComponent(folder)
+        defer { try? fm.removeItem(at: directory); try? fm.removeItem(at: source) }
+        try Data("first".utf8).write(to: source)
+        let installed = try BookStorage.copyFile(from: source, to: "\(folder)/android.db")
+        XCTAssertEqual(try Data(contentsOf: installed), Data("first".utf8))
+        try fm.removeItem(at: source)
+        XCTAssertThrowsError(try BookStorage.copyFile(from: source, to: "\(folder)/android.db"))
+        XCTAssertEqual(try? Data(contentsOf: installed), Data("first".utf8))
+        try Data("second".utf8).write(to: source)
+        try BookStorage.copyFile(from: source, to: "\(folder)/android.db")
+        XCTAssertEqual(try Data(contentsOf: installed), Data("second".utf8))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: directory.path), ["android.db"])
+        XCTAssertTrue(fm.fileExists(atPath: source.path), "the chosen file stays")
+    }
+
     func testRecoverInterruptedBackupRestoresMissingFolderAndCleansOrphans() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -310,6 +420,24 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
         XCTAssertEqual(try MokuroBookParser().parse(bookRoot: installed).pages.count, 2)
         let again = try await worker.importBundle(from: source, booksDirectory: books)
         XCTAssertEqual(again.id, book.id)
+        // Sync installs the same volume under its sync ID, where its title does not lead.
+        let synced = books.appendingPathComponent("synced-volume")
+        try FileManager.default.moveItem(at: installed, to: synced)
+        var moved = BookMetadata(id: book.id, title: book.title, cover: book.cover, folder: "synced-volume",
+                                 lastAccess: book.lastAccess, contentType: .mokuro, syncId: syncId(for: book))
+        try JSONEncoder().encode(moved).write(to: synced.appendingPathComponent(FileNames.metadata))
+        let recognized = try await worker.importBundle(from: source, booksDirectory: books)
+        XCTAssertEqual(recognized.folder, "synced-volume")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: books.path), ["synced-volume"])
+        // Another book holding that ID, here a novel, keeps it to itself.
+        moved.contentType = .epub
+        try JSONEncoder().encode(moved).write(to: synced.appendingPathComponent(FileNames.metadata))
+        let separate = try await worker.importBundle(from: source, booksDirectory: books)
+        XCTAssertNotNil(syncId(for: separate))
+        XCTAssertNotEqual(syncId(for: separate), syncId(for: book))
+        try FileManager.default.removeItem(at: books.appendingPathComponent(try XCTUnwrap(separate.folder)))
+        try FileManager.default.moveItem(at: synced, to: installed)
+        try JSONEncoder().encode(book).write(to: installed.appendingPathComponent(FileNames.metadata))
         try FileManager.default.removeItem(at: source.appendingPathComponent("two.png"))
         do {
             _ = try await worker.importBundle(from: source, booksDirectory: books)
