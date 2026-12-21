@@ -110,6 +110,53 @@ nonisolated final class PodcastParityTests: XCTestCase {
         XCTAssertFalse(coordinator.isActive)
         XCTAssertFalse(LongFormAudioCoordinator.isAudioActive)
     }
+    @MainActor func testFinishedAudiobookReleasesTheAudioSessionAndPlaysAgainFromTheStart() async throws {
+        let player = try audiobook(cues: [(0, 1, 0), (1, 3, 0)])
+        let recording = player.rootURL.appendingPathComponent("recording.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24000))
+        buffer.frameLength = 24000
+        try AVAudioFile(forWriting: recording, settings: format.settings).write(from: buffer)
+        try player.importAudio(from: recording)
+        func wait(_ what: String, until condition: () -> Bool) async throws {
+            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(condition(), what)
+        }
+        let session = AudioSessionProbe()
+        defer { session.stop() }
+
+        player.togglePlayback()
+        try await wait("The recording plays") { player.isPlaying && player.currentTime > 0.5 }
+        XCTAssertEqual(session.activations.last, true)
+        try await wait("It reaches its end") { !player.isPlaying }
+        try await wait("Other apps may play again") { session.activations.last == false }
+        XCTAssertGreaterThan(player.currentTime, 2.5)
+
+        player.togglePlayback()
+        try await wait("It starts over") { player.isPlaying && (0.3..<2).contains(player.currentTime) }
+        try await wait("It reaches its end again") { !player.isPlaying }
+
+        // The end is also where the book was left when it is opened again.
+        let reopened = SasayakiPlayer(rootURL: player.rootURL, bridge: WebViewBridge(), loadChapter: { _, _ in }, getCurrentIndex: { 0 })
+        defer { reopened.teardown() }
+        reopened.restoreAudio()
+        XCTAssertGreaterThan(reopened.currentTime, 2)
+        try await wait("The recording is ready") { reopened.player?.currentItem?.status == .readyToPlay }
+        reopened.togglePlayback()
+        try await wait("One press starts it over") { reopened.isPlaying && (0.3..<2).contains(reopened.currentTime) }
+
+        // A line chosen in the last second is played, not mistaken for the end.
+        let last = SasayakiPlayer(rootURL: player.rootURL, bridge: WebViewBridge(), loadChapter: { _, _ in }, getCurrentIndex: { 0 })
+        defer { last.teardown() }
+        last.restoreAudio()
+        try await wait("The recording is ready") { last.player?.currentItem?.status == .readyToPlay }
+        last.playCue(from: SasayakiMatch(id: "last", startTime: 2.3, endTime: 3, text: "行", chapterIndex: 0, start: 1, length: 1), stop: false)
+        try await wait("The line plays") { last.isPlaying }
+        XCTAssertGreaterThan(last.currentTime, 2.2)
+        try await wait("It ends") { !last.isPlaying }
+        XCTAssertGreaterThan(last.currentTime, 2.5)
+    }
+
     /// A fold, a rotation or a lost web process draws the chapter again without its highlight.
     @MainActor func testAudiobookHighlightReturnsWhenTheChapterIsDrawnAgain() throws {
         let bridge = WebViewBridge()
@@ -214,4 +261,27 @@ private actor SuspendedPodcastAPI: PodcastServing {
         await withCheckedContinuation { waiters.append($0) }
     }
     func complete(_ value: PodcastCatalogue) { response?.resume(returning: value); response = nil }
+}
+
+/// Records what the app asks of the shared audio session, and can hold a request up.
+private nonisolated final class AudioSessionProbe: @unchecked Sendable {
+    private typealias SetActive = @convention(c) (AVAudioSession, Selector, Bool, UInt, UnsafeMutableRawPointer?) -> Bool
+    private let method: Method, original: IMP
+    private let lock = NSLock()
+    private var recorded: [Bool] = []
+    var activations: [Bool] { lock.withLock { recorded } }
+
+    init(before: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        let selector = NSSelectorFromString("setActive:withOptions:error:")
+        method = class_getInstanceMethod(AVAudioSession.self, selector)!
+        original = method_getImplementation(method)
+        let next = unsafeBitCast(original, to: SetActive.self)
+        let block: @convention(block) (AVAudioSession, Bool, UInt, UnsafeMutableRawPointer?) -> Bool = { [weak self] session, active, options, error in
+            before(active)
+            if let self { self.lock.withLock { self.recorded.append(active) } }
+            return next(session, selector, active, options, error)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+    func stop() { method_setImplementation(method, original) }
 }

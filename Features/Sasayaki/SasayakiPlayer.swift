@@ -105,6 +105,8 @@ class SasayakiPlayer {
     var shouldResume = false
     var resumeAfterInterruption = false
     var hasPlayedOnce = false
+    /// Playback ran to the end of the recording, where AVPlayer ignores another play.
+    private var ended = false
     var player: AVPlayer?
     var nowPlayingSession: MPNowPlayingSession?
     var timeObserver: Any?
@@ -296,6 +298,7 @@ class SasayakiPlayer {
         endObserver = nil
         interruptionObserver = nil
         isPlaying = false
+        ended = false
         duration = 0
         stopPlaybackTime = nil
         artwork = nil
@@ -364,8 +367,14 @@ class SasayakiPlayer {
         return (cues[start].startTime, cues[end].endTime)
     }
     
-    private func startPlayback() {
+    private func startPlayback(restartingAtEnd: Bool = true) {
         guard let player else { return }
+        // A finished book starts over, also when it is opened again: its place is saved to the second.
+        let end = player.currentItem?.duration.seconds ?? .nan
+        if restartingAtEnd, ended || (!hasPlayedOnce && currentTime >= end - 1) {
+            seek(seconds: 0, startPlayback: true)
+            return
+        }
         LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pausePlayback() }
         setupNowPlayingSession()
         nowPlayingSession?.becomeActiveIfPossible()
@@ -417,6 +426,7 @@ class SasayakiPlayer {
     
     private func seek(seconds: Double, startPlayback: Bool = false, updateCue: Bool = true, stopPlaybackTime: Double? = nil) {
         guard let player else { return }
+        ended = false
         
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
@@ -431,7 +441,7 @@ class SasayakiPlayer {
                 }
                 
                 if startPlayback {
-                    self.startPlayback()
+                    self.startPlayback(restartingAtEnd: false)
                 }
             }
         }
@@ -461,6 +471,8 @@ class SasayakiPlayer {
                 guard let self else { return }
                 self.stopPlaybackTime = nil
                 self.isPlaying = false
+                self.ended = true
+                LongFormAudioCoordinator.deactivateAudioIfInactive()
             }
         }
         
