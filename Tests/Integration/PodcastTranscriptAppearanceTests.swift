@@ -173,7 +173,8 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         web.scrollView.delegate?.scrollViewWillBeginDragging?(web.scrollView)
         let requestedValue = try await web.callAsyncJavaScript("""
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            window.scrollTo(0, document.documentElement.scrollHeight);
+            // Past the end, WebKit can report the requested place for a moment before it corrects it.
+            window.scrollTo(0, document.documentElement.scrollHeight - innerHeight);
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             return {y: window.scrollY, height: document.documentElement.scrollHeight, viewport: innerHeight,
                 revision: window.hoshiTranscript.layoutRevision, anchor: window.hoshiTranscript.visibleAnchor()};
