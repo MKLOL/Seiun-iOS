@@ -281,6 +281,20 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         values.isExcludedFromBackup = true; try directory.setResourceValues(values)
     }
 
+    /// A published month replaces the server's copy. When a book on this device cannot be read,
+    /// its last published rows are added back so the upload does not erase them. Returns nil when
+    /// those rows are not known here; the server's month is then left as it is.
+    @concurrent static func keepingPublished(_ body: Data, key: String, scope: String, hash: String?, booksDirectory: URL) async -> (body: Data, sha: String)? {
+        let decoder = JSONDecoder()
+        guard let published = try? Data(contentsOf: cacheURL(key: key, scope: scope, booksDirectory: booksDirectory)),
+              SHA256.hash(data: published).lowercaseHex == hash,
+              let before = try? decoder.decode(HttpStatisticsShard.self, from: published),
+              var shard = try? decoder.decode(HttpStatisticsShard.self, from: body) else { return nil }
+        shard.books.merge(before.books) { current, _ in current }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(shard)).map { ($0, SHA256.hash(data: $0).lowercaseHex) }
+    }
+
     /// This device's rows of every book as encoded monthly shards with their hashes.
     @concurrent static func shards(roots: [StatisticsRoot], device: String) async -> (months: [String: (body: Data, sha: String)], errors: [String: String]) {
         let decoder = JSONDecoder()
@@ -596,15 +610,22 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             errors += rootErrors
             let shards = await HttpStatisticsDisk.shards(roots: current.roots, device: own.id)
             try checkCurrent()
-            var canPublish = rootErrors.isEmpty
+            // One unreadable book does not hold back the others' reading.
+            let complete = rootErrors.isEmpty && shards.errors.isEmpty
             for item in current.roots {
-                if let message = shards.errors[item.syncId] { canPublish = false; fail("local:\(item.syncId)", nil, HttpSyncError(message)) }
+                if let message = shards.errors[item.syncId] { fail("local:\(item.syncId)", nil, HttpSyncError(message)) }
                 else { failures.removeValue(forKey: "local:\(item.syncId)") }
             }
             var listedAfter = listed
-            if canPublish, flush || now.timeIntervalSince(lastPush) >= 30 {
+            if flush || now.timeIntervalSince(lastPush) >= 30 {
                 for (month, shard) in shards.months.sorted(by: { $0.key < $1.key }) {
                     let key = Self.prefix + own.id + "/" + month + ".json"
+                    var shard = shard
+                    if !complete, listing[key] != nil {
+                        guard let kept = await HttpStatisticsDisk.keepingPublished(shard.body, key: key, scope: scope, hash: index.hashes[key], booksDirectory: booksDirectory) else { continue }
+                        try checkCurrent()
+                        shard = kept
+                    }
                     guard index.hashes[key] != shard.sha || listing[key] == nil else { continue }
                     // Never overwrite a server month this install has not successfully read.
                     guard listing[key] == nil || readThisPass.contains(key) || (index.applied[key] != nil && index.applied[key] == listing[key]?.etag), !blocked(key, listing[key]?.etag) else { continue }

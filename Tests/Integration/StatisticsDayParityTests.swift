@@ -411,6 +411,58 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertEqual(before.body, after.body)
     }
 
+    /// One unreadable book stopped every other book's reading from being uploaded.
+    @MainActor func testAnUnreadableBookDoesNotHoldBackTheOthersReading() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        func install(_ id: String) throws -> URL {
+            let folder = root.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try BookStorage.save(BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, syncId: id), inside: folder, as: FileNames.metadata)
+            return folder
+        }
+        let broken = try install("broken"), healthy = try install("healthy")
+        for folder in [broken, healthy] {
+            try ReadingStatisticsStore.save([row("2026-10-01", seconds: 120, device: "ios")], root: folder, scheduleSync: false)
+        }
+        let kv = DayParityKV(), device = ReadingDevice(id: "ios", name: "iOS"), lane = HttpStatisticsLane(directory: root, device: device)
+        let first = await lane.run(transport: kv, listing: [:], flush: true)
+        XCTAssertTrue(first.isEmpty, "\(first)")
+        let october = HttpStatisticsLane.prefix + "ios/2026-10.json", november = HttpStatisticsLane.prefix + "ios/2026-11.json"
+        func rows(_ key: String) async throws -> [String: Double] {
+            let fetched = try await kv.get(key: key)
+            let shard = try JSONDecoder().decode(HttpStatisticsShard.self, from: try XCTUnwrap(fetched, key).body)
+            return shard.books.mapValues { $0.reading.reduce(0) { $0 + $1.readingTime } }
+        }
+        func listing() async throws -> [String: HttpSyncKvKeyMeta] {
+            Dictionary(uniqueKeysWithValues: try await kv.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map { ($0.key, $0) })
+        }
+        try Data("broken".utf8).write(to: broken.appendingPathComponent(FileNames.metadata))
+        try ReadingStatisticsStore.save([row("2026-10-01", seconds: 300, device: "ios", stamp: 2), row("2026-11-02", seconds: 60, device: "ios")],
+                                        root: healthy, scheduleSync: false)
+        var errors = await lane.run(transport: kv, listing: try await listing(), flush: true)
+        XCTAssertFalse(errors.isEmpty, "the unreadable book is still reported")
+        var published = try await rows(october)
+        XCTAssertEqual(published, ["broken": 120, "healthy": 300])
+        published = try await rows(november)
+        XCTAssertEqual(published, ["healthy": 60])
+        // The same rows are not sent again on every pass.
+        let before = try await kv.get(key: october)
+        let listed = try await listing(), requests = await kv.requests
+        errors = await lane.run(transport: kv, listing: listed, flush: true)
+        let after = try await kv.get(key: october), later = await kv.requests
+        XCTAssertEqual(after?.body, before?.body)
+        XCTAssertEqual(later - requests, 1, "only this test's own read")
+        // Without its own copy of the published month, the app cannot tell what it would erase.
+        let caches = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+        let scope = HttpStatisticsLane.prefix + "ios"
+        XCTAssertFalse(caches.isEmpty, scope)
+        for file in caches where (try? Data(contentsOf: file)) == before?.body { try FileManager.default.removeItem(at: file) }
+        try ReadingStatisticsStore.save([row("2026-10-01", seconds: 900, device: "ios", stamp: 3)], root: healthy, scheduleSync: false)
+        _ = await lane.run(transport: kv, listing: try await listing(), flush: true)
+        published = try await rows(october)
+        XCTAssertEqual(published["broken"], 120)
+    }
+
     func testConsecutiveLocalReadingDatesKeepStreakAcrossTravelAfterMoreThan24Hours() throws {
         let eastern = StatisticsZone.legacyZone
         let honolulu = try XCTUnwrap(TimeZone(identifier: "Pacific/Honolulu"))
