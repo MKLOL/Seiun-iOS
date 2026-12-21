@@ -562,7 +562,7 @@ final class ZoomPopupUITests: XCTestCase {
         let probe = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
         XCTAssertTrue(probe.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForViewport(probe, containing: "zoom=1.000;offsetX=0.0;offsetY=0.0"), probe.label)
-        webView.pinch(withScale: 2, velocity: 1)
+        zoomIn(webView, probe: probe)
         XCTAssertFalse(probe.label.contains("zoom=1.000"), probe.label)
 
         app.buttons["manga-options-menu"].tap()
@@ -602,6 +602,17 @@ final class ZoomPopupUITests: XCTestCase {
         app.buttons["Trends"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Daily reading time"].firstMatch.waitForExistence(timeout: 5))
         saveScreenshot(app, name: "statistics-trends")
+    }
+
+    /// Pinches until the page is zoomed. WebKit on an iPad ignores the small simulated pinch that
+    /// is enough on an iPhone, in Safari too, so each try is a stronger one.
+    private func zoomIn(_ webView: XCUIElement, probe: XCUIElement) {
+        let didZoom = NSPredicate { _, _ in (self.labelParts(probe.label)["zoom"].flatMap(Double.init) ?? 1) > 1.01 }
+        for (scale, velocity) in [(1.6, 1), (2.5, 1), (3, 3), (3, 3)] as [(CGFloat, CGFloat)] {
+            webView.pinch(withScale: scale, velocity: velocity)
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: didZoom, object: nil)], timeout: 2) == .completed { return }
+        }
+        XCTFail("No pinch zoomed the page: \(probe.label)")
     }
 
     private func waitForViewport(_ probe: XCUIElement, containing value: String) -> Bool {
@@ -737,12 +748,7 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(viewport.waitForExistence(timeout: 3))
         // Establish zoom on the artwork before revealing selectable OCR text, then verify the
         // native viewport before testing where a lookup selection anchors its popup.
-        webView.pinch(withScale: 1.6, velocity: 1.0)
-        let didZoom = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard let zoom = self.labelParts(viewport.label)["zoom"].flatMap(Double.init) else { return false }
-            return zoom > 1.01
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [didZoom], timeout: 5), .completed, viewport.label)
+        zoomIn(webView, probe: viewport)
         let nativeZoom = try XCTUnwrap(labelParts(viewport.label)["zoom"].flatMap(Double.init), viewport.label)
         XCTAssertGreaterThan(nativeZoom, 1.01, viewport.label)
 
@@ -838,7 +844,7 @@ final class ZoomPopupUITests: XCTestCase {
 
         let webView = app.webViews.firstMatch
         XCTAssertTrue(webView.waitForExistence(timeout: 5))
-        webView.pinch(withScale: 1.6, velocity: 1.0)
+        zoomIn(webView, probe: app.descendants(matching: .any)["manga-viewport-probe"].firstMatch)
         sleep(1)
 
         let panStart = webView.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.70))
