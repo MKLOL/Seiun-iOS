@@ -72,6 +72,15 @@
 - Reader settings keep saving and syncing after the device's clock was set ahead and then corrected.
 - A manga imported from Files after its download failed appears on the shelf at once.
 - Storage Cleanup also finds what interrupted EPUB, link and Anki imports and interrupted book syncs leave behind.
+- Video pauses when headphones are removed and for a call, and continues after the call if iOS says so. It used to play on through the speaker.
+- Uploading a large video to the library account no longer uses as much memory as the video's size, which closed the app.
+- A finished video or audiobook plays again from the start. A finished audiobook also lets other audio resume.
+- Translated subtitles made from a file whose numbering starts at 0 or skips empty lines are accepted. A partial translation that could belong to either of two lines spoken at once is refused with an explanation instead of being guessed.
+- Episodes whose ASS or WebVTT lines contain a blank line can be uploaded, and positioning tags no longer appear in SRT and WebVTT lines.
+- A video or subtitle opened from another app stays available until it has really been imported.
+- Generating subtitles for an MKV or WebM covers the whole file, or says that its audio could not be read, instead of stopping early.
+- Playing a word's audio while a podcast, audiobook or video is starting no longer leaves it stuck.
+- Play works again after a video could not be opened, the subtitle returns when iOS discarded its page, and the audiobook highlight returns after the page is redrawn.
 - **Foldable / iPhone Duo layout and orientation**: unfolded wide screens now allow landscape rotation, keep the tab bar unobstructed, adapt dictionary and AI popups to the live window size (capping full-width popups at 600 pt), preserve search text, manga scroll/zoom, and podcast transcript scroll anchors across live fold/unfold and rotation, and dismiss stale lookups or overlays cleanly on resize.
 - **Whole-app stability and reliability hardening**: serialized `AVAudioSession` work off the main thread across video, podcasts, audiobooks, and dictionary audio; hardened EPUB/manga WebView recreation, highlights, font downloads, and corrupt-book skipping; hardened Dictionary/Anki backup imports, local media server locking, popup crash reload, and AI offline fallback; hardened backup/restore symlink rejection, interrupted-restore recovery, background download reattachment and 4xx resume cleanup, CloudKit statistics batching/retry/QoS, and atomic local podcast saves.
 - Video playback now shares audio ownership (`LongFormAudioCoordinator`) and screen-awake ownership (`ScreenAwake`) with Japanese Podcasts, audiobooks, and on-device transcription; paused foreground recovery leaves other playing audio undisturbed; background suspension stops the playback tick timer; prepared subtitle furigana is reused lazily on cue changes.
