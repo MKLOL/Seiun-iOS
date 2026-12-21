@@ -559,6 +559,30 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         XCTAssertEqual(reader.model.index, 1, "backward")
     }
 
+    /// A fold rebuilds the page. One that comes while a link opens another chapter must still lead
+    /// to the link's target, not to the start of its chapter.
+    @MainActor func testLinkTargetSurvivesAFoldWhileItsChapterOpens() async throws {
+        let paragraph = "<p>" + String(repeating: "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。", count: 60) + "</p>"
+        for continuous in [true, false] {
+            let name = continuous ? "scrolling" : "paged"
+            let reader = try await OpenBook(chapters: [paragraph, paragraph + "<p id=\"target\">ここがもくてきちです。</p>" + paragraph],
+                                            continuous: continuous, vertical: false, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            let old = try reader.page()
+            let link = try XCTUnwrap(URL(string: reader.root.appendingPathComponent("chapter1.xhtml").absoluteString + "#target"))
+            XCTAssertTrue(reader.model.jumpToLink(link))
+            try await reader.settle("the chapter to start opening") { old.alpha == 0 }
+            try await reader.resize(CGSize(width: 640, height: 420))
+            XCTAssertEqual(reader.model.index, 1, name)
+            // Both start sentences are 2,520 characters before the target.
+            let place = try await reader.place()
+            XCTAssertEqual(Double(place), 2_520, accuracy: 400, "\(name): the page must show the link's target")
+            try await reader.settle("the target to be saved") { reader.model.currentProgress > 0.4 }
+            // Once there, the page is an ordinary place again: a later fold must not return to it.
+            XCTAssertNil(reader.model.bridge.fragment, name)
+        }
+    }
+
     /// iOS discards a page's process while the app waits in the background. The paged reader must
     /// come back at the reader's last saved page, and a swipe on the page that is gone or still
     /// loading must never count as the end of the chapter: that saved the next chapter as the

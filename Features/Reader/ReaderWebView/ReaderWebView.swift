@@ -55,6 +55,8 @@ enum WebViewCommand {
 class WebViewBridge {
     private(set) var chapterURL: URL?
     private(set) var progress: Double = 0
+    /// Where in the chapter a link leads, until the page has gone there and saved its place.
+    private(set) var fragment: String?
     private(set) var sasayakiCues: String?
     private(set) var highlights: String?
     /// JSON `[{id, start, len, text}]` for the current chapter's pre-translated sentences.
@@ -65,9 +67,10 @@ class WebViewBridge {
         pendingCommands.append(command)
     }
     
-    func updateState(url: URL, progress: Double, sasayakiCues: String? = nil, highlights: String? = nil, sentenceAnchors: String? = nil) {
+    func updateState(url: URL, progress: Double, fragment: String? = nil, sasayakiCues: String? = nil, highlights: String? = nil, sentenceAnchors: String? = nil) {
         self.chapterURL = url
         self.progress = progress
+        self.fragment = fragment
         self.sasayakiCues = sasayakiCues
         self.highlights = highlights
         self.sentenceAnchors = sentenceAnchors
@@ -75,6 +78,7 @@ class WebViewBridge {
     
     func updateProgress(_ progress: Double) {
         self.progress = progress
+        self.fragment = nil
     }
     
     func updateHighlights(_ highlights: String?) {
@@ -311,7 +315,7 @@ struct ReaderWebView: UIViewRepresentable {
         if context.coordinator.currentURL == nil, let url = bridge.chapterURL {
             context.coordinator.currentURL = url
             context.coordinator.pendingProgress = bridge.progress
-            context.coordinator.pendingFragment = nil
+            context.coordinator.pendingFragment = bridge.fragment
             context.coordinator.pendingSasayakiCues = bridge.sasayakiCues
             context.coordinator.pendingHighlights = bridge.highlights
             context.coordinator.pendingSentenceAnchors = bridge.sentenceAnchors
@@ -479,7 +483,7 @@ struct ReaderWebView: UIViewRepresentable {
         private func reloadLostPage(_ webView: WKWebView) {
             guard let url = currentURL else { return }
             pendingProgress = parent.bridge.progress
-            pendingFragment = nil
+            pendingFragment = parent.bridge.fragment
             pendingSasayakiCues = parent.bridge.sasayakiCues
             pendingHighlights = parent.bridge.highlights
             pendingSentenceAnchors = parent.bridge.sentenceAnchors

@@ -673,7 +673,7 @@ class ReaderViewModel {
             let cues = sasayakiPlayer.hasMatch ? sasayakiPlayer.cues(for: index) : nil
             let highlights = chapterHighlights()
             let anchors = chapterSentenceAnchors()
-            bridge.updateState(url: url, progress: progress, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors)
+            bridge.updateState(url: url, progress: progress, fragment: fragment, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors)
             bridge.send(.loadChapter(url: url, progress: progress, fragment: fragment, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors))
         }
     }

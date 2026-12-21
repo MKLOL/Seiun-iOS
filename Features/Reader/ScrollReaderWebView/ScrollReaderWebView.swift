@@ -154,7 +154,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         if context.coordinator.currentURL == nil, let url = bridge.chapterURL {
             context.coordinator.currentURL = url
             context.coordinator.pendingProgress = bridge.progress
-            context.coordinator.pendingFragment = nil
+            context.coordinator.pendingFragment = bridge.fragment
             context.coordinator.pendingSasayakiCues = bridge.sasayakiCues
             context.coordinator.pendingHighlights = bridge.highlights
             context.coordinator.pendingSentenceAnchors = bridge.sentenceAnchors
@@ -332,7 +332,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         private func reloadLostPage(_ webView: WKWebView) {
             guard let url = currentURL else { return }
             pendingProgress = parent.bridge.progress
-            pendingFragment = nil
+            pendingFragment = parent.bridge.fragment
             pendingSasayakiCues = parent.bridge.sasayakiCues
             pendingHighlights = parent.bridge.highlights
             pendingSentenceAnchors = parent.bridge.sentenceAnchors
