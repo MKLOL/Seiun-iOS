@@ -91,6 +91,9 @@ nonisolated struct GeminiChatClient {
         return try Self.parseResponse(data)
     }
 
+    /// The reasons that a filter ended a reply, from the API's FinishReason.
+    private static let filterReasons: Set<String> = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]
+
     static func parseResponse(_ data: Data) throws -> String {
         guard let decoded = try? JSONDecoder().decode(GenerateResponse.self, from: data) else {
             throw GeminiError(message: "Could not read the Google (Gemini) response.")
@@ -105,6 +108,11 @@ nonisolated struct GeminiChatClient {
         if decoded.candidates.contains(where: { $0.finishReason == "MAX_TOKENS" }) {
             guard let marked = CloudChat.markCutOff(reply) else { throw GeminiError(message: CloudChat.cutOffBeforeAnswer) }
             return marked
+        }
+        // What a filter left of a reply must not pass for the whole one. A blocked request has no
+        // candidate at all, only the reason for that.
+        if decoded.promptFeedback?.blockReason != nil || decoded.candidates.contains(where: { $0.finishReason.map(Self.filterReasons.contains) ?? false }) {
+            throw GeminiError(message: "Google (Gemini) declined to answer this request.")
         }
         guard !reply.isEmpty else {
             throw GeminiError(message: "Google (Gemini) returned an empty response.")
@@ -150,12 +158,15 @@ nonisolated struct GeminiChatClient {
 
     private struct GenerateResponse: Decodable {
         let candidates: [Candidate]
+        let promptFeedback: PromptFeedback?
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             candidates = try container.decodeIfPresent([Candidate].self, forKey: .candidates) ?? []
+            promptFeedback = try container.decodeIfPresent(PromptFeedback.self, forKey: .promptFeedback)
         }
-        private enum CodingKeys: String, CodingKey { case candidates }
+        private enum CodingKeys: String, CodingKey { case candidates, promptFeedback }
     }
+    private struct PromptFeedback: Decodable { let blockReason: String? }
     private struct Candidate: Decodable {
         let content: ResponseContent?
         let finishReason: String?

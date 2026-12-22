@@ -100,8 +100,9 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         XCTAssertFalse(controller.isShowingPretranslation)
     }
 
-    /// Every provider reports a reply that ended at a length limit in its own way. Such a reply is
-    /// shown and saved with a note, and is an error when no answer had begun.
+    /// Every provider reports in its own way that a reply ended at a length limit or in a safety
+    /// filter. The first is shown and saved with a note, unless no answer had begun; the second is
+    /// always an error.
     @MainActor func testAReplyCutOffAtALengthLimitSaysSoAndIsSavedThatWay() async throws {
         func anthropic(_ text: String, _ reason: String) throws -> String {
             try AnthropicChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
@@ -115,10 +116,10 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
             try GeminiChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
                 "candidates": [["content": text.isEmpty ? ["role": "model"] : ["parts": [["text": text]]], "finishReason": reason]]]))
         }
-        let clients: [(name: String, parse: (String, String) throws -> String, complete: String, limits: [String])] = [
-            ("Anthropic", anthropic, "end_turn", ["max_tokens", "model_context_window_exceeded"]),
-            ("OpenAI", openAi, "stop", ["length"]),
-            ("Gemini", gemini, "STOP", ["MAX_TOKENS"]),
+        let clients: [(name: String, parse: (String, String) throws -> String, complete: String, limits: [String], filters: [String])] = [
+            ("Anthropic", anthropic, "end_turn", ["max_tokens", "model_context_window_exceeded"], ["refusal"]),
+            ("OpenAI", openAi, "stop", ["length"], ["content_filter"]),
+            ("Gemini", gemini, "STOP", ["MAX_TOKENS"], ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]),
         ]
         for client in clients {
             XCTAssertEqual(try client.parse("The cat sleeps.", client.complete), "The cat sleeps.", client.name)
@@ -134,6 +135,18 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
                     }
                 }
             }
+            // A safety filter can stop a reply halfway or before it begins. Neither is an answer.
+            for filter in client.filters {
+                for text in ["The cat", ""] {
+                    XCTAssertThrowsError(try client.parse(text, filter), "\(client.name), \(filter)") { error in
+                        XCTAssertTrue(error.localizedDescription.contains("declined to answer"), "\(client.name), \(filter): \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+        // Gemini answers a blocked request without any candidate.
+        XCTAssertThrowsError(try GeminiChatClient.parseResponse(Data(#"{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}"#.utf8))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("declined to answer"), error.localizedDescription)
         }
 
         let (settings, book, root) = try translationFixture()

@@ -154,11 +154,12 @@ nonisolated struct AnthropicChatClient {
             guard let marked = CloudChat.markCutOff(text) else { throw AnthropicError(message: CloudChat.cutOffBeforeAnswer) }
             return marked
         }
+        // A safety refusal returns 200, sometimes with the text written until then. That text is not
+        // an answer, and Anthropic asks that it be discarded.
+        if response.stopReason == "refusal" {
+            throw AnthropicError(message: "Claude declined to answer this request.")
+        }
         guard !text.isEmpty else {
-            // A safety refusal returns 200 with stop_reason "refusal" and no text.
-            if response.stopReason == "refusal" {
-                throw AnthropicError(message: "Claude declined to answer this request.")
-            }
             throw AnthropicError(message: "Anthropic returned an empty response.")
         }
         return text

@@ -169,6 +169,10 @@ nonisolated struct OpenAiChatClient {
             guard let marked = CloudChat.markCutOff(content ?? "") else { throw OpenAiError(message: CloudChat.cutOffBeforeAnswer) }
             return marked
         }
+        // What a filter left of a reply must not pass for the whole one.
+        if response.choices.first?.finishReason == "content_filter" {
+            throw OpenAiError(message: "\(serviceName) declined to answer this request.")
+        }
         guard let content, !content.isEmpty else {
             throw OpenAiError(message: "\(serviceName) returned an empty response.")
         }
