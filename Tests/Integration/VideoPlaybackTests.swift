@@ -18,6 +18,41 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     － 学校(がっこう)へ行く
     """
 
+    func testTranslationButtonTracksWidestCueWithoutShrinkingShortLinesTwice() {
+        let short = CGRect(x: 0, y: 0, width: 105, height: 66)
+        for width: CGFloat in [264, 320, 375, 720, 1200] {
+            let original = VideoCaptionLayout(width: width, boxes: [short], translated: false)
+            XCTAssertEqual(original.captionOffset, 0)
+            XCTAssertEqual(original.viewportWidth, min(1100, width))
+            let single = VideoCaptionLayout(width: width, boxes: [short], translated: true)
+            XCTAssertEqual(single.captionOffset, 0)
+            XCTAssertEqual(single.buttonOffset, short.width / 2 + 8 + 22)
+            let wrapped = CGRect(x: 0, y: 74, width: min(width - 52, 1100), height: 320)
+            let pair = VideoCaptionLayout(width: width, boxes: [short, wrapped], translated: true)
+            XCTAssertEqual(single.viewportWidth, pair.viewportWidth, "Measuring a cue must not reflow WebKit")
+            XCTAssertEqual(pair.viewportWidth, wrapped.width)
+            XCTAssertGreaterThanOrEqual(width / 2 + pair.captionOffset - wrapped.width / 2, 0)
+            XCTAssertEqual(pair.buttonOffset - 22, pair.captionOffset + wrapped.width / 2 + 8)
+            XCTAssertLessThanOrEqual(pair.buttonOffset + 22, width / 2)
+        }
+    }
+
+    @MainActor func testVideoCardsLeaveTheWholeCaptionViewportClear() {
+        let screen = CGSize(width: 808, height: 350)
+        let top: CGFloat = 133
+        let anchor = VideoCaptionLayout.lookupAnchor(word: CGRect(x: 280, y: 195, width: 24, height: 30),
+            line: CGRect(x: 0, y: -25, width: 780, height: 620),
+            viewport: CGRect(x: 0, y: top, width: screen.width, height: 203))
+        XCTAssertEqual(anchor, CGRect(x: 280, y: top, width: 24, height: 203))
+        for fullWidth in [false, true] {
+            let layout = PopupLayout(selectionRect: anchor,
+                screenSize: screen, maxWidth: 400, maxHeight: 320, isVertical: false,
+                isFullWidth: fullWidth, bottomInset: screen.height - top)
+            XCTAssertLessThanOrEqual(layout.frame.maxY, top)
+            XCTAssertGreaterThan(layout.frame.height, 90)
+        }
+    }
+
     /// A new video and its subtitle file, added together, play through VLC inside the app: the
     /// clock runs, the line on screen follows it, a pause holds, a seek lands, and what was set
     /// for the video is still there when the library is read again.
@@ -379,7 +414,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     @MainActor func testSubtitleReturnsAfterItsPageProcessEnds() async throws {
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))
-        let host = UIHostingController(rootView: TappableSubtitle(text: "猫が好きです。", fontSize: 28, showFurigana: false, onTap: { _ in }, trailing: { EmptyView() }))
+        let host = UIHostingController(rootView: TappableSubtitle(text: "猫が好きです。", fontSize: 28, showFurigana: false, onTap: { _ in }))
         host.view.frame = CGRect(x: 0, y: 100, width: 320, height: 200)
         window.addSubview(host.view)
         defer { host.view.removeFromSuperview() }

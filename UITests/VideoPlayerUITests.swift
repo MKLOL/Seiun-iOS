@@ -74,8 +74,13 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(reveal.waitForExistence(timeout: 60), app.debugDescription)
         XCTAssertTrue(wait { play.label == "Pause" && reveal.isHittable })
         XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(subtitle.frame.width, min(400, app.windows.firstMatch.frame.width) - 42,
-                                    "Use side margins for readable subtitles over a portrait clip")
+        XCTAssertGreaterThanOrEqual(subtitle.frame.width + reveal.frame.width + 8,
+                                    min(452, app.windows.firstMatch.frame.width) - 42,
+                                    "Use available width for subtitles and their translation button")
+        XCTAssertTrue(wait { abs(subtitle.frame.midY - reveal.frame.midY) < 3
+            && reveal.frame.minX > subtitle.frame.midX && app.frame.contains(reveal.frame) },
+            "Translate must sit beside the current line in portrait")
+        capture(app, "video-caption-portrait")
         let english = app.staticTexts["I read a book."]
         XCTAssertFalse(english.exists, "Translations must not appear over the playing picture")
         reveal.tap()
@@ -89,10 +94,16 @@ final class VideoPlayerUITests: XCTestCase {
         play.tap()
         XCTAssertTrue(wait { play.label == "Play" })
         XCTAssertFalse(english.exists, "Pausing the player must not reveal the translation")
+        let controls = app.buttons["video-toggle-controls"]
+        controls.tap()
+        XCTAssertTrue(wait { !play.isHittable && reveal.isHittable && abs(subtitle.frame.midY - reveal.frame.midY) < 3 })
         reveal.tap()
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
-        XCTAssertTrue(wait { play.isHittable && play.label == "Play" }, "Paused playback must stay paused")
+        XCTAssertTrue(wait { controls.isHittable })
+        controls.tap()
+        // XCTest can cache the transport's hidden hit target after expanding the picture.
+        XCTAssertTrue(wait { play.label == "Play" && app.frame.contains(play.frame) }, "Paused playback must stay paused")
 
         XCTAssertTrue(wait { !english.exists })
         app.buttons["video-subtitle-list"].tap()
@@ -100,12 +111,31 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(closeList.waitForExistence(timeout: 5))
         XCTAssertFalse(english.exists, "The subtitle list should only show source text")
         closeList.tap()
-        XCTAssertTrue(wait { play.isHittable && play.label == "Play" })
+        XCTAssertTrue(wait { play.label == "Play" && app.frame.contains(play.frame) })
 
         let word = subtitle.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
         XCTAssertTrue(word.waitForExistence(timeout: 10), app.debugDescription)
         word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
         let dismiss = app.otherElements["video-dismiss-popup"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 10))
+        let card = app.webViews.matching(NSPredicate(format: "identifier != %@", "current-subtitle")).firstMatch
+        XCTAssertTrue(wait { card.exists && card.frame.maxY <= subtitle.frame.minY && reveal.isHittable },
+                      "The dictionary must leave readings and Translate accessible")
+        capture(app, "video-caption-dictionary")
+        let initialButton = reveal.frame
+        // This fixture only knows 本. Tap another word and switch back without dismissing.
+        subtitle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        let missing = app.staticTexts["video-no-match"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        XCTAssertEqual(initialButton, reveal.frame, "A failed lookup must not move Translate")
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
+        XCTAssertTrue(wait { !missing.exists && card.exists && reveal.isHittable })
+        reveal.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(english.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(wait { play.label == "Play" && app.frame.contains(play.frame) && !dismiss.exists })
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
         XCTAssertTrue(dismiss.waitForExistence(timeout: 10))
         let next = app.buttons["Next subtitle"]
         XCTAssertTrue(wait { next.isHittable }, app.debugDescription)
@@ -153,6 +183,66 @@ final class VideoPlayerUITests: XCTestCase {
                 app.terminate()
             }
         }
+    }
+
+    @MainActor func testSameCueSeeksCancelDictionaryResumeIntent() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let play = app.buttons["video-play-pause"]
+        let translate = app.buttons["video-translation"]
+        let word = app.webViews["current-subtitle"].staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
+        let dismiss = app.otherElements["video-dismiss-popup"]
+        XCTAssertTrue(translate.waitForExistence(timeout: 60))
+        app.buttons["Forward 10 seconds"].tap()
+        XCTAssertTrue(wait { play.label == "Pause" && translate.isHittable }, "Seeking normally preserves play")
+        let seeks: [() -> Void] = [
+            { app.buttons["Forward 10 seconds"].tap() },
+            { app.buttons["Back 10 seconds"].tap() },
+            { app.sliders["Video position"].adjust(toNormalizedSliderPosition: 0.4) },
+            { app.buttons["Previous subtitle"].tap() }
+        ]
+        for seek in seeks {
+            XCTAssertTrue(word.waitForExistence(timeout: 5))
+            word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
+            XCTAssertTrue(wait { dismiss.exists && play.label == "Play" })
+            seek()
+            XCTAssertTrue(wait { !dismiss.exists && play.label == "Play" && translate.isHittable },
+                          "A seek within the same subtitle clears the lookup without resuming")
+        }
+    }
+
+    @MainActor func testOneTranslationButtonForOverlappingCuesInLandscape() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "overlap"
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let captions = app.webViews.matching(identifier: "current-subtitle")
+        let translate = app.buttons.matching(identifier: "video-translation")
+        XCTAssertTrue(wait(60) { captions.count == 2 && translate.count == 1 && translate.firstMatch.isHittable })
+        let button = translate.firstMatch
+        let first = app.staticTexts["I read a book."]
+        let second = app.staticTexts["I study Japanese in the school library."]
+        XCTAssertFalse(first.exists || second.exists)
+        capture(app, "video-overlap-portrait")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { app.frame.width > app.frame.height && button.isHittable })
+        let longLine = captions.element(boundBy: 1)
+        XCTAssertTrue(wait { button.frame.minX >= longLine.frame.maxX
+            && app.frame.contains(button.frame) && button.frame.minY > captions.firstMatch.frame.minY })
+        capture(app, "video-overlap-landscape")
+        button.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5) && second.waitForExistence(timeout: 5))
+        app.buttons["video-translation-done"].tap()
+        XCTAssertTrue(wait { button.isHittable && !first.exists && !second.exists })
     }
 
     /// Turning the device resizes the picture. VLC attaches its own view to the surface late, and

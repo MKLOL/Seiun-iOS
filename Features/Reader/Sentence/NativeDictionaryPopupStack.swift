@@ -7,6 +7,7 @@ struct NativeDictionaryPopupStack: View {
     let screenSize: CGSize
     var coverURL: URL? = nil
     var documentTitle: String? = nil
+    var bottomInset: CGFloat = 0
     let onTextSelected: (SelectionData) async -> Int?
     let onDismiss: () -> Void
     let onCloseChildren: (Int) -> Void
@@ -23,6 +24,7 @@ struct NativeDictionaryPopupStack: View {
                 screenSize: screenSize,
                 isVertical: popup.isVertical,
                 isFullWidth: popup.isFullWidth,
+                bottomInset: bottomInset,
                 coverURL: coverURL,
                 documentTitle: documentTitle,
                 clearSelection: popup.clearSelection,

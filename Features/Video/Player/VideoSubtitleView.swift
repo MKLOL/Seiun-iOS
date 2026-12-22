@@ -20,7 +20,37 @@ struct SubtitleWordSelection {
     let highlight: @MainActor (Int) async -> Bool
 }
 
-/// Frames of the parts of a subtitle row that own taps: the text box and its trailing control. The
+/// The scroll viewport reserves space for one translation button. Only the measured text boxes
+/// determine where it sits. Changing their width never changes the WebKit wrapping width.
+nonisolated struct VideoCaptionLayout {
+    static let buttonSize: CGFloat = 44
+    static let gap: CGFloat = 8
+    static let reserve = buttonSize + gap
+
+    let viewportWidth: CGFloat
+    let captionOffset: CGFloat
+    let buttonOffset: CGFloat
+
+    init(width: CGFloat, boxes: [CGRect], translated: Bool) {
+        let width = max(0, width)
+        let reserve = translated ? Self.reserve : 0
+        viewportWidth = min(1100, max(0, width - reserve))
+        let widest = min(viewportWidth, boxes.map(\.width).max() ?? viewportWidth)
+        // Center the Japanese on the picture unless the button would run off-screen.
+        captionOffset = min(0, (width - widest) / 2 - reserve)
+        buttonOffset = captionOffset + widest / 2 + Self.gap + Self.buttonSize / 2
+    }
+
+    /// A scrolled WebKit line can extend beyond both edges of the player. Protect the visible
+    /// viewport while preserving the selected glyph's horizontal position.
+    static func lookupAnchor(word: CGRect, line: CGRect, viewport: CGRect) -> CGRect {
+        let protected = viewport.isEmpty ? line : viewport
+        guard !protected.isEmpty else { return word }
+        return CGRect(x: word.minX, y: protected.minY, width: word.width, height: protected.height)
+    }
+}
+
+/// Frames of the parts of a subtitle row that own taps: the individual text boxes. The
 /// row itself spans the whole picture width, so the player uses these to treat taps beside them as
 /// taps on the picture. They are measured in the panel's own coordinate space, which the player
 /// names on the subtitle panel: a frame taken in an outer space went stale when the panel grew
@@ -32,9 +62,8 @@ nonisolated struct SubtitleHitRegionsKey: PreferenceKey {
 }
 
 /// A subtitle line whose translucent box hugs the rendered text. The web view keeps the full row
-/// width so line wrapping never depends on the box; it reports the text's own size and the box,
-/// margins, and trailing control are laid out around that measurement.
-struct TappableSubtitle<Trailing: View>: View {
+/// width so line wrapping never depends on the box. The player shares one control across cues.
+struct TappableSubtitle: View {
     let text: String
     let fontSize: Double
     var showFurigana = true
@@ -45,16 +74,12 @@ struct TappableSubtitle<Trailing: View>: View {
     var isLookupActive = false
     var isSelectedCue = false
     var boxOpacity = 0.58
-    var trailingWidth: CGFloat = 65
     var onBackgroundTap: () -> Void = {}
     var onTap: (SubtitleWordSelection) -> Void
-    @ViewBuilder var trailing: () -> Trailing
     @State private var size = CGSize(width: 0, height: 70)
     @State private var frame: CGRect = .zero
-    @State private var rowFrame: CGRect = .zero
     @State private var boxFrame: CGRect = .zero
-    @State private var trailingFrame: CGRect = .zero
-    private let horizontalMargin: CGFloat = 16, verticalMargin: CGFloat = 6, gap: CGFloat = 10
+    private let horizontalMargin: CGFloat = 16, verticalMargin: CGFloat = 6
     var body: some View {
         let boxWidth = size.width > 0 ? size.width + 2 * horizontalMargin : nil
         SubtitleWebContent(text: text, fontSize: fontSize, showFurigana: showFurigana, readings: readings, tokens: tokens, scanLength: scanLength, isLookupActive: isLookupActive, isSelectedCue: isSelectedCue, size: $size, onBackgroundTap: onBackgroundTap) { selection in
@@ -65,11 +90,9 @@ struct TappableSubtitle<Trailing: View>: View {
         }
             .frame(height: size.height)
             .frame(maxWidth: .infinity)
-            // The identifier belongs to the text only; the trailing control keeps its own.
             .accessibilityIdentifier("current-subtitle")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("player")) } action: { frame = $0 }
             .padding(.vertical, verticalMargin)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { rowFrame = $0 }
             // Nothing is drawn until the text has been measured: an unconstrained frame would flash a full-row band.
             .background {
                 if let boxWidth {
@@ -77,17 +100,8 @@ struct TappableSubtitle<Trailing: View>: View {
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { boxFrame = $0 }
                 }
             }
-            .overlay {
-                if let boxWidth {
-                    // Measure inside the offset: a modifier outside it would report the un-offset frame.
-                    trailing()
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { trailingFrame = $0 }
-                        .offset(x: boxWidth / 2 + gap + trailingWidth / 2)
-                }
-            }
-            // Until the text is measured the whole row keeps its taps, so a tap on text that has
-            // just appeared cannot be taken for a tap beside it.
-            .preference(key: SubtitleHitRegionsKey.self, value: boxWidth == nil ? [rowFrame] : [boxFrame, trailingFrame])
+            // An empty box tells the player WebKit has yet to measure this cue.
+            .preference(key: SubtitleHitRegionsKey.self, value: [boxFrame])
     }
 }
 

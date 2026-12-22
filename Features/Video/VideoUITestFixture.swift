@@ -62,14 +62,22 @@ struct VideoUITestFixture: View {
             let seconds = Int(HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] ?? "") ?? 60
             if size.count == 2 { try await VideoTestClip.write(to: video, seconds: seconds, width: size[0], height: size[1]) }
             else { try await VideoTestClip.write(to: video, seconds: seconds) }
-            try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+            let translationMode = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"]
+            let overlap = translationMode == "overlap"
+            let second = "\n\n2\n00:00:00,400 --> 00:00:50,000\n"
+            let captions = overlap
+                ? "1\n00:00:00,300 --> 00:00:50,000\n本を読みます。" + second + String(repeating: "学校の図書館で日本語を勉強します。", count: 5)
+                : Self.subtitles
+            try captions.write(to: subtitle, atomically: true, encoding: .utf8)
             let suite = "video-ui-fixture"
             UserDefaults.standard.removePersistentDomain(forName: suite)
             let prepared = VideoLibraryStore(directory: store, defaults: UserDefaults(suiteName: suite) ?? .standard)
             var files = [video, subtitle]
-            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] == "1" {
+            if translationMode == "1" || overlap {
                 let translation = source.appendingPathComponent("Test Clip.translated.srt")
-                try "1\n00:00:00,300 --> 00:00:50,000\nI read a book.".write(to: translation, atomically: true, encoding: .utf8)
+                let text = "1\n00:00:00,300 --> 00:00:50,000\nI read a book."
+                    + (overlap ? second + "I study Japanese in the school library." : "")
+                try text.write(to: translation, atomically: true, encoding: .utf8)
                 files.append(translation)
             }
             await prepared.importURLs(files, openForPlayback: files.count == 3)
