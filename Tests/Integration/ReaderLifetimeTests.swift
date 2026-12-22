@@ -853,8 +853,11 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         defer { scrolling.close() }
         try await scrolling.scroll(views: 3)
         let place = scrolling.model.currentProgress, view = try scrolling.page().scrollView
+        // Without the measurements on the way there, only the one at the end is left.
+        view.delegate = nil
         view.contentOffset.y += 1_500
         try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(scrolling.model.currentProgress, place)
         try scrolling.scrollCoordinator().scrollViewDidEndDecelerating(view)
         try scrolling.foldNow(sizes[0])
         try await Task.sleep(for: .milliseconds(300))
