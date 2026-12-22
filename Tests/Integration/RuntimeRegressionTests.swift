@@ -378,6 +378,31 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         await opening.value
     }
 
+    /// Unfolding, rotating or switching to two pages on the page before the last shows the last
+    /// page too. There is no further page to turn to, so that has to finish the book.
+    @MainActor func testShowingTheLastSpreadByUnfoldingFinishesAManga() async throws {
+        let (root, book) = try mangaOpenFixture()
+        let model = MangaReaderViewModel(metadata: book), controller = MangaWebViewController()
+        defer { model.cancelPreload(); model.usage?.close(); model.twoPageEnabled = false }
+        await model.load(controller: controller, userConfig: UserConfig(), bookmarkRefresh: { _ in })
+        model.twoPageEnabled = true
+        model.isLandscape = false
+        model.goToPage(4)
+        XCTAssertEqual(BookStorage.loadBookmark(root: root)?.characterCount, 5)
+        // What MangaReaderView does when its size changes.
+        model.viewportSize = CGSize(width: 951, height: 669)
+        model.isLandscape = true
+        model.renderCurrentPage(controller: controller, screenSize: CGSize(width: 951, height: 669), userConfig: UserConfig())
+        XCTAssertEqual(BookStorage.loadBookmark(root: root)?.characterCount, 5, "Turning the device alone moves nothing.")
+        // Turning on has nowhere to go: pages 5 and 6 of 6 are both on screen.
+        model.navigate(.forward)
+        XCTAssertEqual(model.pageIndex, 4)
+        model.flushPendingBookmark()
+        let bookmark = try XCTUnwrap(BookStorage.loadBookmark(root: root))
+        XCTAssertEqual(bookmark.characterCount, 6)
+        XCTAssertTrue(StatisticsMath.isFinished(bookmark: bookmark, info: BookInfo(characterCount: 6, chapterInfo: [:]), isManga: true))
+    }
+
     /// Both pages of the last spread are on screen, so a book left there has been finished, as it
     /// is on its last page in one-page mode. It keeps reopening at the page it was left on.
     @MainActor func testLastSpreadFinishesAMangaInTwoPageMode() async throws {

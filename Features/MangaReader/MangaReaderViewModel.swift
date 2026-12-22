@@ -353,7 +353,10 @@ final class MangaReaderViewModel {
         if twoPageActive, let book, !book.pages.isEmpty {
             let start = Self.spreadStart(pageIndex)
             let target = direction == .forward ? start + 2 : start - 2
-            guard target >= 0, target < book.pages.count else { return }
+            guard target >= 0, target < book.pages.count else {
+                if direction == .forward { finishOnLastSpread() }
+                return
+            }
             recordTurn(to: target)
             goToPage(target, isTurn: true)
             return
@@ -505,6 +508,13 @@ final class MangaReaderViewModel {
         // Another device's position is not a completed page here.
         if index != pageIndex { statistics?.pageChanged(currentPage: pagesRead, completedPages: 0) }
         pageIndex = index
+    }
+
+    /// Unfolding, rotating, switching to two pages or reopening can show the last spread without a
+    /// turn to it. Turning on from there is what tells that it was read.
+    private func finishOnLastSpread() {
+        guard let bookRoot, (BookStorage.loadBookmark(root: bookRoot)?.characterCount ?? 0) < pageCount else { return }
+        writeBookmark(page: pageIndex)
     }
 
     private func writeBookmark(page: Int, action: String = "pageTurn") {
