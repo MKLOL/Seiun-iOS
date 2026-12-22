@@ -143,7 +143,9 @@ nonisolated final class PodcastParityTests: XCTestCase {
     }
 
     /// Stopping, or another player taking over, still cancels a start that is waiting.
-    @MainActor func testAPlayerThatWasStoppedOrReplacedDoesNotStartLate() async throws {
+    @MainActor func testAPlayerThatWasStoppedDoesNotStartLate() async throws { try await cancelWaitingStart(replaced: false) }
+    @MainActor func testAPlayerThatWasReplacedDoesNotStartLate() async throws { try await cancelWaitingStart(replaced: true) }
+    @MainActor private func cancelWaitingStart(replaced: Bool) async throws {
         let gate = DispatchSemaphore(value: 0)
         let blocked = OSAllocatedUnfairLock(initialState: false)
         let session = AudioSessionProbe { _ in
@@ -157,28 +159,30 @@ nonisolated final class PodcastParityTests: XCTestCase {
         var started: [String] = []
         LongFormAudioCoordinator.shared.begin(owner: podcast) {}
         LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio) { _ in started.append("podcast") }
-        LongFormAudioCoordinator.shared.begin(owner: video) {}
-        let playing = expectation(description: "The video starts")
-        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { _ in started.append("video"); playing.fulfill() }
+        if replaced {
+            // The video still opens its file, so it has not asked for the audio session yet.
+            LongFormAudioCoordinator.shared.begin(owner: video) {}
+        } else {
+            LongFormAudioCoordinator.shared.end(owner: podcast)
+        }
+        let word = expectation(description: "A word asked for later plays")
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio, options: .mixWithOthers, forLongForm: false) { _ in word.fulfill() }
         gate.signal()
-        await fulfillment(of: [playing], timeout: 10)
-        XCTAssertEqual(started, ["video"])
-        LongFormAudioCoordinator.shared.end(owner: video)
+        await fulfillment(of: [word], timeout: 10)
+        XCTAssertEqual(started, [])
+        if replaced {
+            let playing = expectation(description: "The video starts")
+            LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { _ in started.append("video"); playing.fulfill() }
+            await fulfillment(of: [playing], timeout: 10)
+            XCTAssertEqual(started, ["video"])
+            LongFormAudioCoordinator.shared.end(owner: video)
+        }
         LongFormAudioCoordinator.deactivateAudioIfInactive()
     }
 
     @MainActor func testFinishedAudiobookReleasesTheAudioSessionAndPlaysAgainFromTheStart() async throws {
         let player = try audiobook(cues: [(0, 1, 0), (1, 3, 0)])
-        let recording = player.rootURL.appendingPathComponent("recording.wav")
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24000))
-        buffer.frameLength = 24000
-        try AVAudioFile(forWriting: recording, settings: format.settings).write(from: buffer)
-        try player.importAudio(from: recording)
-        func wait(_ what: String, until condition: () -> Bool) async throws {
-            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
-            XCTAssertTrue(condition(), what)
-        }
+        try record(player, seconds: 3)
         let session = AudioSessionProbe()
         defer { session.stop() }
 
@@ -212,6 +216,69 @@ nonisolated final class PodcastParityTests: XCTestCase {
         XCTAssertGreaterThan(last.currentTime, 2.2)
         try await wait("It ends") { !last.isPlaying }
         XCTAssertGreaterThan(last.currentTime, 2.5)
+    }
+
+    /// The position slider on the lock screen can move a paused audiobook to its end.
+    @MainActor func testAudiobookMovedToItsEndWhilePausedStartsOverOnOnePress() async throws {
+        let player = try audiobook(cues: [(0, 1, 0), (1, 3, 0)])
+        try record(player, seconds: 3)
+        player.togglePlayback()
+        try await wait("The recording plays") { player.currentTime > 0.5 }
+        player.togglePlayback()
+        XCTAssertFalse(player.isPlaying)
+        await player.player?.seek(to: CMTime(seconds: 3, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        try await wait("It stands at its end") { player.currentTime >= 2.99 }
+        player.togglePlayback()
+        try await wait("One press starts it over") { player.isPlaying && (0.3..<2).contains(player.currentTime) }
+    }
+
+    /// Play can be pressed before the player knows how long the recording is.
+    @MainActor func testReopenedFinishedAudiobookStartsOverOnAnEarlyPress() async throws {
+        let player = try audiobook(cues: [(0, 1, 0), (1, 3, 0)])
+        try record(player, seconds: 3)
+        player.togglePlayback()
+        try await wait("The recording plays") { player.currentTime > 0.5 }
+        try await wait("It reaches its end") { !player.isPlaying }
+        let reopened = SasayakiPlayer(rootURL: player.rootURL, bridge: WebViewBridge(), loadChapter: { _, _ in }, getCurrentIndex: { 0 })
+        defer { reopened.teardown() }
+        reopened.restoreAudio()
+        XCTAssertGreaterThan(reopened.currentTime, 2)
+        XCTAssertNotEqual(reopened.player?.currentItem?.status, .readyToPlay)
+        reopened.togglePlayback()
+        try await wait("One press starts it over") { reopened.isPlaying && (0.3..<2).contains(reopened.currentTime) }
+    }
+
+    /// iOS stops the sound when headphones are removed, but tells only the app in Now Playing.
+    @MainActor func testAudiobookPausesWhenHeadphonesAreRemoved() async throws {
+        let player = try audiobook(cues: [(0, 1, 0), (1, 20, 0)])
+        try record(player, seconds: 20)
+        func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
+            NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(),
+                                            userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue])
+        }
+        player.togglePlayback()
+        try await wait("The recording plays") { player.currentTime > 0.5 }
+        routeChanged(.newDeviceAvailable)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(player.isPlaying, "Plugging headphones in changes nothing.")
+        routeChanged(.oldDeviceUnavailable)
+        try await wait("It pauses") { !player.isPlaying }
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+    }
+
+    @MainActor private func record(_ player: SasayakiPlayer, seconds: Int) throws {
+        let recording = player.rootURL.appendingPathComponent("recording.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let frames = AVAudioFrameCount(seconds * 8000)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        try AVAudioFile(forWriting: recording, settings: format.settings).write(from: buffer)
+        try player.importAudio(from: recording)
+    }
+
+    @MainActor private func wait(_ what: String, line: UInt = #line, until condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition(), what, line: line)
     }
 
     /// A fold, a rotation or a lost web process draws the chapter again without its highlight.

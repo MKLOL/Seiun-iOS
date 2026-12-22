@@ -112,6 +112,7 @@ class SasayakiPlayer {
     var timeObserver: Any?
     var endObserver: NSObjectProtocol?
     var interruptionObserver: NSObjectProtocol?
+    var routeObserver: NSObjectProtocol?
     var audioURL: URL?
     var artwork: MPMediaItemArtwork?
     
@@ -292,11 +293,15 @@ class SasayakiPlayer {
         if let observer = interruptionObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let observer = routeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         
         player = nil
         timeObserver = nil
         endObserver = nil
         interruptionObserver = nil
+        routeObserver = nil
         isPlaying = false
         ended = false
         duration = 0
@@ -367,14 +372,33 @@ class SasayakiPlayer {
         return (cues[start].startTime, cues[end].endTime)
     }
     
-    private func startPlayback(restartingAtEnd: Bool = true) {
+    /// Plays on from the current place, or from the start once the book is finished.
+    private func startPlayback() {
         guard let player else { return }
-        // A finished book starts over, also when it is opened again: its place is saved to the second.
         let end = player.currentItem?.duration.seconds ?? .nan
-        if restartingAtEnd, ended || (!hasPlayedOnce && currentTime >= end - 1) {
-            seek(seconds: 0, startPlayback: true)
+        guard currentTime > 0, !ended, !end.isFinite, let asset = player.currentItem?.asset else {
+            startPlayback(end: end)
             return
         }
+        // Pressed before the player knows how long the recording is.
+        Task { [weak self] in
+            let end = (try? await asset.load(.duration))?.seconds ?? .nan
+            guard let self, self.player === player, !self.isPlaying else { return }
+            self.startPlayback(end: end)
+        }
+    }
+
+    private func startPlayback(end: Double) {
+        // A book that is opened again is at its end up to a second early: its place is saved to the second.
+        if ended || currentTime >= end - (hasPlayedOnce ? 0.1 : 1) {
+            seek(seconds: 0, startPlayback: true)
+        } else {
+            startPlaybackHere()
+        }
+    }
+
+    private func startPlaybackHere() {
+        guard let player else { return }
         LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pausePlayback() }
         setupNowPlayingSession()
         nowPlayingSession?.becomeActiveIfPossible()
@@ -441,7 +465,7 @@ class SasayakiPlayer {
                 }
                 
                 if startPlayback {
-                    self.startPlayback(restartingAtEnd: false)
+                    self.startPlaybackHere()
                 }
             }
         }
@@ -486,6 +510,18 @@ class SasayakiPlayer {
             let options = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             Task { @MainActor [weak self] in
                 self?.handleInterruption(type, options: options)
+            }
+        }
+
+        // iOS interrupts only the app shown in Now Playing when its headphones are removed.
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                    == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isPlaying else { return }
+                self.pausePlayback()
             }
         }
         
