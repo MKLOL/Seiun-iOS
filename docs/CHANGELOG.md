@@ -60,10 +60,10 @@
 ### Fixed
 
 - EPUBs keep your place inside a long paragraph when the device is folded, unfolded or rotated, or the book is opened again. Both layouts could go back to the paragraph's first line or skip the rest of it.
-- Turning the page as a chapter changes no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.
+- Turning the page as a chapter changes, by hand or by the audiobook, no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.
 - Following a link while folding or unfolding opens the link's target, not only its chapter.
 - iPhone Duo: a book fills the inner display after unfolding, Popup Cards settings and the reading heatmap follow the window, and the keyboard stays in Go to page.
-- A manga that ends on a two-page spread counts as finished there. Tapping a manga bubble opens the one under your finger, not a smaller one beside it.
+- A manga that ends on a two-page spread counts as finished there. If you got there by unfolding or rotating, one more swipe forward finishes it. Tapping a manga bubble opens the one under your finger, not a smaller one beside it.
 - AI replies that were cut off at the model's length limit say so, and a fresh translation that fails says that instead of showing the old one again.
 - A file opened from another app no longer waits until the app is restarted if a reader could not be shown over a closing sheet.
 - Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; for an EPUB the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
