@@ -9,6 +9,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import UIKit
 import ViewerCore
 
 nonisolated struct LocalMovie: Codable, Identifiable, Sendable {
@@ -34,7 +35,21 @@ nonisolated enum VideoFiles {
 
 @MainActor @Observable
 final class VideoLibraryStore {
-    static let shared = VideoLibraryStore()
+    private static let pendingPositionsKey = "videoHasPendingPositions"
+    private static var loaded: VideoLibraryStore?
+    static let shared: VideoLibraryStore = {
+        let library = VideoLibraryStore(progressSync: VideoProgressSync(connection: {
+            HttpSyncSettingsStore.shared.currentConfig()
+        }))
+        loaded = library
+        return library
+    }()
+
+    /// Avoid eagerly loading translations on a bookshelf poll. A checkpoint
+    /// awaiting retry after process death is the only reason to wake a cold library.
+    static var existing: VideoLibraryStore? {
+        loaded ?? (UserDefaults.standard.bool(forKey: pendingPositionsKey) ? shared : nil)
+    }
     struct PlaybackRequest: Identifiable {
         let id = UUID()
         let movie: LocalMovie
@@ -63,6 +78,9 @@ final class VideoLibraryStore {
     private let cancelTranscription: @MainActor (String) -> Void
     let root: URL
     let writer: String
+    let progressSync: VideoProgressSync
+    let progressWriter: String
+    @ObservationIgnored private(set) var progressJournal = VideoProgressJournal()
     /// Set when the saved library could not be read and could not be backed up: nothing may
     /// overwrite it until the user restarts with the problem resolved.
     private(set) var writesBlocked = false
@@ -76,6 +94,7 @@ final class VideoLibraryStore {
         var states: [String: MovieState]
         var dirtyStates: Set<String>
         var dirtyTranslations: Set<String>
+        var progress: VideoProgressJournal?
     }
     /// Recovers whatever still decodes from a library written by another build or damaged on disk.
     private struct LenientSnapshot: Decodable {
@@ -83,15 +102,20 @@ final class VideoLibraryStore {
         var states: [String: Lossy<MovieState>]?
         var dirtyStates: Set<String>?
         var dirtyTranslations: Set<String>?
+        var progress: Lossy<VideoProgressJournal>?
     }
 
     init(directory: URL? = nil, defaults: UserDefaults = .standard,
+         progressSync: VideoProgressSync = VideoProgressSync(),
          cancelTranscription: @escaping @MainActor (String) -> Void = { LocalPodcastTranscriptions.shared.cancelVideo($0) }) {
         self.cancelTranscription = cancelTranscription
+        self.progressSync = progressSync
         Diagnostics.record("library.load_started")
         defer { Diagnostics.record("library.load_finished", ["movies": .count(movies.count), "translations": .count(translations.count), "writes_blocked": .flag(writesBlocked)]) }
         root = directory ?? (try? VideoFiles.directory()) ?? FileManager.default.temporaryDirectory.appendingPathComponent("HoshiVideo")
         writer = defaults.string(forKey: VideoDefaults.writerKey) ?? UUID().uuidString
+        // A restored backup can contain another device's writer. Keep each device's key distinct.
+        progressWriter = String(ContentHash.text(writer + (UIDevice.current.identifierForVendor?.uuidString ?? "")).prefix(32))
         defaults.set(writer, forKey: VideoDefaults.writerKey)
         loadLibrary()
         sweepAbandonedImports()
@@ -141,6 +165,7 @@ final class VideoLibraryStore {
         do {
             let stored = try JSONDecoder().decode(Snapshot.self, from: data)
             movies = stored.movies; states = stored.states
+            progressJournal = stored.progress ?? VideoProgressJournal()
             dirtyStates = stored.dirtyStates; dirtyTranslations = stored.dirtyTranslations
             // Older recovery code persisted valid snapshots with retained movies but no state.
             if restoreMissingMovieStates() { persist() }
@@ -159,6 +184,7 @@ final class VideoLibraryStore {
             if let partial = try? JSONDecoder().decode(LenientSnapshot.self, from: data) {
                 movies = partial.movies?.compactMap(\.value) ?? []
                 states = (partial.states ?? [:]).compactMapValues(\.value)
+                progressJournal = partial.progress?.value ?? VideoProgressJournal()
                 dirtyStates = partial.dirtyStates ?? []; dirtyTranslations = partial.dirtyTranslations ?? []
             }
             rescueOrphanedMedia()
@@ -213,8 +239,60 @@ final class VideoLibraryStore {
 
     func state(for movie: LocalMovie) -> MovieState { states[movie.id] ?? MovieState(id: movie.id, title: movie.title) }
 
-    /// `notifySync: false` saves the change for the next sync without asking for one; periodic
-    /// playback progress uses it so a study session does not wake the radio by itself.
+    /// A playback checkpoint and its upload intent must hit disk together.
+    func savePosition(_ time: Double, duration: Double, id: String, now: Date = Date()) {
+        guard var state = states[id], !writesBlocked else { return }
+        let account = progressSync.config?.account ?? progressJournal.owners[id]
+        var date = now
+        if progressJournal.owners[id] == account, let previous = VideoProgress.saved(state) {
+            date = max(date, Date(timeIntervalSince1970: Double(previous.updatedAtMs + 1) / 1000))
+        }
+        state.position = Versioned(time, date: date, writer: writer)
+        if duration > 0 { state.duration = Versioned(duration, date: date, writer: writer) }
+        guard let point = VideoProgress.saved(state) else { return }
+        states[id] = state
+        // Before the first connection these are unclaimed local positions. After
+        // a disconnect, don't silently migrate the old library's position to a new one.
+        if let account {
+            progressJournal.owners[id] = account
+            progressJournal.pending[account, default: [:]][id] = point
+        }
+        persist()
+    }
+
+    /// Re-read local state after network awaits. A remote edit updates only the two playback fields.
+    func mergeProgress(_ remote: VideoProgress?, id: String, account: String) throws {
+        guard var state = states[id], !writesBlocked else { return }
+        let owner = progressJournal.owners[id]
+        let pending = progressJournal.pending[account]?[id]
+        let local = owner == nil || owner == account ? VideoProgress.saved(state) : pending
+        if owner != account, let pending, remote.map({ $0 <= pending }) ?? true {
+            pending.apply(to: &state)
+            states[id] = state
+            progressJournal.owners[id] = account
+            if pending == remote { progressJournal.pending[account]?[id] = nil }
+        } else if let remote, remote.valid(), local.map({ $0 < remote }) ?? true {
+            remote.apply(to: &state)
+            states[id] = state
+            progressJournal.owners[id] = account
+            progressJournal.pending[account]?[id] = nil
+        } else if owner == nil, let local {
+            // Upgrade a pre-sync position with its original date, never the time of this sync.
+            progressJournal.owners[id] = account
+            if local != remote { progressJournal.pending[account, default: [:]][id] = local }
+        } else if let pending, pending == remote {
+            progressJournal.pending[account]?[id] = nil
+        } else { return }
+        try persistForSync()
+    }
+
+    func acknowledgeProgress(_ point: VideoProgress, id: String, account: String) throws {
+        guard progressJournal.pending[account]?[id] == point else { return }
+        progressJournal.pending[account]?[id] = nil
+        do { try persistForSync() }
+        catch { progressJournal.pending[account, default: [:]][id] = point; throw error }
+    }
+
     func update(_ id: String, notifySync: Bool = true, _ body: (inout MovieState) -> Void) {
         guard var state = states[id] else { return }
         body(&state); states[id] = state
@@ -710,9 +788,12 @@ final class VideoLibraryStore {
         // Keep the launch-time explanation on screen instead of a generic permission error.
         guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let snapshot = Snapshot(movies: movies, states: states, dirtyStates: dirtyStates, dirtyTranslations: dirtyTranslations)
+        let snapshot = Snapshot(movies: movies, states: states, dirtyStates: dirtyStates, dirtyTranslations: dirtyTranslations, progress: progressJournal)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(snapshot).write(to: root.appendingPathComponent("library.json"), options: .atomic)
+        if Self.loaded === self {
+            UserDefaults.standard.set(progressJournal.pending.values.contains { !$0.isEmpty }, forKey: Self.pendingPositionsKey)
+        }
     }
 
     /// Cloud checkpoints may advance only after this succeeds, including previously unsaved edits.

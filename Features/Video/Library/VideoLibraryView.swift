@@ -9,11 +9,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ViewerCore
 
-/// The Video tab. The library is read from disk the first time the tab is shown, not at launch.
+/// The Video tab.
 struct VideoTab: View {
     var body: some View {
         VideoLibraryView()
-            .task { await VideoLibraryStore.shared.addWelcomeIfNeeded(BundledMedia.samples.video) }
+            .task {
+                let library = VideoLibraryStore.shared
+                await library.addWelcomeIfNeeded(BundledMedia.samples.video)
+                await library.progressSync.refresh(library)
+            }
     }
 }
 

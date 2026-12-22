@@ -163,6 +163,7 @@ final class VideoPlaybackController: NSObject {
     // Subtitle playback keeps its chosen boundary until decoding reaches it, even if a seek lands early.
     @ObservationIgnored private var previousSubtitleTarget: Double?
     @ObservationIgnored private var lastSavedTime = -1.0
+    @ObservationIgnored private var seekRevision = 0
     private var timer: Timer?
     private var audioSelectionApplied = false
     private(set) var audioTrackRevision = 0
@@ -205,6 +206,13 @@ final class VideoPlaybackController: NSObject {
         let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle) ?? []
         if displayedCues != next { displayedCues = next }
     }
+    /// A foreground preview can supply a paused frame. A position received
+    /// meanwhile from another device takes priority over that stale frame.
+    nonisolated static func openTime(_ state: MovieState, recovering: Double?) -> Double {
+        if let recovering, state.position.writer != "book-sync" { return recovering }
+        return VideoProgress.resumeTime(state)
+    }
+
     func open(_ movie: LocalMovie, store: VideoLibraryStore, autoplay: Bool = true, position: Double? = nil) {
         Diagnostics.record("playback.open_requested", ["movie": .id(movie.id), "external": .flag(movie.isExternal)])
         let retiringPlayer = player
@@ -228,8 +236,9 @@ final class VideoPlaybackController: NSObject {
             await Self.waitForStop(openedPlayer)
         }
         let state = store.state(for: movie)
+        let openingSeekRevision = seekRevision
         duration = state.duration.value
-        time = position ?? (duration > 0 && state.position.value >= duration - 1 ? 0 : state.position.value)
+        time = position ?? VideoProgress.resumeTime(state)
         delay = state.delay.value; speed = state.speed.value; fontSize = state.fontSize.value
         showFurigana = state.furigana?.value ?? true
         subtitleInset = state.subtitleInset?.value ?? 16
@@ -246,6 +255,11 @@ final class VideoPlaybackController: NSObject {
         openingTask = Task { [self] in
             guard sessionID == openedSession, !Task.isCancelled else { return }
             do {
+                // Run the bounded pull alongside subtitle parsing and player teardown.
+                let refresh = Task {
+                    await store.progressSync.beforeOpening(store, id: movie.id)
+                }
+                defer { refresh.cancel() }
                 // Finish the prior audio/video teardown before activating a new session.
                 // The independent retirement task below owns its player/grants if this open
                 // is cancelled while waiting.
@@ -279,7 +293,14 @@ final class VideoPlaybackController: NSObject {
                 guard VideoLibraryStore.canRead(url) else {
                     throw NSError(domain: "HoshiVideo", code: 1, userInfo: [NSLocalizedDescriptionKey: "The video is unavailable. Download it in Files/Dropbox, then open it again to reconnect it."])
                 }
-                lastSavedTime = time
+                await refresh.value
+                guard sessionID == openedSession, !Task.isCancelled else { return }
+                if seekRevision == openingSeekRevision {
+                    let latest = store.state(for: movie)
+                    duration = latest.duration.value
+                    time = Self.openTime(latest, recovering: position)
+                    lastSavedTime = time
+                }
                 if wantsPlayback {
                     await activateAudioSessionAsync()
                     guard sessionID == openedSession, !Task.isCancelled else { return }
@@ -775,6 +796,8 @@ final class VideoPlaybackController: NSObject {
         Diagnostics.record("playback.seek_requested", ["session": .id(sessionID.uuidString), "from": .number(time), "target": .number(seconds)])
         guard !externalUnavailable else { error = ExternalVideoAccess.reconnectMessage; return }
         guard movie != nil, !suspendedForBackground else { return }
+        seekRevision &+= 1
+        defer { if !wantsPlayback { saveProgress(force: true) } }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
         reachedEnd = false
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
@@ -1004,14 +1027,13 @@ final class VideoPlaybackController: NSObject {
     /// Periodic saves wait for a seek to land; leaving, pausing, or backgrounding must save the
     /// target the user chose even while VLC is still confirming it.
     func saveProgress(force: Bool = false) {
-        guard let movie, let store, force || (resumeTime == nil && pendingSeek == nil),
-              duration > 0 || time > 0, abs(time - lastSavedTime) > 0.05 else { return }
+        guard let movie, let store else { return }
+        // A periodic checkpoint can already hold the exact final time. Still flush it on pause.
+        defer { if force { store.progressSync.flush(store, id: movie.id) } }
+        guard force || (resumeTime == nil && pendingSeek == nil),
+              duration > 0 || time > 0 || lastSavedTime > 0, abs(time - lastSavedTime) > 0.05 else { return }
         lastSavedTime = time
-        // Periodic saves ride along with the next sync; user-driven saves may ask for one.
-        store.update(movie.id, notifySync: force) { state in
-            state.position = store.stamp(time)
-            if duration > 0 { state.duration = store.stamp(duration) }
-        }
+        store.savePosition(time, duration: duration, id: movie.id)
         logStatus("playback.progress_saved")
     }
     private static func isStopped(_ player: VLCMediaPlayer) -> Bool {

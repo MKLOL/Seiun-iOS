@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import UIKit
+import ViewerCore
+
+/// Written atomically with the movie positions. Never transfer one library's
+/// pending edits to a new account, even if the same video exists in both.
+nonisolated struct VideoProgressJournal: Codable {
+    var owners: [String: String] = [:]
+    var pending: [String: [String: VideoProgress]] = [:]
+}
+
+@MainActor final class VideoProgressSync {
+    private let connection: @MainActor () -> HttpSyncConfig?
+    private let transport: @MainActor (HttpSyncConfig) -> any HttpSyncKvTransport
+    private var uploads: [String: Task<Void, Error>] = [:]
+    private var pollTask: Task<Void, Never>?
+    private var cached: [String: (etag: String, point: VideoProgress?)] = [:]
+    private var cacheAccount: String?
+
+    init(connection: @escaping @MainActor () -> HttpSyncConfig? = { nil },
+         transport: @escaping @MainActor (HttpSyncConfig) -> any HttpSyncKvTransport = {
+             HttpSyncKvClient(baseURL: $0.baseURL, bearerToken: $0.token)
+         }) {
+        self.connection = connection
+        self.transport = transport
+    }
+
+    var config: HttpSyncConfig? {
+        guard let config = connection(), config.isConfigured else { return nil }
+        return config
+    }
+
+    /// Use the existing Book Sync metadata poll without starting a second polling loop.
+    func poll(_ library: VideoLibraryStore, listing: [String: HttpSyncKvKeyMeta], config: HttpSyncConfig) {
+        guard pollTask == nil, self.config == config else { return }
+        pollTask = Task {
+            defer { pollTask = nil }
+            _ = await reconcile(library, listing: listing, config: config)
+        }
+    }
+
+    private final class OpenGate {
+        var continuation: CheckedContinuation<Void, Never>?
+        func finish() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    /// Never hold offline playback hostage to a network request that ignores cancellation.
+    /// The pull can only update the durable library. No callback seeks a running player.
+    func beforeOpening(_ library: VideoLibraryStore, id: String, budget: Duration = .milliseconds(1500)) async {
+        guard let config else { return }
+        let gate = OpenGate()
+        await withCheckedContinuation { continuation in
+            gate.continuation = continuation
+            let pull = Task {
+                _ = await reconcile(library, id: id, config: config, waitForUpload: false)
+                gate.finish()
+            }
+            Task {
+                try? await Task.sleep(for: budget)
+                pull.cancel()
+                gate.finish()
+            }
+        }
+    }
+
+    func refresh(_ library: VideoLibraryStore, id: String? = nil) async {
+        guard let config else { return }
+        _ = await reconcile(library, id: id, config: config)
+    }
+
+    func reconcile(_ library: VideoLibraryStore, id: String? = nil,
+                   listing: [String: HttpSyncKvKeyMeta]? = nil, config: HttpSyncConfig, waitForUpload: Bool = true) async -> [String] {
+        guard self.config == config, !library.writesBlocked else { return [] }
+        let account = config.account
+        let pending = library.progressJournal.pending[account] ?? [:]
+        let ids = id.map { Set([$0]) } ?? Set(library.movies.map(\.id)).union(pending.keys)
+        guard !ids.isEmpty else { return [] }
+        if cacheAccount != account { cached = [:]; cacheAccount = account }
+        let client = transport(config)
+        var failed = false
+        do {
+            var grouped: [String: [HttpSyncKvKeyMeta]] = [:]
+            func consider(_ meta: HttpSyncKvKeyMeta) {
+                guard let movie = VideoProgress.movieID(meta.key), ids.contains(movie),
+                      (meta.size ?? 0) <= VideoProgress.maximumBytes else { return }
+                grouped[movie, default: []].append(meta)
+            }
+            if let listing {
+                for meta in listing.values where meta.key.hasPrefix(VideoProgress.prefix) { consider(meta) }
+            } else {
+                let prefix = VideoProgress.prefix + (id.map { $0 + "/" } ?? "")
+                try await client.listAll(prefix: prefix, since: nil, handle: consider)
+            }
+            for movie in ids where PodcastRules.validID(movie) {
+                guard self.config == config, !Task.isCancelled else { return [] }
+                var latest: VideoProgress?
+                do {
+                    for meta in grouped[movie] ?? [] {
+                        guard self.config == config, !Task.isCancelled else { return [] }
+                        let point: VideoProgress?
+                        if let entry = cached[meta.key], entry.etag == meta.etag {
+                            point = entry.point
+                        } else {
+                            guard let response = try await client.getBounded(key: meta.key, maxBytes: VideoProgress.maximumBytes),
+                                  self.config == config else { continue }
+                            point = try? JSONDecoder().decode(VideoProgress.self, from: response.body)
+                            if !response.etag.isEmpty { cached[meta.key] = (response.etag, point) }
+                        }
+                        if let point, point.valid(), latest.map({ $0 < point }) ?? true { latest = point }
+                    }
+                    guard self.config == config, !Task.isCancelled else { return [] }
+                    try library.mergeProgress(latest, id: movie, account: account)
+                    if waitForUpload { try await upload(library, id: movie, config: config) }
+                    else { flush(library, id: movie) }
+                } catch { failed = true }
+            }
+        } catch { failed = true }
+        return failed ? ["Could not sync video playback positions."] : []
+    }
+
+    func flush(_ library: VideoLibraryStore, id: String) {
+        guard let config, library.progressJournal.pending[config.account]?[id] != nil else { return }
+        var lease = UIBackgroundTaskIdentifier.invalid
+        lease = UIApplication.shared.beginBackgroundTask(withName: "Save video position") {
+            if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
+        }
+        Task {
+            defer { if lease != .invalid { UIApplication.shared.endBackgroundTask(lease) } }
+            // Failed uploads remain in the library snapshot for a later foreground sync.
+            try? await upload(library, id: id, config: config)
+        }
+    }
+
+    private func upload(_ library: VideoLibraryStore, id: String, config: HttpSyncConfig) async throws {
+        guard PodcastRules.validID(id) else { return }
+        let account = config.account
+        guard library.progressJournal.pending[account]?[id] != nil else { return }
+        let key = VideoProgress.prefix + id + "/" + library.progressWriter + ".json"
+        // A late PUT of an earlier pause must not replace the final position.
+        while let previous = uploads[key] { _ = await previous.result }
+        guard self.config == config, !Task.isCancelled,
+              let point = library.progressJournal.pending[account]?[id], point.valid() else { return }
+        let task = Task {
+            defer { uploads[key] = nil }
+            guard self.config == config else { return }
+            let body = try JSONEncoder().encode(point)
+            let reply = try await transport(config).put(key: key, contentType: "application/json", body: body)
+            guard reply.key == key, reply.size == body.count, let etag = reply.etag, etag == "sha256:" + ContentHash.data(body) else {
+                throw VideoTransferError.invalid
+            }
+            guard self.config == config else { return }
+            cached[key] = (etag, point)
+            try library.acknowledgeProgress(point, id: id, account: account)
+        }
+        uploads[key] = task
+        try await task.value
+    }
+}

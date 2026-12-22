@@ -1184,9 +1184,23 @@ private nonisolated final class StuckPlayer: VLCMediaPlayer, @unchecked Sendable
 private actor MemoryVideoKV: HttpSyncKvTransport {
     private(set) var bodies: [String: Data] = [:]
     private var etags: [String: String] = [:]
+    private var offline = false
+    private var slow = false
+    private var delayNextWrite = false
+    private(set) var readCount = 0
+    private(set) var writeCount = 0
+    func setOffline(_ value: Bool) { offline = value }
+    func slowList() { slow = true }
+    func slowWrite() { delayNextWrite = true }
     private let keepsBodies: Bool
     init(keepsBodies: Bool = true) { self.keepsBodies = keepsBodies }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
+        if offline { throw URLError(.notConnectedToInternet) }
+        writeCount += 1
+        if delayNextWrite {
+            delayNextWrite = false
+            try await Task.sleep(for: .milliseconds(150))
+        }
         let etag = "sha256:" + ContentHash.data(body)
         etags[key] = etag
         if keepsBodies { bodies[key] = body }
@@ -1196,7 +1210,8 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
         try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL))
     }
     func get(key: String) async throws -> HttpSyncKvFetched? {
-        bodies[key].map { .init(body: $0, contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data($0)) }
+        readCount += 1
+        return bodies[key].map { .init(body: $0, contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data($0)) }
     }
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
         guard let body = bodies[key] else { return nil }
@@ -1204,7 +1219,8 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
         return .init(contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data(body))
     }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
-        .init(keys: etags.filter { $0.key.hasPrefix(prefix ?? "") }
+        if slow { await Task { try? await Task.sleep(for: .milliseconds(600)) }.value }
+        return .init(keys: etags.filter { $0.key.hasPrefix(prefix ?? "") }
             .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: bodies[$0.key]?.count) })
     }
     func delete(key: String) async throws { bodies[key] = nil; etags[key] = nil }
@@ -1237,5 +1253,146 @@ private nonisolated final class MemoryPeak: @unchecked Sendable {
             }
         }
         return status == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+    }
+}
+
+/// Metadata only. No decoder, playback, Keychain access or live server.
+nonisolated final class VideoPositionSyncTests: XCTestCase {
+    @MainActor private final class Account {
+        var current: HttpSyncConfig? = HttpSyncConfig(baseURL: "https://library.invalid", token: "first")
+    }
+    private let id = String(repeating: "a", count: 64)
+    private func key(_ writer: Character) -> String {
+        "sync/maps/video-progress/v1/" + id + "/" + String(repeating: writer, count: 32) + ".json"
+    }
+    private func folder() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let media = root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data().write(to: media.appendingPathComponent(id + ".mkv"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
+    }
+    @MainActor private func make(_ root: URL, _ account: Account, _ kv: MemoryVideoKV) -> VideoLibraryStore {
+        VideoLibraryStore(directory: root, progressSync: VideoProgressSync(connection: { account.current }, transport: { _ in kv }))
+    }
+    private func seed(_ kv: MemoryVideoKV, _ writer: Character, _ point: VideoProgress) async throws {
+        _ = try await kv.put(key: key(writer), contentType: "application/json", body: JSONEncoder().encode(point))
+    }
+
+    @MainActor func testFirstOpenUsesNewestValidRemoteWithoutEchoAndCachesIt() async throws {
+        let account = Account(), kv = MemoryVideoKV(), root = try folder()
+        let library = make(root, account, kv)
+        library.update(id) { $0.delay = library.stamp(-2.5) }
+        let point = VideoProgress(positionMs: 783599, durationMs: 1470143, updatedAtMs: 1794096417000)
+        try await seed(kv, "b", point)
+        try await seed(kv, "c", .init(positionMs: 890000, durationMs: 1470143, updatedAtMs: 1794096416999))
+        try await seed(kv, "d", .init(positionMs: 900, durationMs: 800, updatedAtMs: 1794096417001))
+        _ = try await kv.put(key: key("e"), contentType: "application/json", body: Data(repeating: 1, count: 4097))
+        _ = try await kv.put(key: key("f"), contentType: "application/json", body: Data("{".utf8))
+        _ = try await kv.put(key: key("Z"), contentType: "application/json", body: Data("{".utf8))
+        await library.progressSync.beforeOpening(library, id: id)
+        let state = try XCTUnwrap(library.states[id])
+        XCTAssertEqual(VideoProgress.saved(state), point)
+        XCTAssertEqual(state.delay.value, -2.5)
+        XCTAssertEqual(VideoPlaybackController.openTime(state, recovering: 30), 783.599)
+        let reads = await kv.readCount
+        XCTAssertEqual(reads, 4)
+        await library.progressSync.refresh(library)
+        let after = await kv.readCount, writes = await kv.writeCount
+        XCTAssertEqual(after, reads)
+        XCTAssertEqual(writes, 6)
+        let reloaded = make(root, account, kv)
+        XCTAssertEqual(reloaded.states[id], state)
+        XCTAssertTrue(reloaded.progressJournal.pending.isEmpty)
+        XCTAssertFalse(httpNeedsFullReconcile(key("b")))
+    }
+
+    @MainActor func testOfflineCheckpointSurvivesRestartAndARewindBeatsLongerEarlierSave() async throws {
+        let account = Account(), kv = MemoryVideoKV(), root = try folder()
+        let first = make(root, account, kv)
+        let config = try XCTUnwrap(account.current)
+        let stamp = Date(timeIntervalSince1970: 1794096417)
+        first.savePosition(72, duration: 200, id: id, now: stamp)
+        await kv.setOffline(true)
+        let failures = await first.progressSync.reconcile(first, config: config)
+        XCTAssertFalse(failures.isEmpty)
+        let second = make(root, account, kv)
+        XCTAssertEqual(second.progressJournal.pending[config.account]?[id]?.positionMs, 72000)
+        await kv.setOffline(false)
+        try await seed(kv, "c", .init(positionMs: 120000, durationMs: 200000, updatedAtMs: 1794096416999))
+        await second.progressSync.refresh(second)
+        let own = VideoProgress.prefix + id + "/" + second.progressWriter + ".json"
+        let body = await kv.bodies[own]
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(body)).positionMs, 72000)
+        XCTAssertNil(second.progressJournal.pending[config.account]?[id])
+        try await seed(kv, "c", .init(positionMs: 0, durationMs: 200000, updatedAtMs: 1794096417001))
+        await second.progressSync.refresh(second)
+        XCTAssertEqual(second.states[id]?.position.value, 0)
+        second.savePosition(0.5, duration: 200, id: id, now: stamp)
+        let pending = try XCTUnwrap(second.progressJournal.pending[config.account]?[id])
+        XCTAssertEqual(pending.updatedAtMs, 1794096417002)
+        XCTAssertEqual(VideoPlaybackController.openTime(try XCTUnwrap(second.states[id]), recovering: 0.4), 0.4)
+        try second.acknowledgeProgress(.init(positionMs: 72000, durationMs: 200000, updatedAtMs: 1794096417000), id: id, account: config.account)
+        XCTAssertEqual(second.progressJournal.pending[config.account]?[id], pending)
+    }
+
+    @MainActor func testAFirstConnectionPreservesLocalTimestampAndAccountSwitchIsIsolated() async throws {
+        let account = Account(), kv = MemoryVideoKV(), root = try folder()
+        let a = try XCTUnwrap(account.current)
+        let b = HttpSyncConfig(baseURL: a.baseURL, token: "second", generation: 1)
+        let library = make(root, account, kv)
+        account.current = nil
+        library.savePosition(45, duration: 180, id: id, now: Date(timeIntervalSince1970: 8000))
+        account.current = a
+        await library.progressSync.refresh(library)
+        let own = VideoProgress.prefix + id + "/" + library.progressWriter + ".json"
+        let bytes = await kv.bodies[own]
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(bytes)).updatedAtMs, 8000000)
+        account.current = nil
+        library.savePosition(70, duration: 180, id: id, now: Date(timeIntervalSince1970: 9000))
+        account.current = b
+        let otherKV = MemoryVideoKV()
+        let switched = make(root, account, otherKV)
+        try await seed(otherKV, "c", .init(positionMs: 5000, durationMs: 180000, updatedAtMs: 100))
+        await switched.progressSync.refresh(switched)
+        XCTAssertEqual(switched.states[id]?.position.value, 5)
+        let writes = await otherKV.writeCount
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(switched.progressJournal.pending[a.account]?[id]?.positionMs, 70000)
+        account.current = a
+        let restored = make(root, account, kv)
+        await restored.progressSync.refresh(restored)
+        XCTAssertEqual(restored.states[id]?.position.value, 70)
+        let published = await kv.bodies[own]
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(published)).positionMs, 70000)
+    }
+
+    @MainActor func testAnEarlierPutCannotReplaceALaterSeek() async throws {
+        let kv = MemoryVideoKV(), account = Account(), library = make(try folder(), account, kv)
+        let config = try XCTUnwrap(account.current)
+        library.savePosition(70, duration: 200, id: id)
+        await kv.slowWrite()
+        let initial = Task { await library.progressSync.refresh(library) }
+        for _ in 0..<50 {
+            if await kv.writeCount > 0 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        library.savePosition(0, duration: 200, id: id)
+        await library.progressSync.refresh(library)
+        await initial.value
+        let own = VideoProgress.prefix + id + "/" + library.progressWriter + ".json"
+        let body = await kv.bodies[own], writes = await kv.writeCount
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(body)).positionMs, 0)
+        XCTAssertNil(library.progressJournal.pending[config.account]?[id])
+    }
+
+    @MainActor func testOpeningDeadlineWorksEvenWhenTransportIgnoresCancellation() async throws {
+        let kv = MemoryVideoKV(), account = Account(), library = make(try folder(), account, kv)
+        await kv.slowList()
+        let start = ContinuousClock.now
+        await library.progressSync.beforeOpening(library, id: id, budget: .milliseconds(40))
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(400))
     }
 }

@@ -260,6 +260,11 @@ final class HttpSyncManager {
             stillCurrent: { self.settings.currentConfig() == config }
         )
         guard !Task.isCancelled, settings.currentConfig() == config else { return }
+        var videoErrors: [String] = []
+        if settings === HttpSyncSettingsStore.shared, let library = VideoLibraryStore.existing {
+            videoErrors = await library.progressSync.reconcile(library, listing: mapChanges.statisticsMetadata, config: config)
+        }
+        guard !Task.isCancelled, settings.currentConfig() == config else { return }
         let readerPreferencesOutcome = await HttpReaderPreferencesLane.shared.run(transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config)) {
             self.settings.currentConfig() == config
         }
@@ -287,7 +292,7 @@ final class HttpSyncManager {
             result.downloadedBookmarks = mapChanges.downloadedBookmarks + positions.moved.count
             result.uploadedAppSettings = appSettingsOutcome.uploaded
             result.downloadedAppSettings = appSettingsOutcome.downloaded
-            result.errors = statisticsErrors + positions.errors + readerPreferencesOutcome.errors + (appSettingsOutcome.error.map { [$0] } ?? [])
+            result.errors = statisticsErrors + positions.errors + videoErrors + readerPreferencesOutcome.errors + (appSettingsOutcome.error.map { [$0] } ?? [])
             // A manga installed by a stopped or failed pass is still waiting to be shown.
             guard let revealed = await revealReadyDownloads(transport: transport, config: config) else { return }
             result.downloadedBookmarks += revealed.moved
@@ -321,7 +326,7 @@ final class HttpSyncManager {
         result.uploadedBookmarks += mapChanges.uploadedBookmarks
         guard !Task.isCancelled, settings.currentConfig() == config else { return }
         result.downloadedBookmarks += mapChanges.downloadedBookmarks + positions.moved.count
-        for error in statisticsErrors + positions.errors + readerPreferencesOutcome.errors where !result.errors.contains(error) { result.errors.append(error) }
+        for error in statisticsErrors + positions.errors + videoErrors + readerPreferencesOutcome.errors where !result.errors.contains(error) { result.errors.append(error) }
         if let error = appSettingsOutcome.error { result.errors.append(error) }
         if result.errors.isEmpty {
             do {
@@ -654,6 +659,9 @@ final class HttpSyncManager {
             // A manga left waiting by a stopped or failed pass is shown once its maps were exchanged.
             if !ready.isEmpty, settings.currentConfig() == config { HttpSyncCloudBooks.shared.reveal(ready) }
             if pollCompanionLanes {
+                if settings === HttpSyncSettingsStore.shared, let library = VideoLibraryStore.existing {
+                    library.progressSync.poll(library, listing: changes.statisticsMetadata, config: config)
+                }
                 HttpStatisticsLane.shared.poll(transport: transport, listing: changes.statisticsMetadata, scope: statisticsScope(config)) { self.settings.currentConfig() == config }
                 HttpReaderPreferencesLane.shared.poll(transport: transport, listing: changes.statisticsMetadata, scope: statisticsScope(config)) { self.settings.currentConfig() == config }
             }

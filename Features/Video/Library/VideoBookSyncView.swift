@@ -184,6 +184,7 @@ struct VideoBookSyncView: View {
             guard activeID == id, settings.currentConfig() == config else { return }
             remote.removeAll { $0.id == entry.id }
             remote.append(entry)
+            await library.progressSync.refresh(library, id: movie.id)
         }
     }
 
@@ -194,6 +195,7 @@ struct VideoBookSyncView: View {
             let download = try await store.download(item, to: folder, progress: report(id))
             try await library.install(download) { activeID == id && settings.currentConfig() == config }
             if activeID == id { missingCopies.remove(item.id) }
+            await library.progressSync.refresh(library, id: item.id)
         }
     }
 }

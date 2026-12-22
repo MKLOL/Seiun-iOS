@@ -45,7 +45,19 @@ Open the cloud button on Video. Connect a private library and choose an episode 
 device**. Confirm **Upload all three files**. On another device, open the same library, select the
 episode under **In Book Sync** and keep the sheet open until the transfer finishes. Uploading again
 updates the shared copy. Local removal leaves that copy intact. A listing fetches metadata only.
-Seiun prevents automatic screen locking during the transfer. Keep the app in the foreground. Everyone with access to the account can download its videos. Playback history stays local.
+Seiun prevents automatic screen locking during the transfer. Keep the app in the foreground. Everyone with access to the account can download its videos.
+
+With Book Sync connected, the latest playback position follows the same video across devices.
+This also works for matching local copies and linked files. Only an explicit upload transfers media.
+Pausing, leaving the player or backgrounding the app sends the latest position. Offline changes
+stay queued for the same account. A rewind on one device also moves the resume point back on the others. The player checks for a newer save before starting, with a 1.5-second offline
+fallback. A video within one second of its end starts over.
+
+Each installation writes one small JSON record per movie under
+`sync/maps/video-progress/v1/<movieId>/<writer>.json`. Position and duration use milliseconds.
+The UTC timestamp is the original save time in milliseconds since 1970. Ordinary sync uses
+the existing metadata listing and downloads only changed records for local videos. Subtitle
+timing, playback preferences and study notes stay on the device.
 
 `BookSyncVideo.swift` streams independent 32 MiB parts through the existing HTTP key-value API.
 The app sets no cap on total movie bytes. Available disk, provider quotas, network timeouts and

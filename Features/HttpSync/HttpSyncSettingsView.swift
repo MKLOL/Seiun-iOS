@@ -56,7 +56,7 @@ struct HttpSyncSettingsView: View {
                 Section {
                     Label("Reading progress syncs automatically", systemImage: "arrow.triangle.2.circlepath")
                 } footer: {
-                    Text("Page turns, reading statistics and translation replies sync while this device is connected.")
+                    Text("Page turns, video playback positions, reading statistics and translation replies sync while this device is connected.")
                 }
 
                 Section {
