@@ -40,6 +40,9 @@ import WebKit
         return true
     }
 
+    /// The page was loaded for another reason, such as a new size or chapter: nothing is left to do.
+    func loadedAgain() { waiting = false }
+
     /// The page can be seen again. True when a reload was waiting for that and is now due.
     func becameVisible() -> Bool {
         waiting && shouldReload(visible: true)

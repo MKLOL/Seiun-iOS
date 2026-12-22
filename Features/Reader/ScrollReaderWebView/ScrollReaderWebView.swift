@@ -102,6 +102,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingProgress = progress
                     context.coordinator.pendingFragment = nil
                     context.coordinator.shouldSyncProgressAfterRestore = false
+                    context.coordinator.cue?.reveal = false
                     context.coordinator.isRestoring = true
                     webView.scrollView.delegate = nil
                     webView.evaluateJavaScript("window.hoshiReader.restoreProgress(\(progress))") { _, _ in }
@@ -182,8 +183,11 @@ struct ScrollReaderWebView: UIViewRepresentable {
         var shouldSyncProgressAfterRestore = false
         private var lastProgressUpdate: CFTimeInterval = 0
         private var settledMeasurement: DispatchWorkItem?
-        var isRestoring = true
-        let recovery = LostPageRecovery()
+        var isRestoring = true {
+            // It would measure the place gone to instead of the one scrolled to.
+            didSet { if isRestoring { settledMeasurement?.cancel() } }
+        }
+        var recovery = LostPageRecovery()
         /// Counts the times the page was loaded or given a new size. What the page answers about
         /// an earlier layout no longer describes what it shows.
         private(set) var layout = 0
@@ -192,6 +196,8 @@ struct ScrollReaderWebView: UIViewRepresentable {
         private var hasDocument = false
         private var waitsForForeground = false
         private var fadesIn = true
+        /// False while a chapter loads or is laid out again, until it stands at its place.
+        private var isInPlace = false
         /// Its process ended too often for the page to be loaded again by itself.
         private var isLost = false
         /// The audiobook sentence the page has not answered for yet.
@@ -240,12 +246,13 @@ struct ScrollReaderWebView: UIViewRepresentable {
                     message.webView?.alpha = 1
                 }
                 parent.onRestoreCompleted()
+                isInPlace = true
+                if let cue { show(cue: cue) }
                 let number = layout
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                     guard let self, !self.isDismantled, self.layout == number else { return }
                     self.webView?.scrollView.delegate = self
                     self.isRestoring = false
-                    if let cue = self.cue { self.show(cue: cue) }
                 }
             }
             if message.name == "textSelected" {
@@ -354,6 +361,8 @@ struct ScrollReaderWebView: UIViewRepresentable {
             webView.scrollView.delegate = nil
             hasDocument = false
             isLost = false
+            isInPlace = false
+            recovery.loadedAgain()
             waitsForForeground = false
             fadesIn = true
             layout += 1
@@ -376,6 +385,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
             laidOutSize = size
             // There is no page left to lay out. A new size is a reason to try it once more.
             guard !isLost else { return reloadLostPage(webView) }
+            isInPlace = false
             fadesIn = false
             layout += 1
             webView.alpha = 0
@@ -386,6 +396,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
             webView.evaluateJavaScript(script) { [weak self] result, _ in
                 // A document shown as it is has no text to lay out.
                 guard let self, !self.isDismantled, self.layout == number, result as? Bool == false else { return }
+                self.isInPlace = true
                 webView.alpha = 1
                 webView.scrollView.delegate = self
                 self.isRestoring = false
@@ -710,7 +721,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         /// goes to its own place at the end, so the sentence waits for that.
         func show(cue: (id: String, reveal: Bool)) {
             self.cue = cue
-            guard !isRestoring, let webView else { return }
+            guard isInPlace, let webView else { return }
             let chapter = currentURL, number = layout
             let script = "window.hoshiReader.highlightSasayakiCue(\(javaScriptStringLiteral(cue.id)), \(cue.reveal))"
             webView.evaluateJavaScript(script) { [weak self] result, _ in
@@ -730,6 +741,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 return
             }
             shouldSyncProgressAfterRestore = true
+            cue?.reveal = false
             isRestoring = true
             webView.scrollView.delegate = nil
             let script = "window.hoshiReader.jumpToFragment(\(javaScriptStringLiteral(fragment)))"

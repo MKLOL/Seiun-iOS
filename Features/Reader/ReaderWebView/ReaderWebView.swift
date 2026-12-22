@@ -272,6 +272,7 @@ struct ReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingProgress = progress
                     context.coordinator.pendingFragment = nil
                     context.coordinator.shouldSyncProgressAfterRestore = false
+                    context.coordinator.cue?.reveal = false
                     webView.evaluateJavaScript("window.hoshiReader.restoreProgress(\(progress))") { _, _ in }
                 case .jumpToFragment(let fragment):
                     guard context.coordinator.currentURL != nil else { continue }
@@ -348,7 +349,7 @@ struct ReaderWebView: UIViewRepresentable {
         var pendingSasayakiCues: String?
         var pendingHighlights: String?
         var shouldSyncProgressAfterRestore = false
-        let recovery = LostPageRecovery()
+        var recovery = LostPageRecovery()
         /// Counts the times the page was loaded or given a new size. What the page answers about
         /// an earlier layout no longer describes what it shows.
         private(set) var layout = 0
@@ -513,6 +514,7 @@ struct ReaderWebView: UIViewRepresentable {
         func load(_ url: URL, in webView: WKWebView) {
             hasDocument = false
             isLost = false
+            recovery.loadedAgain()
             isInPlace = false
             waitsForForeground = false
             fadesIn = true
@@ -994,6 +996,7 @@ struct ReaderWebView: UIViewRepresentable {
                 return
             }
             shouldSyncProgressAfterRestore = true
+            cue?.reveal = false
             let script = "window.hoshiReader.jumpToFragment(\(javaScriptStringLiteral(fragment)))"
             webView.evaluateJavaScript(script) { _, _ in }
         }

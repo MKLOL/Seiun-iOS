@@ -487,7 +487,10 @@ window.hoshiReader = {
                     document.scrollingElement.scrollLeft = 0;
                     document.scrollingElement.scrollTop = 0;
                 }
-            }, shown);
+            });
+            // At once: an audiobook also goes on to the next chapter in the background, where no
+            // frame is drawn.
+            shown();
             return;
         }
         

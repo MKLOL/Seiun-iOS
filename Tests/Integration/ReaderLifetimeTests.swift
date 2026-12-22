@@ -2,6 +2,7 @@ import EPUBKit
 import SwiftUI
 import WebKit
 import XCTest
+import AVFoundation
 @testable import Sui_Manga
 
 nonisolated final class ReaderLifetimeTests: XCTestCase {
@@ -345,9 +346,38 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             host.view.layoutIfNeeded()
         }
 
+        /// An audiobook that has read the first of these sentences, each given by its chapter and
+        /// first character. The page follows the app's own player from here on.
+        func listen(to sentences: [(chapter: Int, start: Int)]) async throws {
+            let player: SasayakiPlayer = model.sasayakiPlayer
+            let data = SasayakiMatchData(matches: sentences.enumerated().map { index, sentence in
+                SasayakiMatch(id: "sentence\(index)", startTime: Double(index * 10), endTime: Double(index * 10 + 10), text: "",
+                              chapterIndex: sentence.chapter, start: sentence.start, length: 12)
+            }, unmatched: 0)
+            player.matchData = data
+            player.timeline = CueTimeline(match: data)
+            player.player = AVPlayer()
+            player.hasPlayedOnce = true
+            let cues = try XCTUnwrap(player.cues(for: model.index))
+            model.bridge.updateState(url: try XCTUnwrap(model.bridge.chapterURL), progress: model.currentProgress, sasayakiCues: cues)
+            _ = try await page().evaluateJavaScript("hoshiReader.applySasayakiCues(\(cues)), 0")
+            read(sentence: 0)
+        }
+
+        /// The audiobook reaches this sentence.
+        func read(sentence index: Int) {
+            model.sasayakiPlayer.currentTime = Double(index * 10 + 2)
+            model.sasayakiPlayer.delay = 0
+            deliver()
+        }
+
         /// Sends the page a command at once, as a change that SwiftUI observes does.
         func send(_ command: WebViewCommand) {
             model.bridge.send(command)
+            deliver()
+        }
+
+        func deliver() {
             model.isLoading.toggle()
             model.isLoading.toggle()
             host.view.setNeedsLayout()
@@ -909,25 +939,94 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         for (continuous, vertical) in [(false, false), (false, true), (true, false), (true, true)] {
             let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: continuous, vertical: vertical, size: sizes[0])
             defer { reader.close() }
-            _ = try await reader.page().evaluateJavaScript("hoshiReader.applySasayakiCues([{ id: 'far', start: 1500, length: 12 }]), 0")
+            try await reader.listen(to: [(0, 10), (0, 1_500)])
             for (index, moment) in [-1, 0, 20, 60].enumerated() {
                 let name = "\(continuous ? "scrolling" : "paged") \(vertical ? "vertical" : "horizontal"), \(moment) ms after the fold"
+                reader.read(sentence: 0)
                 try await reader.jump(toProgress: 0)
-                if moment < 0 { reader.send(.highlightSasayakiCue(id: "far", reveal: true)) }
+                if moment < 0 { reader.read(sentence: 1) }
                 try reader.foldNow(sizes[(index + 1) % 2])
                 if moment > 0 { try await Task.sleep(for: .milliseconds(moment)) }
-                if moment >= 0 { reader.send(.highlightSasayakiCue(id: "far", reveal: true)) }
+                if moment >= 0 { reader.read(sentence: 1) }
                 try await reader.shown()
                 try await reader.settle("the sentence's place to be saved, \(name)") { reader.model.currentProgress > 0 }
-                try await Task.sleep(for: .milliseconds(200))
+                try await Task.sleep(for: .milliseconds(300))
                 let value = try await reader.page().callAsyncJavaScript("""
-                    const cue = hoshiReader.getRect(hoshiReader.cueTargets.get('far')[0]), { width, height } = hoshiReader.viewportSize();
+                    const cue = hoshiReader.getRect(hoshiReader.cueTargets.get('sentence1')[0]), { width, height } = hoshiReader.viewportSize();
                     return [hoshiReader.calculateProgress(), cue.right > 0 && cue.left < width && cue.bottom > 0 && cue.top < height ? 1 : 0];
                     """, arguments: [:], in: nil, contentWorld: .page)
                 let shown = try XCTUnwrap(value as? [Double])
                 XCTAssertEqual(shown[1], 1, "\(name): the sentence is on another page")
                 XCTAssertEqual(shown[0], reader.model.currentProgress, accuracy: 0.002, "\(name): another place was saved than the one shown")
             }
+            // Where the reader goes meanwhile matters more than the sentence.
+            reader.read(sentence: 0)
+            try await reader.jump(toProgress: 0)
+            try reader.foldNow(sizes[1])
+            reader.read(sentence: 1)
+            reader.model.jumpToCharacter(4_200)
+            reader.deliver()
+            try await Task.sleep(for: .milliseconds(700))
+            try await reader.shown()
+            XCTAssertEqual(reader.model.currentProgress, 4_200 / 6_037, accuracy: 0.05, "\(continuous) \(vertical): the sentence took the reader away")
+            let place = try await reader.page().evaluateJavaScript("hoshiReader.calculateProgress()") as? Double ?? 0
+            XCTAssertEqual(place, 4_200 / 6_037, accuracy: 0.05, "\(continuous) \(vertical): the sentence took the page away")
+        }
+    }
+
+    /// In the background no frame is drawn. The next chapter of an audiobook must open there all the
+    /// same, or the reading place stops following the audio until the app is in front again.
+    @MainActor func testAnAudiobookGoesOnToTheNextChapterWhereNoFrameIsDrawn() async throws {
+        for continuous in [false, true] {
+            let name = continuous ? "scrolling" : "paged"
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter, Self.ordinaryChapter], continuous: continuous, vertical: false, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            try await reader.listen(to: [(0, 10), (1, 10), (1, 1_800)])
+            try reader.page().configuration.userContentController.addUserScript(
+                WKUserScript(source: "window.requestAnimationFrame = () => 0", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            reader.read(sentence: 1)
+            XCTAssertEqual(reader.model.index, 1, name)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !reader.model.isLoading && !reader.model.sasayakiPlayer.chapterTransition }, object: nil)
+            await fulfillment(of: [ready], timeout: 10)
+            reader.read(sentence: 2)
+            try await reader.settle("the place of the next sentence, \(name)") { reader.model.currentProgress > 0.2 }
+        }
+    }
+
+    /// A place measured after the last step of a scroll is out of date once the reader went
+    /// elsewhere or the page has a new size.
+    @MainActor func testALateMeasurementOfAScrollDoesNotCountElsewhere() async throws {
+        let paragraph = "<p>" + String(repeating: "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。", count: 60) + "</p>"
+        for wait in [0, 30] {
+            let reader = try await OpenBook(chapters: [paragraph + "<p id=\"target\">ここがもくてきちです。</p>" + paragraph], continuous: true, vertical: false,
+                                            size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            func scrollOn() async throws {
+                let scroll = try reader.page().scrollView
+                for _ in 0..<10 {
+                    scroll.contentOffset.y += 12
+                    try await Task.sleep(for: .milliseconds(16))
+                }
+                try await Task.sleep(for: .milliseconds(wait))
+            }
+            try await reader.scroll(views: 1)
+            let link = try XCTUnwrap(URL(string: reader.root.appendingPathComponent("chapter0.xhtml").absoluteString + "#target"))
+            let start = reader.model.currentProgress
+            XCTAssertTrue(reader.model.jumpToLink(link))
+            try await reader.settle("the link's target") { reader.model.currentProgress != start && !reader.model.isLoading }
+            try await Task.sleep(for: .milliseconds(300))
+            try await scrollOn()
+            reader.model.navigateBackwards()
+            reader.deliver()
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertNotNil(reader.model.forwardTarget, "\(wait) ms after a scroll: the way forward is gone")
+
+            try await scrollOn()
+            let place = reader.model.currentProgress
+            try reader.foldNow(CGSize(width: 640, height: 420))
+            try await Task.sleep(for: .milliseconds(500))
+            try await reader.shown()
+            XCTAssertEqual(reader.model.currentProgress, place, "\(wait) ms after a scroll: a fold moved the saved place")
         }
     }
 
@@ -1036,7 +1135,9 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             if continuous { try await reader.scroll(views: 2) } else { try await reader.turnPage(); try await reader.turnPage() }
             let page = try reader.page(), saved = reader.model.currentProgress
             guard page.responds(to: end) else { return print("no test switch for ending the page process") }
-            let recovery = continuous ? try reader.scrollCoordinator().recovery : try reader.pageCoordinator().recovery
+            var time: TimeInterval = 100
+            let recovery = LostPageRecovery(clock: { time })
+            if continuous { try reader.scrollCoordinator().recovery = recovery } else { try reader.pageCoordinator().recovery = recovery }
             while recovery.shouldReload(visible: true) {}
             page.perform(end)
             try await Task.sleep(for: .milliseconds(700))
@@ -1049,6 +1150,8 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             XCTAssertEqual(reader.model.currentProgress, saved, name)
             let place = try await reader.place()
             XCTAssertGreaterThan(place, 100, "\(name): it must open at the saved place")
+            time += 31
+            XCTAssertFalse(recovery.becameVisible(), "\(name): it would be loaded once more when the app is opened again")
         }
     }
 
