@@ -8,6 +8,22 @@ import ViewerCore
 nonisolated struct VideoProgressJournal: Codable {
     var owners: [String: String] = [:]
     var pending: [String: [String: VideoProgress]] = [:]
+    // Acknowledged positions for inactive libraries. Older snapshots have no such entries.
+    private var inactive: [String: [String: VideoProgress]]?
+
+    func position(_ id: String, account: String) -> VideoProgress? {
+        pending[account]?[id] ?? inactive?[account]?[id]
+    }
+
+    mutating func activate(_ account: String, id: String, replacing state: MovieState) {
+        guard owners[id] != account else { return }
+        if let previous = owners[id], pending[previous]?[id] == nil, let point = VideoProgress.saved(state) {
+            if inactive == nil { inactive = [:] }
+            inactive?[previous, default: [:]][id] = point
+        }
+        inactive?[account]?[id] = nil
+        owners[id] = account
+    }
 }
 
 @MainActor final class VideoProgressSync {

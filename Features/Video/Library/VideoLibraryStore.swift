@@ -237,52 +237,62 @@ final class VideoLibraryStore {
         }
     }
 
-    func state(for movie: LocalMovie) -> MovieState { states[movie.id] ?? MovieState(id: movie.id, title: movie.title) }
+    func state(for movie: LocalMovie) -> MovieState {
+        let state = states[movie.id] ?? MovieState(id: movie.id, title: movie.title)
+        return scoped(state, account: progressSync.config?.account)
+    }
+
+    /// Project the active library before network access, including the list and
+    /// a paused player restored while offline. An empty library starts at zero.
+    private func scoped(_ stored: MovieState, account: String?) -> MovieState {
+        guard let account, let owner = progressJournal.owners[stored.id], owner != account else { return stored }
+        var state = stored
+        if let point = progressJournal.position(stored.id, account: account) {
+            point.apply(to: &state)
+        } else {
+            state.position = Versioned(0, writer: "book-sync")
+        }
+        return state
+    }
 
     /// A playback checkpoint and its upload intent must hit disk together.
-    func savePosition(_ time: Double, duration: Double, id: String, now: Date = Date()) {
-        guard var state = states[id], !writesBlocked else { return }
-        let account = progressSync.config?.account ?? progressJournal.owners[id]
+    func savePosition(_ time: Double, duration: Double, id: String, now: Date = Date(), sessionAccount: String? = nil) {
+        guard let stored = states[id], !writesBlocked else { return }
+        let account = sessionAccount ?? progressSync.config?.account ?? progressJournal.owners[id]
+        var state = scoped(stored, account: account)
         var date = now
-        if progressJournal.owners[id] == account, let previous = VideoProgress.saved(state) {
+        if let previous = VideoProgress.saved(state) {
             date = max(date, Date(timeIntervalSince1970: Double(previous.updatedAtMs + 1) / 1000))
         }
         state.position = Versioned(time, date: date, writer: writer)
         if duration > 0 { state.duration = Versioned(duration, date: date, writer: writer) }
         guard let point = VideoProgress.saved(state) else { return }
-        states[id] = state
-        // Before the first connection these are unclaimed local positions. After
-        // a disconnect, don't silently migrate the old library's position to a new one.
         if let account {
-            progressJournal.owners[id] = account
+            progressJournal.activate(account, id: id, replacing: stored)
             progressJournal.pending[account, default: [:]][id] = point
         }
+        states[id] = state
         persist()
     }
 
     /// Re-read local state after network awaits. A remote edit updates only the two playback fields.
     func mergeProgress(_ remote: VideoProgress?, id: String, account: String) throws {
-        guard var state = states[id], !writesBlocked else { return }
+        guard let stored = states[id], !writesBlocked else { return }
         let owner = progressJournal.owners[id]
-        let pending = progressJournal.pending[account]?[id]
-        let local = owner == nil || owner == account ? VideoProgress.saved(state) : pending
-        if owner != account, let pending, remote.map({ $0 <= pending }) ?? true {
-            pending.apply(to: &state)
-            states[id] = state
-            progressJournal.owners[id] = account
-            if pending == remote { progressJournal.pending[account]?[id] = nil }
-        } else if let remote, remote.valid(), local.map({ $0 < remote }) ?? true {
+        var state = scoped(stored, account: account)
+        let local = VideoProgress.saved(state)
+        let remote = remote.flatMap { $0.valid() ? $0 : nil }
+        if let remote, local.map({ $0 < remote }) ?? true {
             remote.apply(to: &state)
-            states[id] = state
-            progressJournal.owners[id] = account
             progressJournal.pending[account]?[id] = nil
-        } else if owner == nil, let local {
-            // Upgrade a pre-sync position with its original date, never the time of this sync.
-            progressJournal.owners[id] = account
-            if local != remote { progressJournal.pending[account, default: [:]][id] = local }
-        } else if let pending, pending == remote {
+        } else if let local, local == remote, progressJournal.pending[account]?[id] == local {
             progressJournal.pending[account]?[id] = nil
+        } else if owner != account, let local {
+            // Adopt pre-sync positions once, with the original playback date.
+            if owner == nil && local != remote { progressJournal.pending[account, default: [:]][id] = local }
         } else { return }
+        progressJournal.activate(account, id: id, replacing: stored)
+        states[id] = state
         try persistForSync()
     }
 

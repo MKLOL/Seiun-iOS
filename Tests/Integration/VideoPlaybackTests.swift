@@ -1368,6 +1368,61 @@ nonisolated final class VideoPositionSyncTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(published)).positionMs, 70000)
     }
 
+    @MainActor func testEmptyAccountNeverOpensOrPublishesAnotherLibrarysPosition() async throws {
+        let a = Account(), root = try folder(), kv = MemoryVideoKV()
+        let library = make(root, a, kv)
+        let original = try XCTUnwrap(a.current)
+        let movie = try XCTUnwrap(library.movies.first)
+        library.savePosition(145, duration: 180, id: id)
+        await library.progressSync.refresh(library)
+        let other = HttpSyncConfig(baseURL: original.baseURL, token: "second", generation: 1)
+        a.current = other
+        // Check the library row *before* a network response and the restored paused frame.
+        XCTAssertEqual(library.state(for: movie).position.value, 0)
+        XCTAssertEqual(VideoPlaybackController.openTime(library.state(for: movie), recovering: 145), 0)
+        let empty = MemoryVideoKV(), switched = make(root, a, empty)
+        await switched.progressSync.beforeOpening(switched, id: id)
+        XCTAssertEqual(VideoProgress.resumeTime(switched.state(for: movie)), 0)
+        let writes = await empty.writeCount
+        XCTAssertEqual(writes, 0)
+        switched.savePosition(5, duration: 180, id: id)
+        await switched.progressSync.refresh(switched)
+        let own = VideoProgress.prefix + id + "/" + switched.progressWriter + ".json"
+        let body = await empty.bodies[own]
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(body)).positionMs, 5000)
+        a.current = original
+        let offline = make(root, a, kv)
+        await kv.setOffline(true)
+        await offline.progressSync.beforeOpening(offline, id: id)
+        XCTAssertEqual(offline.state(for: movie).position.value, 145)
+        XCTAssertEqual(VideoPlaybackController.openTime(offline.state(for: movie), recovering: 5), 145)
+        a.current = other
+        XCTAssertEqual(offline.state(for: movie).position.value, 5)
+    }
+
+    @MainActor func testOfflineAccountSwitchRestoresPendingSeekFromTheRightLibrary() async throws {
+        let account = Account(), kv = MemoryVideoKV(), root = try folder()
+        let first = make(root, account, kv)
+        let movie = try XCTUnwrap(first.movies.first)
+        let a = try XCTUnwrap(account.current)
+        first.savePosition(78, duration: 180, id: id)
+        account.current = HttpSyncConfig(baseURL: a.baseURL, token: "second", generation: 1)
+        let second = make(root, account, kv)
+        await kv.setOffline(true)
+        await second.progressSync.beforeOpening(second, id: id)
+        XCTAssertEqual(second.state(for: movie).position.value, 0)
+        second.savePosition(4, duration: 180, id: id)
+        account.current = a
+        let reloaded = make(root, account, kv)
+        XCTAssertEqual(reloaded.state(for: movie).position.value, 78)
+        await kv.setOffline(false)
+        await reloaded.progressSync.refresh(reloaded)
+        let own = VideoProgress.prefix + id + "/" + reloaded.progressWriter + ".json"
+        let body = await kv.bodies[own]
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(body)).positionMs, 78000)
+    }
+
+
     @MainActor func testAnEarlierPutCannotReplaceALaterSeek() async throws {
         let kv = MemoryVideoKV(), account = Account(), library = make(try folder(), account, kv)
         let config = try XCTUnwrap(account.current)

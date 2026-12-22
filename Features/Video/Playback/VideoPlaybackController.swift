@@ -164,6 +164,7 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private var previousSubtitleTarget: Double?
     @ObservationIgnored private var lastSavedTime = -1.0
     @ObservationIgnored private var seekRevision = 0
+    @ObservationIgnored private var playbackAccount: String?
     private var timer: Timer?
     private var audioSelectionApplied = false
     private(set) var audioTrackRevision = 0
@@ -235,6 +236,9 @@ final class VideoPlaybackController: NSObject {
         let waitForOpenedPlayer: @MainActor @Sendable () async -> Void = { [openedPlayer = player] in
             await Self.waitForStop(openedPlayer)
         }
+        let account = store.progressSync.config?.account ?? store.progressJournal.owners[movie.id]
+        let position = playbackAccount == account ? position : nil
+        playbackAccount = account
         let state = store.state(for: movie)
         let openingSeekRevision = seekRevision
         duration = state.duration.value
@@ -1033,7 +1037,7 @@ final class VideoPlaybackController: NSObject {
         guard force || (resumeTime == nil && pendingSeek == nil),
               duration > 0 || time > 0 || lastSavedTime > 0, abs(time - lastSavedTime) > 0.05 else { return }
         lastSavedTime = time
-        store.savePosition(time, duration: duration, id: movie.id)
+        store.savePosition(time, duration: duration, id: movie.id, sessionAccount: playbackAccount)
         logStatus("playback.progress_saved")
     }
     private static func isStopped(_ player: VLCMediaPlayer) -> Bool {
