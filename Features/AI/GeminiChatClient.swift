@@ -92,7 +92,9 @@ nonisolated struct GeminiChatClient {
     }
 
     /// The reasons that a filter ended a reply, from the API's FinishReason.
-    private static let filterReasons: Set<String> = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]
+    private static let filterReasons: Set<String> = ["SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "ESCALATION"]
+    /// The reasons that a reply is as long as it was allowed to be.
+    private static let lengthReasons: Set<String> = ["MAX_TOKENS", "CONTINUATION"]
 
     static func parseResponse(_ data: Data) throws -> String {
         guard let decoded = try? JSONDecoder().decode(GenerateResponse.self, from: data) else {
@@ -105,14 +107,19 @@ nonisolated struct GeminiChatClient {
             }
         }
         reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        if decoded.candidates.contains(where: { $0.finishReason == "MAX_TOKENS" }) {
+        let reasons = decoded.candidates.compactMap(\.finishReason)
+        if reasons.contains(where: lengthReasons.contains) {
             guard let marked = CloudChat.markCutOff(reply) else { throw GeminiError(message: CloudChat.cutOffBeforeAnswer) }
             return marked
         }
         // What a filter left of a reply must not pass for the whole one. A blocked request has no
         // candidate at all, only the reason for that.
-        if decoded.promptFeedback?.blockReason != nil || decoded.candidates.contains(where: { $0.finishReason.map(Self.filterReasons.contains) ?? false }) {
+        if decoded.promptFeedback?.blockReason != nil || reasons.contains(where: filterReasons.contains) {
             throw GeminiError(message: "Google (Gemini) declined to answer this request.")
+        }
+        // Every other reason names something that went wrong.
+        if let reason = reasons.first(where: { $0 != "STOP" && $0 != "FINISH_REASON_UNSPECIFIED" }) {
+            throw GeminiError(message: CloudChat.endedEarly("Google (Gemini)", reason))
         }
         guard !reply.isEmpty else {
             throw GeminiError(message: "Google (Gemini) returned an empty response.")

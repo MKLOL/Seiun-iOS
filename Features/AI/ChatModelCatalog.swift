@@ -208,6 +208,11 @@ nonisolated enum CloudChat {
     /// Shown when a length limit ended a reply before any of the answer was written.
     static let cutOffBeforeAnswer = "The reply reached the model's length limit before it gave an answer."
 
+    /// Shown for a reply that something other than the model or a length limit ended.
+    static func endedEarly(_ service: String, _ reason: String) -> String {
+        "\(service) stopped before the reply was complete (\(reason)). Try again."
+    }
+
     /// A reply that a length limit cut short says so, wherever it is shown, saved or synced, and
     /// so never passes for a complete one. Nil when it ends before the answer begins.
     static func markCutOff(_ reply: String) -> String? {

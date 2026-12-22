@@ -165,13 +165,19 @@ nonisolated struct OpenAiChatClient {
             throw OpenAiError(message: "Could not read the \(serviceName) response.")
         }
         let content = response.choices.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if response.choices.first?.finishReason == "length" {
+        let reason = response.choices.first?.finishReason
+        if reason == "length" {
             guard let marked = CloudChat.markCutOff(content ?? "") else { throw OpenAiError(message: CloudChat.cutOffBeforeAnswer) }
             return marked
         }
         // What a filter left of a reply must not pass for the whole one.
-        if response.choices.first?.finishReason == "content_filter" {
+        if reason == "content_filter" || response.choices.first?.message?.refusal?.isEmpty == false {
             throw OpenAiError(message: "\(serviceName) declined to answer this request.")
+        }
+        // DeepSeek's reasons for an interrupted reply. Compatible services have names of their own
+        // for a complete one, so an unknown reason is not taken for a failure.
+        if let reason, ["insufficient_system_resource", "aborted"].contains(reason) {
+            throw OpenAiError(message: CloudChat.endedEarly(serviceName, reason))
         }
         guard let content, !content.isEmpty else {
             throw OpenAiError(message: "\(serviceName) returned an empty response.")
@@ -254,6 +260,7 @@ nonisolated struct OpenAiChatClient {
 
     private struct ChoiceMessage: Decodable {
         let content: String?
+        let refusal: String?
     }
 
     private struct ErrorEnvelope: Decodable {

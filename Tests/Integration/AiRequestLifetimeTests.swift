@@ -102,7 +102,7 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
 
     /// Every provider reports in its own way that a reply ended at a length limit or in a safety
     /// filter. The first is shown and saved with a note, unless no answer had begun; the second is
-    /// always an error.
+    /// always an error, and so is a reply that a failure of the service ended.
     @MainActor func testAReplyCutOffAtALengthLimitSaysSoAndIsSavedThatWay() async throws {
         func anthropic(_ text: String, _ reason: String) throws -> String {
             try AnthropicChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
@@ -116,10 +116,10 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
             try GeminiChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
                 "candidates": [["content": text.isEmpty ? ["role": "model"] : ["parts": [["text": text]]], "finishReason": reason]]]))
         }
-        let clients: [(name: String, parse: (String, String) throws -> String, complete: String, limits: [String], filters: [String])] = [
-            ("Anthropic", anthropic, "end_turn", ["max_tokens", "model_context_window_exceeded"], ["refusal"]),
-            ("OpenAI", openAi, "stop", ["length"], ["content_filter"]),
-            ("Gemini", gemini, "STOP", ["MAX_TOKENS"], ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]),
+        let clients: [(name: String, parse: (String, String) throws -> String, complete: String, limits: [String], filters: [String], failures: [String])] = [
+            ("Anthropic", anthropic, "end_turn", ["max_tokens", "model_context_window_exceeded"], ["refusal"], []),
+            ("OpenAI", openAi, "stop", ["length"], ["content_filter"], ["insufficient_system_resource", "aborted"]),
+            ("Gemini", gemini, "STOP", ["MAX_TOKENS", "CONTINUATION"], ["SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "ESCALATION"], ["OTHER", "MALFORMED_RESPONSE"]),
         ]
         for client in clients {
             XCTAssertEqual(try client.parse("The cat sleeps.", client.complete), "The cat sleeps.", client.name)
@@ -143,6 +143,16 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
                     }
                 }
             }
+            for failure in client.failures {
+                XCTAssertThrowsError(try client.parse("The cat", failure), "\(client.name), \(failure)") { error in
+                    XCTAssertTrue(error.localizedDescription.contains("before the reply was complete (\(failure))"), "\(client.name): \(error.localizedDescription)")
+                }
+            }
+        }
+        // A compatible service's own name for a complete reply, and OpenAI's words for a refusal.
+        XCTAssertEqual(try openAi("The cat sleeps.", "eos"), "The cat sleeps.")
+        XCTAssertThrowsError(try OpenAiChatClient.parseResponse(Data(#"{"choices": [{"message": {"content": null, "refusal": "I can't help with that."}, "finish_reason": "stop"}]}"#.utf8))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("declined to answer"), error.localizedDescription)
         }
         // Gemini answers a blocked request without any candidate.
         XCTAssertThrowsError(try GeminiChatClient.parseResponse(Data(#"{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}"#.utf8))) { error in
