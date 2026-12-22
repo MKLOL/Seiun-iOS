@@ -1312,3 +1312,46 @@ Completed a full four-domain whole-app review plus live foldable testing on the 
 - **iPhone 18 Pro (iOS 27.3) Release Gate (`tools/test_ios_parity.py`, exit 0):** 20 / 20 `sync-test-server`, 108 / 108 `Tests/Regression`, 461 / 461 hosted `HoshiReaderTests` (0 skips), 16 / 16 UI release gate.
 - **iPad mini (A20 Pro, iOS 27.3) UI Sweep:** 10 / 10 passed + 1 expected `XCTSkip` (`IPhoneDuoUITests` on hinge-less iPad), 0 failures.
 - **Release `generic/platform=iOS` (`CODE_SIGNING_ALLOWED=NO`):** `BUILD SUCCEEDED`, `builtin-validationUtility -validate-for-store` passed, 0 app / `ViewerCore` / `EPUBKit` Swift compiler warnings, `Info.plist` & `PrivacyInfo.xcprivacy` linted OK.
+
+## 2026-12-21 — Three-reviewer bug pass, fixes, and a second review (Claude)
+
+Three independent reviewers went over the readers, media, sync, storage and layout code on `claude/video-immersion` at `b48fc7b`. Their findings, including the ones they could not prove, were fixed in small commits, and the fixes are listed in `docs/CHANGELOG.md`. The fixes have tests that fail without them. Three other reviewers then checked the fixes; what they found is fixed and tested too.
+
+### Behaviour that changed
+
+- **Deleting and re-importing.** A deletion is queued for the account it was made under. Deletions made while signed out no longer reach a server, and pending deletions written by older builds are ignored. Importing a book that sync already installed adds no second copy; for an EPUB the app says so.
+- **Backups.** A restore keeps this device's intact copy when the backup's copy is damaged, and names what it could not restore. Restored books come back on other devices.
+- **Reading positions.** Both EPUB layouts save the place inside a long paragraph; characters are counted as before and as on Android. On the last two-page spread a manga counts as finished, and it still reopens at the page it was left on. If the spread was reached by unfolding, rotating or reopening, one more swipe forward finishes it. It is not done on the size change, because an iPad also rotates the app in the background for its previews.
+- **AI replies** that hit a length limit end with a note, in the history and on other devices too. If no answer had begun, that is an error.
+- **Video.** Playback pauses when headphones are removed and for calls. A partial translated SRT that fits two lines spoken at once is refused. A video or subtitle that could not be imported stays in `Documents/Inbox`.
+- **Finished audiobooks and videos** start over on the next press.
+
+### Found by the second review
+
+- A place in a video could be lost after leaving the app: VLC sometimes stops the paused preview, and the new "finished" flag took that for the end of the movie.
+- VLC sometimes never reports that an old player stopped (5 of about 87 tries at the end of a movie; older than this work). Opening the next player, and giving a drive back, now wait 3 seconds at most. `testFinishedVideoStartsOverOnTheFirstPlayAfterLeavingTheApp` failed 2 of 14 runs because of it and passed 16 of 16 afterwards.
+- A statistics month was marked as applied although one book's rows could not be saved, a clock running behind re-dated reader settings, and a damaged backup copy could replace an intact book.
+- The audiobook could still save one chapter's progress in the next, and a scrolling book with furigana slipped back a line on each reopening.
+
+### Verification (simulators, iOS 27.3)
+
+| Suite | iPhone | iPad mini (A17 Pro) | iPhone Duo |
+|---|---|---|---|
+| Release-gate UI tests | 20 / 20 | 20 / 20 | 29 / 29 (9 fold tests) |
+| Hosted tests | 577 / 577 with the sync server | 576 / 577 (note) | 577 / 577 |
+
+On iPad mini and Duo the server scenarios ran apart from the rest, on both at once. On the iPad `testForegroundPollNeverStallsTheMainThreadWithALargeLibrary` failed twice, each time on another check: first a page turn took 8.22 ms of main-thread time (limit 8), then, alone, the page turn took 5.80 ms but scrolling the shelf had a 116 ms gap (limit 100). The scrolling gap also occurs without this work (see the open points); the page turn was not timed on an iPad before it. Page turns took 5.3–6.4 ms before this work and 5.5–5.9 ms on iPhone and Duo after it. Three tests that need the internet or a speech recording are left out, as in the gate.
+
+`Libraries/ViewerCore` 96 / 96, `tools/sync-test-server` 20 / 20, `Tests/Regression` 109 / 109. The suites ran separately, not through one `tools/test_ios_parity.py` call. That gate now also requires the four new Duo fold tests, and its UI limit is 1,800 seconds.
+
+The iPad pinch problem recorded on 2026-11-09 looks like the simulator's: it ignores small pinches, in Safari too. The tests now pinch harder until the page zooms, and pass there.
+
+### Still open
+
+- **The first shelf scroll after a large sync drops frames on the iPad simulator.** Fresh launches with 80 books just synced had a longest gap of 83, 83 and 100 ms at `b48fc7b` and 83 and 83 ms with the fixes, against a limit of 100, so the timing test fails there now and then. It had also failed on the Duo at `b48fc7b` (166 ms, Statistics). Without a sync just before, 12 launches of each version had the same median (66 ms) and maximum (71 ms). The cause was not looked for, and the limit was not changed. The 8.22 ms page turn was seen once; its cause is unknown.
+- Nothing here ran on a physical device. Real headphone removal, calls, unplugging a drive during playback, and folding a real Duo are untested.
+- The orientation check in `VideoPlayerChrome.swift` treats a narrow Split View window on the Duo as a folded one. iOS ignores supported orientations on the inner display, so no effect is expected; it was left alone.
+- Reopening a paged book after a fold takes 1.0–1.4 s, most of it one page load.
+- A fold during a link jump within one chapter still loses the link's target. Switching between paged and scrolling can step back up to a page, because the layouts break lines differently.
+- AI replies that a safety filter stopped partway still look complete.
+- Android was not touched. It probably has the same problem with deletions queued under another account.
