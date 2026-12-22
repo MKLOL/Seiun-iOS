@@ -59,6 +59,13 @@
 
 ### Fixed
 
+- EPUBs keep your place inside a long paragraph when the device is folded, unfolded or rotated, or the book is opened again. Both layouts could go back to the paragraph's first line or skip the rest of it.
+- Turning the page as a chapter changes no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.
+- Following a link while folding or unfolding opens the link's target, not only its chapter.
+- iPhone Duo: a book fills the inner display after unfolding, Popup Cards settings and the reading heatmap follow the window, and the keyboard stays in Go to page.
+- A manga that ends on a two-page spread counts as finished there. Tapping a manga bubble opens the one under your finger, not a smaller one beside it.
+- AI replies that were cut off at the model's length limit say so, and a fresh translation that fails says that instead of showing the old one again.
+- A file opened from another app no longer waits until the app is restarted if a reader could not be shown over a closing sheet.
 - Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; for an EPUB the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
 - Books deleted while signed out, or under another sync account, are no longer deleted from the account you connect next. A book another device imported after you deleted it here comes back instead of being deleted again.
 - A backup can be restored when it holds a book that was still syncing, or a damaged one. The rest is restored, damaged books are named, and an intact copy on this device is kept in their place. Backups also leave out partial downloads, which could be gigabytes.
@@ -74,7 +81,7 @@
 - Storage Cleanup also finds what interrupted EPUB, link and Anki imports and interrupted book syncs leave behind.
 - Video pauses when headphones are removed and for a call, and continues after the call if iOS says so. It used to play on through the speaker.
 - Uploading a large video to the library account no longer uses as much memory as the video's size, which closed the app.
-- A finished video or audiobook plays again from the start. A finished audiobook also lets other audio resume.
+- A finished video or audiobook plays again from the start on the first press. A finished audiobook also lets other audio resume, and its button no longer stays on "playing" after headphones are removed.
 - Translated subtitles made from a file whose numbering starts at 0 or skips empty lines are accepted. A partial translation that could belong to either of two lines spoken at once is refused with an explanation instead of being guessed.
 - Episodes whose ASS or WebVTT lines contain a blank line can be uploaded, and positioning tags no longer appear in SRT and WebVTT lines.
 - A video or subtitle opened from another app stays available until it has really been imported.
