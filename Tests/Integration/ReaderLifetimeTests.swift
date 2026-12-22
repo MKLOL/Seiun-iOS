@@ -247,6 +247,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
     @MainActor private final class OpenBook {
         let model: ReaderViewModel
         let root: URL
+        private let config: UserConfig
         private let book: BookMetadata
         private let window: UIWindow
         private let host: UIHostingController<AnyView>
@@ -266,6 +267,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             UserDefaults.standard.set(vertical, forKey: "verticalWriting")
             UserDefaults.standard.set(22, forKey: "fontSize")
             ReaderPreferencesStore.shared.reset()
+            config = UserConfig()
             book = BookMetadata(title: "Open book", cover: nil, folder: folder.lastPathComponent, lastAccess: .now, contentType: .epub)
             model = ReaderViewModel(book: book, document: try EPUBParser().parse(documentAt: folder), rootURL: folder,
                 enableStatistics: false, autostartStatistics: false, showSentenceTranslations: false,
@@ -274,7 +276,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             previous = scene.windows.first(where: \.isKeyWindow)
             window = UIWindow(windowScene: scene)
             let container = UIViewController()
-            host = UIHostingController(rootView: AnyView(ReaderView(viewModel: model).environment(UserConfig())))
+            host = UIHostingController(rootView: AnyView(ReaderView(viewModel: model).environment(config)))
             container.addChild(host)
             host.view.frame = CGRect(origin: .zero, size: size)
             container.view.addSubview(host.view)
@@ -415,6 +417,17 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             model.currentProgress = progress
             try await settle("the page to go there") { try await self.place() < 200 }
             try await Task.sleep(for: .milliseconds(150))
+        }
+
+        /// Switches the open book between pages and scrolling, as the Appearance sheet does.
+        func setContinuous(_ value: Bool) async throws {
+            config.continuousMode = value
+            try await settle("the other kind of page") {
+                self.host.view.layoutIfNeeded()
+                return (try? self.page().navigationDelegate is ScrollReaderWebView.Coordinator) == value
+            }
+            try await shown()
+            try await Task.sleep(for: .milliseconds(200))
         }
 
         /// Turns the page as a swipe does and waits for the new place to be saved.
@@ -644,6 +657,30 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             }
             // The first reopening can settle on a whole line.
             XCTAssertEqual(Double(counts[6]), Double(counts[1]), accuracy: 5, "\(name): \(counts)")
+        }
+    }
+
+    /// Pages begin at other places than a scrolled view, so a switch can show up to a page of what
+    /// came before. Switching to and fro without reading must not add up, nor move the saved place.
+    @MainActor func testSwitchingBetweenPagesAndScrollingDoesNotMoveThePlace() async throws {
+        for vertical in [false, true] {
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: false, vertical: vertical, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            for _ in 0..<4 { try await reader.turnPage() }
+            let saved = reader.model.currentProgress, paged = try await reader.place()
+            XCTAssertGreaterThan(saved, 0.05)
+            var pagedPlaces: [Int] = [], scrolled: [Int] = []
+            for _ in 0..<3 {
+                try await reader.setContinuous(true)
+                scrolled.append(try await reader.place())
+                XCTAssertEqual(reader.model.currentProgress, saved, "scrolling saved a place nobody went to")
+                try await reader.setContinuous(false)
+                pagedPlaces.append(try await reader.place())
+                XCTAssertEqual(reader.model.currentProgress, saved, "the pages saved a place nobody went to")
+            }
+            print("switching \(vertical ? "vertical" : "horizontal"): page \(paged), then pages \(pagedPlaces), scrolled \(scrolled)")
+            XCTAssertEqual(pagedPlaces, Array(repeating: paged, count: 3), "\(vertical ? "vertical" : "horizontal")")
+            XCTAssertEqual(Set(scrolled).count, 1, "\(vertical ? "vertical" : "horizontal"): \(scrolled)")
         }
     }
 
