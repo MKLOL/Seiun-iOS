@@ -112,7 +112,7 @@ def main():
         with sync_server() as (base, token), log.open("w") as output:
             # xcodebuild hands TEST_RUNNER_ variables to the UI test runner without the prefix.
             ui_env = dict(env, TEST_RUNNER_HOSHI_KV_BASE_URL=base, TEST_RUNNER_HOSHI_KV_TOKEN=token)
-            ui = subprocess.run(command, cwd=ROOT, env=ui_env, stdout=output, stderr=subprocess.STDOUT, check=False, timeout=900)
+            ui = subprocess.run(command, cwd=ROOT, env=ui_env, stdout=output, stderr=subprocess.STDOUT, check=False, timeout=1800)
         output = log.read_text()
         required = (("PodcastTranscriptUITests", "testTimestampPlaybackWordLookupEnglishAndFollowing"), ("PodcastTranscriptUITests", "testReaderAppearanceIsAvailableInsideTranscript"), ("StatisticsSyncUITests", "testSyncedActivityStreakControlsRetainedHistoryAndTrends"), ("CloudMangaDownloadUITests", "testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage"), ("ZoomPopupUITests", "testUltraThinActionButtonsStayVisibleAndTappable"), ("ZoomPopupUITests", "testSelectionRectStaysNearZoomedMangaTap"), ("ZoomPopupUITests", "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide"), ("BookshelfNavigationUITests", "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations"), ("BookshelfNavigationUITests", "testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions"), ("VideoPlayerUITests", "testVideoPlaysAndASubtitleWordOpensTheDictionary"))
         required += (
@@ -128,6 +128,10 @@ def main():
                 "testMangaReaderAndPopupSurviveLiveFoldUnfoldAndRotation",
                 "testVideoPlayerRotationAndLiveFoldUnfold",
                 "testPodcastTranscriptAndControlsSurviveLiveFoldUnfold",
+                "testScrollingBookKeepsItsPlaceInsideALongParagraphAcrossFold",
+                "testBookFillsTheInnerDisplayAfterUnfolding",
+                "testPopupCardSettingsFollowALiveFold",
+                "testGoToPageKeepsItsKeyboardAcrossFold",
             ))
         passed = all(any(suite in line and method in line and "passed" in line
                          for line in output.splitlines()) for suite, method in required)
