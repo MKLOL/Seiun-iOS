@@ -80,14 +80,29 @@ public enum Furigana {
         }
         return min(string.length, cursor + remaining)
     }
+    /// Imported readings use UTF-16 offsets. Check bounds before adding, and keep
+    /// only nonoverlapping spans that identify complete characters in the source.
+    public static func validReadings(_ readings: [SubtitleReading], in input: String) -> [SubtitleReading] {
+        let count = input.utf16.count
+        var cursor = 0
+        return readings.sorted { $0.offset < $1.offset }.filter { annotation in
+            let start = annotation.offset, length = annotation.surface.utf16.count
+            guard start >= cursor, length > 0, start <= count, length <= count - start,
+                  let range = Range(NSRange(location: start, length: length), in: input),
+                  range.lowerBound.samePosition(in: input) != nil,
+                  range.upperBound.samePosition(in: input) != nil,
+                  input[range] == annotation.surface else { return false }
+            cursor = start + length
+            return true
+        }
+    }
+
     public static func tokens(_ input: String, readings: [SubtitleReading] = []) -> [RubyToken] {
         let string = input as NSString
         if !readings.isEmpty {
             var result: [RubyToken] = [], cursor = 0
-            for annotation in readings.sorted(by: { $0.offset < $1.offset }) {
+            for annotation in validReadings(readings, in: input) {
                 let start = annotation.offset, length = annotation.surface.utf16.count
-                guard start >= cursor, length > 0, start + length <= string.length,
-                      string.substring(with: NSRange(location: start, length: length)) == annotation.surface else { continue }
                 if start > cursor { result += tokens(string.substring(with: NSRange(location: cursor, length: start - cursor))).map { RubyToken(surface: $0.surface, reading: $0.reading, offset: $0.offset + cursor, isAutomaticReading: $0.isAutomaticReading) } }
                 result.append(RubyToken(surface: annotation.surface, reading: annotation.reading, offset: start)); cursor = start + length
             }

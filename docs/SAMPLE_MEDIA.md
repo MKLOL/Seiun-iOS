@@ -18,6 +18,11 @@ contains all five files before release.
 | `Seiun Sample.ja.srt` | Japanese subtitles |
 | `Seiun Sample.translated.srt` | UTF-8 English translation with the same 1-based cue numbers and millisecond timings |
 
+Use standard ruby tags in the Japanese SRT to match the narrator's pronunciation.
+Podcast lines may include a `readings` array of objects with `offset` (zero-based UTF-16),
+`surface` (the exact text), and `reading` (kana). For example, the opening line uses
+`[{"offset":0,"surface":"日本語","reading":"にほんご"}]`. Other words keep automatic readings.
+
 The two entries install independently. The video requires both matching tracks. If the podcast
 transcript is absent, the recording still plays and iOS 26 or later offers **Transcribe**.
 Importing other recordings keeps the usual on-device transcription prompt.

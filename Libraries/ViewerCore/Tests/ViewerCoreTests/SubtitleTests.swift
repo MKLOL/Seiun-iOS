@@ -211,6 +211,27 @@ final class SubtitleTests: XCTestCase {
 }
 
 final class FuriganaAlignmentTests: XCTestCase {
+    func testAuthoredReadingsCannotSplitAComposedCharacter() {
+        let text = "か\u{3099}く"
+        let partial = SubtitleReading(offset: 0, surface: "か", reading: "か")
+        let whole = SubtitleReading(offset: 0, surface: "か\u{3099}", reading: "が")
+        XCTAssertEqual(Furigana.validReadings([partial, whole], in: text), [whole])
+    }
+
+    func testAuthoredNarrationUsesTheRecordedReadingsAndPreservesOffsets() {
+        let text = "🐧日本語と私"
+        let tokens = Furigana.tokens(text, readings: [
+            .init(offset: .max, surface: "日本語", reading: "だめ"),
+            .init(offset: .min, surface: "日本語", reading: "だめ"),
+            .init(offset: 2, surface: "日本語", reading: "にほんご"),
+            .init(offset: 6, surface: "私", reading: "わたし")
+        ])
+        XCTAssertEqual(tokens.map(\.surface).joined(), text)
+        XCTAssertEqual(tokens.first { $0.surface == "日本語" }?.reading, "にほんご")
+        XCTAssertEqual(tokens.first { $0.surface == "私" }?.reading, "わたし")
+        XCTAssertEqual(Furigana.tokens("日本", readings: [.init(offset: 0, surface: "日本", reading: "にっぽん")]).first?.reading, "にっぽん")
+    }
+
     func testAutomaticReadingUsesKanaAnchorsWithoutSplittingWords() {
         let token = RubyToken(surface: "運び込ま", reading: "はこびこま", offset: 7, isAutomaticReading: true)
         XCTAssertEqual(Furigana.displaySegments(for: token), [

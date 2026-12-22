@@ -1,10 +1,33 @@
 import Foundation
+import ViewerCore
 
 nonisolated struct PodcastTranscriptLine: Codable, Equatable, Sendable {
     var start: Double
     var end: Double
     var text: String
     var english: String?
+    /// Narrator-supplied readings use UTF-16 offsets into the original tappable text.
+    var readings: [SubtitleReading]?
+
+    func rubyAnnotations() throws -> [RubyAnnotation] {
+        let automatic = try JapaneseFurigana.annotations(for: text)
+        guard let readings, !readings.isEmpty,
+              text.utf16.count <= JapaneseFurigana.maximumUTF16Length else { return automatic }
+        // Keep the original text intact so word taps and dictionary matches still align.
+        let supplied = readings.filter {
+            $0.reading.utf16.count <= 128 && $0.reading.range(of: #"^[ぁ-ゖゝ-ゟァ-ヺー]+$"#, options: .regularExpression) != nil
+        }
+        let authored = Furigana.validReadings(supplied, in: text).map {
+            RubyAnnotation(start: $0.offset, length: $0.surface.utf16.count, reading: $0.reading)
+        }
+        guard !authored.isEmpty else { return automatic }
+        var next = 0
+        let remaining = automatic.filter { token in
+            while next < authored.count, authored[next].start + authored[next].length <= token.start { next += 1 }
+            return next == authored.count || token.start + token.length <= authored[next].start
+        }
+        return (remaining + authored).sorted { $0.start < $1.start }
+    }
 }
 
 /// Times refer to the original recording, never to the generated lesson.

@@ -125,11 +125,11 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                             "playLabel": String(localized: "Play from \(time)")]
                 }
                 webView.callAsyncJavaScript("window.hoshiTranscript.setDocument(lines)", arguments: ["lines": lines], in: nil, in: .page) { _ in }
-                let texts = parent.transcript.lines.map(\.text)
+                let transcriptLines = parent.transcript.lines
                 let documentEpoch = epoch
                 readingTask = Task { [weak self] in
                     let work = Task.detached(priority: .userInitiated) {
-                        try texts.map { try JapaneseFurigana.annotations(for: $0) }
+                        try transcriptLines.map { try $0.rubyAnnotations() }
                     }
                     let result = try? await withTaskCancellationHandler {
                         try await work.value

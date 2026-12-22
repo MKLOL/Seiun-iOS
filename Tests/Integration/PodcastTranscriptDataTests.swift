@@ -1,4 +1,5 @@
 import XCTest
+import ViewerCore
 @testable import Sui_Manga
 
 nonisolated final class PodcastTranscriptDataTests: XCTestCase {
@@ -24,6 +25,40 @@ nonisolated final class PodcastTranscriptDataTests: XCTestCase {
         let decoded = try PodcastRules.decoder().decode(PodcastEpisode.self, from: PodcastRules.encoder().encode(current))
         XCTAssertTrue(decoded.transcript); XCTAssertTrue(decoded.uploaded)
     }
+    func testNarratedReadingsSurviveImportAndLeaveOtherWordsAutomatic() throws {
+        let opening = PodcastTranscriptLine(start: 0, end: 3, text: "日本語にどっぷり浸かれるアプリ「星雲」へようこそ！",
+            readings: [.init(offset: 0, surface: "日本語", reading: "にほんご")])
+        let line = PodcastTranscriptLine(start: 4, end: 8, text: "私の話に出てくる単語をタップすると、",
+            readings: [.init(offset: 0, surface: "私", reading: "わたし")])
+        let imported = try XCTUnwrap(PodcastTranscript.parse(data: data(document(lines: [opening, line])), episodeID: id))
+        XCTAssertEqual(imported.lines, [opening, line])
+        let ruby = try opening.rubyAnnotations()
+        XCTAssertEqual(ruby.first, RubyAnnotation(start: 0, length: 3, reading: "にほんご"))
+        XCTAssertTrue(ruby.dropFirst().allSatisfy { $0.start >= 3 })
+        XCTAssertTrue(ruby.contains { $0.reading == "せいうん" })
+        XCTAssertEqual(try line.rubyAnnotations().first, RubyAnnotation(start: 0, length: 1, reading: "わたし"))
+        let ordinary = PodcastTranscriptLine(start: 0, end: 2, text: "私と日本")
+        XCTAssertEqual(try ordinary.rubyAnnotations(), try JapaneseFurigana.annotations(for: ordinary.text))
+    }
+
+    func testReadingMetadataCannotOverflowOrMoveWordTaps() throws {
+        let text = "🐧日本語と本"
+        let line = PodcastTranscriptLine(start: 0, end: 3, text: text, readings: [
+            .init(offset: .min, surface: "日本語", reading: "だめ"),
+            .init(offset: .max, surface: "日本語", reading: "だめ"),
+            .init(offset: 1, surface: "日", reading: "だめ"),
+            .init(offset: 2, surface: "日本語", reading: "にほんご"),
+            .init(offset: 3, surface: "本", reading: "だめ"),
+            .init(offset: 6, surface: "猫", reading: "だめ"),
+            .init(offset: 6, surface: "本", reading: "<script>"),
+            .init(offset: 6, surface: "本", reading: " ")
+        ])
+        let imported = try XCTUnwrap(PodcastTranscript.parse(data: data(document(lines: [line])), episodeID: id))
+        let ruby = try imported.lines[0].rubyAnnotations()
+        XCTAssertEqual(ruby, [RubyAnnotation(start: 2, length: 3, reading: "にほんご"),
+                              RubyAnnotation(start: 6, length: 1, reading: "ほん")])
+    }
+
     func testTranscriptFiltersUnusableLinesAndPreservesTranslationAndTimings() throws {
         let lines = [PodcastTranscriptLine(start: -1, end: 0, text: "bad"),
                      PodcastTranscriptLine(start: 0, end: 1, text: " \n"),
