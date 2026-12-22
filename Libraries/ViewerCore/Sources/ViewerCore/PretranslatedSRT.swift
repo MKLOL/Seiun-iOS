@@ -28,9 +28,10 @@ public enum PretranslatedSRT {
         // from the original file can instead preserve file order or the file's own
         // numbers. Validate one numbering scheme for the whole import, including
         // partial translations.
+        let shown = Set(source.cues.map(\.id))
         var fitting: [[Line]] = [], failure: Error?
         for numbering in [Dictionary(uniqueKeysWithValues: zip(1..., source.numberedCues))] + source.otherNumberings {
-            do { fitting.append(try parse(blocks, cues: numbering)) }
+            do { fitting.append(try parse(blocks, cues: numbering, shown: shown)) }
             catch { failure = error }
         }
         guard let lines = fitting.first else { throw failure! }
@@ -39,13 +40,12 @@ public enum PretranslatedSRT {
         if !exported, let index = lines.indices.first(where: { index in fitting.contains { $0[index].cue.id != lines[index].cue.id } }) {
             throw InvalidFile(reason: "Cue \(blocks[index].prefix { $0 != "\n" }) fits more than one Japanese line with the same timestamps. Import the complete translation instead.")
         }
-        let shown = Set(source.cues.map(\.id))
         let result = lines.filter { shown.contains($0.cue.id) }
         guard !result.isEmpty else { throw InvalidFile(reason: "The file is empty.") }
         return result
     }
     /// One entry per block, including those for cues the Japanese file holds but never shows.
-    private static func parse(_ blocks: [String], cues: [Int: SubtitleCue]) throws -> [Line] {
+    private static func parse(_ blocks: [String], cues: [Int: SubtitleCue], shown: Set<String>) throws -> [Line] {
         var seen = Set<Int>(), result: [Line] = []
         for block in blocks {
             let lines = block.components(separatedBy: "\n")
@@ -55,7 +55,9 @@ public enum PretranslatedSRT {
             guard seen.insert(number).inserted else { throw InvalidFile(reason: "Cue \(number) appears more than once.") }
             guard lines[1] == timing(cue) else { throw InvalidFile(reason: "The timestamps for cue \(number) do not match the Japanese subtitles.") }
             let translation = lines.dropFirst(2).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard translation.isEmpty == cue.text.isEmpty, !translation.contains("-->"), !translation.contains("```") else {
+            // A line that is never shown may be left blank; one without any text has nothing to translate.
+            guard translation.isEmpty ? !shown.contains(cue.id) : !cue.text.isEmpty,
+                  !translation.contains("-->"), !translation.contains("```") else {
                 throw InvalidFile(reason: "Cue \(number) has empty or malformed translation text.")
             }
             result.append(Line(cue: cue, translation: translation))

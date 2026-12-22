@@ -125,6 +125,20 @@ final class PretranslatedSRTTests: XCTestCase {
             XCTAssertThrowsError(try PretranslatedSRT.parse(Data(text.utf8), source: source()))
         }
     }
+    func testBlankTranslationOfALineThatIsNeverShownIsAccepted() throws {
+        let one = "1\n00:00:01,000 --> 00:00:02,000\n", three = "3\n00:00:05,000 --> 00:00:06,000\n"
+        for (name, second) in [("tags only", "2\n00:00:03,000 --> 00:00:04,000\n{\\an8}\n\n"),
+                               ("no length", "2\n00:00:03,000 --> 00:00:03,000\n音\n\n"),
+                               ("blank", "2\n00:00:03,000 --> 00:00:04,000\n\n\n")] {
+            let track = try SubtitleTrack(data: Data((one + "一\n\n" + second + three + "三").utf8), filename: "ja.srt")
+            XCTAssertEqual(track.cues.count, 2, name)
+            let timing = second.components(separatedBy: "\n")[1]
+            let file = one + "One\n\n2\n" + timing + "\n\n\n" + three + "Three"
+            XCTAssertEqual(try PretranslatedSRT.parse(Data(file.utf8), source: track).map(\.translation), ["One", "Three"], name)
+            let missing = one + "\n\n" + three + "Three"
+            XCTAssertThrowsError(try PretranslatedSRT.parse(Data(missing.utf8), source: track), "\(name): a shown line needs its text")
+        }
+    }
     func testWindowsLinesAndBOMAccepted() throws {
         let text = "\u{FEFF}1\r\n00:00:01,100 --> 00:00:04,200\r\nJapanese language.\r\n"
         XCTAssertEqual(try PretranslatedSRT.parse(Data(text.utf8), source: source()).first?.translation, "Japanese language.")
