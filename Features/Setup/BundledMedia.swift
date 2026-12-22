@@ -26,6 +26,23 @@ nonisolated struct BundledMedia {
         }
     }
 
+    /// The tokenizer can pick にっぽんご or わたくし. Supply the narrator’s readings
+    /// only for words the recogniser actually heard in this exact recording.
+    @concurrent func applyingNarratorReadings(to speech: SpeechTranscription, source: URL) async -> SpeechTranscription {
+        guard let audio, FileManager.default.contentsEqual(atPath: source.path, andPath: audio.path) else { return speech }
+        var result = speech
+        for i in result.lines.indices where result.lines[i].readings == nil {
+            let text = result.lines[i].text
+            var readings: [SubtitleReading] = []
+            for (word, kana) in [("日本語", "にほんご"), ("私", "わたし")] {
+                guard let range = text.range(of: word) else { continue }
+                readings.append(SubtitleReading(offset: range.lowerBound.utf16Offset(in: text), surface: word, reading: kana))
+            }
+            if !readings.isEmpty { result.lines[i].readings = readings.sorted { $0.offset < $1.offset } }
+        }
+        return result
+    }
+
     /// Use the same atomic three-file install as Book Sync, entirely locally. The installer
     /// moves the staged copies into place, so it must never receive the bundle originals.
     @concurrent static func stageVideo(_ urls: [URL], in directory: URL) async throws -> DownloadedVideo {

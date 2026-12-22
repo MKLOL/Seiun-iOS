@@ -1,3 +1,4 @@
+import AVFAudio
 import XCTest
 import ViewerCore
 @testable import Sui_Manga
@@ -25,6 +26,88 @@ nonisolated final class PodcastTranscriptDataTests: XCTestCase {
         let decoded = try PodcastRules.decoder().decode(PodcastEpisode.self, from: PodcastRules.encoder().encode(current))
         XCTAssertTrue(decoded.transcript); XCTAssertTrue(decoded.uploaded)
     }
+    func testSpeechSpellingRequiresTheAppContext() {
+        func recognise(_ text: String) -> String {
+            let tokens = text.enumerated().map { index, c in
+                TimedSpeechToken(text: String(c), start: Double(index) / 10, end: Double(index + 1) / 10)
+            }
+            return SpeechLineSegmenter.lines(from: tokens).map(\.text).joined()
+        }
+        let heard = "日本語にどっぷり疲れるアプリ声運へようこそ。"
+        let intended = "日本語にどっぷり浸かれるアプリ「星雲」へようこそ。"
+        XCTAssertEqual(recognise(heard), intended)
+        XCTAssertEqual(recognise(intended), intended)
+        XCTAssertEqual(recognise("アプリ「セイウン」を使う。"), "アプリ「星雲」を使う。")
+        XCTAssertEqual(recognise("学習アプリ、せいうんへようこそ。"), "学習アプリ、「星雲」へようこそ。")
+        for original in ["アプリ「セイウンの冒険」を紹介します。", "アプリ、せいうんの話。",
+                         "青雲高校へようこそ。", "音声運用の手順です。", "アプリ声運用を開始。", "アプリ青雲を開く。",
+                         "声運の話です。", "このアプリは目が疲れる。", "日本語にどっぷり疲れる日もある。"] {
+            XCTAssertEqual(recognise(original), original)
+        }
+    }
+
+    func testOnlyTheActualWelcomeRecordingUsesTheNarratorsReadings() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let audio = folder.appendingPathComponent("Seiun Sample.mp3")
+        let copy = folder.appendingPathComponent("audio.mp3")
+        try Data([1, 2, 3]).write(to: audio)
+        try FileManager.default.copyItem(at: audio, to: copy)
+        let media = BundledMedia(directory: folder)
+        let speech = SpeechTranscription(lines: [.init(start: 1, end: 3, text: "🐧私と日本語"),
+                                                 .init(start: 4, end: 6, text: "テスト")], duration: 7)
+        let result = await media.applyingNarratorReadings(to: speech, source: copy)
+        var expected = speech
+        expected.lines[0].readings = [.init(offset: 2, surface: "私", reading: "わたし"),
+                                      .init(offset: 4, surface: "日本語", reading: "にほんご")]
+        XCTAssertEqual(result.lines, expected.lines)
+        try Data([1, 2, 4]).write(to: copy)
+        let other = await media.applyingNarratorReadings(to: speech, source: copy)
+        XCTAssertEqual(other.lines, speech.lines)
+    }
+
+    func testMeasuredSilenceSeparatesMergedSpeechWithoutCuttingWords() throws {
+        let tokens = [TimedSpeechToken(text: "始めよう", start: 0, end: 1),
+                      TimedSpeechToken(text: "次", start: 1, end: 1.95),
+                      TimedSpeechToken(text: "です。", start: 1.95, end: 2.3)]
+        XCTAssertEqual(SpeechLineSegmenter.lines(from: tokens).map(\.text), ["始めよう次です。"])
+        let lines = SpeechLineSegmenter.lines(from: tokens, pauses: [0.98..<1.8])
+        XCTAssertEqual(lines.map(\.text), ["始めよう", "次です。"])
+        let next = try XCTUnwrap(lines.last)
+        XCTAssertEqual(next.start, 1.74, accuracy: 0.001)
+        XCTAssertEqual(next.end, 2.3)
+        // A pause starting inside the vowel and a gap extending beyond the token
+        // are both insufficient evidence that speech should move.
+        for gap in [1.10..<1.8, 1.0..<2.0] {
+            XCTAssertEqual(SpeechLineSegmenter.lines(from: tokens, pauses: [gap]),
+                           SpeechLineSegmenter.lines(from: tokens))
+        }
+    }
+
+    func testSpeechSilenceAcrossBuffersIsConsumedOnce() throws {
+        for type in [AVAudioCommonFormat.pcmFormatInt16, .pcmFormatFloat32] {
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: type, sampleRate: 16_000, channels: 1, interleaved: false))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 3_200))
+            buffer.frameLength = 3_200
+            var detector = SpeechSilence()
+            func feed(_ audible: Bool) {
+                buffer.int16ChannelData?[0].update(repeating: audible ? Int16.min : 0, count: 3_200)
+                buffer.floatChannelData?[0].update(repeating: audible ? -0.8 : 0, count: 3_200)
+                detector.observe(buffer)
+            }
+            feed(true)
+            feed(false)
+            feed(true) // A single 200 ms gap is too short.
+            feed(false)
+            feed(false)
+            feed(true)
+            XCTAssertTrue(detector.takePauses(through: 0.8).isEmpty)
+            XCTAssertEqual(detector.takePauses(through: 1.0), [0.6..<1.0])
+            XCTAssertTrue(detector.takePauses(through: 2.0).isEmpty)
+        }
+    }
+
     func testNarratedReadingsSurviveImportAndLeaveOtherWordsAutomatic() throws {
         let opening = PodcastTranscriptLine(start: 0, end: 3, text: "日本語にどっぷり浸かれるアプリ「星雲」へようこそ！",
             readings: [.init(offset: 0, surface: "日本語", reading: "にほんご")])

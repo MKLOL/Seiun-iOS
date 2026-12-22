@@ -48,6 +48,7 @@ nonisolated protocol PodcastTranscribing: Sendable {
 actor SpeechFileInput {
     private let file: ExtAudioFileRef
     private let format: AVAudioFormat
+    private var silence = SpeechSilence()
 
     init(url: URL, format: AVAudioFormat) throws {
         var opened: ExtAudioFileRef?
@@ -78,7 +79,52 @@ actor SpeechFileInput {
         }
         guard frames > 0 else { return nil }
         pcm.frameLength = frames
+        silence.observe(pcm)
         return AnalyzerInput(buffer: pcm)
+    }
+
+    func pauses(through end: Double) -> [Range<Double>] {
+        silence.takePauses(through: end)
+    }
+}
+
+/// Some time stamps include the entire preceding breath in the next character.
+/// Keep just the quiet spans in the same PCM stream the model hears.
+nonisolated struct SpeechSilence {
+    private var frames = 0
+    private var lastSound = 0
+    private var pauses: ArraySlice<Range<Double>> = []
+
+    mutating func observe(_ buffer: AVAudioPCMBuffer) {
+        let rate = buffer.format.sampleRate
+        guard buffer.format.channelCount == 1, rate > 0 else { return }
+        // A 10 ms window is quiet only when every sample is below about −50 dBFS.
+        let count = Int(buffer.frameLength)
+        let window = max(1, Int(rate / 100))
+        let shorts = buffer.int16ChannelData?.pointee
+        let floats = buffer.floatChannelData?.pointee
+        for offset in stride(from: 0, to: count, by: window) {
+            let end = min(count, offset + window)
+            let audible: Bool
+            if let shorts {
+                audible = (offset..<end).contains { shorts[$0].magnitude > 104 }
+            } else if let floats {
+                audible = (offset..<end).contains { abs(floats[$0]) > 0.00316 }
+            } else { return }
+            guard audible else { continue }
+            if Double(frames + offset - lastSound) >= rate * 0.35 {
+                pauses.append(Double(lastSound) / rate ..< Double(frames + offset) / rate)
+            }
+            lastSound = frames + end
+        }
+        frames += count
+    }
+
+    mutating func takePauses(through end: Double) -> [Range<Double>] {
+        let ready = pauses.prefix { $0.upperBound <= end }
+        pauses.removeFirst(ready.count)
+        if pauses.isEmpty { pauses = [] }
+        return Array(ready)
     }
 }
 
@@ -160,7 +206,9 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
             try await withTaskCancellationHandler {
                 async let finish: Void = analyzer.finalizeAndFinishThroughEndOfInput()
                 for try await result in module.results {
-                    for var line in SpeechLineSegmenter.lines(from: tokens(in: text(result), fallback: result.range)) {
+                    let pieces = tokens(in: text(result), fallback: result.range)
+                    let pauses = await reader.pauses(through: result.range.end.seconds)
+                    for var line in SpeechLineSegmenter.lines(from: pieces, pauses: pauses) {
                         // Passages arrive in order; keep that true of the lines for the highlighter.
                         line.start = max(line.start, lines.last?.start ?? 0)
                         line.end = max(line.end, line.start)

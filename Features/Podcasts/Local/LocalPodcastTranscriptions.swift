@@ -106,7 +106,8 @@ import Observation
                 if let video {
                     outcome = .success(try await video.run(using: transcriber, progress: progress))
                 } else if let audio {
-                    outcome = .success(try await transcriber.transcribe(audio: audio, progress: progress))
+                    let speech = try await transcriber.transcribe(audio: audio, progress: progress)
+                    outcome = .success(await BundledMedia.samples.applyingNarratorReadings(to: speech, source: audio))
                 } else { throw CancellationError() }
             } catch { outcome = .failure(error) }
             self?.finish(id, runID: runID, outcome, video: video != nil, originalHash: originalHash)

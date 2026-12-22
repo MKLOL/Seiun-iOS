@@ -23,7 +23,22 @@ nonisolated enum SpeechLineSegmenter {
     /// Closing marks belong to the sentence they close.
     private static let closers: Set<Character> = ["」", "』", "）", ")", "】", "”", "’", "〉", "》"]
 
-    static func lines(from tokens: [TimedSpeechToken]) -> [PodcastTranscriptLine] {
+    /// Disambiguate Japanese homophones only when the speaker identifies the
+    /// app. A standalone 声運, 青雲 or 疲れる can be perfectly intentional.
+    private static func appSpelling(_ text: String) -> String {
+        guard text.contains("アプリ") else { return text }
+        // Require a complete product name. Never shorten a longer quoted title.
+        let name = #"(?:声運|せいうん|セイウン)"#
+        let named = text.replacingOccurrences(
+            of: #"(アプリ[、\s]*)(?:「\#(name)」|『\#(name)』|\#(name)(?=へようこそ|[、。！？\s]|$))"#,
+            with: "$1「星雲」", options: .regularExpression)
+        guard named.contains("星雲") else { return named }
+        return named.replacingOccurrences(
+            of: #"(語にどっぷり)疲れる(?=アプリ[、\s]*[「『]?星雲)"#,
+            with: "$1浸かれる", options: .regularExpression)
+    }
+
+    static func lines(from tokens: [TimedSpeechToken], pauses: [Range<Double>] = []) -> [PodcastTranscriptLine] {
         var lines: [PodcastTranscriptLine] = []
         var current: [TimedSpeechToken] = []
         var characters = 0
@@ -40,11 +55,22 @@ nonisolated enum SpeechLineSegmenter {
                 return
             }
             let start = max(first.start, lines.last?.start ?? 0)
-            lines.append(PodcastTranscriptLine(start: start, end: max(start, end), text: text, english: nil))
+            lines.append(PodcastTranscriptLine(start: start, end: max(start, end), text: appSpelling(text), english: nil))
         }
 
         let usable = tokens.filter { $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && !$0.text.isEmpty }
-        for (index, token) in usable.enumerated() {
+        var quiet = pauses[...]
+        for (index, original) in usable.enumerated() {
+            var token = original
+            while let gap = quiet.first, gap.upperBound <= token.start { quiet.removeFirst() }
+            // Only shorten the leading silence inside a timed character. Keep a
+            // small lead for consonants and never move a token beyond its end.
+            if let gap = quiet.first, gap.contains(token.start), gap.upperBound < token.end,
+               gap.upperBound - token.start <= pauseSeconds,
+               token.text.contains(where: { $0.isLetter || $0.isNumber }) {
+                token.start = max(token.start, gap.upperBound - 0.06)
+                if let last = current.last, token.start - last.end >= 0.6 { flush() }
+            }
             if let last = current.last, token.start - last.end >= pauseSeconds { flush() }
             current.append(token)
             characters += token.text.count
