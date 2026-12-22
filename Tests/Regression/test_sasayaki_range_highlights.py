@@ -23,11 +23,11 @@ class SasayakiRangeHighlightTests(unittest.TestCase):
         let plain = {nodeType:3,textContent:'読書',parentElement:plainParent};
         const rubyText = {nodeType:3,textContent:'漢字',parentElement:rubyParent};
         global.document = {
-          body:{}, scrollingElement:{scrollTop:0,scrollLeft:0}, documentElement:{},
+          body:{}, scrollingElement:{scrollTop:0,scrollLeft:0}, documentElement:{clientWidth:400,clientHeight:600},
           createRange:()=>({setStart(node,offset){this.start={node,offset};},setEnd(node,offset){this.end={node,offset};}}),
           createElement:()=>{throw Error('CSS Highlight mode must not insert wrapper elements');}
         };
-        global.window = {CSS,Highlight,innerWidth:400,innerHeight:600,scrollX:0,scrollY:0,
+        global.window = {CSS,Highlight,scrollX:0,scrollY:0,
             getComputedStyle:()=>({textEmphasisStyle:'none'}), scrollTo:offset=>window.lastScroll=offset};
         global.requestAnimationFrame = fn=>fn();
         ''' + (ROOT / reader).read_text() + r'''

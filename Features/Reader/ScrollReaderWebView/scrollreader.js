@@ -17,6 +17,9 @@ window.hoshiReader = {
     sasayakiCues: [],
     nodeStartOffsets: new WeakMap(),
     nodeStartRawOffsets: new WeakMap(),
+    layout: 0,
+    isOpen: false,
+    pendingPlace: null,
 
     isVertical() {
         return window.getComputedStyle(document.body).writingMode === "vertical-rl";
@@ -66,12 +69,12 @@ window.hoshiReader = {
     
     scrollToTarget(target) {
         const rect = this.getRect(target);
-        const vertical = this.isVertical();
+        const vertical = this.isVertical(), view = this.viewportSize();
         if (vertical) {
-            if (rect.left >= 0 && rect.right <= window.innerWidth) {
+            if (rect.left >= 0 && rect.right <= view.width) {
                 return false;
             }
-        } else if (rect.top >= 0 && rect.bottom <= window.innerHeight) {
+        } else if (rect.top >= 0 && rect.bottom <= view.height) {
             return false;
         }
         if (typeof target.scrollIntoView === 'function') {
@@ -82,7 +85,7 @@ window.hoshiReader = {
             const root = document.scrollingElement || document.documentElement;
             if (vertical) {
                 const current = window.scrollX || root.scrollLeft;
-                const left = current + rect.right - window.innerWidth;
+                const left = current + rect.right - view.width;
                 window.scrollTo({ left, top: window.scrollY, behavior: 'instant' });
                 root.scrollLeft = left;
             } else {
@@ -136,7 +139,7 @@ window.hoshiReader = {
     // paragraph without kanji is one node, however long it is. Text runs in order, so the first
     // character still in view is found by halving. A line is out once most of it is: with the
     // next line at the edge, its furigana leaves a strip of the line before in view.
-    countCharsBeforeView(node, vertical) {
+    countCharsBeforeView(node, vertical, viewWidth) {
         const text = node.textContent, offsets = [];
         for (let offset = 0; offset < text.length;) {
             const character = String.fromCodePoint(text.codePointAt(offset));
@@ -147,7 +150,7 @@ window.hoshiReader = {
         while (low < high) {
             const middle = (low + high) >>> 1;
             const rect = this.getRect(this.characterRange(node, offsets[middle]));
-            if (vertical ? (rect.left + rect.right) / 2 > window.innerWidth : (rect.top + rect.bottom) / 2 < 0) low = middle + 1;
+            if (vertical ? (rect.left + rect.right) / 2 > viewWidth : (rect.top + rect.bottom) / 2 < 0) low = middle + 1;
             else high = middle;
         }
         return low;
@@ -159,6 +162,7 @@ window.hoshiReader = {
         var totalChars = 0;
         var exploredChars = 0;
         var range = document.createRange();
+        var viewWidth = this.viewportSize().width;
         var node;
         
         while (node = walker.nextNode()) {
@@ -168,10 +172,10 @@ window.hoshiReader = {
             if (nodeLen > 0) {
                 range.selectNodeContents(node);
                 var rect = range.getBoundingClientRect();
-                if (vertical ? (rect.left > window.innerWidth) : (rect.bottom < 0)) {
+                if (vertical ? (rect.left > viewWidth) : (rect.bottom < 0)) {
                     exploredChars += nodeLen;
-                } else if (vertical ? (rect.right > window.innerWidth) : (rect.top < 0)) {
-                    exploredChars += this.countCharsBeforeView(node, vertical);
+                } else if (vertical ? (rect.right > viewWidth) : (rect.top < 0)) {
+                    exploredChars += this.countCharsBeforeView(node, vertical, viewWidth);
                 }
             }
         }
@@ -395,11 +399,67 @@ window.hoshiReader = {
         }, true);
     },
     
-    notifyRestoreComplete() {
-        window.webkit?.messageHandlers?.restoreCompleted?.postMessage(null);
+    setPageSize(width, height) {
+        this.pageWidth = width;
+        this.pageHeight = height;
+    },
+    
+    // The size the page is laid out at. While a page opens or changes its size, innerWidth can
+    // fall back to an earlier value, or to WebKit's default of 980 points, for some frames.
+    viewportSize() {
+        const root = document.compatMode === 'BackCompat' ? document.body : document.documentElement;
+        return { width: root.clientWidth, height: root.clientHeight };
+    },
+    
+    // The size the page was given, once the page itself has it: the native view tells its page
+    // about a new size only after the script that announces it.
+    async viewportSettled() {
+        for (let frame = 0; frame < 30; frame++) {
+            const { width, height } = this.viewportSize();
+            if (width === this.pageWidth && height === this.pageHeight) return;
+            await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+    },
+    
+    // A fold, a rotation or a Split View divider gave the open page a new size. Lays the chapter
+    // out for it and shows the place again. A newer size replaces one still being laid out, and
+    // a chapter still opening uses the size it finds when it gets that far.
+    async resize(layout, width, height, place) {
+        this.layout = layout;
+        this.pendingPlace = place;
+        this.setPageSize(width, height);
+        if (!this.isOpen) return;
+        await this.viewportSettled();
+        if (this.layout !== layout) return;
+        window.hoshiTextLayout?.resize(this);
+        this.showPendingPlace();
+    },
+    
+    // Where to go once the chapter is laid out. A jump asked for until then replaces it.
+    showPendingPlace() {
+        const { fragment, progress } = this.pendingPlace;
+        this.pendingPlace = null;
+        if (this.fragmentTarget(fragment)) this.jumpToFragment(fragment);
+        else this.restoreProgress(progress);
+    },
+    
+    fragmentTarget(fragment) {
+        const name = (fragment || '').trim();
+        return name ? document.getElementById(name) || document.getElementsByName(name)[0] || null : null;
+    },
+    
+    // Names the layout the place was shown in, so that one replaced meanwhile is not taken for
+    // the one the reader waits for.
+    notifyRestoreComplete(layout) {
+        window.webkit?.messageHandlers?.restoreCompleted?.postMessage(layout);
     },
     
     async restoreProgress(progress) {
+        if (this.pendingPlace) {
+            this.pendingPlace = { fragment: null, progress };
+            return;
+        }
+        const layout = this.layout;
         await document.fonts.ready;
         if (progress <= 0) {
             window.scrollTo(0, 0);
@@ -407,7 +467,7 @@ window.hoshiReader = {
                 document.scrollingElement.scrollLeft = 0;
                 document.scrollingElement.scrollTop = 0;
             }
-            this.notifyRestoreComplete();
+            this.notifyRestoreComplete(layout);
             return;
         }
         
@@ -421,7 +481,7 @@ window.hoshiReader = {
         }
         
         if (totalChars <= 0) {
-            this.notifyRestoreComplete();
+            this.notifyRestoreComplete(layout);
             return;
         }
         
@@ -457,8 +517,7 @@ window.hoshiReader = {
                 if (vertical && box.right > edge && box.left < edge + box.width / 2) edge = box.right;
                 if (!vertical && box.top < edge && box.bottom > edge - box.height / 2) edge = box.top;
             });
-            // Measured from the document's own start: innerWidth can still be the default 980
-            // points while a chapter opens.
+            // Measured from the document's own start, whatever the view's width is.
             var start = document.documentElement.getBoundingClientRect();
             window.scrollTo({
                 left: vertical ? edge - start.right : window.scrollX,
@@ -468,23 +527,27 @@ window.hoshiReader = {
         }
         
         requestAnimationFrame(() => {
-            requestAnimationFrame(() => this.notifyRestoreComplete());
+            requestAnimationFrame(() => this.notifyRestoreComplete(layout));
         });
     },
     
     async jumpToFragment(fragment) {
+        if (this.pendingPlace) {
+            this.pendingPlace = { fragment, progress: 0 };
+            return false;
+        }
+        const layout = this.layout;
         await document.fonts.ready;
-        var rawFragment = (fragment || '').trim();
-        var target = rawFragment && (document.getElementById(rawFragment) || document.getElementsByName(rawFragment)[0]);
+        var target = this.fragmentTarget(fragment);
         
         if (!target) {
-            this.notifyRestoreComplete();
+            this.notifyRestoreComplete(layout);
             return false;
         }
         
         target.scrollIntoView();
         requestAnimationFrame(() => {
-            requestAnimationFrame(() => this.notifyRestoreComplete());
+            requestAnimationFrame(() => this.notifyRestoreComplete(layout));
         });
         return true;
     }

@@ -413,7 +413,7 @@ class ReaderViewModel {
         
         if destination.spineIndex == self.index {
             if let fragment = destination.fragment {
-                bridge.send(.jumpToFragment(fragment))
+                bridge.jump(to: fragment)
             } else {
                 persistBookmark(progress: 0)
                 bridge.send(.restoreProgress(0))

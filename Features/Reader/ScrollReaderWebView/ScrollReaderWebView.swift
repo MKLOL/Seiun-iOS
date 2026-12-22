@@ -12,6 +12,7 @@ import UIKit
 
 struct ScrollReaderWebView: UIViewRepresentable {
     let userConfig: UserConfig
+    let viewSize: CGSize
     let bridge: WebViewBridge
     let readAccessRoot: URL
     let textColor: String?
@@ -94,10 +95,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingSasayakiCues = sasayakiCues
                     context.coordinator.pendingHighlights = highlights
                     context.coordinator.pendingSentenceAnchors = sentenceAnchors
-                    context.coordinator.isRestoring = true
-                    webView.scrollView.delegate = nil
-                    webView.alpha = 0
-                    webView.loadFileURL(url, allowingReadAccessTo: readAccessRoot)
+                    context.coordinator.load(url, in: webView)
                 case .restoreProgress(let progress):
                     guard context.coordinator.currentURL != nil else { continue }
                     context.coordinator.pendingProgress = progress
@@ -133,10 +131,11 @@ struct ScrollReaderWebView: UIViewRepresentable {
                     let revealFlag = reveal ? "true" : "false"
                     let cue = context.coordinator.javaScriptStringLiteral(id)
                     let coordinator = context.coordinator
-                    let chapter = coordinator.currentURL
+                    let chapter = coordinator.currentURL, number = coordinator.layout
                     webView.evaluateJavaScript("window.hoshiReader.highlightSasayakiCue(\(cue), \(revealFlag))") { [weak coordinator] result, _ in
                         // The chapter can turn before the answer comes, which is about the old one.
-                        guard let coordinator, !coordinator.isDismantled, coordinator.parent.bridge.chapterURL == chapter else { return }
+                        guard let coordinator, !coordinator.isDismantled, coordinator.layout == number,
+                              coordinator.parent.bridge.chapterURL == chapter else { return }
                         if let progress = result as? Double {
                             coordinator.parent.onScroll()
                             coordinator.parent.onSaveBookmark(progress)
@@ -160,11 +159,9 @@ struct ScrollReaderWebView: UIViewRepresentable {
             context.coordinator.pendingSasayakiCues = bridge.sasayakiCues
             context.coordinator.pendingHighlights = bridge.highlights
             context.coordinator.pendingSentenceAnchors = bridge.sentenceAnchors
-            context.coordinator.isRestoring = true
-            webView.scrollView.delegate = nil
-            webView.alpha = 0
-            webView.loadFileURL(url, allowingReadAccessTo: readAccessRoot)
+            context.coordinator.load(url, in: webView)
         }
+        context.coordinator.layOutAgain()
     }
     
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -196,6 +193,15 @@ struct ScrollReaderWebView: UIViewRepresentable {
         var lastProgressUpdate: CFTimeInterval = 0
         var isRestoring = true
         let recovery = LostPageRecovery()
+        /// Counts the times the page was loaded or given a new size. What the page answers about
+        /// an earlier layout no longer describes what it shows.
+        private(set) var layout = 0
+        private var laidOutSize = CGSize.zero
+        /// False while a chapter loads. It is then laid out for the size the page has by the end.
+        private var hasDocument = false
+        private var waitsForForeground = false
+        private var fadesIn = true
+        var isInBackground: (WKWebView) -> Bool = { $0.window?.windowScene?.activationState == .background }
         
         init(_ parent: ScrollReaderWebView) {
             self.parent = parent
@@ -230,16 +236,18 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 return
             }
             if message.name == "restoreCompleted" {
+                if let shown = message.body as? Int, shown != layout { return }
                 if shouldSyncProgressAfterRestore {
                     shouldSyncProgressAfterRestore = false
                     syncLinkJumpProgress()
                 }
-                UIView.animate(withDuration: parent.userConfig.disablePageTurnAnimation ? 0 : 0.25) {
+                UIView.animate(withDuration: parent.userConfig.disablePageTurnAnimation || !fadesIn ? 0 : 0.25) {
                     message.webView?.alpha = 1
                 }
                 parent.onRestoreCompleted()
+                let number = layout
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                    guard let self, !self.isDismantled else { return }
+                    guard let self, !self.isDismantled, self.layout == number else { return }
                     self.webView?.scrollView.delegate = self
                     self.isRestoring = false
                 }
@@ -327,8 +335,8 @@ struct ScrollReaderWebView: UIViewRepresentable {
         }
         
         @objc private func readerBecameVisible() {
-            guard let webView, LostPageRecovery.isVisible(webView), recovery.becameVisible() else { return }
-            reloadLostPage(webView)
+            guard let webView, LostPageRecovery.isVisible(webView) else { return }
+            if recovery.becameVisible() { reloadLostPage(webView) } else { layOutAgain() }
         }
         
         private func reloadLostPage(_ webView: WKWebView) {
@@ -338,13 +346,52 @@ struct ScrollReaderWebView: UIViewRepresentable {
             pendingSasayakiCues = parent.bridge.sasayakiCues
             pendingHighlights = parent.bridge.highlights
             pendingSentenceAnchors = parent.bridge.sentenceAnchors
+            load(url, in: webView)
+        }
+        
+        func load(_ url: URL, in webView: WKWebView) {
             isRestoring = true
             webView.scrollView.delegate = nil
+            hasDocument = false
+            waitsForForeground = false
+            fadesIn = true
+            layout += 1
             webView.alpha = 0
             webView.loadFileURL(url, allowingReadAccessTo: parent.readAccessRoot)
         }
         
+        /// A fold, a rotation or a Split View divider gave the page a new size. The open chapter
+        /// is laid out again and shows its place; loading it again took about a second.
+        func layOutAgain() {
+            let size = parent.viewSize
+            guard let webView, hasDocument, size.width > 0, size.height > 0,
+                  waitsForForeground || size != laidOutSize else { return }
+            isRestoring = true
+            webView.scrollView.delegate = nil
+            // iPadOS turns an app in the background to take pictures of it. The page answers when
+            // it is back in front, and a hidden one would leave those pictures blank.
+            waitsForForeground = isInBackground(webView)
+            guard !waitsForForeground else { return }
+            laidOutSize = size
+            fadesIn = false
+            layout += 1
+            webView.alpha = 0
+            let fragment = parent.bridge.fragment, number = layout
+            shouldSyncProgressAfterRestore = fragment != nil
+            let place = "{ fragment: \(fragment.map(javaScriptStringLiteral) ?? "null"), progress: \(parent.bridge.progress) }"
+            let script = "window.hoshiReader ? (window.hoshiReader.resize(\(number), \(Int(size.width)), \(Int(size.height)), \(place)), true) : false"
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                // A document shown as it is has no text to lay out.
+                guard let self, !self.isDismantled, self.layout == number, result as? Bool == false else { return }
+                webView.alpha = 1
+                webView.scrollView.delegate = self
+                self.isRestoring = false
+            }
+        }
+        
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasDocument = true
+            laidOutSize = parent.viewSize
             webView.scrollView.subviews.forEach { subview in
                 subview.gestureRecognizers?.forEach { recognizer in
                     if let tapRecognizer = recognizer as? UITapGestureRecognizer,
@@ -503,13 +550,9 @@ struct ScrollReaderWebView: UIViewRepresentable {
             }()
             pendingSentenceAnchors = nil
 
-            let initialRestoreScript: String = {
-                if let fragment = pendingFragment {
-                    shouldSyncProgressAfterRestore = true
-                    return "window.hoshiReader.jumpToFragment(\(javaScriptStringLiteral(fragment)));"
-                }
-                shouldSyncProgressAfterRestore = false
-                return "window.hoshiReader.restoreProgress(\(self.pendingProgress));"
+            let initialPlace: String = {
+                shouldSyncProgressAfterRestore = pendingFragment != nil
+                return "{ fragment: \(pendingFragment.map(javaScriptStringLiteral) ?? "null"), progress: \(pendingProgress) }"
             }()
             pendingFragment = nil
             
@@ -539,6 +582,9 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 \(ReaderTextStyle.textLayoutScript)
                 \(highlightsJs)
                 \(translationsJs)
+                window.hoshiReader.layout = \(layout);
+                window.hoshiReader.pendingPlace = \(initialPlace);
+                window.hoshiReader.setPageSize(\(Int(parent.viewSize.width)), \(Int(parent.viewSize.height)));
                 window.hoshiReader.registerCopyText();
                 
                 if (\(parent.userConfig.readerHideFurigana)) {
@@ -613,14 +659,18 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 if (document.fonts) imagePromises.push(document.fonts.ready);
                 Promise.all(imagePromises).then(() => {
                     return new Promise(resolve => setTimeout(resolve, 50));
-                }).then(() => {
+                }).then(async () => {
+                    // The page can have been given another size while its chapter opened, or still
+                    // be as wide as WebKit's default.
+                    await window.hoshiReader.viewportSettled();
+                    window.hoshiReader.isOpen = true;
                     try { window.hoshiTextLayout?.prepare(window.hoshiReader, false); }
                     catch (error) { console.error('hoshiTextLayout', error); }
                     window.hoshiReader.buildNodeOffsets();
                     \(highlightsSetupScript)
                     \(translationsSetupScript)
                     \(sasayakiSetupScript)
-                    \(initialRestoreScript)
+                    window.hoshiReader.showPendingPlace();
                 });
             })();
             """

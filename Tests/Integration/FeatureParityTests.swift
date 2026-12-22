@@ -337,7 +337,7 @@ nonisolated final class FeatureParityTests: XCTestCase {
                         onTextSelected: { _ in nil }, onTapOutside: {}, onPageTurn: {},
                         onRestoreCompleted: { restored = true }, onHighlightCreated: { _, _ in }))
                 } else {
-                    content = AnyView(ScrollReaderWebView(userConfig: config, bridge: bridge,
+                    content = AnyView(ScrollReaderWebView(userConfig: config, viewSize: CGSize(width: 320, height: 480), bridge: bridge,
                         readAccessRoot: root, textColor: nil, sasayakiTextColor: .black,
                         sasayakiBackgroundColor: .yellow, onNextChapter: { false }, onPreviousChapter: { false },
                         onSaveBookmark: { _ in }, onInternalLink: { _ in false }, onInternalJump: { _ in },

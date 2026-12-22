@@ -23,7 +23,6 @@ struct WebViewState: Hashable {
     var lineHeight: Double
     var characterSpacing: Double
     var paragraphSpacing: Double
-    var size: CGSize
 }
 
 struct ReaderLoader: View {
@@ -246,6 +245,7 @@ struct ReaderView: View {
                     if userConfig.continuousMode {
                         ScrollReaderWebView(
                             userConfig: userConfig,
+                            viewSize: viewSize,
                             bridge: viewModel.bridge,
                             readAccessRoot: viewModel.document.directory,
                             textColor: readerTextColor,
@@ -296,8 +296,7 @@ struct ReaderView: View {
                             layoutAdvanced: userConfig.layoutAdvanced,
                             lineHeight: userConfig.lineHeight,
                             characterSpacing: userConfig.characterSpacing,
-                            paragraphSpacing: userConfig.paragraphSpacing,
-                            size: geometry.size,
+                            paragraphSpacing: userConfig.paragraphSpacing
                         ))
                         .frame(width: viewSize.width, height: viewSize.height)
                     } else {
@@ -351,8 +350,7 @@ struct ReaderView: View {
                             layoutAdvanced: userConfig.layoutAdvanced,
                             lineHeight: userConfig.lineHeight,
                             characterSpacing: userConfig.characterSpacing,
-                            paragraphSpacing: userConfig.paragraphSpacing,
-                            size: geometry.size,
+                            paragraphSpacing: userConfig.paragraphSpacing
                         ))
                         .frame(width: viewSize.width, height: viewSize.height)
                     }

@@ -216,16 +216,24 @@
       var holder = document.createElement('span'); holder.className = 'hoshi-word';
       ruby.before(holder); holder.appendChild(ruby);
     });
+    fitWords();
+  }
+  var shrunk = [];
+  function fitWords() {
+    shrunk.forEach(function (word) { word.style.fontSize = ''; });
+    shrunk = [];
     var bodyStyle = getComputedStyle(document.body);
     var vertical = bodyStyle.writingMode.indexOf('vertical') === 0;
+    var view = window.hoshiReader.viewportSize();
     var available = vertical
-      ? window.innerHeight - parseFloat(bodyStyle.paddingTop) - parseFloat(bodyStyle.paddingBottom)
-      : window.innerWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight);
+      ? view.height - parseFloat(bodyStyle.paddingTop) - parseFloat(bodyStyle.paddingBottom)
+      : view.width - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight);
     document.querySelectorAll('.hoshi-word').forEach(function (word) {
       var rect = word.getBoundingClientRect(), inlineSize = vertical ? rect.height : rect.width;
       if (inlineSize > available && available > 0) {
         // A whole word or unusually long reading must remain accessible in a narrow pane.
         word.style.fontSize = (parseFloat(getComputedStyle(word).fontSize) * available / inlineSize) + 'px';
+        shrunk.push(word);
       }
     });
   }
@@ -335,15 +343,17 @@
   }
   function isOversized(sentence) { return sentence.inTable || sentence.start.dataset.oversized === 'true'; }
   // The column box along the block axis: lines advance down (horizontal) or leftwards (vertical).
+  // Measured from where the page is: when a page of vertical text gets wider, WebKit leaves its
+  // document scrolled sideways by the difference for some frames.
   function columnGeometry(context) {
-    var style = getComputedStyle(document.body), body = document.body;
+    var style = getComputedStyle(document.body), body = document.body, view = body.getBoundingClientRect();
     if (context.vertical) {
       var right = body.clientWidth - parseFloat(style.paddingRight);
-      return { origin: right, capacity: right - parseFloat(style.paddingLeft), inlineOrigin: parseFloat(style.paddingTop),
+      return { origin: view.left + right, capacity: right - parseFloat(style.paddingLeft), inlineOrigin: view.top + parseFloat(style.paddingTop),
         inlineSize: body.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) };
     }
     var top = parseFloat(style.paddingTop);
-    return { origin: top, capacity: body.clientHeight - parseFloat(style.paddingBottom) - top, inlineOrigin: parseFloat(style.paddingLeft),
+    return { origin: view.top + top, capacity: body.clientHeight - parseFloat(style.paddingBottom) - top, inlineOrigin: view.left + parseFloat(style.paddingLeft),
       inlineSize: body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
   }
   // The page whose column holds a span along the page axis. A line fragment never spans two
@@ -912,8 +922,17 @@
       this.relayout(reader);
       return true;
     },
+    // Fits the words and places the breaks for a page of a new size. The reader then shows its
+    // place again itself.
+    resize: function (reader) {
+      if (!this.prepared) return;
+      fitWords();
+      if (!this.paginated) return;
+      placeBreaksSafely(this.sentences, reader);
+      this.signature = layoutSignature(reader);
+    },
     // Checks again whenever a font finishes loading: the layout can start before the reader's
-    // web font has loaded. A new viewport reloads the chapter instead.
+    // web font has loaded.
     watch: function (reader) {
       var layout = this, pending = null;
       if (!document.fonts || !document.fonts.addEventListener) return;

@@ -81,6 +81,12 @@ class WebViewBridge {
         self.fragment = nil
     }
     
+    /// Follows a link inside the open chapter.
+    func jump(to fragment: String) {
+        self.fragment = fragment
+        send(.jumpToFragment(fragment))
+    }
+    
     func updateHighlights(_ highlights: String?) {
         self.highlights = highlights
     }
@@ -259,8 +265,7 @@ struct ReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingSasayakiCues = sasayakiCues
                     context.coordinator.pendingHighlights = highlights
                     context.coordinator.pendingSentenceAnchors = sentenceAnchors
-                    webView.alpha = 0
-                    webView.loadFileURL(url, allowingReadAccessTo: readAccessRoot)
+                    context.coordinator.load(url, in: webView)
                 case .restoreProgress(let progress):
                     guard context.coordinator.currentURL != nil else { continue }
                     context.coordinator.pendingProgress = progress
@@ -294,10 +299,11 @@ struct ReaderWebView: UIViewRepresentable {
                     let revealFlag = reveal ? "true" : "false"
                     let cue = context.coordinator.javaScriptStringLiteral(id)
                     let coordinator = context.coordinator
-                    let chapter = coordinator.currentURL
+                    let chapter = coordinator.currentURL, number = coordinator.layout
                     webView.evaluateJavaScript("window.hoshiReader.highlightSasayakiCue(\(cue), \(revealFlag))") { [weak coordinator] result, _ in
                         // The chapter can turn before the answer comes, which is about the old one.
-                        guard let coordinator, !coordinator.isDismantled, coordinator.parent.bridge.chapterURL == chapter else { return }
+                        guard let coordinator, !coordinator.isDismantled, coordinator.layout == number,
+                              coordinator.parent.bridge.chapterURL == chapter else { return }
                         if let progress = result as? Double {
                             coordinator.parent.onPageTurn()
                             coordinator.parent.onSaveBookmark(progress)
@@ -321,9 +327,9 @@ struct ReaderWebView: UIViewRepresentable {
             context.coordinator.pendingSasayakiCues = bridge.sasayakiCues
             context.coordinator.pendingHighlights = bridge.highlights
             context.coordinator.pendingSentenceAnchors = bridge.sentenceAnchors
-            webView.alpha = 0
-            webView.loadFileURL(url, allowingReadAccessTo: readAccessRoot)
+            context.coordinator.load(url, in: webView)
         }
+        context.coordinator.layOutAgain()
     }
     
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -353,6 +359,15 @@ struct ReaderWebView: UIViewRepresentable {
         var pendingHighlights: String?
         var shouldSyncProgressAfterRestore = false
         let recovery = LostPageRecovery()
+        /// Counts the times the page was loaded or given a new size. What the page answers about
+        /// an earlier layout no longer describes what it shows.
+        private(set) var layout = 0
+        private var laidOutSize = CGSize.zero
+        /// False while a chapter loads. It is then laid out for the size the page has by the end.
+        private var hasDocument = false
+        private var waitsForForeground = false
+        private var fadesIn = true
+        var isInBackground: (WKWebView) -> Bool = { $0.window?.windowScene?.activationState == .background }
         
         init(_ parent: ReaderWebView) {
             self.parent = parent
@@ -387,11 +402,12 @@ struct ReaderWebView: UIViewRepresentable {
                 return
             }
             if message.name == "restoreCompleted" {
+                if let shown = message.body as? Int, shown != layout { return }
                 if shouldSyncProgressAfterRestore {
                     shouldSyncProgressAfterRestore = false
                     syncLinkJumpProgress()
                 }
-                UIView.animate(withDuration: parent.userConfig.disablePageTurnAnimation ? 0 : 0.25) {
+                UIView.animate(withDuration: parent.userConfig.disablePageTurnAnimation || !fadesIn ? 0 : 0.25) {
                     message.webView?.alpha = 1
                 }
                 parent.onRestoreCompleted()
@@ -478,8 +494,8 @@ struct ReaderWebView: UIViewRepresentable {
         }
         
         @objc private func readerBecameVisible() {
-            guard let webView, LostPageRecovery.isVisible(webView), recovery.becameVisible() else { return }
-            reloadLostPage(webView)
+            guard let webView, LostPageRecovery.isVisible(webView) else { return }
+            if recovery.becameVisible() { reloadLostPage(webView) } else { layOutAgain() }
         }
         
         private func reloadLostPage(_ webView: WKWebView) {
@@ -489,12 +505,47 @@ struct ReaderWebView: UIViewRepresentable {
             pendingSasayakiCues = parent.bridge.sasayakiCues
             pendingHighlights = parent.bridge.highlights
             pendingSentenceAnchors = parent.bridge.sentenceAnchors
+            load(url, in: webView)
+        }
+        
+        func load(_ url: URL, in webView: WKWebView) {
+            hasDocument = false
+            waitsForForeground = false
+            fadesIn = true
+            layout += 1
             webView.alpha = 0
             webView.loadFileURL(url, allowingReadAccessTo: parent.readAccessRoot)
         }
         
+        /// A fold, a rotation or a Split View divider gave the page a new size. The open chapter
+        /// is laid out again and shows its place; loading it again took about a second.
+        func layOutAgain() {
+            let size = parent.viewSize
+            guard let webView, hasDocument, size.width > 0, size.height > 0,
+                  waitsForForeground || size != laidOutSize else { return }
+            // iPadOS turns an app in the background to take pictures of it. The page answers when
+            // it is back in front, and a hidden one would leave those pictures blank.
+            waitsForForeground = isInBackground(webView)
+            guard !waitsForForeground else { return }
+            laidOutSize = size
+            fadesIn = false
+            layout += 1
+            webView.alpha = 0
+            let fragment = parent.bridge.fragment, number = layout
+            shouldSyncProgressAfterRestore = fragment != nil
+            let place = "{ fragment: \(fragment.map(javaScriptStringLiteral) ?? "null"), progress: \(parent.bridge.progress) }"
+            let script = "window.hoshiReader ? (window.hoshiReader.resize(\(number), \(Int(size.width)), \(Int(size.height)), \(place)), true) : false"
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                // A document shown as it is has no text to lay out.
+                guard let self, !self.isDismantled, self.layout == number, result as? Bool == false else { return }
+                webView.alpha = 1
+            }
+        }
+        
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             let bottomOverlap = parent.userConfig.verticalWriting ? parent.userConfig.fontSize : 0
+            hasDocument = true
+            laidOutSize = parent.viewSize
             let pageHeight = Int(parent.viewSize.height)
             let pageWidth = Int(parent.viewSize.width)
             
@@ -704,13 +755,9 @@ struct ReaderWebView: UIViewRepresentable {
             }()
             pendingSentenceAnchors = nil
 
-            let initialRestoreScript: String = {
-                if let fragment = pendingFragment {
-                    shouldSyncProgressAfterRestore = true
-                    return "window.hoshiReader.jumpToFragment(\(javaScriptStringLiteral(fragment)));"
-                }
-                shouldSyncProgressAfterRestore = false
-                return "window.hoshiReader.restoreProgress(\(self.pendingProgress));"
+            let initialPlace: String = {
+                shouldSyncProgressAfterRestore = pendingFragment != nil
+                return "{ fragment: \(pendingFragment.map(javaScriptStringLiteral) ?? "null"), progress: \(pendingProgress) }"
             }()
             pendingFragment = nil
             
@@ -732,9 +779,6 @@ struct ReaderWebView: UIViewRepresentable {
                 newViewport.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
                 document.head.appendChild(newViewport);
                 
-                document.documentElement.style.setProperty('--page-height', '\(pageHeight)px');
-                document.documentElement.style.setProperty('--page-width', '\(pageWidth)px');
-                
                 var style = document.createElement('style');
                 style.textContent = \(javaScriptStringLiteral(css));
                 document.head.appendChild(style);
@@ -746,8 +790,9 @@ struct ReaderWebView: UIViewRepresentable {
                 \(ReaderTextStyle.textLayoutScript)
                 \(highlightsJs)
                 \(translationsJs)
-                window.hoshiReader.pageHeight = \(pageHeight);
-                window.hoshiReader.pageWidth = \(pageWidth);
+                window.hoshiReader.layout = \(layout);
+                window.hoshiReader.pendingPlace = \(initialPlace);
+                window.hoshiReader.setPageSize(\(pageWidth), \(pageHeight));
                 window.hoshiReader.registerCopyText();
                 
                 if (\(parent.userConfig.readerHideFurigana)) {
@@ -822,14 +867,18 @@ struct ReaderWebView: UIViewRepresentable {
                 if (document.fonts) imagePromises.push(document.fonts.ready);
                 Promise.all(imagePromises).then(() => {
                     return new Promise(resolve => setTimeout(resolve, 50));
-                }).then(() => {
+                }).then(async () => {
+                    // The page can have been given another size while its chapter opened, or still
+                    // be as wide as WebKit's default.
+                    await window.hoshiReader.viewportSettled();
+                    window.hoshiReader.isOpen = true;
                     try { window.hoshiTextLayout?.prepare(window.hoshiReader, true); }
                     catch (error) { console.error('hoshiTextLayout', error); }
                     window.hoshiReader.buildNodeOffsets();
                     \(highlightsSetupScript)
                     \(translationsSetupScript)
                     \(sasayakiSetupScript)
-                    \(initialRestoreScript)
+                    window.hoshiReader.showPendingPlace();
                 });
             })();
             """
@@ -845,11 +894,12 @@ struct ReaderWebView: UIViewRepresentable {
             parent.onPageTurn()
             
             let script = paginationScript(direction: direction)
-            let chapter = currentURL
+            let chapter = currentURL, number = layout
             
             webView.evaluateJavaScript(script) { [weak self] result, _ in
-                // An earlier swipe can have turned the chapter this answer is about.
-                guard let self, !self.isDismantled, self.parent.bridge.chapterURL == chapter else { return }
+                // An earlier swipe can have turned the chapter this answer is about, or a fold
+                // can have put the page back at its saved place.
+                guard let self, !self.isDismantled, self.layout == number, self.parent.bridge.chapterURL == chapter else { return }
                 
                 switch result as? String {
                 case "scrolled":
@@ -934,10 +984,10 @@ struct ReaderWebView: UIViewRepresentable {
             }
             
             // The chapter can turn while its page is measured. The answer is about the old one.
-            let chapter = currentURL
+            let chapter = currentURL, number = layout
             webView.evaluateJavaScript("window.hoshiReader.calculateProgress()") { [weak self] result, _ in
                 guard let progress = result as? Double,
-                      let self, self.parent.bridge.chapterURL == chapter else {
+                      let self, self.layout == number, self.parent.bridge.chapterURL == chapter else {
                     return
                 }
                 completion(progress)
