@@ -97,6 +97,50 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(upgrade.state(for: movie).position.value, 1.5)
     }
 
+    @MainActor func testBundledIntroResumesMovingAfterPausedSubtitleSkips() async throws {
+        guard let files = BundledMedia.samples.video else {
+            throw XCTSkip("The optional welcome video is missing from this build.")
+        }
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        await library.addWelcomeIfNeeded(files)
+        let movie = try XCTUnwrap(library.movies.first)
+        let url = try library.resolve(movie)
+        let reader = await VideoPlaybackController.movieReader(url, id: movie.id)
+        XCTAssertEqual(reader, .welcome)
+        let other = await VideoPlaybackController.movieReader(url, id: "different-movie")
+        XCTAssertNotEqual(other, .welcome)
+        let cues = try XCTUnwrap(library.track(for: movie)).cues
+        let target = try XCTUnwrap(cues.dropFirst(3).first).start
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        try await Self.wait(15, "welcome video playback") {
+            playback.isPlaying && playback.time > cues[0].start && playback.displayedPictures > 2
+        }
+        playback.pause()
+        for cue in cues.dropFirst().prefix(3) {
+            playback.adjacentCue(1)
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertFalse(playback.intendsToPlay)
+            XCTAssertEqual(playback.time, cue.start, accuracy: 0.3)
+        }
+        let pictures = playback.displayedPictures
+        playback.play()
+        try await Self.wait(10, "moving pictures beyond the paused seek target") {
+            playback.isPlaying && playback.time > target + 0.5 && playback.time < target + 4 &&
+                playback.displayedPictures > pictures + 5
+        }
+        XCTAssertNil(playback.error)
+    }
+
     @MainActor func testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }

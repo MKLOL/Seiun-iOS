@@ -295,7 +295,7 @@ final class VideoPlaybackController: NSObject {
                         guard sessionID == openedSession, !Task.isCancelled else { return }
                     }
                 }
-                let reader = await Self.movieReader(url)
+                let reader = await Self.movieReader(url, id: movie.id)
                 guard sessionID == openedSession, !Task.isCancelled else { return }
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
                 if reader != .standard { media.addOption(":demux=avformat") }
@@ -605,8 +605,17 @@ final class VideoPlaybackController: NSObject {
     }
     // The MP4 demuxer can jump the clock or stall at successive AVFoundation edits.
     // Ask the system for the picture timeline and leave ordinary movies alone.
-    nonisolated enum MovieReader: Sendable { case standard, edited, trimmed }
-    @concurrent static func movieReader(_ url: URL) async -> MovieReader {
+    nonisolated enum MovieReader: Sendable { case standard, edited, trimmed, welcome }
+    // Resolve the bundle identity once on the reader worker. The library copy may be
+    // renamed, and a user's own video with the same title must keep its usual reader.
+    private nonisolated static let welcomeMovieID = BundledMedia.samples.video?.first.flatMap {
+        try? ContentHash.movie(at: $0)
+    }
+
+    @concurrent static func movieReader(_ url: URL, id: String? = nil) async -> MovieReader {
+        // VLC's default MP4 demuxer can freeze this clip after stepping several
+        // subtitles while paused. Its avformat reader handles these seeks correctly.
+        if let id, id == welcomeMovieID { return .welcome }
         guard ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) else { return .standard }
         let asset = AVURLAsset(url: url)
         guard let tracks = try? await asset.loadTracks(withMediaType: .video), !Task.isCancelled else { return .standard }
