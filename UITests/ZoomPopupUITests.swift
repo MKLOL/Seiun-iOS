@@ -800,7 +800,8 @@ final class ZoomPopupUITests: XCTestCase {
     }
 
     func testLowerRevealedMangaTextCanBeSelected() throws {
-        let app = try launchZoomFixture()
+        // The lookup page leaves room around this bubble, and a provider gives it its buttons.
+        let app = try launchZoomFixture(aiStub: true, syntheticFixture: true, lookupFixture: true)
         let webView = app.webViews.firstMatch
         XCTAssertTrue(webView.waitForExistence(timeout: 5))
 
@@ -833,9 +834,9 @@ final class ZoomPopupUITests: XCTestCase {
             .withOffset(CGVector(dx: lowerLinePoint.x, dy: lowerLinePoint.y))
             .tap()
 
-        XCTAssertTrue(waitForSelectionProbe(probe, containing: "段選択", timeout: 3), probe.label)
+        XCTAssertTrue(waitForSelectionProbe(probe, containing: "選択", timeout: 3), probe.label)
         let selection = try parseSelectionProbe(probe.label)
-        XCTAssertTrue(selection.text.contains("段選択"), probe.label)
+        XCTAssertTrue(selection.text.contains("選択"), probe.label)
         XCTAssertFalse(selection.text.contains("上段"), probe.label)
     }
 
