@@ -343,7 +343,8 @@ final class VideoLibraryStore {
     /// the only one there is, so it goes only once the library holds the file.
     func openReceivedFile(_ url: URL, documentsDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first) async {
         let movie = await importURLs([url], openForPlayback: true)
-        if movie != nil, error == nil, !hasQueuedImport(for: url) {
+        // `error` can belong to an earlier file, and a video is in the library even if its subtitles failed.
+        if movie != nil, !hasQueuedImport(for: url) {
             VideoOpenedFile.removeInboxCopy(url, documentsDirectory: documentsDirectory)
         }
     }

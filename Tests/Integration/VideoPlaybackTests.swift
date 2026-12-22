@@ -4,6 +4,7 @@ import XCTest
 import UIKit
 import WebKit
 import ViewerCore
+import VLCKit
 @testable import Sui_Manga
 
 nonisolated final class VideoPlaybackTests: XCTestCase {
@@ -453,6 +454,51 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.error)
     }
 
+    /// After the app was left, VLC now and then stops the paused preview by itself. That is not the end of the movie.
+    @MainActor func testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself() async throws {
+        let (playback, _, _) = try await playing(seconds: 60)
+        playback.seek(20)
+        try await Self.wait(15, "the chosen place") { playback.isPlaying && playback.time > 20.3 && playback.time < 30 }
+        playback.suspendForBackground()
+        let place = playback.time
+        playback.restoreAfterBackground()
+        try await Self.wait(15, "the paused preview") { playback.player.state == .paused && playback.hasVideo }
+        playback.player.stop()
+        try await Self.wait(15, "the preview to stop") { !playback.hasVideo }
+        XCTAssertEqual(playback.time, place)
+        playback.play()
+        try await Self.wait(15, "playback to start") { playback.isPlaying && playback.time > 0.3 }
+        XCTAssertGreaterThan(playback.time, place - 1)
+    }
+
+    /// VLC can leave the old player in `stopping` for good. Opening again must not wait for it for ever.
+    @MainActor func testPlayStartsWhenTheOldPlayerNeverReportsThatItStopped() async throws {
+        let (playback, _, _) = try await playing(seconds: 60)
+        playback.suspendForBackground()
+        playback.restoreAfterBackground()
+        try await Self.wait(15, "the paused preview") { playback.player.state == .paused }
+        let old = playback.player
+        object_setClass(old, StuckPlayer.self)
+        defer { object_setClass(old, VLCMediaPlayer.self) }
+        playback.play()
+        try await Self.wait(10, "playback to start") { playback.isPlaying && playback.time > 0.3 }
+        XCTAssertFalse(playback.player === old)
+    }
+
+    /// Nor may another app that wants to move or delete a movie on a drive.
+    @MainActor func testADriveIsGivenBackWhenThePlayerNeverReportsThatItStopped() async throws {
+        let (playback, movie, library) = try await playing(seconds: 60, storage: .external)
+        let video = try library.resolve(movie), old = playback.player
+        object_setClass(old, StuckPlayer.self)
+        defer { object_setClass(old, VLCMediaPlayer.self) }
+        let released = expectation(description: "The file may be deleted")
+        Task.detached {
+            NSFileCoordinator().coordinate(writingItemAt: video, options: .forDeleting, error: nil) { _ in released.fulfill() }
+        }
+        await fulfillment(of: [released], timeout: 10)
+        XCTAssertFalse(playback.isPlaying)
+    }
+
     /// A copied video whose file is missing for now is not given up: Play tries again.
     @MainActor func testPlayTriesAgainAfterACopiedVideoCouldNotBeOpened() async throws {
         let (playback, movie, library) = try await playing(seconds: 8)
@@ -540,6 +586,27 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         await library.openReceivedFile(subtitle, documentsDirectory: documents)
         XCTAssertNil(library.error)
         XCTAssertFalse(fm.fileExists(atPath: subtitle.path))
+    }
+
+    /// Files sent together arrive one by one. A subtitle that comes first finds no video, and its
+    /// message is still shown while the video is imported.
+    @MainActor func testReceivedVideoLeavesTheInboxWhileAnEarlierErrorIsShown() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let documents = folder.appendingPathComponent("Documents"), inbox = documents.appendingPathComponent("Inbox")
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let subtitle = inbox.appendingPathComponent("Episode.srt"), video = inbox.appendingPathComponent("Episode.mp4")
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        try Data([1, 2, 3]).write(to: video)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+
+        await library.openReceivedFile(subtitle, documentsDirectory: documents)
+        XCTAssertNotNil(library.error)
+        await library.openReceivedFile(video, documentsDirectory: documents)
+        let movie = try XCTUnwrap(library.movies.first)
+        XCTAssertEqual(try Data(contentsOf: library.resolve(movie)), Data([1, 2, 3]))
+        XCTAssertFalse(fm.fileExists(atPath: video.path), "The library has its own copy; the one in the Inbox only takes room.")
     }
 
     /// Opening a standalone subtitle attaches and opens the matching video, or explains when none matches.
@@ -977,13 +1044,13 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 
     /// A generated clip in a library of its own, already playing in a visible surface.
-    @MainActor private func playing(seconds: Int) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
+    @MainActor private func playing(seconds: Int, storage: VideoStorage = .copy) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
         let folder = try Self.folder()
         let video = folder.appendingPathComponent("Clip.mp4")
         try await VideoTestClip.write(to: video, seconds: seconds)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
         let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"), defaults: defaults)
-        let added = await library.importURLs([video])
+        let added = await library.importURLs([video], storage: storage)
         let movie = try XCTUnwrap(added)
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))
@@ -1015,6 +1082,11 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
     }
+}
+
+/// What VLC sometimes does by itself: a player that was stopped and never says so.
+private nonisolated final class StuckPlayer: VLCMediaPlayer, @unchecked Sendable {
+    override var state: VLCMediaPlayerState { .stopping }
 }
 
 /// A library account held in memory. Like the sync server, it reports each body's SHA-256.

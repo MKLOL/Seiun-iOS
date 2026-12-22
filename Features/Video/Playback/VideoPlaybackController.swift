@@ -249,7 +249,8 @@ final class VideoPlaybackController: NSObject {
                 // Finish the prior audio/video teardown before activating a new session.
                 // The independent retirement task below owns its player/grants if this open
                 // is cancelled while waiting.
-                while ![VLCMediaPlayerState.stopped, .nothingSpecial].contains(retiringPlayer.state) {
+                let deadline = ContinuousClock.now + Self.stopLimit
+                while !Self.isStopped(retiringPlayer), .now < deadline {
                     try await Task.sleep(for: .milliseconds(20))
                 }
                 // Prepare the first line before starting the clock. A long subtitle file
@@ -502,8 +503,10 @@ final class VideoPlaybackController: NSObject {
                     if now - since >= 2 { finishPlayback(failed: true) }
                 } else { stoppedWhileStartingAt = now }
             } else {
-                reachedEnd = hasStarted && (duration > 0 || videoSize != .zero)
-                finishPlayback(failed: !reachedEnd)
+                let ended = hasStarted && (duration > 0 || videoSize != .zero)
+                // The paused preview shown after leaving the app can stop at any place, not only at the end.
+                if !needsFreshPlaybackAfterRecovery { reachedEnd = ended }
+                finishPlayback(failed: !ended)
             }
             return
         }
@@ -1002,10 +1005,15 @@ final class VideoPlaybackController: NSObject {
         }
         logStatus("playback.progress_saved")
     }
+    private static func isStopped(_ player: VLCMediaPlayer) -> Bool {
+        [VLCMediaPlayerState.stopped, .nothingSpecial].contains(player.state)
+    }
+    /// VLC now and then leaves a player in `stopping` for good, mostly at the end of a movie.
+    /// Nothing the user or another app waits for may depend on it for longer than this.
+    private static let stopLimit = Duration.seconds(3)
     private static func waitForStop(_ retiringPlayer: VLCMediaPlayer) async {
-        while ![VLCMediaPlayerState.stopped, .nothingSpecial].contains(retiringPlayer.state) {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+        let deadline = ContinuousClock.now + stopLimit
+        while !isStopped(retiringPlayer), .now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
     }
     func close(preserveSurfaceTracking: Bool = false) {
         if movie != nil { logStatus("playback.close_requested") }
@@ -1025,9 +1033,11 @@ final class VideoPlaybackController: NSObject {
         // the local player immediately caused a use-after-free in track-selection callbacks.
         Task { @MainActor in
             await Self.waitForStop(retiringPlayer)
-            retiringPlayer.media = nil
+            if Self.isStopped(retiringPlayer) { retiringPlayer.media = nil }
             retiringAccess?.close()
             if retiringScope { retiringURL?.stopAccessingSecurityScopedResource() }
+            while !Self.isStopped(retiringPlayer) { try? await Task.sleep(for: .seconds(1)) }
+            retiringPlayer.media = nil
         }
         externalAccess = nil
         scopedURL = nil; hasScope = false; isPlaying = false; hasVideo = false; isOpening = false
