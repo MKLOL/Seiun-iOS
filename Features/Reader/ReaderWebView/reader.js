@@ -177,11 +177,15 @@ window.hoshiReader = {
     },
     
     // The size the page was given, once the page itself has it: the native view tells its page
-    // about a new size only after the script that announces it.
+    // about a new size only after the script that announces it, and one that grows in an
+    // animation gets there over many frames.
     async viewportSettled() {
-        for (let frame = 0; frame < 30; frame++) {
+        let before = '';
+        for (let unchanged = 0; unchanged < 30; unchanged++) {
             const { width, height } = this.viewportSize();
             if (width === this.pageWidth && height === this.pageHeight) return;
+            if (before !== width + 'x' + height) unchanged = 0;
+            before = width + 'x' + height;
             await new Promise(resolve => requestAnimationFrame(resolve));
         }
     },

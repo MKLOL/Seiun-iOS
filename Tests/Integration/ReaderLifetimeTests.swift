@@ -253,11 +253,11 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         private let host: UIHostingController<AnyView>
         private let previous: UIWindow?
         private static let settings = ["continuousMode", "verticalWriting", "fontSize", "readerHideFurigana", "selectedFont", "avoidPageBreak", "justifyText",
-            "layoutHorizontalPadding", "layoutVerticalPadding", "layoutAdvanced", "lineHeight", "characterSpacing", "paragraphSpacing"]
+            "layoutHorizontalPadding", "layoutVerticalPadding", "layoutAdvanced", "lineHeight", "characterSpacing", "paragraphSpacing", "readerShowTitle"]
         private let savedSettings = OpenBook.settings.map { UserDefaults.standard.object(forKey: $0) }
 
         /// [root] reopens a book an earlier reader left there, at its saved place.
-        init(chapters: [String] = [], reopening root: URL? = nil, continuous: Bool, vertical: Bool, size: CGSize) async throws {
+        init(chapters: [String] = [], reopening root: URL? = nil, continuous: Bool, vertical: Bool, size: CGSize, showsTitle: Bool = true) async throws {
             let folder = root ?? FileManager.default.temporaryDirectory.appendingPathComponent("open-book-\(UUID())", isDirectory: true)
             if root == nil { try Self.write(chapters, to: folder) }
             self.root = folder
@@ -266,6 +266,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             UserDefaults.standard.set(continuous, forKey: "continuousMode")
             UserDefaults.standard.set(vertical, forKey: "verticalWriting")
             UserDefaults.standard.set(22, forKey: "fontSize")
+            UserDefaults.standard.set(showsTitle, forKey: "readerShowTitle")
             ReaderPreferencesStore.shared.reset()
             config = UserConfig()
             book = BookMetadata(title: "Open book", cover: nil, folder: folder.lastPathComponent, lastAccess: .now, contentType: .epub)
@@ -341,6 +342,15 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         /// Folds between two steps of the reader's own work: the page is told before this returns.
         func foldNow(_ size: CGSize) throws {
             setSize(size)
+            host.view.layoutIfNeeded()
+        }
+
+        /// Sends the page a command at once, as a change that SwiftUI observes does.
+        func send(_ command: WebViewCommand) {
+            model.bridge.send(command)
+            model.isLoading.toggle()
+            model.isLoading.toggle()
+            host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
         }
 
@@ -886,6 +896,188 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
                 let back = try await reader.place()
                 XCTAssertGreaterThan(back, 3_800, name)
             }
+        }
+    }
+
+    /// The audiobook goes on to a sentence of another page just before or while a fold lays the page
+    /// out. The sentence's place was saved, but the page then went back to the one it had before.
+    @MainActor func testAnAudiobookSentenceReachedDuringAFoldStaysOnScreen() async throws {
+        let sizes = [CGSize(width: 390, height: 760), CGSize(width: 900, height: 640)]
+        for (continuous, vertical) in [(false, false), (false, true), (true, false), (true, true)] {
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: continuous, vertical: vertical, size: sizes[0])
+            defer { reader.close() }
+            _ = try await reader.page().evaluateJavaScript("hoshiReader.applySasayakiCues([{ id: 'far', start: 1500, length: 12 }]), 0")
+            for (index, moment) in [-1, 0, 20, 60].enumerated() {
+                let name = "\(continuous ? "scrolling" : "paged") \(vertical ? "vertical" : "horizontal"), \(moment) ms after the fold"
+                try await reader.jump(toProgress: 0)
+                if moment < 0 { reader.send(.highlightSasayakiCue(id: "far", reveal: true)) }
+                try reader.foldNow(sizes[(index + 1) % 2])
+                if moment > 0 { try await Task.sleep(for: .milliseconds(moment)) }
+                if moment >= 0 { reader.send(.highlightSasayakiCue(id: "far", reveal: true)) }
+                try await reader.shown()
+                try await reader.settle("the sentence's place to be saved, \(name)") { reader.model.currentProgress > 0 }
+                try await Task.sleep(for: .milliseconds(200))
+                let value = try await reader.page().callAsyncJavaScript("""
+                    const cue = hoshiReader.getRect(hoshiReader.cueTargets.get('far')[0]), { width, height } = hoshiReader.viewportSize();
+                    return [hoshiReader.calculateProgress(), cue.right > 0 && cue.left < width && cue.bottom > 0 && cue.top < height ? 1 : 0];
+                    """, arguments: [:], in: nil, contentWorld: .page)
+                let shown = try XCTUnwrap(value as? [Double])
+                XCTAssertEqual(shown[1], 1, "\(name): the sentence is on another page")
+                XCTAssertEqual(shown[0], reader.model.currentProgress, accuracy: 0.002, "\(name): another place was saved than the one shown")
+            }
+        }
+    }
+
+    /// The native view and the page tell each other where they stand, so just after a scroll the page
+    /// can be put back, or still report where it was. Both are played here at an exact moment.
+    @MainActor func testAnEarlierPositionDoesNotReplaceTheOneScrolledTo() async throws {
+        for vertical in [false, true] {
+            let name = vertical ? "vertical" : "horizontal"
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: true, vertical: vertical, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            func run(_ script: String) async throws -> Double {
+                let value = try await reader.page().callAsyncJavaScript(script + """
+                    window.scrollTo(0, 0);
+                    for (let frame = 0; frame < 5; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+                    return hoshiReader.calculateProgress();
+                    """, arguments: [:], in: nil, contentWorld: .page)
+                return try XCTUnwrap(value as? Double)
+            }
+            let restored = try await run("await hoshiReader.restoreProgress(0.5);")
+            XCTAssertEqual(restored, 0.5, accuracy: 0.02, "\(name): a restored place")
+            // The page finds a sentence that opens with a reading by that element, others by a range.
+            for element in [false, true] {
+                let cue = try await run("""
+                    await hoshiReader.restoreProgress(0);
+                    for (let frame = 0; frame < 5; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+                    const cues = Array.from({ length: 60 }, (_, index) => ({ id: 'cue' + index, start: 1500 + index, length: 1 }));
+                    hoshiReader.applySasayakiCues(cues);
+                    const cue = cues.find(cue => hoshiReader.cueTargets.get(cue.id)[0] instanceof Element === \(element));
+                    hoshiReader.highlightSasayakiCue(cue.id, true);
+                    """)
+                XCTAssertEqual(cue, 0.25, accuracy: 0.03, "\(name): the audiobook's sentence, \(element ? "an element" : "a range")")
+            }
+
+            // The page moves on after the only event of a scroll was measured.
+            try await reader.jump(toProgress: 0)
+            let coordinator = try reader.scrollCoordinator(), scroll = try reader.page().scrollView
+            scroll.delegate = nil
+            coordinator.scrollViewDidScroll(scroll)
+            _ = try await reader.page().evaluateJavaScript("window.scrollTo(\(vertical ? "-1500, 0" : "0, 1500")), 0")
+            try await Task.sleep(for: .milliseconds(400))
+            let shown = try await reader.page().evaluateJavaScript("hoshiReader.calculateProgress()") as? Double ?? 0
+            XCTAssertGreaterThan(shown, 0.05, name)
+            XCTAssertEqual(reader.model.currentProgress, shown, accuracy: 0.001, "\(name): the place after a scroll")
+        }
+    }
+
+    /// The way forward after going back from a link takes a line of the header when the title is
+    /// hidden. The next swipe ends it. The page got that line at once, was laid out for it and
+    /// stood where the swipe had begun.
+    @MainActor func testTheFirstSwipeAfterGoingBackTurnsThePage() async throws {
+        let paragraph = "<p>" + String(repeating: "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。", count: 60) + "</p>"
+        for vertical in [false, true] {
+            let name = vertical ? "vertical" : "horizontal"
+            let reader = try await OpenBook(chapters: [paragraph + "<p id=\"target\">ここがもくてきちです。</p>" + paragraph, paragraph],
+                                            continuous: false, vertical: vertical, size: CGSize(width: 400, height: 640), showsTitle: false)
+            defer { reader.close() }
+            func swipeForward(_ coordinator: ReaderWebView.Coordinator) {
+                if vertical { coordinator.handleSwipeRight(UISwipeGestureRecognizer()) } else { coordinator.handleSwipeLeft(UISwipeGestureRecognizer()) }
+            }
+            func followAndReturn() async throws {
+                let link = try XCTUnwrap(URL(string: reader.root.appendingPathComponent("chapter0.xhtml").absoluteString + "#target"))
+                let start = reader.model.currentProgress
+                XCTAssertTrue(reader.model.jumpToLink(link))
+                try await reader.settle("the link's target") { reader.model.currentProgress != start && !reader.model.isLoading }
+                try await Task.sleep(for: .milliseconds(300))
+                reader.model.navigateBackwards()
+                try await reader.settle("the way back") { reader.model.currentProgress == start && !reader.model.isLoading }
+                try await Task.sleep(for: .milliseconds(300))
+                try await reader.shown()
+                XCTAssertNotNil(reader.model.forwardTarget, name)
+            }
+            let full = try reader.page().bounds.height
+            try await reader.turnPage()
+            try await followAndReturn()
+            let before = try await reader.place(), layout = try reader.layout(), height = try reader.page().bounds.height
+            XCTAssertLessThan(height, full, "\(name): without a line for the way forward this proves nothing")
+            swipeForward(try reader.pageCoordinator())
+            try await reader.settle("the way forward to go") { reader.model.forwardTarget == nil }
+            try await Task.sleep(for: .milliseconds(300))
+            try await reader.shown()
+            let after = try await reader.place()
+            XCTAssertGreaterThan(after, before + 100, "\(name): the swipe turned no page")
+            XCTAssertEqual(try reader.layout(), layout, "\(name): the swipe gave the page a new size")
+
+            // The line goes with the chapter.
+            reader.model.bridge.updateProgress(1)
+            reader.model.currentProgress = 1
+            reader.send(.restoreProgress(1))
+            try await Task.sleep(for: .milliseconds(300))
+            try await followAndReturn()
+            swipeForward(try reader.pageCoordinator())
+            try await reader.settle("the next chapter") { reader.model.index == 1 && !reader.model.isLoading }
+            XCTAssertNil(reader.model.forwardTarget, "\(name): after a chapter turn")
+            XCTAssertEqual(try reader.page().bounds.height, full, "\(name): the page gets the line back")
+        }
+    }
+
+    /// A page whose process keeps ending is given up after a few tries. A fold used to open it in a
+    /// new view, which is one more try, and still has to be one.
+    @MainActor func testAFoldLoadsAPageThatWasGivenUp() async throws {
+        let end = NSSelectorFromString("_killWebContentProcessAndResetState")
+        for continuous in [false, true] {
+            let name = continuous ? "scrolling" : "paged"
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: continuous, vertical: true, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            if continuous { try await reader.scroll(views: 2) } else { try await reader.turnPage(); try await reader.turnPage() }
+            let page = try reader.page(), saved = reader.model.currentProgress
+            guard page.responds(to: end) else { return print("no test switch for ending the page process") }
+            let recovery = continuous ? try reader.scrollCoordinator().recovery : try reader.pageCoordinator().recovery
+            while recovery.shouldReload(visible: true) {}
+            page.perform(end)
+            try await Task.sleep(for: .milliseconds(700))
+            let given = try? await page.evaluateJavaScript("hoshiReader.isOpen") as? Bool
+            XCTAssertNotEqual(given, true, "\(name): the page was loaded again, which proves nothing here")
+            try reader.foldNow(CGSize(width: 900, height: 640))
+            try await reader.settle("the page to come back, \(name)") {
+                try await (try? reader.page().evaluateJavaScript("hoshiReader.isOpen && !hoshiReader.pendingPlace") as? Bool) == true && reader.page().alpha == 1
+            }
+            XCTAssertEqual(reader.model.currentProgress, saved, name)
+            let place = try await reader.place()
+            XCTAssertGreaterThan(place, 100, "\(name): it must open at the saved place")
+        }
+    }
+
+    /// On an iPhone Duo the page grows into its new size over many frames. If that took longer than
+    /// half a second, the page was laid out for the size it had by then, and stayed that way.
+    @MainActor func testAPageThatGrowsSlowlyIsLaidOutAtItsFullSize() async throws {
+        for continuous in [false, true] {
+            let name = continuous ? "scrolling" : "paged"
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: continuous, vertical: false, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            func missingWhenLaidOut(growing: Bool) async throws -> Int {
+                let value = try await reader.page().callAsyncJavaScript("""
+                    const full = hoshiReader.viewportSize, refit = hoshiTextLayout.resize;
+                    let missing = 90, atRefit = null;
+                    hoshiReader.viewportSize = function () {
+                        const size = full.call(this);
+                        return { width: size.width - missing, height: size.height };
+                    };
+                    hoshiTextLayout.resize = function (reader) { atRefit = missing; missing = 0; refit.call(this, reader); };
+                    const grow = () => { if (growing && missing > 0) missing--; if (atRefit === null) requestAnimationFrame(grow); };
+                    grow();
+                    await hoshiReader.resize(hoshiReader.layout, hoshiReader.pageWidth, hoshiReader.pageHeight, { fragment: null, progress: 0 });
+                    hoshiReader.viewportSize = full; hoshiTextLayout.resize = refit;
+                    return atRefit;
+                    """, arguments: ["growing": growing], in: nil, contentWorld: .page)
+                return try XCTUnwrap(value as? Int, "\(name): never laid out")
+            }
+            let grown = try await missingWhenLaidOut(growing: true)
+            XCTAssertEqual(grown, 0, "\(name): laid out before it had its size")
+            // A page that never gets there is still shown.
+            let stuck = try await missingWhenLaidOut(growing: false)
+            XCTAssertEqual(stuck, 90, name)
         }
     }
 

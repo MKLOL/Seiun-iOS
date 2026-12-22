@@ -144,6 +144,10 @@ class ReaderViewModel {
     // navigation history
     private var backHistory: [Position] = []
     private var forwardHistory: [Position] = []
+    /// Whether the header has a line for the ways back and forth. It keeps the line until another
+    /// chapter opens: taking it away with the last of them gave the page a new size in the middle
+    /// of a page turn, which was then lost.
+    private(set) var hasHistoryLine = false
     private var currentPosition: Position { Position(index: index, progress: currentProgress) }
     var backTarget: Int? { backHistory.last.map { calculateCharacterProgress(for: $0) } }
     var forwardTarget: Int? { forwardHistory.last.map { calculateCharacterProgress(for: $0) } }
@@ -667,6 +671,7 @@ class ReaderViewModel {
         isLoading = true
         sasayakiPlayer.prepareTransition()
         self.index = index
+        hasHistoryLine = !backHistory.isEmpty || !forwardHistory.isEmpty
         persistBookmark(progress: progress)
         pendingPageTurn = false
         if let url = currentChapterURL {
@@ -854,6 +859,7 @@ class ReaderViewModel {
     private func recordPosition() {
         backHistory.append(currentPosition)
         forwardHistory.removeAll()
+        hasHistoryLine = true
     }
     
     private func calculateCharacterProgress(for position: Position) -> Int {

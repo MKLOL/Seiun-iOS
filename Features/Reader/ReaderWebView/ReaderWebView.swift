@@ -265,6 +265,7 @@ struct ReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingSasayakiCues = sasayakiCues
                     context.coordinator.pendingHighlights = highlights
                     context.coordinator.pendingSentenceAnchors = sentenceAnchors
+                    context.coordinator.cue = nil
                     context.coordinator.load(url, in: webView)
                 case .restoreProgress(let progress):
                     guard context.coordinator.currentURL != nil else { continue }
@@ -296,21 +297,10 @@ struct ReaderWebView: UIViewRepresentable {
                     webView.evaluateJavaScript("window.hoshiReader.applySasayakiCues(\(cues))") { _, _ in completion?() }
                 case .highlightSasayakiCue(let id, let reveal):
                     guard context.coordinator.currentURL != nil else { continue }
-                    let revealFlag = reveal ? "true" : "false"
-                    let cue = context.coordinator.javaScriptStringLiteral(id)
-                    let coordinator = context.coordinator
-                    let chapter = coordinator.currentURL, number = coordinator.layout
-                    webView.evaluateJavaScript("window.hoshiReader.highlightSasayakiCue(\(cue), \(revealFlag))") { [weak coordinator] result, _ in
-                        // The chapter can turn before the answer comes, which is about the old one.
-                        guard let coordinator, !coordinator.isDismantled, coordinator.layout == number,
-                              coordinator.parent.bridge.chapterURL == chapter else { return }
-                        if let progress = result as? Double {
-                            coordinator.parent.onPageTurn()
-                            coordinator.parent.onSaveBookmark(progress)
-                        }
-                    }
+                    context.coordinator.show(cue: (id, reveal))
                 case .clearSasayakiCue:
                     guard context.coordinator.currentURL != nil else { continue }
+                    context.coordinator.cue = nil
                     webView.evaluateJavaScript("window.hoshiReader.clearSasayakiCue()") { _, _ in }
                 case .removeHighlight(let id):
                     guard context.coordinator.currentURL != nil else { continue }
@@ -367,6 +357,12 @@ struct ReaderWebView: UIViewRepresentable {
         private var hasDocument = false
         private var waitsForForeground = false
         private var fadesIn = true
+        /// False while a chapter loads or is laid out again, until it stands at its place.
+        private var isInPlace = false
+        /// Its process ended too often for the page to be loaded again by itself.
+        private var isLost = false
+        /// The audiobook sentence the page has not answered for yet.
+        var cue: (id: String, reveal: Bool)?
         var isInBackground: (WKWebView) -> Bool = { $0.window?.windowScene?.activationState == .background }
         
         init(_ parent: ReaderWebView) {
@@ -411,6 +407,8 @@ struct ReaderWebView: UIViewRepresentable {
                     message.webView?.alpha = 1
                 }
                 parent.onRestoreCompleted()
+                isInPlace = true
+                if let cue { show(cue: cue) }
             }
             if message.name == "textSelected" {
                 guard let body = message.body as? [String: Any],
@@ -489,7 +487,11 @@ struct ReaderWebView: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             let visible = LostPageRecovery.isVisible(webView), reload = recovery.shouldReload(visible: visible)
             DiagnosticsCollector.shared.pageProcessEnded("EPUB", visible: visible, reloaded: reload)
-            guard reload else { return }
+            guard reload else {
+                isLost = true
+                laidOutSize = parent.viewSize
+                return
+            }
             reloadLostPage(webView)
         }
         
@@ -510,6 +512,8 @@ struct ReaderWebView: UIViewRepresentable {
         
         func load(_ url: URL, in webView: WKWebView) {
             hasDocument = false
+            isLost = false
+            isInPlace = false
             waitsForForeground = false
             fadesIn = true
             layout += 1
@@ -521,13 +525,16 @@ struct ReaderWebView: UIViewRepresentable {
         /// is laid out again and shows its place; loading it again took about a second.
         func layOutAgain() {
             let size = parent.viewSize
-            guard let webView, hasDocument, size.width > 0, size.height > 0,
+            guard let webView, hasDocument || isLost, size.width > 0, size.height > 0,
                   waitsForForeground || size != laidOutSize else { return }
             // iPadOS turns an app in the background to take pictures of it. The page answers when
             // it is back in front, and a hidden one would leave those pictures blank.
             waitsForForeground = isInBackground(webView)
             guard !waitsForForeground else { return }
             laidOutSize = size
+            // There is no page left to lay out. A new size is a reason to try it once more.
+            guard !isLost else { return reloadLostPage(webView) }
+            isInPlace = false
             fadesIn = false
             layout += 1
             webView.alpha = 0
@@ -538,6 +545,7 @@ struct ReaderWebView: UIViewRepresentable {
             webView.evaluateJavaScript(script) { [weak self] result, _ in
                 // A document shown as it is has no text to lay out.
                 guard let self, !self.isDismantled, self.layout == number, result as? Bool == false else { return }
+                self.isInPlace = true
                 webView.alpha = 1
             }
         }
@@ -959,6 +967,25 @@ struct ReaderWebView: UIViewRepresentable {
             fetchCurrentProgress { [weak self] progress in
                 guard let self, !self.isDismantled else { return }
                 self.parent.onSaveBookmark(progress)
+            }
+        }
+        
+        /// Marks the audiobook's sentence and goes to it if asked. A page still being laid out
+        /// goes to its own place at the end, so the sentence waits for that.
+        func show(cue: (id: String, reveal: Bool)) {
+            self.cue = cue
+            guard isInPlace, let webView else { return }
+            let chapter = currentURL, number = layout
+            let script = "window.hoshiReader.highlightSasayakiCue(\(javaScriptStringLiteral(cue.id)), \(cue.reveal))"
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                // The chapter can turn before the answer comes, which is about the old one. A page
+                // laid out again meanwhile shows the sentence again.
+                guard let self, !self.isDismantled, self.layout == number, self.parent.bridge.chapterURL == chapter else { return }
+                if self.cue?.id == cue.id { self.cue = nil }
+                if let progress = result as? Double {
+                    self.parent.onPageTurn()
+                    self.parent.onSaveBookmark(progress)
+                }
             }
         }
         

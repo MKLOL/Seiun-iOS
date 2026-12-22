@@ -67,6 +67,16 @@ window.hoshiReader = {
         return rect || target.getBoundingClientRect();
     },
     
+    // Scrolls, and once more a frame later: an earlier position still on its way from the native
+    // view can undo the first time.
+    moveTo(scroll, done) {
+        scroll();
+        requestAnimationFrame(() => {
+            scroll();
+            if (done) requestAnimationFrame(done);
+        });
+    },
+    
     scrollToTarget(target) {
         const rect = this.getRect(target);
         const vertical = this.isVertical(), view = this.viewportSize();
@@ -78,7 +88,7 @@ window.hoshiReader = {
             return false;
         }
         if (typeof target.scrollIntoView === 'function') {
-            target.scrollIntoView({ block: 'start', inline: 'nearest' });
+            this.moveTo(() => target.scrollIntoView({ block: 'start', inline: 'nearest' }));
         } else {
             // A CSS Highlight target is a Range, not an Element. Align the first line to the
             // leading edge in continuous mode, including negative horizontal scroll in vertical text.
@@ -86,13 +96,17 @@ window.hoshiReader = {
             if (vertical) {
                 const current = window.scrollX || root.scrollLeft;
                 const left = current + rect.right - view.width;
-                window.scrollTo({ left, top: window.scrollY, behavior: 'instant' });
-                root.scrollLeft = left;
+                this.moveTo(() => {
+                    window.scrollTo({ left, top: window.scrollY, behavior: 'instant' });
+                    root.scrollLeft = left;
+                });
             } else {
                 const current = root.scrollTop || window.scrollY;
                 const top = current + rect.top;
-                window.scrollTo({ left: window.scrollX, top, behavior: 'instant' });
-                root.scrollTop = top;
+                this.moveTo(() => {
+                    window.scrollTo({ left: window.scrollX, top, behavior: 'instant' });
+                    root.scrollTop = top;
+                });
             }
         }
         return true;
@@ -412,11 +426,15 @@ window.hoshiReader = {
     },
     
     // The size the page was given, once the page itself has it: the native view tells its page
-    // about a new size only after the script that announces it.
+    // about a new size only after the script that announces it, and one that grows in an
+    // animation gets there over many frames.
     async viewportSettled() {
-        for (let frame = 0; frame < 30; frame++) {
+        let before = '';
+        for (let unchanged = 0; unchanged < 30; unchanged++) {
             const { width, height } = this.viewportSize();
             if (width === this.pageWidth && height === this.pageHeight) return;
+            if (before !== width + 'x' + height) unchanged = 0;
+            before = width + 'x' + height;
             await new Promise(resolve => requestAnimationFrame(resolve));
         }
     },
@@ -461,13 +479,15 @@ window.hoshiReader = {
         }
         const layout = this.layout;
         await document.fonts.ready;
+        const shown = () => this.notifyRestoreComplete(layout);
         if (progress <= 0) {
-            window.scrollTo(0, 0);
-            if (document.scrollingElement) {
-                document.scrollingElement.scrollLeft = 0;
-                document.scrollingElement.scrollTop = 0;
-            }
-            this.notifyRestoreComplete(layout);
+            this.moveTo(() => {
+                window.scrollTo(0, 0);
+                if (document.scrollingElement) {
+                    document.scrollingElement.scrollLeft = 0;
+                    document.scrollingElement.scrollTop = 0;
+                }
+            }, shown);
             return;
         }
         
@@ -481,7 +501,7 @@ window.hoshiReader = {
         }
         
         if (totalChars <= 0) {
-            this.notifyRestoreComplete(layout);
+            shown();
             return;
         }
         
@@ -501,10 +521,10 @@ window.hoshiReader = {
         
         var el = targetNode?.parentElement;
         if (el && (progress >= 0.999999 || runningSum <= targetCharCount)) {
-            el.scrollIntoView({
+            this.moveTo(() => el.scrollIntoView({
                 block: progress >= 0.999999 ? 'end' : 'start',
                 behavior: 'instant'
-            });
+            }), shown);
         } else if (el) {
             var charsBefore = targetCharCount - (runningSum - this.countChars(targetNode.textContent));
             var targetOffset = this.textOffsetForCharCount(targetNode, charsBefore);
@@ -519,16 +539,15 @@ window.hoshiReader = {
             });
             // Measured from the document's own start, whatever the view's width is.
             var start = document.documentElement.getBoundingClientRect();
-            window.scrollTo({
-                left: vertical ? edge - start.right : window.scrollX,
-                top: vertical ? window.scrollY : edge - start.top,
+            var left = edge - start.right, top = edge - start.top;
+            this.moveTo(() => window.scrollTo({
+                left: vertical ? left : window.scrollX,
+                top: vertical ? window.scrollY : top,
                 behavior: 'instant'
-            });
+            }), shown);
+        } else {
+            shown();
         }
-        
-        requestAnimationFrame(() => {
-            requestAnimationFrame(() => this.notifyRestoreComplete(layout));
-        });
     },
     
     async jumpToFragment(fragment) {
@@ -545,10 +564,7 @@ window.hoshiReader = {
             return false;
         }
         
-        target.scrollIntoView();
-        requestAnimationFrame(() => {
-            requestAnimationFrame(() => this.notifyRestoreComplete(layout));
-        });
+        this.moveTo(() => target.scrollIntoView(), () => this.notifyRestoreComplete(layout));
         return true;
     }
 };

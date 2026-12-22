@@ -236,7 +236,7 @@ struct ReaderView: View {
                        + ((userConfig.readerShowTitle
                            || (userConfig.enableStatistics && userConfig.readerShowStatisticsToggle)
                            || (userConfig.enableSasayaki && userConfig.readerShowSasayakiToggle && viewModel.sasayakiPlayer.hasAudio)
-                           || viewModel.backTarget != nil || viewModel.forwardTarget != nil) ? lineHeight : 0))
+                           || viewModel.hasHistoryLine) ? lineHeight : 0))
                 .contentShape(Rectangle())
             
             GeometryReader { geometry in
