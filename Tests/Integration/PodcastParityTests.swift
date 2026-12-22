@@ -121,7 +121,7 @@ nonisolated final class PodcastParityTests: XCTestCase {
         }
         defer { session.stop() }
         LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio, forLongForm: false) { _ in }
-        while !blocked.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+        try await wait("The first request holds the audio queue") { blocked.withLock { $0 } }
 
         let podcast = UUID()
         LongFormAudioCoordinator.shared.begin(owner: podcast) {}
@@ -153,7 +153,7 @@ nonisolated final class PodcastParityTests: XCTestCase {
         }
         defer { session.stop() }
         LongFormAudioCoordinator.activateAudio(category: .playback, mode: .spokenAudio, forLongForm: false) { _ in }
-        while !blocked.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+        try await wait("The first request holds the audio queue") { blocked.withLock { $0 } }
 
         let podcast = UUID(), video = UUID()
         var started: [String] = []
