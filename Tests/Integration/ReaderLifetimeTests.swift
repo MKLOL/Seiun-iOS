@@ -536,6 +536,60 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    /// The audiobook moves the page as well. When the chapter turns before that page is measured,
+    /// the old chapter's progress must not become the place in the new one.
+    @MainActor func testAudiobookProgressMeasuredBeforeAChapterTurnIsNotSavedInTheNextChapter() async throws {
+        let paragraph = "<p>" + String(repeating: "ねこがほんをよんでいるあいだにあめがふりはじめてにわのきがゆっくりとゆれていました。", count: 80) + "</p>"
+        for continuous in [true, false] {
+            let name = continuous ? "scrolling" : "paged"
+            let reader = try await OpenBook(chapters: [paragraph, paragraph], continuous: continuous, vertical: false, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            try await Task.sleep(for: .milliseconds(300))
+            var applied = false
+            reader.model.bridge.send(.applySasayakiCues(#"[{"id":"cue","start":2800,"length":12}]"#) { applied = true })
+            try await reader.settle("the cues") { applied }
+            // The next sentence is read out as the reader turns the chapter.
+            reader.model.bridge.send(.highlightSasayakiCue(id: "cue", reveal: true))
+            XCTAssertTrue(reader.model.nextChapter())
+            try await reader.shown()
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertEqual(reader.model.index, 1, name)
+            XCTAssertEqual(reader.model.currentProgress, 0, "\(name): the new chapter opens at its start")
+            let bookmark = try XCTUnwrap(BookStorage.loadBookmark(root: reader.root))
+            XCTAssertEqual(bookmark.chapterIndex, 1, name)
+            XCTAssertEqual(bookmark.progress, 0, "\(name): the saved place is the start of the new chapter")
+        }
+    }
+
+    /// Opening a scrolling book, moving the page a little and back, and closing it again must keep
+    /// the place, however often. The line above overlaps the top line's furigana, so it is measured
+    /// as still in view and the place goes back one line every time.
+    @MainActor func testContinuousReaderKeepsItsPlaceOverManyReopens() async throws {
+        let sentence = "<ruby>猫<rt>ねこ</rt></ruby>がほんをよんでいるあいだに<ruby>雨<rt>あめ</rt></ruby>がふりはじめてにわの<ruby>木<rt>き</rt></ruby>がゆっくりとゆれていました。"
+        let paragraph = "<p>" + (1...60).map { "\($0)。" + sentence }.joined() + "</p>"
+        let size = CGSize(width: 400, height: 640)
+        for vertical in [false, true] {
+            let name = vertical ? "vertical" : "horizontal"
+            var open = try await OpenBook(chapters: [String(repeating: paragraph, count: 3)], continuous: true, vertical: vertical, size: size)
+            defer { open.close() }
+            try await open.scroll(views: 2)
+            var counts = [open.model.currentCharacter]
+            for _ in 0..<6 {
+                open.close(deletingBook: false)
+                open = try await OpenBook(reopening: open.root, continuous: true, vertical: vertical, size: size)
+                try await Task.sleep(for: .milliseconds(300))
+                // A finger that moves the page and brings it back to where it was.
+                let coordinator = try open.scrollCoordinator(), scroll = try open.page().scrollView
+                coordinator.scrollViewDidScroll(scroll)
+                coordinator.scrollViewDidEndDragging(scroll, willDecelerate: false)
+                try await Task.sleep(for: .milliseconds(300))
+                counts.append(open.model.currentCharacter)
+            }
+            // The first reopening can settle on a whole line.
+            XCTAssertEqual(Double(counts[6]), Double(counts[1]), accuracy: 5, "\(name): \(counts)")
+        }
+    }
+
     /// Swipes made faster than the page answers turn one chapter, not one each.
     @MainActor func testFastSwipesAtAChapterEndTurnOneChapter() async throws {
         let chapters = (1...6).map { "<p>みじかいしょうの\($0)ばんめです。</p>" }

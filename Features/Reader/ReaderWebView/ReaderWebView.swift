@@ -294,8 +294,10 @@ struct ReaderWebView: UIViewRepresentable {
                     let revealFlag = reveal ? "true" : "false"
                     let cue = context.coordinator.javaScriptStringLiteral(id)
                     let coordinator = context.coordinator
+                    let chapter = coordinator.currentURL
                     webView.evaluateJavaScript("window.hoshiReader.highlightSasayakiCue(\(cue), \(revealFlag))") { [weak coordinator] result, _ in
-                        guard let coordinator, !coordinator.isDismantled else { return }
+                        // The chapter can turn before the answer comes, which is about the old one.
+                        guard let coordinator, !coordinator.isDismantled, coordinator.parent.bridge.chapterURL == chapter else { return }
                         if let progress = result as? Double {
                             coordinator.parent.onPageTurn()
                             coordinator.parent.onSaveBookmark(progress)

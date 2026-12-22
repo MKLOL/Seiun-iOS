@@ -134,7 +134,8 @@ window.hoshiReader = {
     
     // The counted characters of a node that have scrolled out of view, as on Android. A
     // paragraph without kanji is one node, however long it is. Text runs in order, so the first
-    // character still in view is found by halving.
+    // character still in view is found by halving. A line is out once most of it is: with the
+    // next line at the edge, its furigana leaves a strip of the line before in view.
     countCharsBeforeView(node, vertical) {
         const text = node.textContent, offsets = [];
         for (let offset = 0; offset < text.length;) {
@@ -146,7 +147,7 @@ window.hoshiReader = {
         while (low < high) {
             const middle = (low + high) >>> 1;
             const rect = this.getRect(this.characterRange(node, offsets[middle]));
-            if (vertical ? rect.left > window.innerWidth : rect.bottom < 0) low = middle + 1;
+            if (vertical ? (rect.left + rect.right) / 2 > window.innerWidth : (rect.top + rect.bottom) / 2 < 0) low = middle + 1;
             else high = middle;
         }
         return low;
@@ -424,7 +425,8 @@ window.hoshiReader = {
             return;
         }
         
-        var targetCharCount = Math.ceil(totalChars * progress);
+        // A saved fraction times the total can land just above the count it was made from.
+        var targetCharCount = Math.ceil(totalChars * progress - 1e-6);
         var runningSum = 0;
         var targetNode = null;
         
