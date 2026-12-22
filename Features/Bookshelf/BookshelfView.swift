@@ -94,6 +94,12 @@ struct BookshelfView: View {
                             CloudBookshelfView(installedBooks: viewModel.books, sortOption: userConfig.bookshelfSortOption)
                         }
                     }
+                    // iPadOS looks for something to give the keyboard focus after every change on the
+                    // screen. Books are not offered for it, so it went through every one of them in
+                    // vain, for 40 ms at a time while scrolling. It stops at a shelf that can take
+                    // the focus. Full Keyboard Access does not use this focus and reaches every book.
+                    .focusable(interactions: .activate)
+                    .focusEffectDisabled()
                     .navigationTitle("Books")
                     .scrollIndicators(.hidden)
                     .toolbar {

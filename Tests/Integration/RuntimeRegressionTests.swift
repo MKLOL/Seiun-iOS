@@ -1,9 +1,60 @@
 import XCTest
 import UIKit
+import SwiftUI
 import WebKit
 @testable import Sui_Manga
 
 nonisolated final class RuntimeRegressionTests: XCTestCase {
+    /// iPadOS searches the screen for something to give the keyboard focus after every change on it.
+    /// Each search went through every book on the shelf, found none that takes it and dropped
+    /// several frames while the shelf scrolled. The iPhone has no such search.
+    @MainActor func testTheShelfIsNotSearchedForKeyboardFocusBookByBook() async throws {
+        let library = try BookStorage.getBooksDirectory(), prefix = "focus-\(UUID())-"
+        var folders: [URL] = []
+        defer { for folder in folders { try? FileManager.default.removeItem(at: folder) } }
+        for index in 0..<40 {
+            let folder = library.appendingPathComponent(prefix + "\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            folders.append(folder)
+            try BookStorage.save(BookMetadata(title: "Focus \(index)", cover: nil, folder: folder.lastPathComponent, lastAccess: .now, contentType: .epub),
+                                 inside: folder, as: FileNames.metadata)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow), window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: AnyView(BookshelfView(pendingImportURLs: .constant([]), pendingLookup: .constant(nil),
+            pendingTab: .constant(nil), pendingTutorialBook: .constant(nil)).environment(UserConfig())))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            host.rootView = AnyView(EmptyView())
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        func scroll(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height + 100 { return scroll }
+            return view.subviews.lazy.compactMap(scroll(in:)).first
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while scroll(in: host.view) == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotNil(scroll(in: host.view), "the shelf must be full of books")
+        try await Task.sleep(for: .milliseconds(500))
+        guard let focus = UIFocusSystem.focusSystem(for: window) else {
+            XCTAssertNotEqual(UIDevice.current.userInterfaceIdiom, .pad, "an iPad without a focus system proves nothing here")
+            return
+        }
+        var searches: [Double] = []
+        for _ in 0..<9 {
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            focus.requestFocusUpdate(to: host.view)
+            focus.updateFocusIfNeeded()
+            searches.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let median = searches.sorted()[4]
+        print("a search for keyboard focus on the shelf takes \(String(format: "%.1f", median)) ms")
+        XCTAssertLessThan(median, 10, "all searches: \(searches)")
+    }
+
     func testSeiunIdentityAcceptsCurrentAndLegacyLinksAndBackupFormat() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Seiun")
