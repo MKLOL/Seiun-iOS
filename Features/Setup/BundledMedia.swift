@@ -7,7 +7,6 @@ nonisolated struct BundledMedia {
     static let title = "Welcome to Seiun"
     static let samples = BundledMedia(directory: Bundle.main.resourceURL)
     let audio: URL?
-    let transcript: URL?
     let video: [URL]?
 
     init(directory: URL?) {
@@ -18,7 +17,6 @@ nonisolated struct BundledMedia {
             return url
         }
         audio = file("Seiun Sample.mp3")
-        transcript = file("Seiun Sample.transcript.json")
         if let movie = file("Seiun Sample.mp4"),
            let japanese = file("Seiun Sample.ja.srt"),
            let translation = file("Seiun Sample.translated.srt") {

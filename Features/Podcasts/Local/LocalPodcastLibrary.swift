@@ -143,34 +143,16 @@ nonisolated enum LocalPodcastError: LocalizedError {
 
     @ObservationIgnored private let welcome = WelcomeInstall()
 
-    func addWelcomeIfNeeded(_ source: URL?, transcript: URL? = nil) async {
+    func addWelcomeIfNeeded(_ source: URL?) async {
         guard !writesBlocked, let source else { return }
         await welcome.once(in: root) {
             // An earlier build could already have imported this recording by hand.
             // Audio IDs are random, so compare the files rather than the displayed names.
-            let existing = await Self.existingWelcome(source, root: root, episodes: episodes)
-            let welcome: LocalPodcastEpisode
-            if let existing {
-                welcome = existing
+            if let existing = await Self.existingWelcome(source, root: root, episodes: episodes) {
                 if existing.title == "Seiun Sample" { rename(existing.id, to: BundledMedia.title) }
             } else {
-                welcome = try await importAudio(from: source, title: BundledMedia.title)
-            }
-            // Bind the supplied timings to this device's ID. Never replace a reader's transcript.
-            guard let transcript, !hasTranscript(welcome.id) else { return }
-            do {
-                let data = try Data(contentsOf: transcript)
-                var timed = try PodcastRules.decoder().decode(PodcastTranscript.self, from: data)
-                timed.episode = welcome.id
-                timed.duration = welcome.durationSeconds
-                guard timed.validated(episodeID: welcome.id) == timed,
-                      timed.lines.allSatisfy({ $0.end <= welcome.durationSeconds }) else {
-                    throw LocalPodcastError.unreadable
-                }
-                try saveTranscript(timed, id: welcome.id)
-            } catch {
-                // Even with a bad sidecar, the recording plays and can be transcribed or deleted.
-                Diagnostics.failure("welcome.transcript_failed", error)
+                // Like any other recording, the welcome audio starts without a transcript.
+                try await importAudio(from: source, title: BundledMedia.title)
             }
         }
     }

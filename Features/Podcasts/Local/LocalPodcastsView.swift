@@ -16,6 +16,8 @@ struct LocalPodcastsView: View {
     @State private var choosingFiles = false
     @State private var importing = 0
     @State private var transcriptionOffer: [String] = []
+    @State private var offeredAtImport = Set<String>()
+    @State private var playbackOffer: LocalPodcastEpisode?
     @State private var importError: String?
     @State private var transcriptEpisode: LocalPodcastEpisode?
     @State private var renaming: LocalPodcastEpisode?
@@ -92,19 +94,23 @@ struct LocalPodcastsView: View {
                 }
             }
             .onChange(of: backups.scopeKey) { removingBackup = nil }
-            .task {
-                let media = BundledMedia.samples
-                await library.addWelcomeIfNeeded(media.audio, transcript: media.transcript)
-            }
+            .task { await library.addWelcomeIfNeeded(BundledMedia.samples.audio) }
             .task(id: backups.scopeKey) { await backups.refresh() }
             .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
-                   isPresented: Binding(get: { importing == 0 && !transcriptionOffer.isEmpty },
+                   isPresented: Binding(get: { importing == 0 && playbackOffer == nil && !transcriptionOffer.isEmpty },
                                         set: { if !$0 { transcriptionOffer = [] } }), presenting: transcriptionOffer) { ids in
                 Button("Transcribe") { transcriptions.startConfirmedRecordings(ids) }
                 Button("Not now", role: .cancel) {}
-            } message: { _ in
-                Text("Generate timed Japanese text with Apple’s on-device speech recognition. The first use may download a language model. You can also transcribe later.")
-            }
+            } message: { _ in transcriptionMessage }
+            .alert("Transcribe this recording?",
+                   isPresented: Binding(get: { playbackOffer != nil }, set: { if !$0 { playbackOffer = nil } }),
+                   presenting: playbackOffer) { episode in
+                Button("Transcribe") {
+                    transcriptions.startConfirmedRecordings([episode.id])
+                    playback.resumeOriginal(episode.episode)
+                }
+                Button("Not now", role: .cancel) { playback.resumeOriginal(episode.episode) }
+            } message: { _ in transcriptionMessage }
             .refreshable { await backups.refresh() }
             .fullScreenCover(item: $transcriptEpisode) { episode in
                 NavigationStack { PodcastTranscriptView(episode: episode.episode, store: library, playback: playback) }
@@ -128,6 +134,21 @@ struct LocalPodcastsView: View {
             } message: {
                 Text("This recording is not on this device. Removing its backup deletes it from \(backups.destination.name).")
             }
+        }
+    }
+
+    private var transcriptionMessage: Text {
+        Text("Generate timed Japanese text with Apple’s on-device speech recognition. The first use may download a language model. You can also transcribe later.")
+    }
+
+    private func play(_ episode: LocalPodcastEpisode) {
+        // An import already asked once. Resume the current recording without interrupting it.
+        let justImported = offeredAtImport.remove(episode.id) != nil
+        if !justImported, playback.episode?.id != episode.id, transcriptions.isSupported,
+           !transcriptions.isBusy(episode.id), !library.hasTranscript(episode.id) {
+            playbackOffer = episode
+        } else {
+            playback.resumeOriginal(episode.episode)
         }
     }
 
@@ -163,7 +184,7 @@ struct LocalPodcastsView: View {
                 }
             }
         }
-        Button { playback.resumeOriginal(episode.episode) } label: { Label("Play", systemImage: "play.circle.fill") }
+        Button { play(episode) } label: { Label("Play", systemImage: "play.circle.fill") }
             .accessibilityIdentifier("local-podcast-play")
         backupProgress(episode.id)
         Menu {
@@ -259,6 +280,7 @@ struct LocalPodcastsView: View {
                     let episode = try await library.importAudio(from: url)
                     if transcriptions.isSupported, !library.hasTranscript(episode.id) {
                         transcriptionOffer.append(episode.id)
+                        offeredAtImport.insert(episode.id)
                     }
                 } catch {
                     importError = (error as? LocalPodcastError)?.errorDescription ?? LocalPodcastError.storage.errorDescription
@@ -268,6 +290,8 @@ struct LocalPodcastsView: View {
     }
 
     private func delete(_ episode: LocalPodcastEpisode) {
+        offeredAtImport.remove(episode.id)
+        transcriptionOffer.removeAll { $0 == episode.id }
         transcriptions.cancel(episode.id)
         backups.cancel(episode.id)
         if playback.episode?.id == episode.id { playback.stop() }

@@ -140,17 +140,16 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         await library.addWelcomeIfNeeded(source)
         XCTAssertEqual(library.episodes, [original], "A failed import must not claim the welcome slot.")
         try Self.silentWAV(seconds: 2).write(to: source)
-        let transcript = root.appendingPathComponent("Seiun Sample.transcript.json")
-        let lines = [PodcastTranscriptLine(start: 0, end: 1.5, text: "ようこそ！", english: "Welcome!")]
-        try PodcastRules.encoder().encode(PodcastTranscript(lines: lines)).write(to: transcript)
-        async let first: Void = library.addWelcomeIfNeeded(source, transcript: transcript)
-        async let second: Void = library.addWelcomeIfNeeded(source, transcript: transcript)
+        async let first: Void = library.addWelcomeIfNeeded(source)
+        async let second: Void = library.addWelcomeIfNeeded(source)
         _ = await (first, second)
         XCTAssertEqual(library.episodes.map(\.title), ["Welcome to Seiun", original.title])
         let welcome = try XCTUnwrap(library.episodes.first)
-        XCTAssertEqual(library.transcript(welcome.id)?.episode, welcome.id)
-        XCTAssertEqual(library.transcript(welcome.id)?.duration, welcome.durationSeconds)
-        XCTAssertEqual(library.transcript(welcome.id)?.lines, lines)
+        XCTAssertFalse(library.hasTranscript(welcome.id))
+        let relaunched = LocalPodcastLibrary(root: library.root)
+        await relaunched.addWelcomeIfNeeded(source)
+        XCTAssertEqual(relaunched.episodes.map(\.id), library.episodes.map(\.id))
+        XCTAssertNil(relaunched.transcriptData(welcome.id))
         XCTAssertFalse(library.hasTranscript(original.id))
         library.delete(welcome.id)
         let reopened = LocalPodcastLibrary(root: library.root)
@@ -164,10 +163,36 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         let ownTranscript = PodcastTranscript(episode: previous.id, duration: 2,
             lines: [.init(start: 0, end: 1, text: "私のメモ", english: nil)])
         try upgrade.saveTranscript(ownTranscript, id: previous.id)
-        await upgrade.addWelcomeIfNeeded(source, transcript: transcript)
+        await upgrade.addWelcomeIfNeeded(source)
         XCTAssertEqual(upgrade.transcript(previous.id), ownTranscript)
         XCTAssertEqual(upgrade.episodes.map(\.id), [previous.id])
         XCTAssertEqual(upgrade.episodes.first?.title, "My custom title")
+    }
+
+    @MainActor func testWelcomePlaybackNeedsConsentBeforeGeneratingATranscript() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("Seiun Sample.wav")
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("Library"))
+        await library.addWelcomeIfNeeded(source)
+        let welcome = try XCTUnwrap(library.episodes.first)
+        let lines = [PodcastTranscriptLine(start: 0, end: 1, text: "ようこそ！")]
+        let queue = LocalPodcastTranscriptions(library: library,
+            transcriber: ScriptedTranscriber(outcome: .success(.init(lines: lines, duration: 5))))
+        let playback = PodcastPlayback(store: library)
+        defer { playback.stop() }
+        playback.resumeOriginal(welcome.episode)
+        XCTAssertTrue(playback.playing)
+        XCTAssertFalse(library.hasTranscript(welcome.id))
+        XCTAssertTrue(queue.isIdle)
+        queue.startConfirmedRecordings([welcome.id])
+        try await settle(queue)
+        XCTAssertEqual(library.transcript(welcome.id)?.lines, lines)
+        queue.startConfirmedRecordings([welcome.id])
+        XCTAssertEqual(queue.completed, 1)
+        XCTAssertTrue(queue.isIdle, "A late confirmation must preserve an existing transcript.")
     }
 
     @MainActor func testImportedRecordingPersistsPlaysResumesAndDeletes() async throws {

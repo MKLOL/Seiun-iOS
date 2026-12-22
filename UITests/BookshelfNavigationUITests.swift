@@ -163,24 +163,31 @@ extension BookshelfNavigationUITests {
             XCTAssertEqual(app.buttons.matching(identifier: "local-podcast-play").count, 1)
             XCTAssertFalse(app.alerts.firstMatch.exists)
             XCTAssertFalse(app.buttons["podcast-play-pause"].exists)
-            let read = app.buttons["local-podcast-read-along"]
-            XCTAssertTrue(read.waitForExistence(timeout: 5))
+            let transcribe = app.buttons["local-podcast-transcribe"]
+            XCTAssertFalse(app.buttons["local-podcast-read-along"].exists)
+            if #available(iOS 26, *) { XCTAssertTrue(transcribe.waitForExistence(timeout: 5)) }
             capture(app, "welcome-recording")
-            read.tap()
-            let transcript = app.webViews["podcast-transcript-lines"]
-            XCTAssertTrue(transcript.waitForExistence(timeout: 10))
-            let english = app.buttons["podcast-toggle-english"]
-            XCTAssertTrue(english.waitForExistence(timeout: 5))
-            english.tap()
-            let text = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Seiun")).firstMatch
-            XCTAssertTrue(text.waitForExistence(timeout: 5), app.debugDescription)
-            capture(app, "welcome-transcript")
-            app.buttons["Close"].tap()
-            app.buttons["local-podcast-play"].tap()
+            let play = app.buttons["local-podcast-play"]
+            play.tap()
+            if #available(iOS 26, *) {
+                let prompt = app.alerts["Transcribe this recording?"]
+                XCTAssertTrue(prompt.waitForExistence(timeout: 5), app.debugDescription)
+                XCTAssertTrue(prompt.buttons["Transcribe"].exists)
+                XCTAssertFalse(app.buttons["podcast-play-pause"].exists)
+                capture(app, "welcome-transcription-offer")
+                prompt.buttons["Not now"].tap()
+                XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(transcribe.exists, "Declining must leave manual transcription available.")
+            }
             let pause = app.buttons["podcast-play-pause"]
             XCTAssertTrue(pause.waitForExistence(timeout: 10))
             XCTAssertEqual(pause.label, "Pause")
             capture(app, "welcome-recording-playing")
+            pause.tap()
+            play.tap()
+            XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 1), "A resume should not prompt again.")
+            XCTAssertEqual(pause.label, "Pause")
+            XCTAssertFalse(app.buttons["local-podcast-read-along"].exists)
             pause.tap()
             let menu = app.descendants(matching: .any)["local-podcast-more"].firstMatch
             XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
