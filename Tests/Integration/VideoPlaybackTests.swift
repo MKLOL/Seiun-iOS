@@ -50,6 +50,53 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(samples().video)
     }
 
+    @MainActor func testWelcomeVideoInstallsOnceWithBothTracksAndStaysDeleted() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = ["mp4", "ja.srt", "translated.srt"].map { folder.appendingPathComponent("Seiun Sample." + $0) }
+        try await VideoTestClip.write(to: files[0], seconds: 6)
+        try Self.subtitles.write(to: files[1], atomically: true, encoding: .utf8)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let bad = "1\n00:00:01,000 --> 00:00:03,000\nWrong timing."
+        try bad.write(to: files[2], atomically: true, encoding: .utf8)
+        await library.addWelcomeIfNeeded(files)
+        XCTAssertTrue(library.movies.isEmpty)
+        let translated = """
+        1
+        00:00:00,200 --> 00:00:02,800
+        I like cats.
+
+        2
+        00:00:03,400 --> 00:00:05,600
+        I'm going to school.
+        """
+        try translated.write(to: files[2], atomically: true, encoding: .utf8)
+        await library.addWelcomeIfNeeded(files)
+        await library.addWelcomeIfNeeded(files)
+        XCTAssertEqual(library.movies.map(\.title), ["Welcome to Seiun"])
+        XCTAssertNil(library.requestedPlayback)
+        XCTAssertTrue(library.pendingSubtitleOffers.isEmpty)
+        let movie = try XCTUnwrap(library.movies.first)
+        XCTAssertEqual(library.state(for: movie).duration.value, 6, accuracy: 0.2)
+        let track = try XCTUnwrap(library.track(for: movie))
+        let lines = try await library.translatedLines(for: movie, track: track)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[track.cues[0].id], "I like cats.")
+        library.remove(movie)
+        let reopened = VideoLibraryStore(directory: library.root)
+        await reopened.addWelcomeIfNeeded(files)
+        XCTAssertTrue(reopened.movies.isEmpty)
+        XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+
+        let upgrade = VideoLibraryStore(directory: folder.appendingPathComponent("Upgrade"))
+        let previous = await upgrade.importURLs(files)
+        XCTAssertEqual(previous?.id, movie.id)
+        upgrade.update(movie.id) { $0.position = upgrade.stamp(1.5) }
+        await upgrade.addWelcomeIfNeeded(files)
+        XCTAssertEqual(upgrade.movies.map(\.title), ["Welcome to Seiun"])
+        XCTAssertEqual(upgrade.state(for: movie).position.value, 1.5)
+    }
+
     @MainActor func testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }

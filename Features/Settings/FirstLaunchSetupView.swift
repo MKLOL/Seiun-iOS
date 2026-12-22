@@ -101,7 +101,7 @@ struct FirstLaunchSetupView: View {
             }
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("dictionary-setup-continue")
-            Text("The sample has its own offline glossary. You can also download dictionaries later in Settings.")
+            Text("The sample manga has its own offline glossary. You can also download dictionaries later in Settings.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }

@@ -144,6 +144,7 @@ final class BookshelfNavigationUITests: XCTestCase {
 
 extension BookshelfNavigationUITests {
     @MainActor func testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount() {
+        continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
@@ -154,20 +155,50 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(podcasts.exists, app.debugDescription)
         podcasts.tap()
         XCTAssertTrue(app.navigationBars["Japanese Podcasts"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.buttons["local-podcast-add-empty"].exists, "An empty list says how to add a recording.")
         XCTAssertTrue(app.buttons["local-podcast-add"].exists)
         XCTAssertFalse(app.segmentedControls["podcast-source"].exists, "Lessons belong to a library account.")
-        capture(app, "japanese-podcasts-empty")
+        let welcome = app.staticTexts["Welcome to Seiun"].firstMatch
         if ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1" {
-            let sample = app.buttons["local-podcast-sample"]
-            XCTAssertTrue(sample.waitForExistence(timeout: 5), app.debugDescription)
-            sample.tap()
-            if #available(iOS 26, *) {
-                XCTAssertTrue(app.buttons["Not now"].waitForExistence(timeout: 10), app.debugDescription)
-                app.buttons["Not now"].tap()
-            }
-            XCTAssertTrue(app.staticTexts["Seiun Sample"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        }
+            XCTAssertTrue(welcome.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(app.buttons.matching(identifier: "local-podcast-play").count, 1)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            XCTAssertFalse(app.buttons["podcast-play-pause"].exists)
+            let read = app.buttons["local-podcast-read-along"]
+            XCTAssertTrue(read.waitForExistence(timeout: 5))
+            capture(app, "welcome-recording")
+            read.tap()
+            let transcript = app.webViews["podcast-transcript-lines"]
+            XCTAssertTrue(transcript.waitForExistence(timeout: 10))
+            let english = app.buttons["podcast-toggle-english"]
+            XCTAssertTrue(english.waitForExistence(timeout: 5))
+            english.tap()
+            let text = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Seiun")).firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 5), app.debugDescription)
+            capture(app, "welcome-transcript")
+            app.buttons["Close"].tap()
+            app.buttons["local-podcast-play"].tap()
+            let pause = app.buttons["podcast-play-pause"]
+            XCTAssertTrue(pause.waitForExistence(timeout: 10))
+            XCTAssertEqual(pause.label, "Pause")
+            capture(app, "welcome-recording-playing")
+            pause.tap()
+            let menu = app.descendants(matching: .any)["local-podcast-more"].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
+            menu.tap()
+            let delete = app.descendants(matching: .any)["Delete"].firstMatch
+            XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
+            delete.tap()
+            let confirm = app.buttons["Delete"].firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+            confirm.tap()
+            XCTAssertTrue(welcome.waitForNonExistence(timeout: 10))
+            app.terminate()
+            app.launch()
+            app.waitForHoshiTab("Podcasts").tap()
+            XCTAssertFalse(welcome.waitForExistence(timeout: 2))
+        } else if welcome.waitForExistence(timeout: 2) { return }
+        XCTAssertTrue(app.buttons["local-podcast-add-empty"].waitForExistence(timeout: 5), "An empty list says how to add a recording.")
+        capture(app, "japanese-podcasts-empty")
     }
 
     @MainActor func testSharedMangaWaitsForWelcomeAndSampleBeforeAskingForRecognition() throws {

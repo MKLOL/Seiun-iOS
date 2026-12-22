@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import Observation
+import ViewerCore
 
 /// An audio file the reader added themselves. Nothing here comes from a server.
 nonisolated struct LocalPodcastEpisode: Codable, Identifiable, Equatable, Sendable {
@@ -140,8 +141,50 @@ nonisolated enum LocalPodcastError: LocalizedError {
 
     // MARK: Adding and removing
 
+    @ObservationIgnored private let welcome = WelcomeInstall()
+
+    func addWelcomeIfNeeded(_ source: URL?, transcript: URL? = nil) async {
+        guard !writesBlocked, let source else { return }
+        await welcome.once(in: root) {
+            // An earlier build could already have imported this recording by hand.
+            // Audio IDs are random, so compare the files rather than the displayed names.
+            let existing = await Self.existingWelcome(source, root: root, episodes: episodes)
+            let welcome: LocalPodcastEpisode
+            if let existing {
+                welcome = existing
+                if existing.title == "Seiun Sample" { rename(existing.id, to: BundledMedia.title) }
+            } else {
+                welcome = try await importAudio(from: source, title: BundledMedia.title)
+            }
+            // Bind the supplied timings to this device's ID. Never replace a reader's transcript.
+            guard let transcript, !hasTranscript(welcome.id) else { return }
+            do {
+                let data = try Data(contentsOf: transcript)
+                var timed = try PodcastRules.decoder().decode(PodcastTranscript.self, from: data)
+                timed.episode = welcome.id
+                timed.duration = welcome.durationSeconds
+                guard timed.validated(episodeID: welcome.id) == timed,
+                      timed.lines.allSatisfy({ $0.end <= welcome.durationSeconds }) else {
+                    throw LocalPodcastError.unreadable
+                }
+                try saveTranscript(timed, id: welcome.id)
+            } catch {
+                // Even with a bad sidecar, the recording plays and can be transcribed or deleted.
+                Diagnostics.failure("welcome.transcript_failed", error)
+            }
+        }
+    }
+
+    @concurrent private static func existingWelcome(_ source: URL, root: URL, episodes: [LocalPodcastEpisode]) async -> LocalPodcastEpisode? {
+        episodes.first { episode in
+            guard episode.fileExtension == source.pathExtension.lowercased() else { return false }
+            let copy = root.appendingPathComponent(episode.id).appendingPathComponent("audio." + episode.fileExtension)
+            return FileManager.default.contentsEqual(atPath: source.path, andPath: copy.path)
+        }
+    }
+
     /// Copies the chosen file into the library. The original stays where the reader keeps it.
-    @discardableResult func importAudio(from source: URL) async throws -> LocalPodcastEpisode {
+    @discardableResult func importAudio(from source: URL, title: String? = nil) async throws -> LocalPodcastEpisode {
         guard !writesBlocked else { throw LocalPodcastError.storage }
         let fileExtension = source.pathExtension.lowercased()
         guard Self.audioExtensions.contains(fileExtension) else { throw LocalPodcastError.notAudio }
@@ -151,7 +194,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
         do {
             let details = try await Self.copyAndInspect(source: source, destination: destination)
             let fallback = source.deletingPathExtension().lastPathComponent
-            let episode = LocalPodcastEpisode(id: id, title: PodcastRules.display(details.title) ?? PodcastRules.display(fallback) ?? "Recording",
+            let episode = LocalPodcastEpisode(id: id, title: title ?? PodcastRules.display(details.title) ?? PodcastRules.display(fallback) ?? "Recording",
                                               addedAt: Date(), durationSeconds: details.duration, fileExtension: fileExtension)
             episodes.insert(episode, at: 0)
             do { try saveIndex() } catch { episodes.removeAll { $0.id == id }; throw LocalPodcastError.storage }

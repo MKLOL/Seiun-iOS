@@ -273,19 +273,42 @@ final class VideoPlayerUITests: XCTestCase {
         tab.tap()
         XCTAssertTrue(app.navigationBars["Video"].waitForExistence(timeout: 10), app.debugDescription)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-"))
-        try XCTSkipIf(rows.count > 0, "This simulator already holds videos; the empty library is checked on a fresh install.")
+        if ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1" {
+            let row = rows.firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertTrue(row.label.contains("Welcome to Seiun"), row.label)
+            XCTAssertTrue(row.label.contains("Japanese subtitles"), row.label)
+            XCTAssertFalse(app.buttons["video-play-pause"].exists)
+            capture(app, "welcome-video")
+            row.tap()
+            let reveal = app.buttons["video-translation"]
+            let surface = app.otherElements["video-surface"]
+            XCTAssertTrue(reveal.waitForExistence(timeout: 30), app.debugDescription)
+            XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10))
+            XCTAssertTrue(wait(15) { (surface.value as? String)?.hasPrefix("Video rendered") == true })
+            capture(app, "welcome-video-playing")
+            reveal.tap()
+            let done = app.buttons["video-translation-done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 10))
+            capture(app, "welcome-video-translation")
+            done.tap()
+            app.buttons["video-back"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.press(forDuration: 1)
+            app.buttons["Remove…"].tap()
+            app.buttons["Delete the copy in this app"].tap()
+            XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+            app.terminate()
+            app.launch()
+            app.waitForHoshiTab("Video").tap()
+            XCTAssertFalse(row.waitForExistence(timeout: 2))
+        } else {
+            try XCTSkipIf(rows.firstMatch.waitForExistence(timeout: 2), "Check empty libraries on a fresh install without the intro.")
+        }
         XCTAssertTrue(app.buttons["video-add"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["video-add-external"].exists)
         capture(app, "video-empty")
-        if ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1" {
-            let sample = app.buttons["video-sample"]
-            XCTAssertTrue(sample.waitForExistence(timeout: 5), app.debugDescription)
-            sample.tap()
-            XCTAssertTrue(app.buttons["video-translation"].waitForExistence(timeout: 30), app.debugDescription)
-            XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10))
-            app.buttons["video-back"].tap()
-            return
-        }
         let cloud = app.buttons["video-book-sync"]
         XCTAssertTrue(cloud.waitForExistence(timeout: 5), app.debugDescription)
         cloud.tap()

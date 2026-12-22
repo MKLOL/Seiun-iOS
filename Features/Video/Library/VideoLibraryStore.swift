@@ -6,6 +6,7 @@
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
 
+import AVFoundation
 import Foundation
 import Observation
 import ViewerCore
@@ -290,6 +291,32 @@ final class VideoLibraryStore {
             dirtyTranslations.remove(entry.id)
             do { try persistForSync() }
             catch { dirtyTranslations.insert(entry.id); throw error }
+        }
+    }
+
+    @ObservationIgnored private let welcome = WelcomeInstall()
+
+    func addWelcomeIfNeeded(_ urls: [URL]?) async {
+        guard !writesBlocked, let urls else { return }
+        await welcome.once(in: root) {
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: work) }
+            let staged = try await BundledMedia.stageVideo(urls, in: work)
+            let id = staged.entry.id
+            if let index = movies.firstIndex(where: { $0.id == id }) {
+                // Preserve the reader's track, notes and playback position on upgrade.
+                if movies[index].title == "Seiun Sample" {
+                    movies[index].title = BundledMedia.title
+                    states[id]?.title = BundledMedia.title
+                    try writeSnapshot()
+                }
+            } else if states[id] == nil {
+                // Removing an earlier, manually added copy leaves its state behind.
+                let asset = AVURLAsset(url: staged.video)
+                let duration = try await asset.load(.duration).seconds
+                guard duration.isFinite, duration > 0 else { throw VideoTransferError.invalid }
+                try await install(staged, duration: duration, isCurrent: { true })
+            }
         }
     }
 
@@ -752,7 +779,7 @@ extension VideoLibraryStore {
 
     /// All network work and file validation finish in private staging. Only publish the
     /// movie once both subtitle files are ready. Never replace a local or linked copy.
-    func install(_ download: DownloadedVideo, isCurrent: () -> Bool) async throws {
+    func install(_ download: DownloadedVideo, duration: Double? = nil, isCurrent: () -> Bool) async throws {
         let entry = download.entry
         let fm = FileManager.default
         let videoName = entry.id + "." + entry.container
@@ -801,6 +828,7 @@ extension VideoLibraryStore {
             movie.subtitleFile = subName
             movie.subtitleName = entry.title + ".ja.srt"
             var state = previous ?? MovieState(id: entry.id, title: movie.title)
+            if let duration, previous == nil { state.duration = stampAutomatic(duration) }
             state.subtitleHash = stamp(download.track.fingerprint)
             states[entry.id] = state
         }

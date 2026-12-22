@@ -73,10 +73,6 @@ struct LocalPodcastsView: View {
                     } actions: {
                         Button("Add audio") { choosingFiles = true }
                             .accessibilityIdentifier("local-podcast-add-empty")
-                        if let sample = BundledMedia.samples.audio {
-                            Button("Try sample audio") { add([sample]) }
-                                .accessibilityIdentifier("local-podcast-sample")
-                        }
                     }
                 }
             }
@@ -96,6 +92,10 @@ struct LocalPodcastsView: View {
                 }
             }
             .onChange(of: backups.scopeKey) { removingBackup = nil }
+            .task {
+                let media = BundledMedia.samples
+                await library.addWelcomeIfNeeded(media.audio, transcript: media.transcript)
+            }
             .task(id: backups.scopeKey) { await backups.refresh() }
             .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
                    isPresented: Binding(get: { importing == 0 && !transcriptionOffer.isEmpty },
@@ -173,7 +173,12 @@ struct LocalPodcastsView: View {
                 Button { transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
             }
             Button(role: .destructive) { deleting = episode } label: { Label("Delete", systemImage: "trash") }
-        } label: { Label("More", systemImage: "ellipsis.circle") }
+        } label: {
+            Label("More", systemImage: "ellipsis.circle")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("local-podcast-more")
     }
 
     /// What the backup of a recording on this device is doing, or how it stands.

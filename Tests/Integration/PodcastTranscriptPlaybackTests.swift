@@ -127,6 +127,49 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(SpeechLineSegmenter.lines(from: [TimedSpeechToken(text: "あ", start: .nan, end: 1)]).isEmpty)
     }
 
+    @MainActor func testWelcomeRecordingIsLocalAndStaysDeleted() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("Seiun Sample.wav")
+        let own = root.appendingPathComponent("My recording.wav")
+        try Self.silentWAV(seconds: 1).write(to: own)
+        try Data([1]).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("Library"))
+        let original = try await library.importAudio(from: own)
+        await library.addWelcomeIfNeeded(source)
+        XCTAssertEqual(library.episodes, [original], "A failed import must not claim the welcome slot.")
+        try Self.silentWAV(seconds: 2).write(to: source)
+        let transcript = root.appendingPathComponent("Seiun Sample.transcript.json")
+        let lines = [PodcastTranscriptLine(start: 0, end: 1.5, text: "ようこそ！", english: "Welcome!")]
+        try PodcastRules.encoder().encode(PodcastTranscript(lines: lines)).write(to: transcript)
+        async let first: Void = library.addWelcomeIfNeeded(source, transcript: transcript)
+        async let second: Void = library.addWelcomeIfNeeded(source, transcript: transcript)
+        _ = await (first, second)
+        XCTAssertEqual(library.episodes.map(\.title), ["Welcome to Seiun", original.title])
+        let welcome = try XCTUnwrap(library.episodes.first)
+        XCTAssertEqual(library.transcript(welcome.id)?.episode, welcome.id)
+        XCTAssertEqual(library.transcript(welcome.id)?.duration, welcome.durationSeconds)
+        XCTAssertEqual(library.transcript(welcome.id)?.lines, lines)
+        XCTAssertFalse(library.hasTranscript(original.id))
+        library.delete(welcome.id)
+        let reopened = LocalPodcastLibrary(root: library.root)
+        await reopened.addWelcomeIfNeeded(source)
+        XCTAssertEqual(reopened.episodes.map(\.id), [original.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+
+        let upgrade = LocalPodcastLibrary(root: root.appendingPathComponent("Upgrade"))
+        let previous = try await upgrade.importAudio(from: source)
+        upgrade.rename(previous.id, to: "My custom title")
+        let ownTranscript = PodcastTranscript(episode: previous.id, duration: 2,
+            lines: [.init(start: 0, end: 1, text: "私のメモ", english: nil)])
+        try upgrade.saveTranscript(ownTranscript, id: previous.id)
+        await upgrade.addWelcomeIfNeeded(source, transcript: transcript)
+        XCTAssertEqual(upgrade.transcript(previous.id), ownTranscript)
+        XCTAssertEqual(upgrade.episodes.map(\.id), [previous.id])
+        XCTAssertEqual(upgrade.episodes.first?.title, "My custom title")
+    }
+
     @MainActor func testImportedRecordingPersistsPlaysResumesAndDeletes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

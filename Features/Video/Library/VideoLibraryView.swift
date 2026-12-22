@@ -11,7 +11,10 @@ import ViewerCore
 
 /// The Video tab. The library is read from disk the first time the tab is shown, not at launch.
 struct VideoTab: View {
-    var body: some View { VideoLibraryView() }
+    var body: some View {
+        VideoLibraryView()
+            .task { await VideoLibraryStore.shared.addWelcomeIfNeeded(BundledMedia.samples.video) }
+    }
 }
 
 /// The reader's own videos: copies kept in the app, or links to files left where they are.
@@ -69,11 +72,6 @@ struct VideoLibraryView: View {
                             .buttonStyle(.borderedProminent).accessibilityIdentifier("video-add")
                         Button("Play from a drive…") { beginImport(storage: .external) }
                             .accessibilityIdentifier("video-add-external")
-                        if let sample = BundledMedia.samples.video {
-                            Button("Try sample video") {
-                                Task { await library.importURLs(sample, openForPlayback: true) }
-                            }.accessibilityIdentifier("video-sample")
-                        }
                     }
                 } else if movies.isEmpty {
                     ContentUnavailableView.search(text: search)
