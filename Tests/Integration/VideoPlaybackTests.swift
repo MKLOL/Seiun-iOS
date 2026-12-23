@@ -843,6 +843,21 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - S01E06"),
                        VideoEpisode(show: "Mob Psycho 100", season: 1, episode: 6))
         XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - Episode 02"), VideoEpisode(show: "Mob Psycho 100", episode: 2))
+        XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - S01E12 - Finale 2"),
+                       VideoEpisode(show: "Mob Psycho 100", season: 1, episode: 12))
+        XCTAssertEqual(VideoEpisode.inferred("Kaiju No. 8 - S01E02"), VideoEpisode(show: "Kaiju No. 8", season: 1, episode: 2))
+        XCTAssertEqual(VideoEpisode.inferred("Steins;Gate 0 - S01E01"), VideoEpisode(show: "Steins;Gate 0", season: 1, episode: 1))
+        XCTAssertEqual(VideoEpisode.inferred("Zom 100 - Bucket List of the Dead - S01E03"),
+                       VideoEpisode(show: "Zom 100 - Bucket List of the Dead", season: 1, episode: 3))
+        XCTAssertEqual(VideoEpisode.inferred("Show - 07 - S02E03"), VideoEpisode(show: "Show - 07", season: 2, episode: 3))
+    }
+
+    func testBookSyncDashedEpisodeTakesPrecedenceOverBareNumbersInShowName() {
+        XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - 05 [1080p]"), VideoEpisode(show: "Mob Psycho 100", episode: 5))
+        XCTAssertEqual(VideoEpisode.inferred("モブサイコ100 – 05 [1080p]"), VideoEpisode(show: "モブサイコ100", episode: 5))
+        XCTAssertEqual(VideoEpisode.inferred("怪獣 8 号 — 003"), VideoEpisode(show: "怪獣 8 号", episode: 3))
+        XCTAssertEqual(VideoEpisode.inferred("Show 07"), VideoEpisode(show: "Show", episode: 7))
+        XCTAssertEqual(VideoEpisode.inferred("Show_07_1080p"), VideoEpisode(show: "Show", episode: 7))
         XCTAssertEqual(VideoEpisode.inferred("Show - 012"), VideoEpisode(show: "Show", episode: 12))
     }
 

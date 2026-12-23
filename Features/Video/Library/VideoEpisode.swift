@@ -22,14 +22,16 @@ nonisolated struct VideoEpisode: Equatable, Sendable {
         pattern: #"^(.+?)[ ._-]+(?:s([0-9]{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*([0-9]{1,4})(?:[ ._-]+.*)?$"#,
         options: .caseInsensitive
     )
+    private static let dashedTitle = try! NSRegularExpression(pattern: #"^(.+?) +[-–—] +([0-9]{1,3})(?:[ ._-]+.*)?$"#)
     private static let numberedTitle = try! NSRegularExpression(pattern: #"^(.+?)[ ._-]+([0-9]{1,3})(?:[ ._-]+.*)?$"#)
 
     static func inferred(_ title: String) -> Self {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let range = NSRange(text.startIndex..., in: text)
-        // A number in the show name must not beat an explicit episode marker.
+        // Prefer explicit markers, then dashed numbers, before bare numbers in names like "Mob Psycho 100".
         let marked = markedTitle.firstMatch(in: text, range: range)
-        guard let match = marked ?? numberedTitle.firstMatch(in: text, range: range),
+        guard let match = marked ?? dashedTitle.firstMatch(in: text, range: range)
+                ?? numberedTitle.firstMatch(in: text, range: range),
               let titleRange = Range(match.range(at: 1), in: text) else { return Self() }
         func number(_ index: Int) -> Int? {
             Range(match.range(at: index), in: text).flatMap { Int(text[$0]) }
