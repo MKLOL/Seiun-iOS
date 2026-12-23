@@ -36,7 +36,9 @@ import ViewerCore
     private(set) var jobs: [Job] = []
     private(set) var fraction = 0.0
     private(set) var failures: [String: String] = [:]
-    private(set) var remote: [BookSyncVideo] = []
+    private(set) var remote: [BookSyncVideo] = [] {
+        didSet { VideoNames.learn(remote, from: .bookSync) }
+    }
     private(set) var missing = Set<String>()
     private var history: (points: [String: VideoProgress], failed: Set<String>)?
     var historyReady: Bool { history != nil }

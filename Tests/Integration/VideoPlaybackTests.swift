@@ -852,6 +852,102 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(VideoEpisode.inferred("Show - 07 - S02E03"), VideoEpisode(show: "Show - 07", season: 2, episode: 3))
     }
 
+    /// The cases that the shared core and Android run too.
+    private func sharedCases<Case: Decodable>(_ name: String) throws -> [Case] {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Dependencies/SuiStudyCore/fixtures/videos").standardizedFileURL
+        return try JSONDecoder().decode([Case].self, from: Data(contentsOf: fixtures.appendingPathComponent(name)))
+    }
+
+    private struct SharedEpisode: Decodable {
+        let show: String?
+        let season: Int?
+        let episode: Int?
+        init(from decoder: Decoder) throws {
+            var row = try decoder.unkeyedContainer()
+            show = try row.decodeIfPresent(String.self)
+            season = try row.decodeIfPresent(Int.self)
+            episode = try row.decodeIfPresent(Int.self)
+        }
+        var info: VideoEpisode { VideoEpisode(show: show, season: season, episode: episode) }
+    }
+
+    func testBookSyncSharedEpisodeNames() throws {
+        struct Case: Decodable {
+            let name: String
+            let titles: [String]
+            let shows: [String]?
+            let episodes: [SharedEpisode?]
+        }
+        for item in try sharedCases("episodes.json") as [Case] {
+            XCTAssertEqual(VideoNames.read(item.titles, shows: item.shows ?? []), item.episodes.map { $0?.info ?? VideoEpisode() }, item.name)
+        }
+    }
+
+    /// Sorting names needs the device's own language rules, so each app sorts. The order is the same.
+    func testBookSyncSharedEpisodeOrder() throws {
+        struct Item: Decodable {
+            let title: String
+            let info: VideoEpisode
+            init(from decoder: Decoder) throws {
+                var row = try decoder.unkeyedContainer()
+                title = try row.decode(String.self)
+                info = VideoEpisode(show: try row.decodeIfPresent(String.self), season: try row.decodeIfPresent(Int.self),
+                                    episode: try row.decodeIfPresent(Int.self))
+            }
+        }
+        struct Folder: Decodable, Equatable {
+            let name: String?
+            let titles: [String]
+        }
+        struct Case: Decodable {
+            let name: String
+            let items: [Item]
+            let folders: [Folder]
+        }
+        for item in try sharedCases("episode-order.json") as [Case] {
+            let entries = item.items.map { catalogueEntry($0.title, show: $0.info.show ?? "", season: $0.info.season, episode: $0.info.episode) }
+            for given in [entries, entries.reversed()] {
+                let folders = VideoShowGroup.group(given).map { Folder(name: $0.name.flatMap { $0.isEmpty ? nil : $0 }, titles: $0.items.map(\.title)) }
+                XCTAssertEqual(folders, item.folders, item.name)
+            }
+        }
+    }
+
+    @MainActor func testBookSyncNumberThatCanBelongToAFilmNeedsANeighbour() throws {
+        let files = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: files); VideoNames.learn([BookSyncVideo](), from: .bookSync) }
+        let film = catalogueEntry("Paper Moon 3"), ninth = catalogueEntry("Harbour 9"), tenth = catalogueEntry("Harbour 10")
+        VideoNames.learn([film, ninth], from: .bookSync)
+        XCTAssertNil(film.episodeInfo.showKey)
+        XCTAssertNil(ninth.episodeInfo.showKey)
+        VideoNames.learn([film, ninth, tenth], from: .bookSync)
+        XCTAssertNil(film.episodeInfo.showKey)
+        XCTAssertEqual([ninth, tenth].map(\.episodeInfo), [9, 10].map { VideoEpisode(show: "Harbour", episode: $0) })
+        XCTAssertEqual(VideoShowGroup.group([film, tenth, ninth]).map(\.id), ["harbour", ""])
+    }
+
+    @MainActor func testBookSyncOldEntryKeepsTheShowItsNeighboursGiveIt() throws {
+        let files = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: files); VideoNames.learn([BookSyncVideo](), from: .bookSync) }
+        let twelfth = catalogueEntry("Harbour 12"), film = catalogueEntry("Paper Moon 3")
+        let media = files.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        for item in [twelfth, film] { try Data([1]).write(to: media.appendingPathComponent(item.id + ".mp4")) }
+        let library = VideoLibraryStore(directory: files)
+        VideoNames.learn([twelfth, film, catalogueEntry("Harbour 11")], from: .bookSync)
+        try library.applyEpisodes([twelfth, film])
+        func shows(_ library: VideoLibraryStore) -> [String: String?] {
+            Dictionary(uniqueKeysWithValues: library.movies.map { ($0.id, $0.show) })
+        }
+        XCTAssertEqual(shows(library), [twelfth.id: "Harbour", film.id: nil])
+        // The neighbours may never be on this device, so the show is saved with the video.
+        VideoNames.learn([BookSyncVideo](), from: .bookSync)
+        let reopened = VideoLibraryStore(directory: files)
+        XCTAssertEqual(shows(reopened), [twelfth.id: "Harbour", film.id: nil])
+        XCTAssertEqual(reopened.movies.first { $0.id == twelfth.id }?.episode, 12)
+    }
+
     func testBookSyncDashedEpisodeTakesPrecedenceOverBareNumbersInShowName() {
         XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - 05 [1080p]"), VideoEpisode(show: "Mob Psycho 100", episode: 5))
         XCTAssertEqual(VideoEpisode.inferred("モブサイコ100 – 05 [1080p]"), VideoEpisode(show: "モブサイコ100", episode: 5))

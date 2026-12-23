@@ -29,6 +29,12 @@ final class ImportAndSyncTests: XCTestCase {
         XCTAssertNil(SubtitleSelection.best(for: "Other movie", files: [regular, special]))
     }
 
+    func testDecomposedFileNamesStillMatch() {
+        let subtitle = file("か\u{3099}くえん 01.ja.srt"), translation = file("がくえん 01.translated.srt")
+        XCTAssertEqual(SubtitleSelection.best(for: "がくえん 01", files: [subtitle, translation]), subtitle)
+        XCTAssertEqual(SubtitleSelection.translationSidecar(for: "か\u{3099}くえん 01", files: [subtitle, translation]), translation)
+    }
+
     func testChangeTriggeredSyncsAreSpacedWhileLifecycleSyncsStartAtOnce() {
         var queue = SyncRequestQueue()
         XCTAssertEqual(queue.changeDelay(now: 1000), 12) // nothing has synced yet: plain debounce

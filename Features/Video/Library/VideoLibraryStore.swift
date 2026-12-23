@@ -62,7 +62,9 @@ final class VideoLibraryStore {
     /// Only a folder or multi-file import that stays in the library needs a batch prompt.
     /// A single video offers transcription in the player, next to Add subtitles.
     var pendingSubtitleOffers: [LocalMovie] = []
-    private(set) var movies: [LocalMovie] = []
+    private(set) var movies: [LocalMovie] = [] {
+        didSet { VideoNames.learn(movies, from: .device) }
+    }
     private(set) var states: [String: MovieState] = [:]
     private(set) var translations: [String: TranslationEntry] = [:]
     private(set) var dirtyStates: Set<String> = []
@@ -881,11 +883,18 @@ extension VideoLibraryStore {
     /// Update the snapshot once without touching the media, tracks or playback clock.
     func applyEpisodes(_ entries: [BookSyncVideo]) throws {
         var byID = [String: BookSyncVideo]()
-        for entry in entries where entry.show != nil && entry.isValid { byID[entry.id] = entry }
+        for entry in entries where entry.isValid { byID[entry.id] = entry }
         var updated = movies
         var changed = false
         for (index, movie) in movies.enumerated() {
-            guard let item = byID[movie.id] else { continue }
+            guard var item = byID[movie.id] else { continue }
+            if item.show == nil {
+                // An old entry has only its title. Keep what its neighbours in the catalogue say about it,
+                // because this device may never hold them.
+                let info = item.episodeInfo
+                guard movie.show == nil, info.showKey != nil else { continue }
+                (item.show, item.season, item.episode) = (info.show, info.season, info.episode)
+            }
             guard movie.show != item.show || movie.season != item.season || movie.episode != item.episode else { continue }
             updated[index].show = item.show
             updated[index].season = item.season

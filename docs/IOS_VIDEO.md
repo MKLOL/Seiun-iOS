@@ -113,7 +113,7 @@ The app leaves linked drives and existing video copies alone.
 
 | Piece | File | What it does |
 | --- | --- | --- |
-| Core | `Libraries/ViewerCore` | Subtitle files into timed lines, inline readings, tap offsets, seek and picture geometry, the saved state of a video. A local Swift package with its own tests (`tools/test-viewer-core.sh`). The rules for subtitle files come from the shared core. |
+| Core | `Libraries/ViewerCore` | Subtitle files into timed lines, inline readings, tap offsets, seek and picture geometry, the saved state of a video. A local Swift package with its own tests (`tools/test-viewer-core.sh`). The rules for subtitle files and file names come from the shared core. |
 | Library | `Features/Video/Library/VideoLibraryStore.swift` | The list of videos and their saved state in `Application Support/HoshiVideo/library.json`, copies in `Media/`, subtitle files in `Subtitles/`. Copies are named by content hash, so a lost index is rebuilt from the files. |
 | Importer | `Features/Video/Library/VideoMediaImporter.swift` | Copies or bookmarks a chosen file. A video left on a drive is reached through a security-scoped bookmark and watched for removal. |
 | Playback | `Features/Video/Playback/VideoPlaybackController.swift` | One VLC player: open, play, pause, seek, subtitle timing, crop and zoom, audio tracks, progress saving, pausing when the app leaves the foreground, `LongFormAudioCoordinator` handoff with podcasts/audiobooks, and `ScreenAwake` integration. |
@@ -145,10 +145,12 @@ Hoshi Video has these and the reader's Video tab does not:
   stable 4.0; this is the version Hoshi Video ships, pinned exactly. It is a dynamic framework:
   47 MiB of the 110 MiB unsigned Release build for a device, before the App Store compresses it. It
   carries no privacy manifest of its own.
-- **Seiun Core** (`Dependencies/SuiStudyCore`) reads and writes subtitle files and matches translated files to
-  them. Android runs the same code, and tests in both apps run the case files in its `fixtures/subtitles`. Two
-  things stay here on purpose: the fingerprint and the line IDs that name saved translations, and the folding of
-  readings such as `学校(がっこう)`, which runs while a subtitle is laid out.
+- **Seiun Core** (`Dependencies/SuiStudyCore`) reads and writes subtitle files, matches translated files to
+  them, reads the show and episode from a file name, and decides which subtitles belong to which video.
+  Android runs the same code, and `Tests` in both apps run the case files in its `fixtures/subtitles` and
+  `fixtures/videos`. Three things stay here on purpose: the fingerprint and the line IDs that name saved
+  translations, the sorting of episodes, which needs the device's language rules, and the folding of readings
+  such as `学校(がっこう)`, which runs while a subtitle is laid out.
 
 ## Tests
 

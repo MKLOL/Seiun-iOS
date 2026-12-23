@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import os
+import ViewerCore
 
 /// Display metadata only. File and Book Sync keys always use the movie fingerprint.
 nonisolated struct VideoEpisode: Equatable, Sendable {
@@ -16,29 +18,70 @@ nonisolated struct VideoEpisode: Equatable, Sendable {
             && (!name.isEmpty || (season == nil && episode == nil))
     }
 
-    /// Older releases used titles such as "Frieren-e13" and "Show S01E03".
-    /// Require an episode marker or a numbered suffix, avoiding years and video dimensions.
-    private static let markedTitle = try! NSRegularExpression(
-        pattern: #"^(.+?)[ ._-]+(?:s([0-9]{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*([0-9]{1,4})(?:[ ._-]+.*)?$"#,
-        options: .caseInsensitive
-    )
-    private static let dashedTitle = try! NSRegularExpression(pattern: #"^(.+?) +[-–—] +([0-9]{1,3})(?:[ ._-]+.*)?$"#)
-    private static let numberedTitle = try! NSRegularExpression(pattern: #"^(.+?)[ ._-]+([0-9]{1,3})(?:[ ._-]+.*)?$"#)
-
+    /// What the name says on its own. "Show 12" can also be a film, so it says nothing without neighbours.
     static func inferred(_ title: String) -> Self {
-        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let range = NSRange(text.startIndex..., in: text)
-        // Prefer explicit markers, then dashed numbers, before bare numbers in names like "Mob Psycho 100".
-        let marked = markedTitle.firstMatch(in: text, range: range)
-        guard let match = marked ?? dashedTitle.firstMatch(in: text, range: range)
-                ?? numberedTitle.firstMatch(in: text, range: range),
-              let titleRange = Range(match.range(at: 1), in: text) else { return Self() }
-        func number(_ index: Int) -> Int? {
-            Range(match.range(at: index), in: text).flatMap { Int(text[$0]) }
+        VideoNames.read([title])[0]
+    }
+}
+
+/// Reads shows and episodes from names, with the rules of the shared core. The other videos on this device
+/// and in Book Sync are the neighbours that turn "Show 12" from a film into an episode.
+nonisolated enum VideoNames {
+    enum Source { case device, bookSync }
+
+    private struct Known {
+        var names: [Source: [Name]] = [:]
+        var episodes: [String: VideoEpisode] = [:]
+    }
+    private struct Name: Equatable {
+        let title: String
+        let show: String?
+    }
+    private struct Request: Encodable {
+        let titles: [String]
+        let shows: [String]
+    }
+    private struct Found: Decodable {
+        let show: String
+        let season: Int?
+        let episode: Int
+    }
+    private static let known = OSAllocatedUnfairLock(initialState: Known())
+
+    static func read(_ titles: [String], shows: [String] = []) -> [VideoEpisode] {
+        guard !titles.isEmpty else { return [] }
+        // Files from a Mac can store が as two characters. The core compares names as they are given.
+        let request = Request(titles: titles.map(\.precomposedStringWithCanonicalMapping),
+                              shows: shows.map(\.precomposedStringWithCanonicalMapping))
+        let found: [Found?]? = try? SharedCore.call("videos.episodes", request)
+        // Never expected to fail. Videos without a show stay in the list by their title.
+        guard let found, found.count == titles.count else { return titles.map { _ in VideoEpisode() } }
+        return found.map { found in
+            let info = found.map { VideoEpisode(show: $0.show, season: $0.season, episode: $0.episode) }
+            return info.flatMap { $0.isValid ? $0 : nil } ?? VideoEpisode()
         }
-        let name = text[titleRange].trimmingCharacters(in: .whitespaces)
-        let info = marked == nil ? Self(show: name, episode: number(2)) : Self(show: name, season: number(2), episode: number(3))
-        return info.isValid ? info : Self()
+    }
+
+    /// Call it with the whole list, before anything reads names from it.
+    static func learn(_ items: [some VideoShowItem], from source: Source) {
+        let names = items.map { Name(title: $0.title, show: $0.show) }
+        known.withLock { known in
+            guard known.names[source] != names else { return }
+            known.names[source] = names
+            let all = known.names.values.joined()
+            let titles = Array(Set(all.filter { $0.show == nil }.map(\.title)))
+            let shows = Array(Set(all.compactMap(\.show)))
+            known.episodes = Dictionary(uniqueKeysWithValues: zip(titles, read(titles, shows: shows)))
+        }
+    }
+
+    static func episode(_ title: String) -> VideoEpisode {
+        known.withLock { known in
+            if let episode = known.episodes[title] { return episode }
+            let episode = VideoEpisode.inferred(title)
+            known.episodes[title] = episode
+            return episode
+        }
     }
 }
 
@@ -52,7 +95,7 @@ nonisolated protocol VideoShowItem: Identifiable, Sendable where ID == String {
 nonisolated extension VideoShowItem {
     /// Absent metadata is a legacy title. An explicit empty show opts out of inference.
     var episodeInfo: VideoEpisode {
-        guard let show else { return .inferred(title) }
+        guard let show else { return VideoNames.episode(title) }
         return show.isEmpty ? VideoEpisode() : VideoEpisode(show: show, season: season, episode: episode)
     }
 }

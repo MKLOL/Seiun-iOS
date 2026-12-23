@@ -533,6 +533,7 @@
 				"$(HOSHI_CORE_SOURCE)/src/text.rs",
 				"$(HOSHI_CORE_SOURCE)/src/translations.rs",
 				"$(HOSHI_CORE_SOURCE)/src/cp932.bin",
+				"$(HOSHI_CORE_SOURCE)/src/videos.rs",
 			);
 			name = "Build Sui Study Core";
 			outputPaths = (

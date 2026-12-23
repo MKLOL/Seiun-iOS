@@ -4,25 +4,35 @@ import Foundation
 public enum SubtitleSelection {
     public static let extensions: Set<String> = ["srt", "ass", "ssa", "vtt"]
 
+    private struct Request: Encodable {
+        let videos: [String]
+        let files: [String]
+    }
+    private struct Answer: Decodable {
+        struct Files: Decodable {
+            let japanese: Int?
+            let translation: Int?
+        }
+        var roles: [String?] = []
+        var videos: [Files] = []
+    }
+
+    /// The shared core decides from names alone. Never expected to fail, and then nothing matches.
+    private static func match(_ files: [URL], to videos: [String] = []) -> Answer {
+        // Files from a Mac can store が as two characters. The core compares names as they are given.
+        let request = Request(videos: videos.map(\.precomposedStringWithCanonicalMapping),
+                              files: files.map(\.path.precomposedStringWithCanonicalMapping))
+        return (try? SharedCore.call("videos.subtitle-files", request)) ?? Answer()
+    }
+
     /// `<video name>.translated.srt` (also `-translated`, `_translated`, ` translated`) carries English
     /// translations for the app, never Japanese subtitles.
     public static func isTranslationSidecar(_ url: URL) -> Bool {
-        guard extensions.contains(url.pathExtension.lowercased()) else { return false }
-        let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-        return stem.range(of: #"(?:^|[._ -])translated$"#, options: .regularExpression) != nil
+        match([url]).roles.first == "translation"
     }
 
     public static func matches(_ subtitle: URL, movieStem: String) -> Bool {
-        !isTranslationSidecar(subtitle) && belongs(subtitle, to: movieStem)
-    }
-
-    private static func belongs(_ subtitle: URL, to movieStem: String) -> Bool {
-        guard extensions.contains(subtitle.pathExtension.lowercased()), !movieStem.isEmpty else { return false }
-        let stem = subtitle.deletingPathExtension().lastPathComponent.lowercased()
-        let movie = movieStem.lowercased()
-        guard stem.hasPrefix(movie) else { return false }
-        let suffix = stem.dropFirst(movie.count)
-        return suffix.isEmpty || suffix.first.map { ". _-([".contains($0) } == true
+        best(for: movieStem, files: [subtitle]) != nil
     }
 
     /// Files the user selected carry their own access grant; a directory listing yields plain URLs
@@ -35,45 +45,18 @@ public enum SubtitleSelection {
     /// A translation sidecar names the complete video stem, followed only by a translation marker.
     /// Prefix matching would attach `Movie - 2.translated.srt` to `Movie` as well as its sequel.
     public static func translationSidecar(for movieStem: String, files: [URL]) -> URL? {
-        guard !movieStem.isEmpty else { return nil }
-        let movie = movieStem.lowercased()
-        return files.filter {
-            guard isTranslationSidecar($0) else { return false }
-            let stem = $0.deletingPathExtension().lastPathComponent.lowercased()
-            guard stem.hasPrefix(movie) else { return false }
-            return String(stem.dropFirst(movie.count)).range(of: #"^[._ -]+translated$"#, options: .regularExpression) != nil
-        }.sorted { $0.path < $1.path }.first
+        match(files, to: [movieStem]).videos.first?.translation.map { files[$0] }
     }
 
     public static func best(for movieStem: String, files: [URL]) -> URL? {
-        files.filter { matches($0, movieStem: movieStem) }.sorted {
-            let left = rank($0), right = rank($1)
-            return left == right ? $0.path < $1.path : left < right
-        }.first
+        assignments(movieStems: [movieStem], files: files)[movieStem]
     }
 
     /// Prefer the most specific movie name when a subtitle could match several library titles.
     public static func assignments(movieStems: [String], files: [URL]) -> [String: URL] {
-        let stems = Set(movieStems).sorted { $0.count == $1.count ? $0 < $1 : $0.count > $1.count }
-        var candidates: [String: [URL]] = [:]
-        for file in files {
-            if let stem = stems.first(where: { matches(file, movieStem: $0) }) {
-                candidates[stem, default: []].append(file)
-            }
-        }
-        return candidates.compactMapValues { files in
-            files.sorted {
-                let left = rank($0), right = rank($1)
-                return left == right ? $0.path < $1.path : left < right
-            }.first
-        }
-    }
-
-    private static func rank(_ url: URL) -> Int {
-        let name = url.deletingPathExtension().lastPathComponent.lowercased()
-        if name.contains("ja-synced") || name.contains("jp-synced") { return 0 }
-        let tags = name.split { ". _-()[]".contains($0) }
-        return tags.contains(where: { ["ja", "jp", "jpn", "japanese"].contains($0) }) ? 1 : 2
+        let stems = Array(Set(movieStems))
+        let japanese = match(files, to: stems).videos.map { $0.japanese.map { files[$0] } }
+        return Dictionary(uniqueKeysWithValues: zip(stems, japanese)).compactMapValues { $0 }
     }
 }
 

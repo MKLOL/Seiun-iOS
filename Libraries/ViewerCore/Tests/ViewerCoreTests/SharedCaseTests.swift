@@ -99,4 +99,31 @@ final class SharedCaseTests: XCTestCase {
             }
         }
     }
+
+    private struct SubtitleFiles: Decodable {
+        struct Match: Decodable {
+            let japanese: String?
+            let translation: String?
+        }
+        let name: String
+        let videos: [String]
+        let files: [String]
+        let roles: [String?]?
+        let matches: [Match]
+    }
+
+    func testSubtitleFilesBesideVideos() throws {
+        for item in try Self.cases("videos/subtitle-files.json") as [SubtitleFiles] {
+            func url(_ name: String) -> URL { URL(fileURLWithPath: name.hasPrefix("/") ? name : "/v/" + name) }
+            let files = item.files.map(url)
+            let assigned = SubtitleSelection.assignments(movieStems: item.videos, files: files)
+            for (video, match) in zip(item.videos, item.matches) {
+                XCTAssertEqual(assigned[video], match.japanese.map(url), "\(item.name): \(video)")
+                XCTAssertEqual(SubtitleSelection.translationSidecar(for: video, files: files), match.translation.map(url), "\(item.name): \(video)")
+            }
+            for (file, role) in zip(files, item.roles ?? []) {
+                XCTAssertEqual(SubtitleSelection.isTranslationSidecar(file), role == "translation", file.path)
+            }
+        }
+    }
 }
