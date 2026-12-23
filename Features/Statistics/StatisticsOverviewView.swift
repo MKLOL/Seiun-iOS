@@ -223,7 +223,8 @@ private struct StreakSections: View {
         } header: {
             Text("Reading day")
         } footer: {
-            Text("Through October 31, 2026, reading uses the previous statistics time zone. Starting November 1, reading uses the time zone where you read. Reading before \(labels[min(23, max(0, resetHour))]) counts toward the previous day.")
+            // Reading of October 2026 and before keeps the time zone it was counted in.
+            Text("Reading uses the time zone where you read. Reading before \(labels[min(23, max(0, resetHour))]) counts toward the previous day.")
         }
     }
 }

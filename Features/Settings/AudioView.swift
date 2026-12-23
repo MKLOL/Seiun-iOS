@@ -87,7 +87,7 @@ struct AudioView: View {
                         isImporting = true
                     }
                     if let importedSize {
-                        Button("Delete android.db (\(importedSize))", role: .destructive) {
+                        Button("Delete imported audio (\(importedSize))", role: .destructive) {
                             deleteAudioDb()
                         }
                     }

@@ -98,7 +98,7 @@ private struct MangaTextEnlargementControls: View {
         } header: {
             Text("Small text")
         } footer: {
-            Text("Preview uses source-image pixels; page fit and zoom change the displayed size. These settings sync between your iOS devices, separately from Android.")
+            Text("Preview uses source-image pixels; page fit and zoom change the displayed size. These settings sync between your iOS devices.")
         }
     }
 
