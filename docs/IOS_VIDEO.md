@@ -57,7 +57,8 @@ Playback starts when you tap Play.
 
 Book Sync looks for the furthest episode you’ve started, in season and episode order.
 If you’re partway through it and need a copy on this device, Book Sync suggests it first.
-Otherwise it suggests the next missing episode. With no history it starts at the first gap. It treats a video
+Otherwise it suggests the next missing episode. With no history it starts at the first gap.
+Specials (season 0) come after the seasons. It treats a video
 as watched for this suggestion once you reach 95% or the last second. A download alone
 doesn’t count as watching.
 

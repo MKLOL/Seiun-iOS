@@ -63,6 +63,33 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(content.link)
     }
 
+    /// A subtitle cannot hold a blank line, so the grammar note stands right below the word table.
+    @MainActor func testANoteBelowTheWordTableIsNotItsLastRow() throws {
+        func parts(_ notes: String) throws -> (rows: [String], text: [String]) {
+            var rows: [Int: String] = [:], text: [Int: String] = [:]
+            let content = try VideoStudyNotesParser().attributedString(for: notes)
+            for run in content.runs {
+                let piece = String(content[run.range].characters), kinds = run.presentationIntent?.components ?? []
+                if let row = kinds.first(where: { if case .tableRow = $0.kind { true } else if case .tableHeaderRow = $0.kind { true } else { false } }) {
+                    rows[row.identity, default: ""] += piece + " "
+                } else {
+                    text[kinds.first?.identity ?? 0, default: ""] += piece
+                }
+            }
+            func inOrder(_ parts: [Int: String]) -> [String] { parts.sorted { $0.key < $1.key }.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) } }
+            return (inOrder(rows), inOrder(text))
+        }
+        let study = "Lovely.\n| Word | Reading |\n|---|---|\n| 今日 | きょう |\n| は | は |\nGrammar: は sets the topic.\nMore."
+        let lesson = try parts(study)
+        XCTAssertEqual(lesson.rows, ["Word Reading", "今日 きょう", "は は"])
+        XCTAssertEqual(lesson.text, ["Lovely.", "Grammar: は sets the topic.\nMore."])
+        let last = try parts("| Word | Reading |\n|---|---|\n| 本 | ほん |")
+        XCTAssertEqual(last.rows, ["Word Reading", "本 ほん"])
+        XCTAssertEqual(last.text, [])
+        // A table without outer pipes has no line that could tell a note from a row.
+        XCTAssertEqual(try parts("A | B\n--- | ---\nx | y").rows, ["A B", "x y"])
+    }
+
     func testOptionalSampleMediaRequiresEveryVideoCompanion() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1090,6 +1117,32 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(next([credits.id: partial], installed: [finale.id]), premiere.id)
         XCTAssertNil(next([premiere.id: complete, bonus.id: partial]))
         XCTAssertNil(next([:], installed: [finale.id, premiere.id]))
+    }
+
+    /// The list shows specials (season 0) above the first season, but nobody starts a show with them.
+    @MainActor func testBookSyncSuggestsSpecialsAfterTheSeasons() throws {
+        let files = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: files) }
+        let library = VideoLibraryStore(directory: files)
+        let special = catalogueEntry("Show S00E01"), extra = catalogueEntry("Show S00E02")
+        let first = catalogueEntry("Show S01E01"), second = catalogueEntry("Show S01E02")
+        let items = try XCTUnwrap(VideoShowGroup.group([second, extra, first, special]).first).items
+        XCTAssertEqual(items.map(\.id), [special.id, extra.id, first.id, second.id])
+        let partial = VideoProgress(positionMs: 40_000, durationMs: 100_000, updatedAtMs: 2)
+        let complete = VideoProgress(positionMs: 100_000, durationMs: 100_000, updatedAtMs: 1)
+        func next(_ history: [String: VideoProgress], installed: Set<String> = [], failed: Set<String> = []) -> String? {
+            library.suggestedEpisode(in: items, installed: installed, watched: history, failed: failed)?.id
+        }
+        XCTAssertEqual(next([:]), first.id)
+        XCTAssertEqual(next([special.id: complete]), first.id, "a special says nothing about the seasons")
+        XCTAssertEqual(next([special.id: partial]), special.id, "one that was begun is finished first")
+        XCTAssertEqual(next([first.id: complete, special.id: partial]), second.id)
+        XCTAssertEqual(next([first.id: complete, second.id: complete]), special.id)
+        XCTAssertEqual(next([second.id: complete, special.id: complete]), extra.id)
+        XCTAssertEqual(next([:], installed: [first.id, second.id]), special.id)
+        XCTAssertNil(next([second.id: complete, extra.id: complete]))
+        XCTAssertNil(next([:], failed: [extra.id]), "part of the history is unknown")
+        XCTAssertEqual(library.suggestedEpisode(in: [special, extra], installed: [], watched: [:])?.id, special.id)
     }
 
     @MainActor func testBookSyncPreservesRecommendationsForUnnumberedFolders() throws {

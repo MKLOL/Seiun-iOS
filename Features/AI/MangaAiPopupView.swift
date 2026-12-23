@@ -451,10 +451,18 @@ private nonisolated func decodeDownsampledScreenshot(base64: String, maxPixelSiz
 /// and captions, without opening links or fetching embedded remote images when a page is read.
 struct TranslationMarkdownParser: MarkupParser {
     func attributedString(for input: String) throws -> AttributedString {
-        var content = try AttributedStringMarkdownParser.markdown().attributedString(for: input)
+        var content = try AttributedStringMarkdownParser.markdown().attributedString(for: Self.separatingTables(input))
         content.link = nil
         content.imageURL = nil
         return content
+    }
+
+    /// A Markdown table goes on until a blank line, and the library has no setting for that. The
+    /// `Grammar:` note of a study subtitle stands right below its word table, because a subtitle
+    /// cannot hold a blank line, and was drawn as the table's last row. This only adds the missing
+    /// blank line, as Android does; the library still reads all of the Markdown.
+    private static func separatingTables(_ markdown: String) -> String {
+        markdown.replacingOccurrences(of: #"(?m)^([ \t]*\|[^\n]*)\n(?=[ \t]*[^|\s])"#, with: "$1\n\n", options: .regularExpression)
     }
 }
 

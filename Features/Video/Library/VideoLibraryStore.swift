@@ -886,29 +886,34 @@ final class VideoLibraryStore {
 
 extension VideoLibraryStore {
     /// Use the most recent local or remote checkpoint for each episode. A download
-    /// alone is never evidence that earlier episodes have been watched.
+    /// alone is never evidence that earlier episodes have been watched. Specials (season 0)
+    /// follow the seasons, although the list shows them first.
     func suggestedEpisode(in items: [BookSyncVideo], installed: Set<String>,
                           watched: [String: VideoProgress], failed: Set<String> = []) -> BookSyncVideo? {
         guard items.first?.episodeInfo.showKey != nil else { return nil }
         let account = progressSync.config?.account
         let numbered = items.filter { $0.episodeInfo.episode != nil }
-        var suggestion: BookSyncVideo?
-        for item in numbered.isEmpty ? items : numbered {
-            guard !failed.contains(item.id) else { return nil }
+        let ordered = numbered.isEmpty ? items : numbered
+        guard !ordered.contains(where: { failed.contains($0.id) }) else { return nil }
+        /// Whether an episode that was started was also watched to its end; nil for one never started.
+        func finished(_ item: BookSyncVideo) -> Bool? {
             let remote = watched[item.id]
             let local = states[item.id].flatMap { VideoProgress.saved(scoped($0, account: account)) }
-            let point = [remote, local].compactMap { $0 }.max()
-            let missing = !installed.contains(item.id)
-            if let point, point.positionMs > 0 {
-                let duration = point.durationMs > 0 ? point.durationMs : max(remote?.durationMs ?? 0, local?.durationMs ?? 0)
-                let completed = duration > 0 && (duration - point.positionMs <= 1_000
-                    || Double(point.positionMs) >= 0.95 * Double(duration))
-                suggestion = missing && !completed ? item : nil
-            } else if missing && suggestion == nil {
-                suggestion = item
-            }
+            guard let point = [remote, local].compactMap({ $0 }).max(), point.positionMs > 0 else { return nil }
+            let duration = point.durationMs > 0 ? point.durationMs : max(remote?.durationMs ?? 0, local?.durationMs ?? 0)
+            return duration > 0 && (duration - point.positionMs <= 1_000
+                || Double(point.positionMs) >= 0.95 * Double(duration))
         }
-        return suggestion
+        func missing(_ item: BookSyncVideo) -> Bool { !installed.contains(item.id) }
+        func nextMissing(_ episodes: [BookSyncVideo]) -> BookSyncVideo? {
+            let watchedTo = episodes.lastIndex { finished($0) != nil }.map { $0 + 1 } ?? 0
+            return episodes[watchedTo...].first(where: missing)
+        }
+        if let current = ordered.last(where: { finished($0) != nil }), finished(current) == false, missing(current) {
+            return current
+        }
+        return nextMissing(ordered.filter { $0.episodeInfo.season != 0 })
+            ?? nextMissing(ordered.filter { $0.episodeInfo.season == 0 })
     }
 
     func assignEpisode(_ entry: BookSyncVideo, to movie: LocalMovie) throws {
