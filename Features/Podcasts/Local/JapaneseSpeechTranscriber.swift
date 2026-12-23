@@ -21,7 +21,7 @@ nonisolated enum SpeechTranscriptionError: LocalizedError, Equatable {
         case .modelDownload: "Could not download Apple’s Japanese speech model. Connect to the internet and try again."
         case .unreadableAudio: "This recording could not be decoded for transcription."
         case .analysisFailed: "Transcription could not run on this recording. Try again."
-        case .noSpeech: "No speech was recognised in this recording."
+        case .noSpeech: "No speech was recognized in this recording."
         }
     }
 }

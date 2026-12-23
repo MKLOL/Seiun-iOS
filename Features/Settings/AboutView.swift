@@ -154,7 +154,7 @@ struct AboutView: View {
                     name: "Seiun Core",
                     license: "GPLv3",
                     url: "https://github.com/MKLOL/Seiun-Core",
-                    text: "The rules Seiun shares with its Android app."
+                    text: "Seiun's own library with the rules for reading statistics, sync and dictionary lookup."
                 )
                 LicenseRow(
                     name: "Rust libraries (Seiun Core)",

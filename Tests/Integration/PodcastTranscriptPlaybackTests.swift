@@ -294,7 +294,7 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         let failing = LocalPodcastTranscriptions(library: library, transcriber: ScriptedTranscriber(outcome: .failure(.noSpeech)))
         failing.start(first.id)
         try await settle(failing)
-        XCTAssertEqual(failing.states[first.id], .failed("No speech was recognised in this recording."))
+        XCTAssertEqual(failing.states[first.id], .failed("No speech was recognized in this recording."))
         XCTAssertFalse(library.hasTranscript(first.id))
         failing.start(first.id)
         XCTAssertTrue(failing.isBusy(first.id), "A failed recording can be tried again.")

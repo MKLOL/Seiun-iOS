@@ -45,7 +45,7 @@ struct AdvancedView: View {
             }
 
             Section {
-                Toggle("Share anonymous usage statistics", isOn: Binding(
+                Toggle("Share usage statistics", isOn: Binding(
                     get: { anonymousStats.enabled }, set: { anonymousStats.setEnabled($0) }
                 ))
             } footer: {

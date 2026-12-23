@@ -625,7 +625,7 @@ struct VideoPlayerView: View {
                     .accessibilityIdentifier("video-settings-generate-subtitles")
                 }
             } footer: {
-                Text("Apple recognises speech on this device. The first use may download a Japanese language model.")
+                Text("Apple recognizes speech on this device. The first use may download a Japanese language model.")
             }
         }
         Section {
