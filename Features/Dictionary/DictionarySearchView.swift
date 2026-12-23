@@ -140,6 +140,10 @@ struct DictionarySearchView: View {
             searchFocused = true
         }
         .onDisappear { closePopups() }
+        // A dictionary was installed or turned on: the word may be in it.
+        .onChange(of: DictionaryManager.shared.canLookUpWords) { _, ready in
+            if ready, content.isEmpty, !lastQuery.isEmpty { Task { await runLookup() } }
+        }
         .sheet(isPresented: $showDictionaries) {
             NavigationStack {
                 DictionaryView().toolbar {
@@ -167,23 +171,28 @@ struct DictionarySearchView: View {
     /// What the page says while it has no results to show.
     private var emptyPage: some View {
         let missing = !DictionaryManager.shared.canLookUpWords
+        let turnedOff = missing && DictionaryManager.canLookUpWords(DictionaryManager.shared.termDictionaries.map {
+            var dictionary = $0
+            dictionary.isEnabled = true
+            return dictionary
+        })
         return ContentUnavailableView {
             if !lastQuery.isEmpty {
                 Label("No results for “\(lastQuery)”", systemImage: "magnifyingglass")
             } else if missing {
-                Label("No dictionary installed", systemImage: "character.book.closed")
+                Label(turnedOff ? "Your dictionaries are turned off" : "No dictionary installed", systemImage: "character.book.closed")
             } else {
                 Label("Look up a Japanese word", systemImage: "character.book.closed")
             }
         } description: {
             if missing {
-                Text("Download a dictionary to look up words while you read, listen and watch.")
+                Text("\(turnedOff ? "Turn on" : "Download") a dictionary to look up words while you read, listen and watch.")
             } else if !lastQuery.isEmpty {
                 Text("Type the word in Japanese, in kanji or kana.")
             }
         } actions: {
             if missing {
-                Button("Get dictionaries") { showDictionaries = true }
+                Button(turnedOff ? "Open dictionaries" : "Get dictionaries") { showDictionaries = true }
                     .accessibilityIdentifier("dictionary-search-install")
             }
         }

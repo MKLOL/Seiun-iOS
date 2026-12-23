@@ -1,5 +1,7 @@
 import XCTest
+import SwiftUI
 import UIKit
+import WebKit
 import CHoshiDicts
 import CxxStdlib
 @testable import Sui_Manga
@@ -278,6 +280,53 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path)
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         XCTAssertEqual(try XCTUnwrap(shown()).isEnabled, false, "its place and choice were kept too")
+    }
+
+    /// A reader who searches first and gets a dictionary then was still told that nothing was found.
+    @MainActor func testASearchThatFoundNothingIsRepeatedOnceADictionaryIsThere() async throws {
+        let fm = FileManager.default, manager = DictionaryManager.shared
+        let root = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries"), config = root.appendingPathComponent("config.json")
+        let previous = try? Data(contentsOf: config)
+        let archive = fm.temporaryDirectory.appendingPathComponent("search-\(UUID().uuidString).tmp"), staging = archive.appendingPathExtension("d")
+        try Self.fixtureArchive.write(to: archive)
+        let title = try DictionaryDownloads.importArchive(at: archive, to: staging)
+        let installed = root.appendingPathComponent("Term/Search-\(UUID().uuidString)")
+        defer {
+            for url in [archive, staging, installed] { try? fm.removeItem(at: url) }
+            if let previous { try? previous.write(to: config, options: .atomic) } else { try? fm.removeItem(at: config) }
+            manager.loadDictionaries()
+            manager.rebuildLookupQuery()
+        }
+        // Whatever this simulator has installed must not answer.
+        for dictionary in manager.termDictionaries { manager.toggleDictionary(id: dictionary.id, enabled: false, type: .term) }
+        XCTAssertFalse(manager.canLookUpWords)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let before = scene.windows.first(where: \.isKeyWindow), window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: NavigationStack { DictionarySearchView(initialQuery: "猫", initialAutofocus: false) }.environment(UserConfig()))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; before?.makeKeyAndVisible() }
+        func pages(in view: UIView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(pages(in:)) }
+        func shows(_ word: String) async -> Bool {
+            for page in pages(in: window) where (try? await page.evaluateJavaScript("document.body.innerText.includes('\(word)')")) as? Bool == true { return true }
+            return false
+        }
+        try await Task.sleep(for: .seconds(1))
+        let early = await shows("cat")
+        XCTAssertFalse(early)
+
+        try fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: staging.appendingPathComponent(title), to: installed)
+        // As the import does once the files are in place.
+        manager.loadDictionaries()
+        manager.rebuildLookupQuery()
+        XCTAssertTrue(manager.canLookUpWords)
+        var found = false
+        for _ in 0..<100 where !found {
+            try await Task.sleep(for: .milliseconds(100))
+            found = await shows("cat")
+        }
+        XCTAssertTrue(found, "the search was not repeated")
     }
 
     func testNativeUpdatePublishesCompletedDictionaryAndPreservesOldFilesOnFailure() throws {
