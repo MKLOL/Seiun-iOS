@@ -64,6 +64,11 @@
 - Book Sync suggests a show's first episode before its specials (season 0), which come after the seasons.
 - Covers for books that came without one are made in the background. The shelf used to stand still for them, for example after a big sync.
 - Statistics shows today's activity sooner on a busy device.
+- The Dictionary tab says when nothing was found, and offers to download a dictionary while none is installed. It was a blank page before.
+- After "Continue without downloading", tapping an unknown word in Podcasts or Video says that a dictionary is missing, also when the sample manga's glossary is there.
+- The + on dictionary cards appears once Anki is set up; before, it did nothing. Fetching from Anki says so when AnkiMobile is not installed.
+- A renamed recording also gets its new title under Now playing and on the lock screen. Files that could not be added are named, and the message can be dismissed.
+- About shows Seiun's own license, the full GPL and LGPL texts, and the libraries of Seiun Core.
 - Folding or rotating a book whose own style sheet lays its lines out differently on a wide page, as some poems do, places the page breaks as if the book had been opened at that size.
 - EPUBs keep your place inside a long paragraph when the device is folded, unfolded or rotated, or the book is opened again. Both layouts could go back to the paragraph's first line or skip the rest of it.
 - Turning the page as a chapter changes, by hand or by the audiobook, no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.

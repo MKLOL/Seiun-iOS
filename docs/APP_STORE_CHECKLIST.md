@@ -71,7 +71,7 @@ The Video tab ([how it works](IOS_VIDEO.md)) is included in 1.2.0 (16). Complete
 
 ## Review notes
 
-1. On first launch, choose **Download dictionaries → Continue to tutorial**, or **Continue without downloading** for the offline sample. Choose **Read sample manga**, tap the first speech bubble and try Copy. Swipe right to page two and tap **しおり** in the revealed text to see its definition. Replay the tutorial in Settings.
+1. On first launch, choose **Download dictionaries → Continue to tutorial**, or **Continue without downloading** for the offline sample. Choose **Read sample manga**, tap the first speech bubble and try Copy. Swipe right to page two and tap **し**, the first character of **しおり**, in the revealed text to see its definition. Replay the tutorial in Settings.
 2. If the submitted build includes private library features, insert the verified demo access steps here before submission. Use the isolated demo described above. If these features are omitted from the submitted build, remove this step.
 3. **Settings → About → Private access → Translation provider** accepts the separate provider key. With the review key and sharing permission enabled, open the sample and select a bubble to test the provider. Supply a dedicated, limited reviewer credential for submitted provider functionality. Keep live credentials outside this document.
 4. From **Books**, tap **Statistics** and enable iCloud to sync reading totals with another device on the same Apple Account. This works independently of private-library access.
