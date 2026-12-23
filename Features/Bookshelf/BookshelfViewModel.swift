@@ -99,58 +99,79 @@ class BookshelfViewModel {
     /// Writes the hash-excluded `FileNames.generatedCover`, never a payload-visible name — a
     /// receiver-generated file inside the content hash would make this payload mismatch the
     /// origin's forever. Tolerant of any per-book failure.
+    /// The shelf does not wait: parsing a book or scaling a page takes long enough to be felt, and
+    /// after a big sync there can be dozens. Each cover appears when it is ready.
     private func backfillMissingCovers() {
         guard let booksDir = try? BookStorage.getBooksDirectory() else { return }
-        for i in books.indices {
-            guard let folder = books[i].folder, !coverBackfillFailed.contains(folder) else { continue }
+        let missing = books.compactMap { book -> URL? in
+            guard let folder = book.folder, !coverBackfillFailed.contains(folder), !coversInProgress.contains(folder) else { return nil }
             let root = booksDir.appendingPathComponent(folder)
-            if let cover = books[i].cover {
-                let coverName = (cover as NSString).lastPathComponent
-                let coverURL = root.appendingPathComponent(coverName)
-                if FileManager.default.fileExists(atPath: coverURL.path(percentEncoded: false)) {
-                    continue
-                }
+            return Self.hasCover(book, root: root) ? nil : root
+        }
+        guard !missing.isEmpty else { return }
+        coversInProgress.formUnion(missing.map(\.lastPathComponent))
+        Task { [weak self] in
+            for root in missing {
+                let cover = await Task.detached(priority: .utility) { Self.generateCover(root: root) }.value
+                guard let self else { return }
+                self.finishCover(cover, root: root)
             }
-            guard let generated = generateCover(root: root) else {
-                coverBackfillFailed.insert(folder)
-                continue
-            }
-            books[i].cover = "Books/\(folder)/\(generated)"
-            try? BookStorage.save(books[i], inside: root, as: FileNames.metadata)
         }
     }
 
+    private func finishCover(_ cover: String?, root: URL) {
+        let folder = root.lastPathComponent
+        coversInProgress.remove(folder)
+        // Sync, an edit or a deletion can have changed the book meanwhile.
+        guard var metadata = BookStorage.loadMetadata(root: root) else { return }
+        if !Self.hasCover(metadata, root: root) {
+            guard let cover else {
+                coverBackfillFailed.insert(folder)
+                return
+            }
+            metadata.cover = "Books/\(folder)/\(cover)"
+            try? BookStorage.save(metadata, inside: root, as: FileNames.metadata)
+        }
+        if let index = books.firstIndex(where: { $0.folder == folder }) { books[index].cover = metadata.cover }
+    }
+
+    private static func hasCover(_ book: BookMetadata, root: URL) -> Bool {
+        guard let cover = book.cover else { return false }
+        let file = root.appendingPathComponent((cover as NSString).lastPathComponent)
+        return FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+    }
+
     /// Books whose cover generation already failed this process; an EPUB parse per shelf
-    /// appearance on the main actor is far too expensive to repeat for the same answer.
+    /// appearance is far too expensive to repeat for the same answer.
     private var coverBackfillFailed: Set<String> = []
+    @ObservationIgnored private var coversInProgress: Set<String> = []
 
     /// Writes `FileNames.generatedCover` into `root` for either format. Returns the filename on
     /// success (an already-present generated cover counts), nil when no cover could be produced.
-    private func generateCover(root: URL) -> String? {
+    nonisolated private static func generateCover(root: URL) -> String? {
+        let files = FileManager.default
         let target = root.appendingPathComponent(FileNames.generatedCover)
-        if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
+        if files.fileExists(atPath: target.path(percentEncoded: false)) {
             return FileNames.generatedCover
         }
+        // Made outside the book: one that is deleted meanwhile must not come back as a folder with
+        // nothing but a cover, and a cover cut short must not be taken for a finished one.
+        let made = files.temporaryDirectory.appendingPathComponent("cover-\(UUID().uuidString).jpg")
+        defer { try? files.removeItem(at: made) }
         switch ContentType.detect(bookDir: root) {
         case .mokuro:
             let imagesDir = root.appendingPathComponent(FileNames.mokuroImages)
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: imagesDir.path(percentEncoded: false)) else { return nil }
-            var firstName: String? = nil
-            for name in names.sorted() where !name.hasPrefix(".") { firstName = name; break }
-            guard let firstName else { return nil }
-            guard (try? MokuroCover.generateThumbnail(
-                from: imagesDir.appendingPathComponent(firstName),
-                to: target
-            )) != nil else { return nil }
-            return FileNames.generatedCover
+            guard let names = try? files.contentsOfDirectory(atPath: imagesDir.path(percentEncoded: false)),
+                  let first = names.sorted().first(where: { !$0.hasPrefix(".") }),
+                  (try? MokuroCover.generateThumbnail(from: imagesDir.appendingPathComponent(first), to: made)) != nil else { return nil }
         case .epub:
             guard let document = try? BookStorage.loadEpub(root),
-                  let coverPath = findCoverInManifest(document: document) else { return nil }
-            guard let source = document.resourceURL(for: coverPath) else { return nil }
-            guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)),
-                  (try? FileManager.default.copyItem(at: source, to: target)) != nil else { return nil }
-            return FileNames.generatedCover
+                  let coverPath = findCoverInManifest(document: document),
+                  let source = document.resourceURL(for: coverPath),
+                  (try? files.copyItem(at: source, to: made)) != nil else { return nil }
         }
+        try? files.moveItem(at: made, to: target)
+        return files.fileExists(atPath: target.path(percentEncoded: false)) ? FileNames.generatedCover : nil
     }
     
     func loadShelves() {
@@ -673,7 +694,7 @@ class BookshelfViewModel {
 
         let root = document.directory
         var coverURL: String?
-        if let coverPath = findCoverInManifest(document: document),
+        if let coverPath = Self.findCoverInManifest(document: document),
            let source = document.resourceURL(for: coverPath) {
             var target = root.appendingPathComponent(source.lastPathComponent)
             if target.standardizedFileURL.resolvingSymlinksInPath() != source {
@@ -701,7 +722,7 @@ class BookshelfViewModel {
         return metadata
     }
 
-    private func findCoverInManifest(document: EPUBDocument) -> String? {
+    nonisolated private static func findCoverInManifest(document: EPUBDocument) -> String? {
         // EPUB3
         // <item href="Images/embed0028_HD.jpg" properties="cover-image" id="embed0028_HD" media-type="image/jpeg"/>
         if let coverItem = document.manifest.items.values.first(where: { $0.property?.contains("cover-image") == true }) {

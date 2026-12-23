@@ -416,6 +416,73 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertTrue(HttpSyncDeletedBookStore.all(account: "a").isEmpty)
     }
 
+    /// Covers for books that came without one are made while the shelf is already on screen.
+    @MainActor func testMissingCoversAreMadeWhileTheShelfIsShown() async throws {
+        let env = try prepare()
+        let page = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1300)).jpegData(withCompressionQuality: 0.8) { context in
+            UIColor.orange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 900, height: 1300))
+        }
+        func root(_ name: String) -> URL { env.books.appendingPathComponent(name) }
+        func cover(_ name: String) -> URL { root(name).appendingPathComponent(FileNames.generatedCover) }
+        for name in ["manga", "lost", "pageless", "deleted"] {
+            var book = try makeBook(name, root: root(name))
+            let images = root(name).appendingPathComponent(FileNames.mokuroImages)
+            try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+            if name != "pageless" { try page.write(to: images.appendingPathComponent("001.jpg")) }
+            if name == "lost" {
+                book.cover = "Books/lost/cover.jpg" // a file that is not there
+                try BookStorage.save(book, inside: root(name), as: FileNames.metadata)
+            }
+        }
+        // A novel names its cover in its manifest.
+        let novel = root("novel")
+        for (path, content) in [
+            "META-INF/container.xml": Data("<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>".utf8),
+            "content.opf": Data("""
+                <package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>novel</dc:title></metadata><manifest>\
+                <item id="picture" href="images/front.jpg" media-type="image/jpeg" properties="cover-image"/>\
+                <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>\
+                <item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="nav"><itemref idref="one"/></spine></package>
+                """.utf8),
+            "toc.ncx": Data("<ncx><docTitle><text>novel</text></docTitle><navMap><navPoint id=\"first\"><navLabel><text>One</text></navLabel><content src=\"one.xhtml\"/></navPoint></navMap></ncx>".utf8),
+            "one.xhtml": Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>本</p></body></html>".utf8),
+            "images/front.jpg": page,
+        ] {
+            let file = novel.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: file)
+        }
+        try BookStorage.save(BookMetadata(title: "novel", cover: nil, folder: "novel", lastAccess: .distantPast, contentType: .epub),
+                             inside: novel, as: FileNames.metadata)
+
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        XCTAssertEqual(shelf.books.count, 5)
+        XCTAssertEqual(shelf.books.compactMap(\.cover), ["Books/lost/cover.jpg"], "the shelf waited for its covers")
+        // Meanwhile one book is opened, one is deleted, and the shelf is read again.
+        var opened = try XCTUnwrap(BookStorage.loadMetadata(root: root("manga")))
+        opened.lastAccess = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        try BookStorage.save(opened, inside: root("manga"), as: FileNames.metadata)
+        try FileManager.default.removeItem(at: root("deleted"))
+        shelf.loadBooks()
+
+        func shown(_ name: String) -> String? { shelf.books.first { $0.folder == name }?.cover }
+        let deadline = Date().addingTimeInterval(20)
+        while ["manga", "lost", "novel"].contains(where: { shown($0) != "Books/\($0)/\(FileNames.generatedCover)" }), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for name in ["manga", "lost", "novel"] {
+            XCTAssertEqual(shown(name), "Books/\(name)/\(FileNames.generatedCover)")
+            XCTAssertEqual(BookStorage.loadMetadata(root: root(name))?.cover, shown(name), "\(name): made again at every launch")
+            XCTAssertNotNil(UIImage(contentsOfFile: cover(name).path), name)
+        }
+        XCTAssertEqual(BookStorage.loadMetadata(root: root("manga"))?.lastAccess, opened.lastAccess, "an older copy was saved over it")
+        XCTAssertEqual(try Data(contentsOf: cover("novel")), page)
+        XCTAssertNil(shown("pageless"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root("deleted").path), "a deleted book came back")
+    }
+
     /// Sync writes shelves.json while the shelf is on screen with an older list.
     @MainActor func testShelfEditsKeepPlacementsSyncMadeMeanwhile() throws {
         let env = try prepare()
