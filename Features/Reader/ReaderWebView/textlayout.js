@@ -305,6 +305,13 @@
     });
     return sentences;
   }
+  // The book's own elements and how its style sheet lays each one out, read while no break is in
+  // place. Lines end where a block does, and a style sheet can make other blocks for another width.
+  function elementDisplays() {
+    return Array.from(document.body.querySelectorAll('*:not(rt,rp,[class^="hoshi-"])')).map(function (element) {
+      return { element: element, display: getComputedStyle(element).display };
+    });
+  }
   function hasBreak(sentence) { return sentence.breakTarget.classList.contains(sentence.breakClass); }
   // An inline element that only passes styles on to its text, so its text looks the same
   // without the element's own box. Links keep theirs.
@@ -838,6 +845,23 @@
   function translationButtons() {
     return Array.from(document.querySelectorAll('.hoshi-tl')).map(function (button) { return button.dataset.tl || ''; }).join('|');
   }
+  // Finds the sentences as when the chapter opened, before it had buttons: each button then went
+  // to the end of its sentence, before the sentence's end marker.
+  function withoutButtons(findSentences) {
+    var places = Array.from(document.querySelectorAll('.hoshi-tl')).map(function (button) {
+      var place = document.createTextNode('');
+      button.replaceWith(place);
+      return { button: button, place: place };
+    });
+    var sentences = findSentences();
+    places.forEach(function (item) {
+      var before = item.place.previousSibling;
+      var marker = before && before.nodeType === Node.ELEMENT_NODE && before.matches('.hoshi-sentence-end');
+      (marker ? before : item.place).before(item.button);
+      item.place.remove();
+    });
+    return sentences;
+  }
   // The reading position as the count of characters before the page, like a saved bookmark.
   function charactersBeforePage(reader) {
     var walker = reader.createWalker(), node, total = 0;
@@ -892,6 +916,7 @@
       this.sentences = paginated ? sentenceAnchors() : [];
       this.buttons = translationButtons();
       if (!paginated) return;
+      this.displays = elementDisplays();
       placeBreaksSafely(this.sentences, reader);
       this.signature = layoutSignature(reader);
       this.watch(reader);
@@ -928,6 +953,13 @@
       if (!this.prepared) return;
       fitWords();
       if (!this.paginated) return;
+      this.sentences.forEach(function (sentence) { setBreak(sentence, false); });
+      if (this.displays.some(function (item) { return getComputedStyle(item.element).display !== item.display; })) {
+        this.sentences.forEach(function (sentence) { sentence.start.remove(); sentence.end.remove(); });
+        this.sentences = withoutButtons(sentenceAnchors);
+        this.displays = elementDisplays();
+        reader.buildNodeOffsets(); // a marker inside a text node splits it
+      }
       placeBreaksSafely(this.sentences, reader);
       this.signature = layoutSignature(reader);
     },
