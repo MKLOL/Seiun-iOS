@@ -2,8 +2,9 @@
 import CryptoKit
 import Foundation
 
-/// A reader link may pair an image-only archive with a catalog manifest. Derive every
-/// requested URL from the validated book, never from arbitrary paths in the manifest.
+/// Downloads a manga archive from the link a reader pastes, whichever site it is on. A reader
+/// link may pair an image-only archive with a catalog manifest. Derive every requested URL from
+/// the validated book, never from arbitrary paths in the manifest.
 nonisolated enum MokuroLinkDownload {
     enum Failure: LocalizedError {
         case invalidLink, badResponse, tooLarge, notArchive, invalidCompanion
@@ -11,7 +12,7 @@ nonisolated enum MokuroLinkDownload {
         var errorDescription: String? {
             switch self {
             case .invalidCompanion: "The text layer doesn't match this manga or is damaged. Check the link and try again."
-            case .invalidLink: "Paste a mokuro.moe CBZ or ZIP link, or a reader link that contains one."
+            case .invalidLink: "Paste an https link to a CBZ or ZIP file, or a reader link that contains one."
             case .badResponse: "The manga could not be downloaded. Check that the link opens a public archive."
             case .tooLarge: "This manga exceeds the 1 GB download limit. Import it from Files instead."
             case .notArchive: "The link did not return a manga archive. Check the URL or import the file from Files."
@@ -35,7 +36,7 @@ nonisolated enum MokuroLinkDownload {
            let url = archive(decoded) { return url }
 
         // Accept a full reader URL, or a copied query beginning with e.g. "volume=".
-        let wrapper = first.lowercased().hasPrefix("https://") ? first : "https://mokuro.moe/?" + first
+        let wrapper = first.lowercased().hasPrefix("https://") ? first : "https://reader.invalid/?" + first
         let items = URLComponents(string: wrapper)?.queryItems ?? []
         let candidates = items.compactMap { item -> URL? in
             guard ["volume", "url", "file", "cbz", "source"].contains(item.name.lowercased()),
@@ -54,17 +55,16 @@ nonisolated enum MokuroLinkDownload {
     private static func readerFile(_ value: String) -> URL? {
         guard var components = URLComponents(string: value),
               components.scheme?.lowercased() == "https",
-              let host = components.host?.lowercased(), ["mokuro.moe", "www.mokuro.moe"].contains(host),
+              let host = components.host, !host.isEmpty,
               components.port == nil || components.port == 443,
               components.user == nil, components.password == nil else { return nil }
-        // A direct URL needs only its path. Drop query strings and fragments before requesting it.
-        components.query = nil
+        // Some sites sign their downloads in the query, so it stays. A fragment is never sent.
         components.fragment = nil
         let parts = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count >= 3, parts.first == "", parts[1] == "mokuro-reader" else { return nil }
-        for part in parts.dropFirst(2) {
-            guard let name = part.removingPercentEncoding, !name.isEmpty, name != ".", name != "..",
-                  !name.contains("/"), !name.contains("\\"), !name.contains("%"),
+        guard parts.count >= 2, parts.first == "", parts.last?.isEmpty == false else { return nil }
+        for part in parts.dropFirst() {
+            guard let name = part.removingPercentEncoding, name != ".", name != "..",
+                  !name.contains("/"), !name.contains("\\"),
                   name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         }
         return components.url
@@ -91,16 +91,15 @@ nonisolated enum MokuroLinkDownload {
         let ocr: Resource?
     }
 
+    /// The manifest a reader link names, if it is on the archive's own site. What it says is
+    /// used only when it describes that archive.
     private static func catalogURL(in input: String, archive: URL) -> URL? {
         let parts = input.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "&manifest=")
         guard parts.count == 2, let parameter = parts[1].split(separator: "&", omittingEmptySubsequences: false).first,
               let link = parameter.removingPercentEncoding, let supplied = URLComponents(string: link),
               supplied.scheme?.lowercased() == "https", supplied.host?.lowercased() == archive.host?.lowercased(),
               supplied.user == nil, supplied.password == nil, supplied.port == nil || supplied.port == 443,
-              supplied.percentEncodedPath == "/catalog/api/manifest", supplied.fragment == nil,
-              let items = supplied.queryItems, items.count == 2,
-              items.contains(URLQueryItem(name: "series", value: archive.deletingLastPathComponent().lastPathComponent)),
-              items.contains(URLQueryItem(name: "volume", value: archive.deletingPathExtension().lastPathComponent))
+              supplied.fragment == nil
         else { return nil }
         return supplied.url
     }
@@ -136,9 +135,10 @@ nonisolated enum MokuroLinkDownload {
             var manifest: Manifest?
             if let catalog = catalogURL(in: input, archive: url) {
                 let file = folder.appendingPathComponent("manifest.json")
-                if try await download(catalog, to: file, session: session, limit: manifestLimit, optional: true) {
-                    guard let info = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file)),
-                          info.version == 1, info.archive.matches(url), info.archive.size > 0,
+                // Another kind of file under that name says nothing about the archive.
+                if try await download(catalog, to: file, session: session, limit: manifestLimit, optional: true),
+                   let info = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file)) {
+                    guard info.version == 1, info.archive.matches(url), info.archive.size > 0,
                           info.archive.size <= maximumBytes else { throw Failure.invalidCompanion }
                     manifest = info
                     if let ocr = info.ocr {
@@ -207,19 +207,20 @@ nonisolated enum MokuroLinkDownload {
 
     // Each delegate belongs to one task on URLSession's serial delegate queue.
     private final class Transfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-        let requested: URL
         let destination: URL
         let limit: Int64
         let optional: Bool
         private var sizeError: Failure { limit == maximumBytes ? .tooLarge : .invalidCompanion }
         let progress: @Sendable (Int64, Int64) -> Void
         let completion: AsyncThrowingStream<Never, Error>.Continuation
+        /// Where the file comes from: the requested address, or the one its site redirects to.
+        private var source: URL
         private var failure: Error?
         private var lastUpdate: TimeInterval = 0
 
         init(requested: URL, destination: URL, limit: Int64, optional: Bool,
              progress: @escaping @Sendable (Int64, Int64) -> Void, completion: AsyncThrowingStream<Never, Error>.Continuation) {
-            self.requested = requested
+            self.source = requested
             self.destination = destination
             self.limit = limit
             self.optional = optional
@@ -229,8 +230,12 @@ nonisolated enum MokuroLinkDownload {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            // Never redirect a catalog lookup or the file pair to a different resource.
-            completionHandler(nil)
+            // Sites hand their large files to other servers. A manifest and its text come from the
+            // archive's own site, so those are never redirected.
+            guard !optional, let next = request.url, next.scheme?.lowercased() == "https",
+                  next.user == nil, next.password == nil else { return completionHandler(nil) }
+            source = next
+            completionHandler(request)
         }
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
@@ -250,7 +255,7 @@ nonisolated enum MokuroLinkDownload {
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
             guard failure == nil else { return }
             do {
-                guard let http = downloadTask.response as? HTTPURLResponse, http.url == requested else { throw Failure.badResponse }
+                guard let http = downloadTask.response as? HTTPURLResponse, http.url == source else { throw Failure.badResponse }
                 if optional && (http.statusCode == 404 || http.statusCode == 410) { throw Absent() }
                 guard http.statusCode == 200 else { throw Failure.badResponse }
                 let length = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0

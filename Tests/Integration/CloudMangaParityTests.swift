@@ -192,8 +192,8 @@ nonisolated final class CloudMangaParityTests: XCTestCase {
 }
 
 nonisolated final class MokuroLinkDownloadTests: XCTestCase {
-    private let direct = "https://mokuro.moe/mokuro-reader/Test%20Series/%E7%8C%AB%20%26%20%E6%9C%AC.cbz"
-    private let encoded = "https%3A%2F%2Fmokuro.moe%2Fmokuro-reader%2FTest%2520Series%2F%25E7%258C%25AB%2520%2526%2520%25E6%259C%25AC.cbz&manifest=https%3A%2F%2Fother.invalid%2Fmanifest%3Fq%3D1&cover=猫.webp"
+    private let direct = "https://library.example/mokuro-reader/Test%20Series/%E7%8C%AB%20%26%20%E6%9C%AC.cbz"
+    private let encoded = "https%3A%2F%2Flibrary.example%2Fmokuro-reader%2FTest%2520Series%2F%25E7%258C%25AB%2520%2526%2520%25E6%259C%25AC.cbz&manifest=https%3A%2F%2Fother.invalid%2Fmanifest%3Fq%3D1&cover=猫.webp"
 
     func testEncodedReaderFragmentAndFullLinksResolveOnlyTheArchive() throws {
         for input in [direct, encoded, "  \(encoded)\n", "volume=\(encoded)", "https://reader.example/?volume=\(encoded)"] {
@@ -204,12 +204,41 @@ nonisolated final class MokuroLinkDownloadTests: XCTestCase {
     }
 
     func testRejectsUntrustedHostsCredentialsTraversalAndMetadataOnly() {
-        for input in ["http://mokuro.moe/mokuro-reader/a.cbz", "https://mokuro.moe.evil.invalid/mokuro-reader/a.cbz",
-                      "https://mokuro.moe@evil.invalid/mokuro-reader/a.cbz", "https://x@mokuro.moe/mokuro-reader/a.cbz",
-                      "https://mokuro.moe:8888/mokuro-reader/a.cbz", "https://mokuro.moe/mokuro-reader/%2E%2E/a.cbz",
-                      "https://mokuro.moe/mokuro-reader/a%2Fb.cbz", "https://mokuro.moe/mokuro-reader/a.exe",
-                      "https://mokuro.moe/catalog/api/manifest?volume=demo", "file:///tmp/a.cbz", ""] {
+        for input in ["http://library.example/mokuro-reader/a.cbz", "https:///mokuro-reader/a.cbz", "https://library.example/a.cbz/",
+                      "https://library.example@evil.invalid/mokuro-reader/a.cbz", "https://x@library.example/mokuro-reader/a.cbz",
+                      "https://library.example:8888/mokuro-reader/a.cbz", "https://library.example/mokuro-reader/%2E%2E/a.cbz",
+                      "https://library.example/mokuro-reader/a%2Fb.cbz", "https://library.example/mokuro-reader/a.exe",
+                      "https://library.example/catalog/api/manifest?volume=demo", "file:///tmp/a.cbz", ""] {
             XCTAssertThrowsError(try MokuroLinkDownload.archiveURL(input))
+        }
+    }
+
+    func testAFileOnAnySiteKeepsItsNameAndTheQueryItsSiteSigned() throws {
+        for (input, address, name) in [
+            ("https://files.example/a.cbz", "https://files.example/a.cbz", "a.cbz"),
+            ("https://files.example/get//100%25%20%E7%8C%AB.ZIP?expires=9&key=a%2Fb#page", "https://files.example/get//100%25%20%E7%8C%AB.ZIP?expires=9&key=a%2Fb", "100% 猫.ZIP"),
+            ("https://reader.example/?url=https%3A%2F%2Ffiles.example%2Fa.zip%3Fkey%3D1", "https://files.example/a.zip?key=1", "a.zip"),
+        ] {
+            let url = try MokuroLinkDownload.archiveURL(input)
+            XCTAssertEqual(url.absoluteString, address)
+            XCTAssertEqual(url.lastPathComponent, name)
+        }
+    }
+
+    func testAnArchiveMayComeFromTheServerItsSiteRedirectsTo() async throws {
+        for (name, arrives) in [("moved", true), ("moved-to-http", false), ("moved-to-password", false)] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [MokuroLinkProtocol.self]
+            do {
+                let local = try await MokuroLinkDownload.fetch("https://library.example/\(name).cbz", configuration: config)
+                XCTAssertTrue(arrives, name)
+                XCTAssertEqual(local.lastPathComponent, name + ".cbz")
+                XCTAssertEqual(try Data(contentsOf: local), NSDataAsset(name: "BookmarkCat")?.data)
+                MokuroLinkDownload.removeConsumedFile(local)
+            } catch let failure as MokuroLinkDownload.Failure {
+                XCTAssertFalse(arrives, name)
+                guard case .badResponse = failure else { return XCTFail("\(name): \(failure)") }
+            }
         }
     }
 
@@ -238,8 +267,8 @@ nonisolated final class MokuroLinkDownloadTests: XCTestCase {
         // query inside it. The book name has spaces, Japanese text and a literal '&'.
         let series = "Test%2520" + scenario
         let volume = "%25E7%258C%25AB%2520%2526%2520%25E6%259C%25AC"
-        let input = "https%3A%2F%2Fmokuro.moe%2Fmokuro-reader%2F\(series)%2F\(volume).cbz" +
-            "&manifest=https%3A%2F%2Fmokuro.moe%2Fcatalog%2Fapi%2Fmanifest%3Fseries%3D\(series)%26volume%3D\(volume)&cover=unused.webp"
+        let input = "https%3A%2F%2Flibrary.example%2Fmokuro-reader%2F\(series)%2F\(volume).cbz" +
+            "&manifest=https%3A%2F%2Flibrary.example%2Fcatalog%2Fapi%2Fmanifest%3Fseries%3D\(series)%26volume%3D\(volume)&cover=unused.webp"
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MokuroCatalogProtocol.self]
         return try await MokuroLinkDownload.fetch(input, configuration: configuration)
@@ -266,7 +295,7 @@ nonisolated final class MokuroLinkDownloadTests: XCTestCase {
     }
 
     @MainActor func testMissingCatalogTextStillOffersLocalRecognition() async throws {
-        for scenario in ["NoText", "MissingText", "NoManifest"] {
+        for scenario in ["NoText", "MissingText", "NoManifest", "OtherKindOfManifest"] {
             let local = try await fetchCatalog(scenario)
             defer { MokuroLinkDownload.removeConsumedFile(local) }
             XCTAssertNil(MokuroLinkDownload.companion(for: local))
@@ -302,7 +331,7 @@ nonisolated final class MokuroLinkDownloadTests: XCTestCase {
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [MokuroLinkProtocol.self]
             do {
-                let staged = try await MokuroLinkDownload.fetch("https://mokuro.moe/mokuro-reader/\(name).cbz", configuration: config)
+                let staged = try await MokuroLinkDownload.fetch("https://library.example/mokuro-reader/\(name).cbz", configuration: config)
                 MokuroLinkDownload.removeConsumedFile(staged)
                 XCTFail("Accepted invalid archive: \(name)")
             } catch let failure as MokuroLinkDownload.Failure {
@@ -319,15 +348,24 @@ private nonisolated final class MokuroLinkProtocol: URLProtocol, @unchecked Send
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let url = request.url, url.host == "mokuro.moe", url.query == nil else {
+        guard let url = request.url, ["library.example", "storage.example"].contains(url.host) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
         let name = url.lastPathComponent
+        let moved = ["moved.cbz": "https://storage.example/moved?signed=1", "moved-to-http.cbz": "http://storage.example/moved",
+                     "moved-to-password.cbz": "https://user:password@storage.example/moved"]
+        if let target = moved[name].flatMap(URL.init(string:)) {
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": target.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let status = name == "missing.cbz" ? 404 : 200
         let headers = name == "huge.cbz" ? ["Content-Length": "2000000000"] : [:]
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        let body = name == "猫 & 本.cbz" ? NSDataAsset(name: "BookmarkCat")?.data : Data("<html>".utf8)
+        let body = ["猫 & 本.cbz", "moved"].contains(name) ? NSDataAsset(name: "BookmarkCat")?.data : Data("<html>".utf8)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body ?? Data())
         client?.urlProtocolDidFinishLoading(self)
@@ -362,7 +400,7 @@ private nonisolated final class MokuroCatalogProtocol: URLProtocol, @unchecked S
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let url = request.url, url.host == "mokuro.moe", let archive = Self.archive else {
+        guard let url = request.url, url.host == "library.example", let archive = Self.archive else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
@@ -395,7 +433,8 @@ private nonisolated final class MokuroCatalogProtocol: URLProtocol, @unchecked S
             default: break
             }
             if scenario != "NoText" { catalog["ocr"] = ocr }
-            body = (try? JSONSerialization.data(withJSONObject: catalog)) ?? Data()
+            body = scenario == "OtherKindOfManifest" ? Data(#"{"name":"Reader","icons":[]}"#.utf8)
+                : (try? JSONSerialization.data(withJSONObject: catalog)) ?? Data()
         } else if url.lastPathComponent == Self.volume + ".mokuro" {
             let series = url.deletingLastPathComponent().lastPathComponent
             if series == "Test MissingText" { status = 404 }

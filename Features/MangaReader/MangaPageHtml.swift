@@ -234,7 +234,7 @@ nonisolated enum MangaPageHtml {
         return heading + """
             <div class="tutorial-tip" lang="en" style="\(paper)left:5%;right:5%;top:83%;bottom:4%;
                 padding-left:1%;color:#1d1c1b;font:400 3.5cqw/1.45 -apple-system,sans-serif">
-              In Books, tap + to add a file or a Mokuro link.<br>
+              In Books, tap + to add a file or a link.<br>
               No .mokuro file? Seiun can read Japanese on<br>
               this device. Choose Fast or Accurate recognition.
             </div>

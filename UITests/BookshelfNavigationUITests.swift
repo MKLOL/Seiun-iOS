@@ -323,9 +323,11 @@ extension BookshelfNavigationUITests {
         let field = app.descendants(matching: .any)["manga-url-input"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
         field.tap()
-        field.typeText("https://other.invalid/mokuro-reader/example.cbz")
+        field.typeText("http://library.example/example.cbz")
         app.buttons["manga-url-download"].tap()
-        XCTAssertTrue(app.staticTexts["manga-url-error"].waitForExistence(timeout: 5), app.debugDescription)
+        let error = app.staticTexts["manga-url-error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(error.label.hasPrefix("Paste an https link"), "The link is refused, not tried: " + error.label)
         capture(app, "manga-url-validation")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(add.waitForExistence(timeout: 5))

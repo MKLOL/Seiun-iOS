@@ -71,7 +71,7 @@ struct BookshelfView: View {
                             ContentUnavailableView {
                                 Label("No Books", systemImage: "books.vertical")
                             } description: {
-                                Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a Mokuro link.")
+                                Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a link to a ZIP or CBZ.")
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 160)
@@ -508,7 +508,7 @@ private struct MokuroLinkSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://mokuro.moe/…", text: $input, axis: .vertical)
+                    TextField("https://…", text: $input, axis: .vertical)
                         .accessibilityLabel("Manga URL")
                         .accessibilityIdentifier("manga-url-input")
                         .lineLimit(2...5)
@@ -520,7 +520,7 @@ private struct MokuroLinkSheet: View {
                 } header: {
                     Text("Manga URL")
                 } footer: {
-                    Text("Paste a mokuro.moe CBZ or ZIP link, or a reader link containing one. Encoded links work too. Only download manga you have permission to use.")
+                    Text("Paste an https link to a CBZ or ZIP file, or a reader link containing one. Encoded links work too. Only download manga you have permission to use.")
                 }
                 Section {
                     if let url = try? MokuroLinkDownload.archiveURL(input) {

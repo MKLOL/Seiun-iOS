@@ -10,19 +10,19 @@ A reviewer went through the unsigned Release build and the app on fresh iPhone a
 
 **Likely to be rejected as it stands**
 
-- [ ] **Private library.** The cloud button on the Video tab and **Settings → About → Private access** ask for a library token that nobody outside can get (guidelines 2.1(a) and 3.1.1). Leave both out of the store build, or set up the isolated demo described below. The public Podcasts tab works without an account; only its Lessons need a token.
-- [ ] **mokuro.moe downloads.** Get written permission, or leave out **Books → + → From URL** and the texts that mention Mokuro links (guidelines 5.2.2 and 5.2.3).
-- [ ] **Public pages.** On December 23 the support and privacy pages still said Sui Manga, and the policy there was that of November 30, without podcasts, video or mokuro.moe. Publish `PRIVACY.md` and a Seiun support page.
-- [ ] **Permission for the GPL code.** Seiun is a fork of Hoshi Reader, which is on the App Store itself. Ask its author, and name the fork and what is new in the review notes.
+- [ ] **Accounts for everyone.** The cloud button on the Video tab and **Settings → About → Private access** ask for a library token that nobody outside can get (guidelines 2.1(a) and 3.1.1). The owner plans accounts that anyone can create, with tighter limits than the owner's. Until they work, leave both out of the store build. Accounts also need deletion of the account and its library inside the app (5.1.1(v)), a storage limit for each account, a way to report and remove uploaded files that infringe a copyright, a test account for App Review, and a new policy text on accounts. A new account must not see the owner's podcast catalogue, which an ordinary token shows today.
+- [x] **Links to manga files.** Books → + → From URL downloads a ZIP or CBZ from any https site the reader names; no site is built in or suggested (December 23). Name the feature in the review notes as it is, and use a file you own for the example (guidelines 2.3.1, 5.2.2 and 5.2.3).
+- [ ] **Public pages.** The support page and the policy are rewritten for Seiun and pushed to the website's `main` (December 23). Deploy the website, then check both addresses.
+- [x] **Permission for the GPL code.** The owner says the author of Hoshi Reader agrees (December 23). Keep that agreement in writing, and name the fork and what is new in the review notes.
 
 **Before submitting**
 
-- [ ] Deploy the CloudKit schema to Production. Then, on an iPhone with iOS 26 or later: transcribe a recording, use the lock-screen player, back up and restore.
+- [ ] Deploy the CloudKit schema to Production, then back up and restore once in a TestFlight build. On an iPhone 17 Pro the development build transcribed the welcome recording and took a recording to iCloud and back on December 23 (`DeviceAcceptanceTests`).
 - [ ] Page two of the sample manga says to tap しおり, but only し opens the entry. Change the artwork's text, or let the whole word work.
 - [ ] Replace the sample video: it says "This is a short test video."
 - [ ] Decide whether the VLCKit alpha may ship. A simulator test run on December 20 ended in one of its assertions (`timer.c`, line 371).
 - [ ] Confirm the export answer. VLCKit contains its own standard encryption, for which Apple asks for a French declaration if the app is offered in France.
-- [ ] Add to the policy how long private-library data is kept, and that providers protect data equally (guideline 5.1.1(i)).
+- [ ] Add to the policy that translation providers protect data equally (guideline 5.1.1(i)), if that holds for each of them. How long the library is kept is in it since December 23.
 - [ ] Put a limited translation key in the review notes.
 
 ## Three remaining tasks
@@ -75,7 +75,7 @@ If the submitted build includes Podcasts or private sync, disclose those feature
 ## Import and sharing
 
 - [ ] Verify the live support and privacy pages show Seiun, the optional link download, local recognition and manual Book Sync media transfers.
-- [ ] Confirm authorization for the mokuro.moe download integration and document it for review under [guidelines 5.2.2 and 5.2.3](https://developer.apple.com/app-store/review/guidelines/#intellectual-property). Keep store screenshots and review materials limited to authorized examples.
+- [ ] In the review notes, describe **From URL** as a download of a ZIP or CBZ from an address the reader enters. Keep store screenshots and review materials limited to files you own.
 - [ ] On the review library, upload a cleared sample through Video → Book Sync, download it on a second device, and check both text tracks. Confirm the review library cannot list personal content.
 
 ## Video
