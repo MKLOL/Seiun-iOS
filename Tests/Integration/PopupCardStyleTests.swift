@@ -167,6 +167,26 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         """)
     }
 
+    /// The button did nothing at all while no deck and note type had been fetched from Anki.
+    @MainActor func testAddingACardIsOfferedOnlyOnceAnkiIsSetUp() async throws {
+        try await checkPopup("""
+        let asked = 0;
+        window.webkit = {messageHandlers: {duplicateCheck: {postMessage: async () => { asked++; return false; }}}};
+        const entry = {expression: '聞く', reading: 'きく', frequencies: [], pitches: [], rules: [], glossaries: []};
+        for (const [canMine, buttons] of [[false, 0], [true, 1]]) {
+            window.canMine = canMine;
+            const shown = createEntryHeader(entry, 0).querySelectorAll('.mine-button').length;
+            if (shown !== buttons || asked !== buttons) throw new Error(`canMine ${canMine}: ${shown} buttons, ${asked} questions`);
+        }
+        """)
+        let anki = AnkiManager.shared, saved = (anki.selectedDeck, anki.selectedNoteType)
+        defer { (anki.selectedDeck, anki.selectedNoteType) = saved }
+        for (deck, note, ready) in [(nil, nil, false), ("Japanese", nil, false), ("Japanese", "Basic", true)] as [(String?, String?, Bool)] {
+            (anki.selectedDeck, anki.selectedNoteType) = (deck, note)
+            XCTAssertEqual(anki.canAddNotes, ready)
+        }
+    }
+
     @MainActor func testMangaCardStaysOnItsSideUsingTheGlyphWhenTheBubbleIsWide() {
         let bubble = CGRect(x: 50, y: 180, width: 305, height: 80)
         let glyph = CGRect(x: 100, y: 200, width: 20, height: 22)

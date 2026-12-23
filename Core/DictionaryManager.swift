@@ -258,6 +258,19 @@ class DictionaryManager {
         return dictionaries.contains { $0.index.indexUrl == source }
     }
 
+    /// The sample manga's glossary knows only its own few words, so it does not count.
+    static func canLookUpWords(_ dictionaries: [DictionaryInfo]) -> Bool {
+        dictionaries.contains { $0.isEnabled && $0.index.title != TutorialManga.glossaryTitle }
+    }
+
+    var canLookUpWords: Bool { Self.canLookUpWords(termDictionaries) }
+
+    /// What a tap on a word says when nothing was found.
+    var noMatchMessage: String {
+        canLookUpWords ? "No dictionary match for this word."
+            : "No dictionary match. Install a dictionary in Settings to look up words."
+    }
+
     var hasRecommendedDictionaries: Bool {
         Self.recommendedDictionaries.allSatisfy { hasRecommendedDictionary(from: $0.url, type: $0.type) }
     }

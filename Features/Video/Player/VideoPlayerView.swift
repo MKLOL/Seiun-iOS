@@ -522,9 +522,7 @@ struct VideoPlayerView: View {
         // A failed lookup must not push the line or its button away from the next tap.
         .overlay(alignment: .top) {
             if lookup.missingWord {
-                Text(DictionaryManager.shared.termDictionaries.contains(where: \.isEnabled)
-                     ? "No dictionary match for this word."
-                     : "No dictionary match. Install a dictionary in Settings to look up words.")
+                Text(DictionaryManager.shared.noMatchMessage)
                     .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
                     .background(.black.opacity(0.82), in: Capsule())
                     .fixedSize(horizontal: false, vertical: true)

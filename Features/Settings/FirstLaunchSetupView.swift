@@ -89,7 +89,7 @@ struct FirstLaunchSetupView: View {
                         if !success { downloadFailure = dictionaries.errorMessage }
                     }
                 } label: {
-                    Text(downloadFailure == nil ? "Download dictionaries" : "Retry download")
+                    Text(downloadFailure == nil ? "Download dictionaries (22 MB)" : "Retry download")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)

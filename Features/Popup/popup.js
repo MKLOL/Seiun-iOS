@@ -167,7 +167,8 @@ function createEntryHeader(entry, idx) {
         buttonsContainer.appendChild(createAudioButton(expression, reading, idx));
     }
     
-    const mineButton = el('button', {
+    // Without a deck and a note type there is nowhere to add a card.
+    const mineButton = window.canMine !== false && el('button', {
         className: 'mine-button',
         textContent: '+',
         disabled: true,
@@ -193,14 +194,16 @@ function createEntryHeader(entry, idx) {
             }
         }
     });
-    buttonsContainer.appendChild(mineButton);
-    webkit.messageHandlers.duplicateCheck.postMessage(expression).then(isDuplicate => {
-        if (isDuplicate) {
-            mineButton.textContent = '✓';
-            mineButton.classList.add('duplicate');
-        }
-        mineButton.disabled = isDuplicate && !window.allowDupes;
-    });
+    if (mineButton) {
+        buttonsContainer.appendChild(mineButton);
+        webkit.messageHandlers.duplicateCheck.postMessage(expression).then(isDuplicate => {
+            if (isDuplicate) {
+                mineButton.textContent = '✓';
+                mineButton.classList.add('duplicate');
+            }
+            mineButton.disabled = isDuplicate && !window.allowDupes;
+        });
+    }
     
     header.appendChild(buttonsContainer);
     

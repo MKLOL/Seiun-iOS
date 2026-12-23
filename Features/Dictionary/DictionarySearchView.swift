@@ -25,6 +25,7 @@ struct DictionarySearchView: View {
     @State private var didInitialQuery = false
     @State private var popups: [PopupItem] = []
     @State private var clearSelection: Bool = false
+    @State private var showDictionaries = false
     var initialQuery: String = ""
     var initialAutofocus: Bool = true
     var shouldFocus: Bool = false
@@ -129,6 +130,7 @@ struct DictionarySearchView: View {
             }
         }
         .ignoresSafeArea()
+        .overlay { if content.isEmpty { emptyPage } }
         .safeAreaInset(edge: .top) {
             DictionarySearchBar(text: $query, isFocused: $searchFocused) {
                 Task { await runLookup() }
@@ -138,6 +140,13 @@ struct DictionarySearchView: View {
             searchFocused = true
         }
         .onDisappear { closePopups() }
+        .sheet(isPresented: $showDictionaries) {
+            NavigationStack {
+                DictionaryView().toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Done") { showDictionaries = false } }
+                }
+            }
+        }
         .onAppear {
             if !didInitialQuery && !initialQuery.isEmpty {
                 query = initialQuery
@@ -155,6 +164,33 @@ struct DictionarySearchView: View {
         }
     }
     
+    /// What the page says while it has no results to show.
+    private var emptyPage: some View {
+        let missing = !DictionaryManager.shared.canLookUpWords
+        return ContentUnavailableView {
+            if !lastQuery.isEmpty {
+                Label("No results for “\(lastQuery)”", systemImage: "magnifyingglass")
+            } else if missing {
+                Label("No dictionary installed", systemImage: "character.book.closed")
+            } else {
+                Label("Look up a Japanese word", systemImage: "character.book.closed")
+            }
+        } description: {
+            if missing {
+                Text("Download a dictionary to look up words while you read, listen and watch.")
+            } else if !lastQuery.isEmpty {
+                Text("Type the word in Japanese, in kanji or kana.")
+            }
+        } actions: {
+            if missing {
+                Button("Get dictionaries") { showDictionaries = true }
+                    .accessibilityIdentifier("dictionary-search-install")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dictionary-search-empty")
+    }
+
     private func runLookup() async {
         closePopups()
         
@@ -285,6 +321,7 @@ struct DictionarySearchView: View {
         let audioPlaybackMode: String = userConfig.audioPlaybackMode.rawValue
         let needsAudio: Bool = anki.needsAudio
         let allowDupes: Bool = anki.allowDupes
+        let canMine: Bool = anki.canAddNotes
         let useAnkiConnect: Bool = anki.useAnkiConnect
         let embedMedia: Bool = anki.embedMedia
         let compactGlossariesAnki: Bool = anki.compactGlossaries
@@ -305,6 +342,7 @@ struct DictionarySearchView: View {
             window.audioPlaybackMode = "\(audioPlaybackMode)";
             window.needsAudio = \(needsAudio);
             window.allowDupes = \(allowDupes);
+            window.canMine = \(canMine);
             window.useAnkiConnect = \(useAnkiConnect);
             window.embedMedia = \(embedMedia);
             window.compactGlossariesAnki = \(compactGlossariesAnki);

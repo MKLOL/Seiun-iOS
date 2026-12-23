@@ -27,6 +27,32 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "httpSync.syncMode"), "background", "The library account's own settings are untouched.")
     }
 
+    /// After "Continue without downloading" the sample's few words must not pass for a dictionary:
+    /// a tap then said only that the word was not found.
+    @MainActor func testTheSampleGlossaryIsNoDictionaryToLookWordsUpIn() {
+        func dictionary(_ title: String, enabled: Bool = true) -> DictionaryInfo {
+            var info = DictionaryInfo(index: DictionaryIndex(title: title, format: 3, revision: "1", isUpdatable: false, indexUrl: "", downloadUrl: ""),
+                                      path: URL(fileURLWithPath: "/\(title)"))
+            info.isEnabled = enabled
+            return info
+        }
+        let sample = dictionary(TutorialManga.glossaryTitle)
+        XCTAssertFalse(DictionaryManager.canLookUpWords([]))
+        XCTAssertFalse(DictionaryManager.canLookUpWords([sample]))
+        XCTAssertFalse(DictionaryManager.canLookUpWords([sample, dictionary("JMdict", enabled: false)]))
+        XCTAssertTrue(DictionaryManager.canLookUpWords([sample, dictionary("JMdict")]))
+    }
+
+    /// The licences ask for their text to come with the app.
+    @MainActor func testTheAppCarriesItsLicences() throws {
+        for (file, words) in [("GPL-3.0", "GNU GENERAL PUBLIC LICENSE\n                       Version 3"),
+                              ("LGPL-2.1", "GNU LESSER GENERAL PUBLIC LICENSE\n                       Version 2.1")] {
+            let text = try String(contentsOf: XCTUnwrap(Bundle.main.url(forResource: file, withExtension: "txt"), file), encoding: .utf8)
+            XCTAssertTrue(text.contains(words), file)
+            XCTAssertTrue(text.contains("END OF TERMS AND CONDITIONS"), file)
+        }
+    }
+
     @MainActor func testWelcomeCanBeSkippedAndReopened() throws {
         try withSetup { defaults, _ in
             let setup = FirstLaunchSetup(defaults: defaults)

@@ -50,6 +50,35 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["manga-text-preview-12-33"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
+    /// The Dictionary tab was a blank page before a search and after one that found nothing.
+    @MainActor func testDictionaryTabSaysWhatItNeedsAndWhenNothingWasFound() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        app.waitForHoshiTab("Dictionary", timeout: 15).tap()
+        let empty = app.descendants(matching: .any)["dictionary-search-empty"].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 10), app.debugDescription)
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        field.tap()
+        field.typeText("zzz\n")
+        let nothing = app.staticTexts["No results for “zzz”"]
+        XCTAssertTrue(nothing.waitForExistence(timeout: 10), app.debugDescription)
+        capture(app, "dictionary-no-results")
+        // Offered while no dictionary is installed, as on this fresh simulator.
+        let install = app.buttons["dictionary-search-install"]
+        if install.exists {
+            if !install.isHittable { app.swipeDown() }
+            install.tap()
+            let done = app.buttons["Done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
+            done.tap()
+            XCTAssertTrue(nothing.waitForExistence(timeout: 5))
+        }
+    }
+
     @MainActor private func launch() throws -> XCUIApplication {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment

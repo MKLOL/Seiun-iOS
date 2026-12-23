@@ -42,6 +42,9 @@ class AnkiManager {
         }
     }
     
+    /// A card needs a deck and a note type, which come from Anki.
+    var canAddNotes: Bool { selectedDeck != nil && selectedNoteType != nil }
+
     var needsAudio: Bool {
         fieldMappings.values.contains(Handlebars.audio.rawValue)
     }
@@ -82,7 +85,13 @@ class AnkiManager {
         ]
         
         if let url = urlComponents?.url {
-            UIApplication.shared.open(url)
+            open(url)
+        }
+    }
+
+    private func open(_ url: URL) {
+        UIApplication.shared.open(url) { [weak self] opened in
+            if !opened { self?.errorMessage = "AnkiMobile is not installed. Get it from the App Store, or connect to Anki on a computer in Settings → Advanced → AnkiConnect." }
         }
     }
     
