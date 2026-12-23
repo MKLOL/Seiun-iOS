@@ -26,10 +26,12 @@ struct AnthropicError: LocalizedError {
 nonisolated struct AnthropicChatClient {
     private let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     private let apiVersion = "2023-06-01"
-    /// Anthropic requires `max_tokens`; a translation + short note fits comfortably here.
-    private let maxTokens = 2048
-    private let connectTimeout: TimeInterval = 30
-    private let readTimeout: TimeInterval = 90
+    /// Anthropic requires `max_tokens`, and only what is written is billed. Current models think
+    /// first and that counts too: 2,048 could be used up before the answer began, and cut off a
+    /// word table for a whole page.
+    static let maxTokens = 8192
+    /// Long enough to write that much. The reply arrives all at once, so nothing is heard until then.
+    private static let replyTimeout: TimeInterval = 180
 
     init() {}
 
@@ -38,7 +40,7 @@ nonisolated struct AnthropicChatClient {
         if key.isEmpty {
             throw AnthropicError(message: "Set your Anthropic API key in Settings → About → Private access → Translation provider.")
         }
-        let body = Self.buildRequestBody(model: model, maxTokens: maxTokens, prompt: prompt, bubbleText: bubbleText)
+        let body = Self.buildRequestBody(model: model, maxTokens: Self.maxTokens, prompt: prompt, bubbleText: bubbleText)
         return try await perform(apiKey: key, body: body)
     }
 
@@ -47,7 +49,7 @@ nonisolated struct AnthropicChatClient {
         if key.isEmpty {
             throw AnthropicError(message: "Set your Anthropic API key in Settings → About → Private access → Translation provider.")
         }
-        let body = Self.buildImageRequestBody(model: model, maxTokens: maxTokens, prompt: prompt, image: image)
+        let body = Self.buildImageRequestBody(model: model, maxTokens: Self.maxTokens, prompt: prompt, image: image)
         return try await perform(apiKey: key, body: body)
     }
 
@@ -55,8 +57,8 @@ nonisolated struct AnthropicChatClient {
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 90
+        config.timeoutIntervalForRequest = replyTimeout
+        config.timeoutIntervalForResource = replyTimeout
         return URLSession(configuration: config)
     }()
 
@@ -64,7 +66,7 @@ nonisolated struct AnthropicChatClient {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.httpBody = body
-        request.timeoutInterval = readTimeout
+        request.timeoutInterval = Self.replyTimeout
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue(apiVersion, forHTTPHeaderField: "anthropic-version")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

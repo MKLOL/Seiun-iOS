@@ -149,6 +149,17 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
                 }
             }
         }
+        // Current Claude models think before they answer, and the limit counts that too. What they
+        // thought is not the answer.
+        func thinking(_ answer: [String], _ reason: String) throws -> String {
+            let blocks: [[String: Any]] = [["type": "thinking", "thinking": "The bubble says", "signature": "x"]] + answer.map { ["type": "text", "text": $0] }
+            return try AnthropicChatClient.parseResponse(JSONSerialization.data(withJSONObject: ["content": blocks, "stop_reason": reason]))
+        }
+        XCTAssertEqual(try thinking(["The cat sleeps."], "end_turn"), "The cat sleeps.")
+        XCTAssertThrowsError(try thinking([], "max_tokens")) { XCTAssertTrue($0.localizedDescription.contains("length limit"), $0.localizedDescription) }
+        let request = try JSONSerialization.jsonObject(with: AnthropicChatClient.buildRequestBody(
+            model: "claude-haiku-4-5", maxTokens: AnthropicChatClient.maxTokens, prompt: "Translate", bubbleText: "猫")) as? [String: Any]
+        XCTAssertEqual(request?["max_tokens"] as? Int, 8192)
         // A compatible service's own name for a complete reply, and OpenAI's words for a refusal.
         XCTAssertEqual(try openAi("The cat sleeps.", "eos"), "The cat sleeps.")
         XCTAssertThrowsError(try OpenAiChatClient.parseResponse(Data(#"{"choices": [{"message": {"content": null, "refusal": "I can't help with that."}, "finish_reason": "stop"}]}"#.utf8))) { error in
