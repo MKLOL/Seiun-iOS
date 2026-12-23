@@ -236,6 +236,12 @@ import Observation
         lastSavedPosition = position
         return true
     }
+    /// The recording that is playing was given another title.
+    func retitle(_ title: String) {
+        guard episode != nil, episode?.title != title else { return }
+        episode?.title = title
+        updateNowPlaying()
+    }
     private func updateNowPlaying() {
         guard let episode else { return }
         nowPlayingSession?.nowPlayingInfoCenter.nowPlayingInfo = [MPMediaItemPropertyTitle: PodcastRules.display(episode.title) ?? "Podcast lesson", MPMediaItemPropertyPlaybackDuration: duration, MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0]

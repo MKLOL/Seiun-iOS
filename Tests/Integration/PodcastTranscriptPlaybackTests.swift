@@ -193,6 +193,9 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         queue.startConfirmedRecordings([welcome.id])
         XCTAssertEqual(queue.completed, 1)
         XCTAssertTrue(queue.isIdle, "A late confirmation must preserve an existing transcript.")
+        playback.retitle("Another title")
+        XCTAssertEqual(playback.episode?.title, "Another title")
+        XCTAssertTrue(playback.playing, "a new title does not interrupt the recording")
     }
 
     @MainActor func testImportedRecordingPersistsPlaysResumesAndDeletes() async throws {

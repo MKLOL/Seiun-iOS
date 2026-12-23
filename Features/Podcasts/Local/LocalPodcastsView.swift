@@ -39,7 +39,15 @@ struct LocalPodcastsView: View {
                     Section { Text(error).foregroundStyle(.red) }
                 }
                 if let importError {
-                    Section { Text(importError).foregroundStyle(.red) }
+                    Section {
+                        HStack {
+                            Text(importError).foregroundStyle(.red)
+                            Spacer()
+                            Button { self.importError = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Dismiss")
+                        }
+                    }
                 }
                 if importing > 0 {
                     Section { ProgressView(importing == 1 ? "Adding recording…" : "Adding \(importing) recordings…") }
@@ -94,6 +102,9 @@ struct LocalPodcastsView: View {
                 }
             }
             .onChange(of: backups.scopeKey) { removingBackup = nil }
+            .onChange(of: library.episodes.first { $0.id == playback.episode?.id }?.title) { _, title in
+                if let title { playback.retitle(title) }
+            }
             .task { await library.addWelcomeIfNeeded(BundledMedia.samples.audio) }
             .task(id: backups.scopeKey) { await backups.refresh() }
             .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
@@ -120,7 +131,7 @@ struct LocalPodcastsView: View {
                 Button("Save") { if let renaming { library.rename(renaming.id, to: newTitle) }; renaming = nil }
                 Button("Cancel", role: .cancel) { renaming = nil }
             }
-            .confirmationDialog("Delete this recording and its transcript?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            .alert("Delete this recording and its transcript?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
                 Button("Delete", role: .destructive) { if let deleting { delete(deleting) }; deleting = nil }
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: {
@@ -128,7 +139,7 @@ struct LocalPodcastsView: View {
                      ? "The file you imported it from is not affected, and its backup stays in \(backups.destination.name)."
                      : "The file you imported it from is not affected.")
             }
-            .confirmationDialog("Remove this backup?", isPresented: Binding(get: { removingBackup != nil }, set: { if !$0 { removingBackup = nil } }), titleVisibility: .visible) {
+            .alert("Remove this backup?", isPresented: Binding(get: { removingBackup != nil }, set: { if !$0 { removingBackup = nil } })) {
                 Button("Remove backup", role: .destructive) { if let removingBackup { backups.removeBackup(removingBackup.id) }; removingBackup = nil }
                 Button("Cancel", role: .cancel) { removingBackup = nil }
             } message: {
@@ -283,7 +294,8 @@ struct LocalPodcastsView: View {
                         offeredAtImport.insert(episode.id)
                     }
                 } catch {
-                    importError = (error as? LocalPodcastError)?.errorDescription ?? LocalPodcastError.storage.errorDescription
+                    let reason = (error as? LocalPodcastError ?? .storage).errorDescription ?? ""
+                    importError = [importError, "“\(url.lastPathComponent)”: \(reason)"].compactMap { $0 }.joined(separator: "\n")
                 }
             }
         }
