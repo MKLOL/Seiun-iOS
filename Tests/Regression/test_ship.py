@@ -26,6 +26,10 @@ class ShippingTests(unittest.TestCase):
         (self.root / "tools").mkdir()
         (self.root / "tools/prepare-hoshi-core.sh").write_text("exit 0\n")
         (self.root / "tools/test_ios_parity.py").write_text("print('local gate')\n")
+        self.samples = self.root / "Features/Setup/Samples"
+        self.samples.mkdir(parents=True)
+        for name in ("mp3", "mp4", "ja.srt", "translated.srt"):
+            (self.samples / f"Seiun Sample.{name}").write_text("sample")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.executable("xcodebuild", """#!/bin/bash
@@ -123,6 +127,17 @@ echo "$2" >> calls
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls(), ["archive 12", "export"])
         self.assertEqual(self.version.read_text(), self.original)
+
+    def test_a_build_without_its_samples_is_not_uploaded(self):
+        (self.samples / "Seiun Sample.mp4").unlink()
+        (self.samples / "Seiun Sample.ja.srt").write_text("")
+        result = self.run_ship()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        for name in ("mp4", "ja.srt"):
+            self.assertIn(f"missing: Features/Setup/Samples/Seiun Sample.{name}", result.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.version.read_text(), self.original)
+        self.assertEqual(self.run_ship("--build-only").returncode, 0)
 
     def test_validated_upload_records_only_the_submitted_number(self):
         result = self.run_ship("--validate")

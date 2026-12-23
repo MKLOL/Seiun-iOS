@@ -118,6 +118,20 @@ CURRENT_BUILD=$(version_setting CURRENT_PROJECT_VERSION)
 }
 BUILD_NUM=$((CURRENT_BUILD + BUMP))
 
+# The welcome recording and video are not in git. A build without them succeeds, but new
+# readers would find Podcasts and Video empty.
+MISSING=0
+for sample in "Seiun Sample.mp3" "Seiun Sample.mp4" "Seiun Sample.ja.srt" "Seiun Sample.translated.srt"; do
+    [[ -s "Features/Setup/Samples/$sample" ]] || {
+        echo "missing: Features/Setup/Samples/$sample (see docs/SAMPLE_MEDIA.md)" >&2
+        MISSING=1
+    }
+done
+if (( MISSING && UPLOAD )); then
+    echo "error: not uploading a build without its samples" >&2
+    exit 1
+fi
+
 # The release gate owns its simulator. Use the project environment when the
 # caller hasn't activated a different one.
 GATE_PYTHON=python3
