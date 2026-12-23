@@ -40,6 +40,7 @@ nonisolated enum VideoNames {
     private struct Request: Encodable {
         let titles: [String]
         let shows: [String]
+        let doubtful: Bool
     }
     private struct Found: Decodable {
         let show: String
@@ -48,11 +49,12 @@ nonisolated enum VideoNames {
     }
     private static let known = OSAllocatedUnfairLock(initialState: Known())
 
-    static func read(_ titles: [String], shows: [String] = []) -> [VideoEpisode] {
+    /// `doubtful` also answers names that can belong to a film, for a form that a person can correct.
+    static func read(_ titles: [String], shows: [String] = [], doubtful: Bool = false) -> [VideoEpisode] {
         guard !titles.isEmpty else { return [] }
         // Files from a Mac can store が as two characters. The core compares names as they are given.
         let request = Request(titles: titles.map(\.precomposedStringWithCanonicalMapping),
-                              shows: shows.map(\.precomposedStringWithCanonicalMapping))
+                              shows: shows.map(\.precomposedStringWithCanonicalMapping), doubtful: doubtful)
         let found: [Found?]? = try? SharedCore.call("videos.episodes", request)
         // Never expected to fail. Videos without a show stay in the list by their title.
         guard let found, found.count == titles.count else { return titles.map { _ in VideoEpisode() } }

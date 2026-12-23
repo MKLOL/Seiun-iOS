@@ -941,10 +941,11 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             let name: String
             let titles: [String]
             let shows: [String]?
+            let doubtful: Bool?
             let episodes: [SharedEpisode?]
         }
         for item in try sharedCases("episodes.json") as [Case] {
-            XCTAssertEqual(VideoNames.read(item.titles, shows: item.shows ?? []), item.episodes.map { $0?.info ?? VideoEpisode() }, item.name)
+            XCTAssertEqual(VideoNames.read(item.titles, shows: item.shows ?? [], doubtful: item.doubtful == true), item.episodes.map { $0?.info ?? VideoEpisode() }, item.name)
         }
     }
 
@@ -989,6 +990,28 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(film.episodeInfo.showKey)
         XCTAssertEqual([ninth, tenth].map(\.episodeInfo), [9, 10].map { VideoEpisode(show: "Harbour", episode: $0) })
         XCTAssertEqual(VideoShowGroup.group([film, tenth, ninth]).map(\.id), ["harbour", ""])
+    }
+
+    @MainActor func testBookSyncUploadOfASingleEpisodeSuggestsTheKnownShowAndNeverGuessesStandalone() throws {
+        defer { VideoNames.learn([BookSyncVideo](), from: .bookSync); VideoNames.learn([LocalMovie](), from: .device) }
+        let movie = LocalMovie(id: ContentHash.text("copy"), title: "Harbour 12", bookmark: Data(), addedAt: Date())
+        func suggest(_ movie: LocalMovie, _ remote: [BookSyncVideo]) -> (info: VideoEpisode, decided: Bool) {
+            VideoNames.learn([movie], from: .device) // As the library does with its videos.
+            VideoNames.learn(remote, from: .bookSync)
+            return VideoUploadForm.suggestion(for: movie, remote: remote)
+        }
+        let eleventh = catalogueEntry("Harbour 11", show: "Harbour", episode: 11)
+        let known = suggest(movie, [eleventh])
+        XCTAssertEqual(known.info, VideoEpisode(show: "Harbour", episode: 12))
+        XCTAssertTrue(known.decided)
+        let unknown = suggest(movie, [])
+        XCTAssertNil(unknown.info.showKey)
+        XCTAssertFalse(unknown.decided)
+        XCTAssertNil(VideoUploadForm.standalone(decided: unknown.decided).show, "Nothing known is no decision")
+        var alone = movie
+        alone.show = ""
+        XCTAssertTrue(suggest(alone, [eleventh]).decided)
+        XCTAssertEqual(VideoUploadForm.standalone(decided: true).show, "")
     }
 
     @MainActor func testBookSyncOldEntryKeepsTheShowItsNeighboursGiveIt() throws {

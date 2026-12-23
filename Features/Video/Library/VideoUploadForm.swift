@@ -13,11 +13,28 @@ struct VideoUploadForm: View {
     @State private var name = ""
     @State private var season: String
     @State private var episode: String
+    @State private var decided: Bool
+    private let suggestion: VideoEpisode
+
+    /// What to start with, and whether a person or the names have said if the video belongs to a show.
+    static func suggestion(for movie: LocalMovie, remote: [BookSyncVideo]) -> (info: VideoEpisode, decided: Bool) {
+        let entry = remote.first { $0.id == movie.id }
+        let info = entry?.episodeInfo ?? movie.episodeInfo
+        return (info, info.showKey != nil || (entry == nil ? movie.show : entry?.show) != nil)
+    }
+
+    /// Without a decision the entry leaves the show open. An empty name would say "belongs to no show" on
+    /// every device, only because no other episode is known yet.
+    static func standalone(decided: Bool) -> VideoEpisode {
+        VideoEpisode(show: decided ? "" : nil)
+    }
 
     init(library: VideoLibraryStore, movie: LocalMovie) {
         self.library = library
         self.movie = movie
-        let info = library.videoTransfers.remote.first { $0.id == movie.id }?.episodeInfo ?? movie.episodeInfo
+        let (info, decided) = Self.suggestion(for: movie, remote: library.videoTransfers.remote)
+        suggestion = info.showKey == nil ? VideoNames.read([movie.title], doubtful: true)[0] : VideoEpisode()
+        _decided = State(initialValue: decided)
         _choice = State(initialValue: info.showKey.map(Choice.existing) ?? .standalone)
         _season = State(initialValue: info.season.map(String.init) ?? "")
         _episode = State(initialValue: info.episode.map(String.init) ?? "")
@@ -34,7 +51,7 @@ struct VideoUploadForm: View {
     private var assignment: VideoEpisode? {
         let show: String
         switch choice {
-        case .standalone: return VideoEpisode(show: "")
+        case .standalone: return Self.standalone(decided: decided)
         case .existing(let key): show = shows[key] ?? ""
         case .new: show = name.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -57,9 +74,11 @@ struct VideoUploadForm: View {
                     }
                     .accessibilityIdentifier("video-upload-show")
                     .onChange(of: choice) { _, value in
+                        decided = true
                         if value == .new {
-                            season = ""
-                            episode = "1"
+                            if name.isEmpty { name = suggestion.show ?? "" }
+                            season = suggestion.season.map(String.init) ?? ""
+                            episode = suggestion.episode.map(String.init) ?? "1"
                         } else if case .existing(let key) = value {
                             let known = library.videoTransfers.remote.filter { $0.id != movie.id && $0.episodeInfo.showKey == key }
                             let latest = known.compactMap { $0.episodeInfo.season }.max()
