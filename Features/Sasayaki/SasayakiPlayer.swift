@@ -474,6 +474,7 @@ class SasayakiPlayer {
     private func setupPlayer(url: URL) {
         let item = AVPlayerItem(url: url)
         player = AVPlayer(playerItem: item)
+        player?.isMuted = VideoDefaults.isTestRun // simulators play through the Mac's speakers
         player?.defaultRate = rate
         player?.seek(
             to: CMTime(seconds: currentTime, preferredTimescale: 600),

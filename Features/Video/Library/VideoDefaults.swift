@@ -15,8 +15,8 @@ nonisolated enum VideoDefaults {
     static let detectBarsKey = "videoDetectBarsAutomatically"
     private static let keepLastSubtitleKey = "videoKeepLastSubtitle"
 
-    /// UI runs and hosted unit tests: playback stays silent and no picture is cropped by itself.
-    static let isTestRun = ProcessInfo.processInfo.environment["HOSHI_UI_TESTING"] == "1"
+    /// UI runs and hosted unit tests: nothing is heard and no picture is cropped by itself.
+    static let isTestRun = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("HOSHI_UI_TESTING") }
         || NSClassFromString("XCTestCase") != nil
 
     /// Keep the last subtitle visible through gaps. On by default.

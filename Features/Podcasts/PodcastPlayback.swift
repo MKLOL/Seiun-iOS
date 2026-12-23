@@ -85,6 +85,7 @@ import Observation
             ? AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
             : AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
+        player.isMuted = VideoDefaults.isTestRun // simulators play through the Mac's speakers
         self.player = player
         duration = max(0, original ? (store.transcript(episode.id)?.duration ?? Double(episode.durationSeconds)) : (episode.lessonDurationSeconds ?? 0))
         let saved = store.position(account: account, id: episode.id, original: original)

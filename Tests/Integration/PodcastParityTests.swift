@@ -226,6 +226,7 @@ nonisolated final class PodcastParityTests: XCTestCase {
         try await wait("The recording plays") { player.currentTime > 0.5 }
         player.togglePlayback()
         XCTAssertFalse(player.isPlaying)
+        XCTAssertEqual(player.player?.isMuted, true, "tests must not be heard")
         await player.player?.seek(to: CMTime(seconds: 3, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         try await wait("It stands at its end") { player.currentTime >= 2.99 }
         player.togglePlayback()

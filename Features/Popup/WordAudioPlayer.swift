@@ -172,6 +172,7 @@ actor WordAudioPlayer {
         
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
+        player.isMuted = VideoDefaults.isTestRun // simulators play through the Mac's speakers
         self.player = player
         self.id = id
         
