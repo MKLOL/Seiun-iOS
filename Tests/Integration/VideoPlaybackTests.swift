@@ -960,9 +960,13 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
     /// The cases that the shared core and Android run too.
     private func sharedCases<Case: Decodable>(_ name: String) throws -> [Case] {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Reads its cases from the Mac's checkout, which a device cannot.")
+        #else
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../Dependencies/SuiStudyCore/fixtures/videos").standardizedFileURL
         return try JSONDecoder().decode([Case].self, from: Data(contentsOf: fixtures.appendingPathComponent(name)))
+        #endif
     }
 
     private struct SharedEpisode: Decodable {

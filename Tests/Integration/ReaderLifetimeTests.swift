@@ -259,7 +259,11 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
 
         /// [root] reopens a book an earlier reader left there, at its saved place.
         init(chapters: [String] = [], reopening root: URL? = nil, continuous: Bool, vertical: Bool, size: CGSize, showsTitle: Bool = true) async throws {
-            let folder = root ?? FileManager.default.temporaryDirectory.appendingPathComponent("open-book-\(UUID())", isDirectory: true)
+            // A device names its temporary folder /private/var, and the book's parser shortens that to
+            // /var in a chapter's address. WebKit then refuses the chapter for not being in the book's
+            // folder. The library's own folder has the short name already.
+            let folder = root ?? FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+                .appendingPathComponent("open-book-\(UUID())", isDirectory: true)
             if root == nil { try Self.write(chapters, to: folder) }
             self.root = folder
             // How a page looks must not depend on what an earlier test left behind.

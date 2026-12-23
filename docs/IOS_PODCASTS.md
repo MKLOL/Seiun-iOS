@@ -24,7 +24,7 @@ Known limits:
 - Transcripts are Japanese only; there is no translation line.
 - Recordings and transcripts are not part of the `.suimanga` backup, and a full library sync does not carry them: each recording is backed up on request.
 - Listening positions are not backed up.
-- The iOS simulator has no usable Japanese speech model, so the hosted tests use a scripted transcriber. To run the real model, set `TEST_RUNNER_HOSHI_SPEECH_FIXTURE` to a Japanese recording and run `PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines` on a device.
+- The iOS simulator has no usable Japanese speech model, so the hosted tests use a scripted transcriber. To run the real model, set `TEST_RUNNER_HOSHI_SPEECH_FIXTURE` to a Japanese recording and run `PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines` on a device. With the welcome samples in the build, `TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE=1` runs `DeviceAcceptanceTests` and `DeviceAcceptanceUITests` on a device signed in to iCloud: transcription, playback in the background, the lock screen, and a backup that is restored and removed again. iOS asks for the passcode on the device before the first UI test.
 
 ### Backing recordings up
 

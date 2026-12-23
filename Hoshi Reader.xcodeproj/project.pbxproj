@@ -38,6 +38,7 @@
 		FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */; };
 		FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */; };
 		B1DE00000000000000000021 /* VideoPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DE00000000000000000121 /* VideoPlaybackTests.swift */; };
+		C46F85C067AA698E9492EE53 /* DeviceAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11C64C9483B489221C9CCF2F /* DeviceAcceptanceTests.swift */; };
 		FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000103 /* RecentParitySafetyTests.swift */; };
 		FACE00000000000000000004 /* StatisticsDayParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000104 /* StatisticsDayParityTests.swift */; };
 		FACE00000000000000000005 /* HttpSyncTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000105 /* HttpSyncTransferTests.swift */; };
@@ -52,6 +53,7 @@
 		FACE0000000000000000000D /* SentenceTextViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE0000000000000000010D /* SentenceTextViewTests.swift */; };
 		FACE0000000000000000000E /* StatisticsSyncUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE0000000000000000010E /* StatisticsSyncUITests.swift */; };
 		3B33989DCC07AAFB7EE38493 /* CloudMangaDownloadUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AF5ED25EC2EA0F07E55F9EC /* CloudMangaDownloadUITests.swift */; };
+		986673C29F89A4EEC251258B /* DeviceAcceptanceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D7F07246C3A12C335E0CFEE /* DeviceAcceptanceUITests.swift */; };
 		FC56FA32FDAE97DE72C0E276 /* CloudMangaParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23DA282F95004DD15997F902 /* CloudMangaParityTests.swift */; };
 		AA8F07C3488A42579E59B4D9 /* BookmarkExchangeRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FA7C93CBF504C6D803F50E9 /* BookmarkExchangeRaceTests.swift */; };
 		0DCBED70E5554A7ABFD7D3E2 /* RuntimeRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C380B5438684C1FAC806DC2 /* RuntimeRegressionTests.swift */; };
@@ -111,6 +113,7 @@
 		FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptDataTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptPlaybackTests.swift; sourceTree = "<group>"; };
 		B1DE00000000000000000121 /* VideoPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlaybackTests.swift; sourceTree = "<group>"; };
+		11C64C9483B489221C9CCF2F /* DeviceAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAcceptanceTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000103 /* RecentParitySafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentParitySafetyTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000104 /* StatisticsDayParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsDayParityTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000105 /* HttpSyncTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HttpSyncTransferTests.swift; sourceTree = "<group>"; };
@@ -125,6 +128,7 @@
 		FACE0000000000000000010D /* SentenceTextViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SentenceTextViewTests.swift; sourceTree = "<group>"; };
 		FACE0000000000000000010E /* StatisticsSyncUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsSyncUITests.swift; sourceTree = "<group>"; };
 		2AF5ED25EC2EA0F07E55F9EC /* CloudMangaDownloadUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudMangaDownloadUITests.swift; sourceTree = "<group>"; };
+		4D7F07246C3A12C335E0CFEE /* DeviceAcceptanceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAcceptanceUITests.swift; sourceTree = "<group>"; };
 		0FA7C93CBF504C6D803F50E9 /* BookmarkExchangeRaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarkExchangeRaceTests.swift; sourceTree = "<group>"; };
 		1C380B5438684C1FAC806DC2 /* RuntimeRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeRegressionTests.swift; sourceTree = "<group>"; };
 		4D439BA64A074B5399912ADA /* ReaderLifetimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLifetimeTests.swift; sourceTree = "<group>"; };
@@ -304,6 +308,7 @@
 				B1DE00000000000000000131 /* VideoPlayerUITests.swift */,
 				FACE0000000000000000010E /* StatisticsSyncUITests.swift */,
 				2AF5ED25EC2EA0F07E55F9EC /* CloudMangaDownloadUITests.swift */,
+				4D7F07246C3A12C335E0CFEE /* DeviceAcceptanceUITests.swift */,
 				D709BE0160C18E9C202E7877 /* ZoomPopupUITests.swift */,
 				AB659770E1DD4696AC47CA81 /* BookshelfNavigationUITests.swift */,
 				D00100000000000000000101 /* IPhoneDuoUITests.swift */,
@@ -317,6 +322,7 @@
 				FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */,
 				FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */,
 				B1DE00000000000000000121 /* VideoPlaybackTests.swift */,
+				11C64C9483B489221C9CCF2F /* DeviceAcceptanceTests.swift */,
 				FACE00000000000000000103 /* RecentParitySafetyTests.swift */,
 				FACE00000000000000000104 /* StatisticsDayParityTests.swift */,
 				FACE00000000000000000105 /* HttpSyncTransferTests.swift */,
@@ -579,6 +585,7 @@
 				B1DE00000000000000000031 /* VideoPlayerUITests.swift in Sources */,
 				FACE0000000000000000000E /* StatisticsSyncUITests.swift in Sources */,
 				3B33989DCC07AAFB7EE38493 /* CloudMangaDownloadUITests.swift in Sources */,
+				986673C29F89A4EEC251258B /* DeviceAcceptanceUITests.swift in Sources */,
 				5784FD089920275CA0864F51 /* ZoomPopupUITests.swift in Sources */,
 				70B28F0D975A4C598603EE13 /* BookshelfNavigationUITests.swift in Sources */,
 				D00100000000000000000001 /* IPhoneDuoUITests.swift in Sources */,
@@ -592,6 +599,7 @@
 				FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */,
 				FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */,
 				B1DE00000000000000000021 /* VideoPlaybackTests.swift in Sources */,
+				C46F85C067AA698E9492EE53 /* DeviceAcceptanceTests.swift in Sources */,
 				FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */,
 				FACE00000000000000000004 /* StatisticsDayParityTests.swift in Sources */,
 				FACE00000000000000000005 /* HttpSyncTransferTests.swift in Sources */,

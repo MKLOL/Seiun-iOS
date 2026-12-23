@@ -200,6 +200,9 @@ nonisolated final class UsageParityTests: XCTestCase {
     @MainActor func testJavaGzipRemoteActivityConvergesAndUnchangedCheckTransfersNothing() async throws {
         let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
         let log = UsageLog(directory: directory), lane = HttpUsageLane(log: log), kv = UsageMemoryKV()
+        #if !targetEnvironment(simulator)
+        try XCTSkipIf(true, "Reads its file from the Mac's checkout, which a device cannot.")
+        #endif
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/usage/android-day.ndjson.gz")
         let key = HttpUsageLane.prefix + "android/2026-10-04" + HttpUsageLane.suffix
         _ = try await kv.put(key: key, contentType: "application/gzip", body: Data(contentsOf: fixture))

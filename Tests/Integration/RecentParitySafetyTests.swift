@@ -495,7 +495,8 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
     @MainActor func testSharedMangaInboxSourceSurvivesUntilImportCompletesAndCleanupPreservesOtherFiles() async throws {
         let documents = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
         let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
-        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        do { try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true) }
+        catch { throw XCTSkip("On a device only iOS makes the Inbox folder.") }
         let source = inbox.appendingPathComponent("shared-manga-\(UUID()).cbz")
         let unrelated = inbox.appendingPathComponent("other-share-\(UUID()).cbz")
         let bytes = Data("Shared source fixture".utf8)
