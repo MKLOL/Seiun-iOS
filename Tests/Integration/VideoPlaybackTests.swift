@@ -839,6 +839,65 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(catalogueEntry("Any", show: "Name", episode: 10_000).isValid)
     }
 
+    func testBookSyncEpisodeMarkerTakesPrecedenceOverNumbersInShowName() {
+        XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - S01E06"),
+                       VideoEpisode(show: "Mob Psycho 100", season: 1, episode: 6))
+        XCTAssertEqual(VideoEpisode.inferred("Mob Psycho 100 - Episode 02"), VideoEpisode(show: "Mob Psycho 100", episode: 2))
+        XCTAssertEqual(VideoEpisode.inferred("Show - 012"), VideoEpisode(show: "Show", episode: 12))
+    }
+
+    func testBookSyncAudioPrefersJapaneseOnlyWithoutAnExplicitChoice() {
+        let languages: [String?] = ["eng", nil, "jpn"]
+        XCTAssertEqual(VideoAudioChoice.mediaOption(saved: ""), ":audio-language=ja,jpn,any")
+        XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "", languages: languages), 2)
+        XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "", languages: ["en", "JA-JP"]), 1)
+        XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "", languages: ["ja", "en"]), 0)
+        XCTAssertNil(VideoAudioChoice.preferredIndex(saved: "", languages: ["en", nil]))
+        XCTAssertEqual(VideoAudioChoice.mediaOption(saved: "0"), ":audio-track=0")
+        XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "0", languages: languages), 0)
+        XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "1", languages: languages), 1)
+        XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "7", languages: languages), 2)
+    }
+
+    @MainActor func testBookSyncSkipsUnnumberedExtrasAcrossSeasons() throws {
+        let files = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: files) }
+        let library = VideoLibraryStore(directory: files)
+        let finale = catalogueEntry("Show S01E25")
+        let credits = catalogueEntry("Creditless opening", show: "Show", season: 1)
+        let premiere = catalogueEntry("New season", show: "Show", season: 2, episode: 1)
+        let bonus = catalogueEntry("A short clip", show: "Show")
+        let group = try XCTUnwrap(VideoShowGroup.group([credits, premiere, bonus, finale]).first)
+        XCTAssertEqual(group.items.map(\.id), [finale.id, premiere.id, bonus.id, credits.id])
+
+        let partial = VideoProgress(positionMs: 40_000, durationMs: 100_000, updatedAtMs: 2)
+        let complete = VideoProgress(positionMs: 100_000, durationMs: 100_000, updatedAtMs: 1)
+        func next(_ history: [String: VideoProgress], installed: Set<String> = []) -> String? {
+            library.suggestedEpisode(in: group.items, installed: installed, watched: history)?.id
+        }
+        XCTAssertEqual(next([credits.id: partial]), finale.id)
+        XCTAssertEqual(next([bonus.id: complete]), finale.id)
+        XCTAssertEqual(next([finale.id: complete]), premiere.id)
+        XCTAssertEqual(next([finale.id: complete, credits.id: partial]), premiere.id)
+        XCTAssertEqual(next([credits.id: partial], installed: [finale.id]), premiere.id)
+        XCTAssertNil(next([premiere.id: complete, bonus.id: partial]))
+        XCTAssertNil(next([:], installed: [finale.id, premiere.id]))
+    }
+
+    @MainActor func testBookSyncPreservesRecommendationsForUnnumberedFolders() throws {
+        let files = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: files) }
+        let library = VideoLibraryStore(directory: files)
+        let first = catalogueEntry("First clip", show: "Shorts")
+        let second = catalogueEntry("Second clip", show: "Shorts")
+        let clips = VideoShowGroup.group([second, first]).flatMap(\.items)
+        XCTAssertEqual(library.suggestedEpisode(in: clips, installed: [], watched: [:])?.id, first.id)
+        let done = VideoProgress(positionMs: 90_000, durationMs: 90_000, updatedAtMs: 1)
+        XCTAssertEqual(library.suggestedEpisode(in: clips, installed: [], watched: [first.id: done])?.id, second.id)
+        XCTAssertNil(library.suggestedEpisode(in: clips, installed: [second.id], watched: [first.id: done]))
+    }
+
+
     @MainActor func testBookSyncNextEpisodeUsesUninstalledHistoryAndRespectsLaterRewinds() async throws {
         let files = try Self.folder()
         defer { try? FileManager.default.removeItem(at: files) }
@@ -855,14 +914,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         try await seed("a", time: 1_470_000, at: 1)
         try await seed("b", time: 783_599, at: 2)
         try await seed("c", time: 1_480_000, at: 3)
-        let watched = try await store.watched(episodes)
+        let watched = try await store.watched(episodes).points
         XCTAssertEqual(watched[id]?.positionMs, 783_599)
         XCTAssertNil(library.states[id])
         XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [], watched: watched)?.id, id)
         XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [id, episodes[4].id], watched: watched)?.episodeInfo.episode, 14)
         XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [id], watched: [:])?.episodeInfo.episode, 12)
         try await seed("a", time: 1_450_000, at: 4)
-        let finished = try await store.watched(episodes)
+        let finished = try await store.watched(episodes).points
         XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [], watched: finished)?.episodeInfo.episode, 14)
         XCTAssertNil(library.suggestedEpisode(in: episodes, installed: Set(episodes.suffix(3).map(\.id)), watched: finished))
         XCTAssertNil(library.suggestedEpisode(in: [catalogueEntry("Film")], installed: [], watched: [:]))
@@ -966,7 +1025,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         for key in keys { _ = try await kv.put(key: key, contentType: "application/json", body: JSONEncoder().encode(history)) }
         await kv.failRead(keys[0])
         let result = try await store.watched(episodes)
-        XCTAssertEqual(result, [episodes[1].id: history])
+        XCTAssertEqual(result.points, [episodes[1].id: history])
+        XCTAssertEqual(result.failed, [episodes[0].id])
         await kv.failRead(keys[1])
         do {
             _ = try await BookSyncVideoStore(transport: kv).watched(episodes)
@@ -1489,6 +1549,7 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     private var brokenReads = Set<String>()
     private var sizes = [String: Int]()
     func failRead(_ key: String) { brokenReads.insert(key) }
+    func recoverReads() { brokenReads.removeAll() }
     func listSize(_ size: Int, for key: String) { sizes[key] = size }
     func listETag(_ etag: String, for key: String) { etags[key] = etag }
     private(set) var writeCount = 0
@@ -1525,6 +1586,7 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
         return .init(contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data(body))
     }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
+        if offline { throw URLError(.notConnectedToInternet) }
         if slow { await Task { try? await Task.sleep(for: .milliseconds(600)) }.value }
         return .init(keys: etags.filter { $0.key.hasPrefix(prefix ?? "") }
             .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: sizes[$0.key] ?? bodies[$0.key]?.count) })
@@ -1780,6 +1842,46 @@ nonisolated final class VideoTransferQueueTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return VideoLibraryStore(directory: root)
+    }
+
+    @MainActor func testPartialHistorySuppressesOnlyAffectedShowAndRetriesAfterOutage() async throws {
+        let account = Account(), library = try library(), queue = account.queue()
+        account.current = HttpSyncConfig(baseURL: account.current.baseURL, token: UUID().uuidString)
+        let kv = account.kv
+        var earlier = clip("1"), current = clip("2"), other = clip("3")
+        earlier.show = "Show"; earlier.episode = 12
+        current.show = "Show"; current.episode = 13
+        other.show = "Other"; other.episode = 1
+        for item in [earlier, current, other] {
+            _ = try await kv.put(key: item.key, contentType: "application/json", body: JSONEncoder().encode(item))
+        }
+        let point = VideoProgress(positionMs: 15_000, durationMs: 100_000, updatedAtMs: 100)
+        func key(_ item: BookSyncVideo) -> String {
+            VideoProgress.prefix + item.id + "/" + String(repeating: "a", count: 32) + ".json"
+        }
+        for item in [earlier, current, other] {
+            _ = try await kv.put(key: key(item), contentType: "application/json", body: JSONEncoder().encode(point))
+        }
+        await kv.failRead(key(current))
+        await queue.refresh(library)
+        XCTAssertTrue(queue.loaded)
+        XCTAssertEqual(queue.remote.count, 3)
+        XCTAssertNil(queue.suggestion(in: [earlier, current], installed: [], library: library))
+        XCTAssertEqual(queue.suggestion(in: [other], installed: [], library: library)?.id, other.id)
+        await kv.recoverReads()
+        await queue.refresh(library)
+        XCTAssertEqual(queue.suggestion(in: [earlier, current], installed: [], library: library)?.id, current.id)
+        await kv.setOffline(true)
+        await queue.refresh(library)
+        XCTAssertFalse(queue.historyReady)
+        XCTAssertNotNil(queue.listingError)
+        XCTAssertEqual(queue.remote.count, 3)
+        XCTAssertNil(queue.suggestion(in: [earlier, current], installed: [], library: library))
+        await kv.setOffline(false)
+        await queue.refresh(library)
+        XCTAssertTrue(queue.historyReady)
+        XCTAssertNil(queue.listingError)
+        XCTAssertEqual(queue.suggestion(in: [earlier, current], installed: [], library: library)?.id, current.id)
     }
 
     @MainActor func testQueueDeduplicatesRestoresAndCancelsWithoutPlayback() throws {

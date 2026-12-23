@@ -38,8 +38,14 @@ import ViewerCore
     private(set) var failures: [String: String] = [:]
     private(set) var remote: [BookSyncVideo] = []
     private(set) var missing = Set<String>()
-    private(set) var watched: [String: VideoProgress] = [:]
-    private(set) var historyReady = false
+    private var history: (points: [String: VideoProgress], failed: Set<String>)?
+    var historyReady: Bool { history != nil }
+
+    func suggestion(in items: [BookSyncVideo], installed: Set<String>, library: VideoLibraryStore) -> BookSyncVideo? {
+        guard let history, !items.contains(where: { history.failed.contains($0.id) }) else { return nil }
+        return library.suggestedEpisode(in: items, installed: installed, watched: history.points)
+    }
+
     private(set) var loaded = false
     private(set) var refreshing = false
     private(set) var listingError: String?
@@ -84,8 +90,7 @@ import ViewerCore
         listingError = nil
         remote = []
         missing = []
-        watched = [:]
-        historyReady = false
+        history = nil
         failures = [:]
         jobs = []
         let firstConnection = config == nil
@@ -134,6 +139,8 @@ import ViewerCore
         let id = UUID()
         listingID = id
         refreshing = true
+        // A stale checkpoint is not a safe recommendation when this refresh fails.
+        history = nil
         listingError = nil
         defer { if listingID == id { refreshing = false } }
         let client = clientFor(config) { _ in }
@@ -154,8 +161,7 @@ import ViewerCore
             try library.applyEpisodes(entries)
             let history = try await store.watched(entries)
             guard listingID == id, connection() == config, !Task.isCancelled else { return }
-            watched = history
-            historyReady = true
+            self.history = history
         } catch {
             guard listingID == id, connection() == config, !Task.isCancelled else { return }
             listingError = message(error, config)

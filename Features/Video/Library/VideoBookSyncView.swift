@@ -108,7 +108,7 @@ struct VideoBookSyncView: View {
         if !shows.isEmpty {
             Section("Shows") {
                 ForEach(shows) { group in
-                    let suggestion = sync.historyReady ? library.suggestedEpisode(in: group.items, installed: installed, watched: sync.watched) : nil
+                    let suggestion = sync.suggestion(in: group.items, installed: installed, library: library)
                     // Keep the tapped episode in place through completion so the same button becomes Play.
                     let shown = group.items.first { $0.id == selected[group.id] } ?? suggestion
                     HStack {
@@ -172,7 +172,7 @@ struct VideoBookSyncView: View {
     }
 
     private func episodeList(_ group: VideoShowGroup<BookSyncVideo>) -> some View {
-        let suggestion = sync.historyReady ? library.suggestedEpisode(in: group.items, installed: installed, watched: sync.watched) : nil
+        let suggestion = sync.suggestion(in: group.items, installed: installed, library: library)
         return ScrollViewReader { proxy in
             List(group.items) { item in
                 episodeRow(item, upNext: item.id == suggestion?.id).id(item.id)

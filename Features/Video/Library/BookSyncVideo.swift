@@ -181,7 +181,8 @@ nonisolated struct BookSyncVideoStore: Sendable {
 
     /// A page may list hundreds of episodes and playback records. Pipeline only the
     /// remaining uncached reads through the existing global rate limiter.
-    private func metadata(prefix: String, limit: Int, accepts: (String) -> Bool) async throws -> [String: Data] {
+    private func metadata(prefix: String, limit: Int, accepts: (String) -> Bool) async throws
+        -> (bodies: [String: Data], failed: Set<String>) {
         var entries = [String: HttpSyncKvKeyMeta]()
         var bulk: HttpSyncKvKeyMeta?
         try await transport.listAll(prefix: prefix, since: nil) { meta in
@@ -193,13 +194,14 @@ nonisolated struct BookSyncVideoStore: Sendable {
             }
         }
         var result = entries.compactMapValues(cached)
-        guard result.count < entries.count else { return result }
+        guard result.count < entries.count else { return (result, []) }
         var rows = [String: String]()
         if let bulk {
             do { rows = try await catalogue(bulk) }
             catch { try Self.checkFailure(error) } // Broken optional snapshot. Read the entries directly.
         }
         var firstFailure: Error?
+        var failed = Set<String>()
         typealias Read = (String, Data?, Error?)
         try await withThrowingTaskGroup(of: Read.self) { group in
             var inFlight = 0
@@ -216,6 +218,7 @@ nonisolated struct BookSyncVideoStore: Sendable {
                 }
                 if inFlight == 4, let (fetched, data, error) = try await group.next() {
                     result[fetched] = data
+                    if error != nil { failed.insert(fetched) }
                     firstFailure = firstFailure ?? error
                     inFlight -= 1
                 }
@@ -237,11 +240,12 @@ nonisolated struct BookSyncVideoStore: Sendable {
             }
             for try await (key, data, error) in group {
                 result[key] = data
+                if error != nil { failed.insert(key) }
                 firstFailure = firstFailure ?? error
             }
         }
         if result.isEmpty, let firstFailure { throw firstFailure }
-        return result
+        return (result, failed)
     }
 
     @concurrent func list() async throws -> [BookSyncVideo] {
@@ -249,7 +253,7 @@ nonisolated struct BookSyncVideoStore: Sendable {
             BookSyncVideo.indexID($0) != nil
         }
         let decoder = JSONDecoder()
-        return entries.compactMap { key, data -> BookSyncVideo? in
+        return entries.bodies.compactMap { key, data -> BookSyncVideo? in
             guard let item = try? decoder.decode(BookSyncVideo.self, from: data),
                   item.isValid, item.key == key else { return nil }
             return item
@@ -258,20 +262,21 @@ nonisolated struct BookSyncVideoStore: Sendable {
 
     /// Include remote-only episodes. VideoProgress uses the original playback time,
     /// so a later rewind on another installation also changes the recommendation.
-    @concurrent func watched(_ entries: [BookSyncVideo]) async throws -> [String: VideoProgress] {
+    @concurrent func watched(_ entries: [BookSyncVideo]) async throws
+        -> (points: [String: VideoProgress], failed: Set<String>) {
         let ids = Set(entries.map(\.id))
-        guard !ids.isEmpty else { return [:] }
+        guard !ids.isEmpty else { return ([:], []) }
         let records = try await metadata(prefix: VideoProgress.prefix, limit: VideoProgress.maximumBytes) {
             VideoProgress.movieID($0).map(ids.contains) == true
         }
         var newest = [String: VideoProgress]()
         let decoder = JSONDecoder()
-        for (key, data) in records {
+        for (key, data) in records.bodies {
             guard let id = VideoProgress.movieID(key), let point = try? decoder.decode(VideoProgress.self, from: data),
                   point.valid(), newest[id].map({ $0 < point }) ?? true else { continue }
             newest[id] = point
         }
-        return newest
+        return (newest, Set(records.failed.compactMap(VideoProgress.movieID)))
     }
 
     @concurrent func upload(_ input: VideoTransferSource, episode: VideoEpisode? = nil, progress: @escaping Progress) async throws -> BookSyncVideo {

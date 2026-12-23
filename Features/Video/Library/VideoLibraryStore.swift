@@ -851,8 +851,9 @@ extension VideoLibraryStore {
                           watched: [String: VideoProgress]) -> BookSyncVideo? {
         guard items.first?.episodeInfo.showKey != nil else { return nil }
         let account = progressSync.config?.account
+        let numbered = items.filter { $0.episodeInfo.episode != nil }
         var suggestion: BookSyncVideo?
-        for item in items {
+        for item in numbered.isEmpty ? items : numbered {
             let remote = watched[item.id]
             let local = states[item.id].flatMap { VideoProgress.saved(scoped($0, account: account)) }
             let point = [remote, local].compactMap { $0 }.max()

@@ -18,20 +18,24 @@ nonisolated struct VideoEpisode: Equatable, Sendable {
 
     /// Older releases used titles such as "Frieren-e13" and "Show S01E03".
     /// Require an episode marker or a numbered suffix, avoiding years and video dimensions.
-    private static let numberedTitle = try! NSRegularExpression(
-        pattern: #"^(.+?)[ ._-]+(?:(?:s([0-9]{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*([0-9]{1,4})|([0-9]{1,3}))(?:[ ._-]+.*)?$"#,
+    private static let markedTitle = try! NSRegularExpression(
+        pattern: #"^(.+?)[ ._-]+(?:s([0-9]{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*([0-9]{1,4})(?:[ ._-]+.*)?$"#,
         options: .caseInsensitive
     )
+    private static let numberedTitle = try! NSRegularExpression(pattern: #"^(.+?)[ ._-]+([0-9]{1,3})(?:[ ._-]+.*)?$"#)
 
     static func inferred(_ title: String) -> Self {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let match = numberedTitle.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+        let range = NSRange(text.startIndex..., in: text)
+        // A number in the show name must not beat an explicit episode marker.
+        let marked = markedTitle.firstMatch(in: text, range: range)
+        guard let match = marked ?? numberedTitle.firstMatch(in: text, range: range),
               let titleRange = Range(match.range(at: 1), in: text) else { return Self() }
         func number(_ index: Int) -> Int? {
             Range(match.range(at: index), in: text).flatMap { Int(text[$0]) }
         }
         let name = text[titleRange].trimmingCharacters(in: .whitespaces)
-        let info = Self(show: name, season: number(2), episode: number(3) ?? number(4))
+        let info = marked == nil ? Self(show: name, episode: number(2)) : Self(show: name, season: number(2), episode: number(3))
         return info.isValid ? info : Self()
     }
 }
@@ -63,6 +67,8 @@ nonisolated struct VideoShowGroup<Item: VideoShowItem>: Identifiable {
         let grouped = Dictionary(grouping: entries.map { ($0, $0.episodeInfo) }) { $0.1.showKey ?? "" }
         return grouped.map { key, members in
             let sorted = members.sorted { lhs, rhs in
+                // Keep extras browsable after every numbered season.
+                if (lhs.1.episode == nil) != (rhs.1.episode == nil) { return lhs.1.episode != nil }
                 let a = (lhs.1.season ?? 1, lhs.1.episode ?? Int.max)
                 let b = (rhs.1.season ?? 1, rhs.1.episode ?? Int.max)
                 if a != b { return a < b }

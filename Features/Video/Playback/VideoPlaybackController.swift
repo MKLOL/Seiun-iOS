@@ -16,6 +16,20 @@ nonisolated struct VideoAudioChoice: Identifiable, Equatable, Sendable {
     let id: Int
     let title: String
     let selected: Bool
+
+    // Apply the choice before the decoder starts. Track indices are zero-based.
+    static func mediaOption(saved: String) -> String {
+        if let index = Int(saved), index >= 0 { return ":audio-track=\(index)" }
+        return ":audio-language=ja,jpn,any"
+    }
+
+    static func preferredIndex(saved: String, languages: [String?]) -> Int? {
+        if let index = Int(saved), languages.indices.contains(index) { return index }
+        return languages.firstIndex { language in
+            guard let code = language?.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first else { return false }
+            return code == "ja" || code == "jpn" || code == "japanese" || code == "日本語"
+        }
+    }
 }
 
 @MainActor @Observable
@@ -325,6 +339,7 @@ final class VideoPlaybackController: NSObject {
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
                 if reader != .standard { media.addOption(":demux=avformat") }
                 if reader == .trimmed { media.addOption(":avformat-options={advanced_editlist=0}") }
+                media.addOption(VideoAudioChoice.mediaOption(saved: store.state(for: movie).audioTrack.value))
                 media.addOption(":sub-track=-1")
                 media.addOption(":no-sub-autodetect-file")
                 player.media = media
@@ -616,7 +631,9 @@ final class VideoPlaybackController: NSObject {
         if !quiet { observeClock(state: state) }
         if !audioSelectionApplied, !quiet, !player.audioTracks.isEmpty, let movie, let store {
             let saved = store.state(for: movie).audioTrack.value
-            if let index = Int(saved), index >= 0, index < player.audioTracks.count {
+            let tracks = player.audioTracks
+            if let index = VideoAudioChoice.preferredIndex(saved: saved, languages: tracks.map(\.language)),
+               !tracks[index].isSelected {
                 player.selectTrack(at: index, type: .audio)
             }
             audioSelectionApplied = true
