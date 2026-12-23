@@ -289,6 +289,93 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         try await sync.exchange(root: root, syncId: "fixture", transport: kv, listing: [:])
         XCTAssertEqual(Statistics.total(ReadingStatisticsStore.reading(root: root)).readingTime, 1200)
     }
+    /// A pass goes through every book. After a big sync none has anything to exchange, so no request
+    /// gave the main thread a break, and the shelf stood still until the last book was done.
+    @MainActor func testBooksWithoutChangesLeaveTheMainThreadABreak() async throws {
+        let kv = DayParityKV(), sync = HttpReadingStatisticsSync()
+        var books: [(root: URL, id: String)] = []
+        defer { for book in books { try? FileManager.default.removeItem(at: book.root) } }
+        for index in 0..<20 {
+            let root = try directory(); books.append((root, "book\(index)"))
+            try ReadingStatisticsStore.save([row("2026-10-01", seconds: 600)], root: root, scheduleSync: false)
+            try await sync.exchange(root: root, syncId: "book\(index)", transport: kv)
+        }
+        let listing = Dictionary(uniqueKeysWithValues: try await kv.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map { ($0.key, $0) })
+        let requests = await kv.requests
+        var turns = 0
+        let others = Task { @MainActor in
+            while !Task.isCancelled { turns += 1; await Task.yield() }
+        }
+        await Task.yield()
+        let before = turns
+        for book in books {
+            let exchanged = try await sync.exchange(root: book.root, syncId: book.id, transport: kv, listing: listing)
+            XCTAssertFalse(exchanged, book.id)
+        }
+        let during = turns - before
+        others.cancel()
+        XCTAssertGreaterThanOrEqual(during, books.count, "\(books.count) books went through the main thread in one go")
+        let after = await kv.requests
+        XCTAssertEqual(after, requests, "nothing had changed")
+    }
+    /// Only a book whose rows and whose copy on the server are as the last exchange left them is skipped.
+    @MainActor func testEveryChangeToABookIsStillExchanged() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        try Data("{}".utf8).write(to: root.appendingPathComponent(FileNames.mokuro))
+        let kv = DayParityKV(), sync = HttpReadingStatisticsSync(), reading = "books/fixture/statistics", text = "books/fixture/manga_statistics"
+        func exchange(uploadLocal: Bool = true, listed: Bool = true) async throws -> (exchanged: Bool, requests: Int) {
+            let listing = Dictionary(uniqueKeysWithValues: try await kv.list(prefix: nil, since: nil, cursor: nil, limit: nil).keys.map { ($0.key, $0) })
+            let before = await kv.requests
+            let exchanged = try await sync.exchange(root: root, syncId: "fixture", transport: kv, listing: listed ? listing : nil, uploadLocal: uploadLocal)
+            let after = await kv.requests
+            return (exchanged, after - before)
+        }
+        func seconds() async throws -> Double {
+            let body = try await kv.get(key: reading)?.body
+            return Statistics.total(try JSONDecoder().decode(ReadingStatisticsBlob.self, from: XCTUnwrap(body)).entries).readingTime
+        }
+        func assertQuiet(_ name: String) async throws {
+            for listed in [true, false] {
+                let result = try await exchange(listed: listed)
+                XCTAssertFalse(result.exchanged, name); XCTAssertEqual(result.requests, 0, name)
+            }
+        }
+        try await assertQuiet("a book that was never read")
+
+        try ReadingStatisticsStore.save([row("2026-10-01", seconds: 600)], root: root, scheduleSync: false)
+        var result = try await exchange()
+        XCTAssertTrue(result.exchanged)
+        var uploaded = try await seconds(); XCTAssertEqual(uploaded, 600)
+        try await assertQuiet("reading that was uploaded")
+
+        var characters = MangaTextStatistic(dateKey: "2026-10-01", charactersRead: 40, lastModified: 1)
+        characters.deviceId = "phone"; characters.deviceName = "phone"
+        try ReadingStatisticsStore.saveText([characters], root: root, scheduleSync: false)
+        result = try await exchange()
+        XCTAssertTrue(result.exchanged, "only the characters read changed")
+        let stored = await kv.metadata(text); XCTAssertNotNil(stored)
+        try await assertQuiet("characters that were uploaded")
+
+        _ = try await kv.put(key: reading, contentType: "application/json", body: JSONEncoder().encode(ReadingStatisticsBlob(syncId: "fixture", entries: [
+            row("2026-10-01", seconds: 600), row("2026-10-02", seconds: 300, device: "tablet")])))
+        result = try await exchange()
+        XCTAssertTrue(result.exchanged, "another device's reading")
+        XCTAssertEqual(Statistics.total(ReadingStatisticsStore.reading(root: root)).readingTime, 900)
+        try await assertQuiet("reading from another device")
+
+        // Between two uploads the reading only waits, and is still known to wait.
+        try ReadingStatisticsStore.save([row("2026-10-03", seconds: 100)], root: root, scheduleSync: false)
+        for _ in 0..<2 {
+            result = try await exchange(uploadLocal: false)
+            XCTAssertTrue(result.exchanged, "an upload that waits is not finished")
+        }
+        XCTAssertEqual(result.requests, 0, "it was compared with the server's copy already")
+        uploaded = try await seconds(); XCTAssertEqual(uploaded, 900)
+        result = try await exchange()
+        XCTAssertTrue(result.exchanged)
+        uploaded = try await seconds(); XCTAssertEqual(uploaded, 1_000)
+        try await assertQuiet("the upload that waited")
+    }
     @MainActor func testAndroidMonthlyShardsCountRemoteOnlyAndDeletedBooks() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let suite = "Lane." + UUID().uuidString, defaults = UserDefaults(suiteName: suite)!

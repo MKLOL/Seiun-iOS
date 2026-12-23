@@ -689,16 +689,22 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         let reading = books.appendingPathComponent("large_library_7").appendingPathComponent(FileNames.statistics)
         try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: reading.path)
         let readingPass = await mainThreadStalls { await HttpStatisticsLane.shared.refresh(flush: false) }
+        // Making the covers after a big sync writes every book's metadata, so every book is checked.
+        for index in 0..<80 {
+            let metadata = books.appendingPathComponent("large_library_\(index)").appendingPathComponent(FileNames.metadata)
+            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: metadata.path)
+        }
+        let wholeLibrary = await mainThreadStalls { await HttpStatisticsLane.shared.refresh(flush: false) }
 
         let listings = requests.filter { $0.method == "GET" && $0.path.hasPrefix("/v1/kv?") }.count
         print("after importing 80 books: longest main-thread work \(ms(settling.cpu))")
-        print("foreground poll: longest main-thread work \(ms(first.cpu)) on the first poll, \(ms(steady.cpu)) over \(listings) more polls, \(ms(statistics.cpu)) in a statistics pass, \(ms(readingPass.cpu)) in one after a book's reading was saved; longest heartbeat gaps \(Int(first.wall * 1000)), \(Int(steady.wall * 1000)), \(Int(statistics.wall * 1000)), \(Int(readingPass.wall * 1000)) ms")
+        print("foreground poll: longest main-thread work \(ms(first.cpu)) on the first poll, \(ms(steady.cpu)) over \(listings) more polls, \(ms(statistics.cpu)) in a statistics pass, \(ms(readingPass.cpu)) in one after a book's reading was saved, \(ms(wholeLibrary.cpu)) in one after every book's metadata was; longest heartbeat gaps \(Int(first.wall * 1000)), \(Int(steady.wall * 1000)), \(Int(statistics.wall * 1000)), \(Int(readingPass.wall * 1000)) ms")
         XCTAssertGreaterThanOrEqual(listings, 2, "the poll ran repeatedly")
         XCTAssertEqual(requests.filter { $0.method != "GET" }.map { "\($0.method) \($0.path)" }, [], "a poll that found nothing new uploaded")
         let rewritten = filesAfter.filter { path, date in filesBefore[path] != date }.keys.map { $0.replacingOccurrences(of: support.path, with: "") }.sorted()
         XCTAssertEqual(rewritten, [], "a poll that found nothing new rewrote files")
         // A frame is 8.3 ms at 120 Hz; a poll must leave nearly all of it to scrolling.
-        for (name, stall) in [("the first poll", first), ("a later poll", steady), ("a statistics pass", statistics), ("a statistics pass while reading", readingPass)] {
+        for (name, stall) in [("the first poll", first), ("a later poll", steady), ("a statistics pass", statistics), ("a statistics pass while reading", readingPass), ("a statistics pass over every book", wholeLibrary)] {
             XCTAssertLessThan(stall.cpu, 4_000_000, "\(name) ran \(ms(stall.cpu)) on the main thread without a break")
             // Blocking waits (synchronous IPC or IO) use no CPU but still hold the main thread.
             XCTAssertLessThan(stall.wall, 0.1, "\(name) held the main thread for \(Int(stall.wall * 1000)) ms")

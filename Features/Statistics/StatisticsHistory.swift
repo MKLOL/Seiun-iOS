@@ -23,7 +23,7 @@ nonisolated struct StatisticsRoot: Sendable {
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
         }
     }
-    static func info(_ root: URL) -> StatisticsHistoryInfo? {
+    nonisolated static func info(_ root: URL) -> StatisticsHistoryInfo? {
         BookStorage.load(StatisticsHistoryInfo.self, from: root.appendingPathComponent("history.json"))
     }
     static func historyRoot(_ id: String, title: String? = nil, type: ContentType? = nil, directory: URL? = nil) throws -> URL {

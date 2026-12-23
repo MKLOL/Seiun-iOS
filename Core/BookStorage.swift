@@ -214,7 +214,7 @@ struct BookStorage {
         try data.write(to: targetURL, options: .atomic)
     }
     
-    static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+    nonisolated static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
               let data = try? Data(contentsOf: url) else {
             return nil

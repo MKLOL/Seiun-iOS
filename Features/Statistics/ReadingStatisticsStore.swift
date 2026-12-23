@@ -93,17 +93,17 @@ extension Notification.Name {
         try Data().write(to: marker, options: .atomic)
     }
 
-    static func strictReading(root: URL) throws -> [Statistics] {
+    nonisolated static func strictReading(root: URL) throws -> [Statistics] {
         let file = root.appendingPathComponent(FileNames.statistics)
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return Statistics.merged(try JSONDecoder().decode([Statistics].self, from: Data(contentsOf: file)))
     }
-    static func strictText(root: URL) throws -> [MangaTextStatistic] {
+    nonisolated static func strictText(root: URL) throws -> [MangaTextStatistic] {
         let file = root.appendingPathComponent(FileNames.mangaStatistics)
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return MangaTextStatistic.merged(try JSONDecoder().decode([MangaTextStatistic].self, from: Data(contentsOf: file)))
     }
-    static func contentType(root: URL) -> ContentType {
+    nonisolated static func contentType(root: URL) -> ContentType {
         StatisticsHistory.info(root)?.contentType ?? (FileManager.default.fileExists(atPath: root.appendingPathComponent(FileNames.mangaStatistics).path) && StatisticsHistory.info(root) != nil ? .mokuro : ContentType.detect(bookDir: root))
     }
     static func reading(root: URL) -> [Statistics] {

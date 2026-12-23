@@ -16,7 +16,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
 @MainActor final class HttpReadingStatisticsSync {
     static let shared = HttpReadingStatisticsSync()
     nonisolated static let stateFile = ".http_sync_statistics_state.json"
-    private struct Stamp: Codable {
+    private nonisolated struct Stamp: Codable {
         var localHash: String
         var remoteSize: Int
         var remoteStamp: String
@@ -43,7 +43,9 @@ nonisolated struct MangaStatisticsBlob: Codable {
             } else { busy.remove(lock) }
         }
         try checkCurrent(stillCurrent)
-        guard FileManager.default.fileExists(atPath: root.path) else { return false }
+        let unchanged = await Self.isUnchanged(root: root, id: syncId, listing: listing, uploadLocal: uploadLocal)
+        try checkCurrent(stillCurrent)
+        guard !unchanged, FileManager.default.fileExists(atPath: root.path) else { return false }
         try ReadingStatisticsStore.migrate(root: root)
         var exchanged = try await exchangeReading(root: root, id: syncId, transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent)
         try checkCurrent(stillCurrent)
@@ -52,6 +54,38 @@ nonisolated struct MangaStatisticsBlob: Codable {
             try checkCurrent(stillCurrent)
         }
         return exchanged
+    }
+
+    /// Whether the book needs no exchange, read off the main thread. A pass goes through every
+    /// book, and one after a big sync finds nothing to do in any of them. Without a request to wait
+    /// for they all ran in one go on the main thread, and the shelf stood still meanwhile.
+    @concurrent private nonisolated static func isUnchanged(root: URL, id: String, listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool) async -> Bool {
+        guard FileManager.default.fileExists(atPath: root.appendingPathComponent(ReadingStatisticsStore.migration).path) else { return false }
+        let state = BookStorage.load([String: Stamp].self, from: root.appendingPathComponent(stateFile)) ?? [:]
+        func isUnchanged<T>(_ key: String, _ rows: [T], _ body: Data) -> Bool {
+            pendingUpload(key: key, hasRows: !rows.isEmpty, localHash: hash(body), old: state[key], listing: listing, uploadLocal: uploadLocal) == false
+        }
+        do {
+            let reading = try ReadingStatisticsStore.strictReading(root: root)
+            guard isUnchanged("books/\(id)/statistics", reading, try encode(ReadingStatisticsBlob(syncId: id, entries: reading))) else { return false }
+            guard ReadingStatisticsStore.contentType(root: root) == .mokuro else { return true }
+            let text = try ReadingStatisticsStore.strictText(root: root)
+            return isUnchanged("books/\(id)/manga_statistics", text, try encode(MangaStatisticsBlob(syncId: id, entries: text)))
+        } catch { return false } // The exchange itself reports what cannot be read.
+    }
+    /// Nil when the rows or the server's copy changed since the last exchange. Otherwise there is
+    /// nothing to fetch, and this is whether an upload still waits.
+    private nonisolated static func pendingUpload(key: String, hasRows: Bool, localHash: String, old: Stamp?, listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool) -> Bool? {
+        guard let listing else {
+            if let old { return old.localHash == localHash ? old.pendingUpload == true : nil }
+            return hasRows ? nil : false
+        }
+        // Absence is only a snapshot. A peer may have written this key after the listing;
+        // fetch again before a nonempty upload so we merge rather than erase its first day.
+        guard let meta = listing[key] else { return hasRows ? nil : false }
+        guard let old, old.localHash == localHash, old.remoteSize == meta.size, old.remoteStamp == meta.lastModified,
+              let etag = meta.etag, !etag.isEmpty, old.remoteETag == etag, old.pendingUpload != true || !uploadLocal else { return nil }
+        return old.pendingUpload == true
     }
 
     private func exchangeReading(root: URL, id: String, transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool, stillCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
@@ -63,7 +97,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
                     try? Data(contentsOf: root.appendingPathComponent(FileNames.statistics))
                 }, receivedDocument: document)
             },
-            encode: { try self.encode(ReadingStatisticsBlob(syncId: id, entries: $0)) },
+            encode: { try Self.encode(ReadingStatisticsBlob(syncId: id, entries: $0)) },
             decode: { data in
                 let blob = try JSONDecoder().decode(ReadingStatisticsBlob.self, from: data)
                 if blob.version > 2 { throw HttpSyncError("Statistics need a newer app", skip: true) }
@@ -78,7 +112,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
             merge: MangaTextStatistic.merged, mergeConflicts: { latest, remote, _ in
                 MangaTextStatistic.mergedLegacy(latest + remote)
             },
-            encode: { try self.encode(MangaStatisticsBlob(syncId: id, entries: $0)) },
+            encode: { try Self.encode(MangaStatisticsBlob(syncId: id, entries: $0)) },
             decode: { data in
                 let blob = try JSONDecoder().decode(MangaStatisticsBlob.self, from: data)
                 if blob.version > 2 { throw HttpSyncError("Statistics need a newer app", skip: true) }
@@ -86,7 +120,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
                 return blob.entries
             })
     }
-    private func hash(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
+    private nonisolated static func hash(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
     private func checkCurrent(_ stillCurrent: @MainActor () -> Bool) throws {
         try Task.checkCancellation()
         guard stillCurrent() else { throw CancellationError() }
@@ -113,7 +147,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
         return errors
     }
 
-    private func encode<T: Encodable>(_ value: T) throws -> Data {
+    private nonisolated static func encode<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(value)
     }
@@ -123,21 +157,11 @@ nonisolated struct MangaStatisticsBlob: Codable {
         try checkCurrent(stillCurrent)
         let local = try load()
         let body = try encode(local)
-        let localHash = hash(body)
+        let localHash = Self.hash(body)
         let stateURL = root.appendingPathComponent(Self.stateFile)
         var state = BookStorage.load([String: Stamp].self, from: stateURL) ?? [:]
-        let old = state[key]
-        let meta = listing?[key]
-        if old?.localHash == localHash {
-            if listing == nil { return old?.pendingUpload == true }
-            if let meta, old?.remoteSize == meta.size, old?.remoteStamp == meta.lastModified,
-               let etag = meta.etag, !etag.isEmpty, old?.remoteETag == etag, old?.pendingUpload != true || !uploadLocal { return old?.pendingUpload == true }
-        }
-        if listing == nil, old == nil, local.isEmpty { return false }
-        if let meta, (meta.size ?? 0) > 4 * 1024 * 1024 { throw HttpSyncError("Statistics exceed the size limit") }
-        // Absence is only a snapshot. A peer may have written this key after the listing;
-        // fetch again before a nonempty upload so we merge rather than erase its first day.
-        if listing != nil, meta == nil, local.isEmpty { return false }
+        if let pending = Self.pendingUpload(key: key, hasRows: !local.isEmpty, localHash: localHash, old: state[key], listing: listing, uploadLocal: uploadLocal) { return pending }
+        if let meta = listing?[key], (meta.size ?? 0) > 4 * 1024 * 1024 { throw HttpSyncError("Statistics exceed the size limit") }
         let fetched = try await transport.getBounded(key: key, maxBytes: 4 * 1024 * 1024)
         try checkCurrent(stillCurrent)
         if let fetched, fetched.body.count > 4 * 1024 * 1024 { throw HttpSyncError("Statistics exceed the size limit") }
@@ -160,7 +184,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
             size = fetched?.body.count ?? 0; stamp = fetched?.lastModified ?? ""; etag = fetched?.etag ?? ""
         }
         guard FileManager.default.fileExists(atPath: root.path) else { return true }
-        state[key] = Stamp(localHash: hash(mergedBody), remoteSize: size, remoteStamp: stamp, remoteETag: etag, pendingUpload: !uploadLocal && merged != remote)
+        state[key] = Stamp(localHash: Self.hash(mergedBody), remoteSize: size, remoteStamp: stamp, remoteETag: etag, pendingUpload: !uploadLocal && merged != remote)
         try BookStorage.save(state, inside: root, as: Self.stateFile)
         return true
     }
