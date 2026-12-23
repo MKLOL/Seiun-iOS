@@ -102,7 +102,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingProgress = progress
                     context.coordinator.pendingFragment = nil
                     context.coordinator.shouldSyncProgressAfterRestore = false
-                    context.coordinator.cue?.reveal = false
+                    context.coordinator.readerGoesElsewhere()
                     context.coordinator.isRestoring = true
                     webView.scrollView.delegate = nil
                     webView.evaluateJavaScript("window.hoshiReader.restoreProgress(\(progress))") { _, _ in }
@@ -191,6 +191,8 @@ struct ScrollReaderWebView: UIViewRepresentable {
         /// Counts the times the page was loaded or given a new size. What the page answers about
         /// an earlier layout no longer describes what it shows.
         private(set) var layout = 0
+        /// Counts how often the reader went to another place in the chapter.
+        private var jumps = 0
         private var laidOutSize = CGSize.zero
         /// False while a chapter loads. It is then laid out for the size the page has by the end.
         private var hasDocument = false
@@ -717,19 +719,25 @@ struct ScrollReaderWebView: UIViewRepresentable {
             }
         }
         
+        /// The place the reader chooses counts, not that of a sentence reached just before.
+        func readerGoesElsewhere() {
+            cue?.reveal = false
+            jumps += 1
+        }
+
         /// Marks the audiobook's sentence and goes to it if asked. A page still being laid out
         /// goes to its own place at the end, so the sentence waits for that.
         func show(cue: (id: String, reveal: Bool)) {
             self.cue = cue
             guard isInPlace, let webView else { return }
-            let chapter = currentURL, number = layout
+            let chapter = currentURL, number = layout, jump = jumps
             let script = "window.hoshiReader.highlightSasayakiCue(\(javaScriptStringLiteral(cue.id)), \(cue.reveal))"
             webView.evaluateJavaScript(script) { [weak self] result, _ in
                 // The chapter can turn before the answer comes, which is about the old one. A page
                 // laid out again meanwhile shows the sentence again.
                 guard let self, !self.isDismantled, self.layout == number, self.parent.bridge.chapterURL == chapter else { return }
                 if self.cue?.id == cue.id { self.cue = nil }
-                if let progress = result as? Double {
+                if let progress = result as? Double, self.jumps == jump {
                     self.parent.onScroll()
                     self.parent.onSaveBookmark(progress)
                 }
@@ -741,7 +749,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 return
             }
             shouldSyncProgressAfterRestore = true
-            cue?.reveal = false
+            readerGoesElsewhere()
             isRestoring = true
             webView.scrollView.delegate = nil
             let script = "window.hoshiReader.jumpToFragment(\(javaScriptStringLiteral(fragment)))"

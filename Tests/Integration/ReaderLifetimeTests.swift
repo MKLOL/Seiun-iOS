@@ -974,6 +974,29 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    /// The audiobook moves the page, and the reader goes elsewhere before the page has answered. The
+    /// answer then saved the sentence's place although the page showed the one the reader chose.
+    @MainActor func testGoingElsewhereRightAfterASentenceSavesTheChosenPlace() async throws {
+        for (continuous, vertical) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "\(continuous ? "scrolling" : "paged") \(vertical ? "vertical" : "horizontal")"
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: continuous, vertical: vertical, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            try await reader.listen(to: [(0, 10), (0, 1_500)])
+            try await Task.sleep(for: .milliseconds(300))
+            reader.read(sentence: 1)
+            reader.model.jumpToCharacter(4_200)
+            reader.deliver()
+            try await Task.sleep(for: .milliseconds(700))
+            let place = try await reader.page().evaluateJavaScript("hoshiReader.calculateProgress()") as? Double ?? 0
+            XCTAssertEqual(place, 4_200 / 6_037, accuracy: 0.05, "\(name): the page shows another place")
+            XCTAssertEqual(reader.model.currentProgress, 4_200 / 6_037, accuracy: 0.05, "\(name): another place was saved")
+
+            // The next sentence is followed again.
+            reader.read(sentence: 0)
+            try await reader.settle("the next sentence, \(name)") { reader.model.currentProgress < 0.1 }
+        }
+    }
+
     /// In the background no frame is drawn. The next chapter of an audiobook must open there all the
     /// same, or the reading place stops following the audio until the app is in front again.
     @MainActor func testAnAudiobookGoesOnToTheNextChapterWhereNoFrameIsDrawn() async throws {
