@@ -836,6 +836,24 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    /// Holding words together puts elements into boxes, and a rule for direct or first children
+    /// then no longer fits them. That is no other layout for another width.
+    @MainActor func testABookWithRulesForDirectChildrenIsNotOpenedAgainByAFold() async throws {
+        let chapter = "<style>h1 { display: flex; } p > ruby { display: inline-flex; } p > span:first-child { display: inline-block; } br:first-child { display: none; }</style>"
+            + "<h1><ruby>春<rt>はる</rt></ruby>の本</h1>"
+            + (1...20).map { "<p><br/><span>\($0)、朝</span>日が昇る。<ruby>私<rt>わたし</rt></ruby>は毎日本を読みます。</p>" }.joined()
+        for continuous in [false, true] {
+            let reader = try await OpenBook(chapters: [chapter], continuous: continuous, vertical: false, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            _ = try await reader.page().evaluateJavaScript("window.openedBeforeTheFold = true")
+            for size in [CGSize(width: 900, height: 640), CGSize(width: 390, height: 760)] {
+                try await reader.resize(size)
+                let same = try await reader.page().evaluateJavaScript("window.openedBeforeTheFold === true") as? Bool
+                XCTAssertEqual(same, true, "\(continuous ? "scrolling" : "paged"), \(Int(size.width)) wide: the chapter was loaded again")
+            }
+        }
+    }
+
     /// A chapter opened again for its new size has its translation buttons in their sentences.
     @MainActor func testTranslationButtonsAreBackWhenAFoldOpensTheChapterAgain() async throws {
         let folded = CGSize(width: 390, height: 760), unfolded = CGSize(width: 900, height: 640)

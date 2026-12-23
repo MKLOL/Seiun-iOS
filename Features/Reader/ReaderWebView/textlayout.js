@@ -897,9 +897,10 @@
         this.buttons = translationButtons();
         return;
       }
-      this.displays = elementDisplays();
       wrapWords();
       this.sentences = paginated ? sentenceAnchors() : [];
+      // Read after both: a rule for direct or first children no longer fits an element in a box.
+      this.displays = elementDisplays();
       this.buttons = translationButtons();
       if (!paginated) return;
       placeBreaksSafely(this.sentences, reader);
