@@ -102,7 +102,9 @@ See `docs/CHANGELOG.md` and `docs/ANDROID_PARITY.md`.
 
 `ZoomPopupUITests` `testUltraThinActionButtonsStayVisibleAndTappable` and `testSelectionRectStaysNearZoomedMangaTap` already fail at 1f6260c. They are not in the gate.
 
-## NOT done: app-wide main-thread audit findings (measured at 1f6260c, not yet fixed)
+## App-wide main-thread audit findings (measured at 1f6260c)
+
+> Checked against the code on 2026-12-23: points 1, 2, 4 and 7 are fixed. Covers are made and fetched off the main thread. The list below is the state of November and is kept for its measurements.
 
 1. **EPUB reader rebuilds `ReaderViewModel` every second** (3–9 ms per tick). This is also a correctness bug.
    - **Cause:** the 1 s stats tick writes `readingTracker` (`ReaderViewModel.swift:586`, `:614`). That re-runs `ReaderLoader.body`, which calls `ReaderView.init`, which creates a new `ReaderViewModel` (`ReaderView.swift:192`).
@@ -1385,9 +1387,6 @@ The release-gate UI tests did not pass in one complete run at the end, because o
 
 ### Still open
 
-- The Duo subtitle width above belongs to the video work and was left to it.
-- A book whose own CSS changes `display` by screen width can get other sentence breaks after a fold until it is opened again.
-- Books that lost their cover file get a new one on the main thread.
-- Claude's replies are limited to 2,048 tokens (`AnthropicChatClient.maxTokens`). Longer ones cost more, so that is the owner's decision.
+- The Duo subtitle width, sentence breaks in books whose own CSS changes `display` by screen width, covers made on the main thread, and Claude's reply limit were taken up on 2026-12-23, below.
 - The orientation check in `VideoPlayerChrome.swift` treats a narrow Split View window on the Duo as a folded one. iOS ignores the request on the inner display, so it has no visible effect.
 - Nothing here ran on a physical device. Android was not touched.

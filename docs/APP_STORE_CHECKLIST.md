@@ -4,6 +4,27 @@
 
 Release candidate 1.2.0 (16) · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 
+## Readiness review of December 23, 2026
+
+A reviewer went through the unsigned Release build and the app on fresh iPhone and iPad simulators. The plain faults found are fixed (see the [changelog](CHANGELOG.md)). These points need the owner.
+
+**Likely to be rejected as it stands**
+
+- [ ] **Private library.** The cloud button on the Video tab and **Settings → About → Private access** ask for a library token that nobody outside can get (guidelines 2.1(a) and 3.1.1). Leave both out of the store build, or set up the isolated demo described below. The public Podcasts tab works without an account; only its Lessons need a token.
+- [ ] **mokuro.moe downloads.** Get written permission, or leave out **Books → + → From URL** and the texts that mention Mokuro links (guidelines 5.2.2 and 5.2.3).
+- [ ] **Public pages.** On December 23 the support and privacy pages still said Sui Manga, and the policy there was that of November 30, without podcasts, video or mokuro.moe. Publish `PRIVACY.md` and a Seiun support page.
+- [ ] **Permission for the GPL code.** Seiun is a fork of Hoshi Reader, which is on the App Store itself. Ask its author, and name the fork and what is new in the review notes.
+
+**Before submitting**
+
+- [ ] Deploy the CloudKit schema to Production. Then, on an iPhone with iOS 26 or later: transcribe a recording, use the lock-screen player, back up and restore.
+- [ ] Page two of the sample manga says to tap しおり, but only し opens the entry. Change the artwork's text, or let the whole word work.
+- [ ] Replace the sample video: it says "This is a short test video."
+- [ ] Decide whether the VLCKit alpha may ship. A simulator test run on December 20 ended in one of its assertions (`timer.c`, line 371).
+- [ ] Confirm the export answer. VLCKit contains its own standard encryption, for which Apple asks for a French declaration if the app is offered in France.
+- [ ] Add to the policy how long private-library data is kept, and that providers protect data equally (guideline 5.1.1(i)).
+- [ ] Put a limited translation key in the review notes.
+
 ## Three remaining tasks
 
 - [ ] **Clear the public release.** Confirm permission to distribute the fork, its bundled libraries and the supplied Seiun artwork under the applicable licences and Apple’s terms. Arrange access to the exact corresponding source and build instructions for the binary you ship. The public reader supplies the original tutorial and its glossary. Readers import their own books. The maintainer’s personal podcast collection is outside the public offering. Check rights for the material actually distributed, including the sample and store artwork. [Project licence](../LICENSE) · [Source and attributions](../README.md) · [Apple’s intellectual property rules](https://developer.apple.com/app-store/review/guidelines/#intellectual-property)
@@ -47,7 +68,7 @@ The [privacy manifest](../PrivacyInfo.xcprivacy) and [public policy source](../P
 
 ## Private-feature review plan
 
-The personal admin token and its library are exclusively the maintainer’s. The current shared mobile podcast API accepts an ordinary library token, and its catalogue is shared. Giving App Review a second token on that server would still expose the personal catalogue. Resolve this before providing any review access.
+The personal admin token and its library are exclusively the maintainer’s. The shared mobile podcast API accepts an ordinary library token, and its catalogue is shared. Giving App Review a second token on that server would still expose the personal catalogue. Resolve this before providing any review access.
 
 If the submitted build includes Podcasts or private sync, disclose those features and give App Review an isolated, functioning demo with sample data. For a built-in demo in place of a demo account, obtain Apple’s prior approval under guideline 2.1(a). Another option is to omit owner-only features from the submitted binary and keep them in the maintainer’s personal build. Choose the applicable path before finalizing the review notes. [App Review guidelines 2.1 and 2.3.1](https://developer.apple.com/app-store/review/guidelines/#app-completeness)
 
