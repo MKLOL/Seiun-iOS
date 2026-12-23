@@ -61,9 +61,14 @@
 
 - EPUBs keep your place inside a long paragraph when the device is folded, unfolded or rotated, or the book is opened again. Both layouts could go back to the paragraph's first line or skip the rest of it.
 - Turning the page as a chapter changes, by hand or by the audiobook, no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.
-- Following a link while folding or unfolding opens the link's target, not only its chapter.
+- Folding, unfolding or rotating the device, or moving a Split View divider, lays the open page of a book out again at once. It used to load the whole chapter anew, which took a second or more.
+- Following a link while folding or unfolding opens the link's target, not only its chapter. This now also works for links within the open chapter.
+- The first swipe after going back from a link turns the page when the book's title is hidden. The page changed its size in that moment and stayed where it was.
 - iPhone Duo: a book fills the inner display after unfolding, Popup Cards settings and the reading heatmap follow the window, and the keyboard stays in Go to page.
 - A manga that ends on a two-page spread counts as finished there. If you got there by unfolding or rotating, one more swipe forward finishes it. Tapping a manga bubble opens the one under your finger, not a smaller one beside it.
+- An AI reply that the service's safety filter refused or stopped partway is reported as declined, and one that the service broke off says so. Before, an unfinished reply looked complete.
+- On an iPad with a keyboard attached, the shelf no longer drops frames while scrolling. iPadOS kept searching every book for a place to put the keyboard focus.
+- The shelf no longer stands still for a moment while the app compares every book's reading history with the server, as it does after a big sync.
 - AI replies that were cut off at the model's length limit say so, and a fresh translation that fails says that instead of showing the old one again.
 - A file opened from another app no longer waits until the app is restarted if a reader could not be shown over a closing sheet.
 - Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; for an EPUB the app says it is already in your library. Deleting one of two copies used to delete the book on every device.

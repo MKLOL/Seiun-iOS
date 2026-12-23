@@ -1348,10 +1348,46 @@ The iPad pinch problem recorded on 2026-11-09 looks like the simulator's: it ign
 
 ### Still open
 
-- **The first shelf scroll after a large sync drops frames on the iPad simulator.** Fresh launches with 80 books just synced had a longest gap of 83, 83 and 100 ms at `b48fc7b` and 83 and 83 ms with the fixes, against a limit of 100, so the timing test fails there now and then. It had also failed on the Duo at `b48fc7b` (166 ms, Statistics). Without a sync just before, 12 launches of each version had the same median (66 ms) and maximum (71 ms). The cause was not looked for, and the limit was not changed. The 8.22 ms page turn was seen once; its cause is unknown.
 - Nothing here ran on a physical device. Real headphone removal, calls, unplugging a drive during playback, and folding a real Duo are untested.
-- The orientation check in `VideoPlayerChrome.swift` treats a narrow Split View window on the Duo as a folded one. iOS ignores supported orientations on the inner display, so no effect is expected; it was left alone.
-- Reopening a paged book after a fold takes 1.0–1.4 s, most of it one page load.
-- A fold during a link jump within one chapter still loses the link's target. Switching between paged and scrolling can step back up to a page, because the layouts break lines differently.
-- AI replies that a safety filter stopped partway still look complete.
 - Android was not touched. It probably has the same problem with deletions queued under another account.
+
+The other points first listed here were taken up on 2026-12-22, below.
+
+## 2026-12-22 — The points left open on 2026-12-21 (Claude)
+
+The owner asked why the slow fold and the other iOS points were left. They are fixed now, each with a test that fails without the fix. Another reviewer checked the fixes twice; the second time it found five new faults in the scrolling reader and one in reloading lost pages, all from the first round of these fixes. Those are fixed and tested too.
+
+### What changed
+
+- **Folding a paged book** lays the open page out again instead of loading the chapter anew. In the Duo UI tests the page was hidden for 44–115 ms when folding and 202–265 ms when unfolding; before, 1.0–1.4 s. Rotation and Split View use the same path. The scrolling reader does the same.
+- **A link within the open chapter** keeps its target when the device is folded during the jump.
+- **Events during a fold.** A sentence the audiobook reaches meanwhile is shown once the page stands, unless the reader went elsewhere. Then the place the reader chose is saved, not the sentence's. A page that iOS had ended and the app had given up on is loaded again by a fold. A window that grows slowly is laid out at its final size.
+- **The first swipe after going back** did nothing when the title was hidden: the line with the way back disappeared, and the page changed its size under the swipe. The header now keeps that line until the chapter changes.
+- **AI replies** ended by a safety filter are reported as declined, and other early endings as broken off, for Claude, Gemini and OpenAI-compatible services.
+- **The shelf's dropped frames had two causes.** On iPads the focus system searched every book for a place for the keyboard focus, 39–53 ms each time and 1.4–3 ms now. And a statistics pass that found nothing to exchange went through every book on the main thread without a break: 58 ms for 80 books, 1.7 ms now. That happens after every book's metadata changed, for example when covers are made after a big sync, and at most once a minute, so the timing test failed only now and then. No limit was changed.
+
+Switching between paged and scrolling was listed as able to step back a page. A test switches back and forth and finds no drift, so nothing was changed there.
+
+### Verification (simulators, iOS 27.3, on top of `0280d28`)
+
+| Suite | iPhone | iPad mini | iPhone Duo |
+|---|---|---|---|
+| Hosted tests with the sync server | 633 / 633 | 633 / 633 | 633 / 633 |
+| Fold tests with the real hinge | – | – | 9 / 9 |
+
+One more hosted test is skipped everywhere, because it needs the optional welcome video. `Tests/Regression` passes. `testForegroundPollNeverStallsTheMainThreadWithALargeLibrary` runs on its own; it passed on the iPad after the statistics fix (longest shelf gap 50 ms, limit 100).
+
+The release-gate UI tests did not pass in one complete run at the end, because other jobs kept the Mac at a load of 40 to 100. Before the last review's fixes, iPhone and iPad passed 22 / 22. At the end 1 to 5 tests failed per device. Repeated in turn without and with these commits, they fail at the same lines either way, except `testReaderAppearanceIsAvailableInsideTranscript`, which failed once and passed every repeat:
+
+- `testSyncedActivityStreakControlsRetainedHistoryAndTrends`: the page shows reading times first, and today's activity comes from the usage log's `.utility` queue, which starves on a busy Mac. The test has scrolled past by then.
+- `testSameCueSeeksCancelDictionaryResumeIntent` and `testVideoTabOffersToAddAVideo` on the iPad, `testVideoPlayerRotationAndLiveFoldUnfold` and `testTimestampPlaybackWordLookupEnglishAndFollowing` on the Duo.
+- `testVideoTranslationAndLookupFollowTheCurrentSubtitle` on the Duo failed on every try at `753b93f` and later: subtitle and translation button are 366 pt wide together, and the test wants 410.
+
+### Still open
+
+- The Duo subtitle width above belongs to the video work and was left to it.
+- A book whose own CSS changes `display` by screen width can get other sentence breaks after a fold until it is opened again.
+- Books that lost their cover file get a new one on the main thread.
+- Claude's replies are limited to 2,048 tokens (`AnthropicChatClient.maxTokens`). Longer ones cost more, so that is the owner's decision.
+- The orientation check in `VideoPlayerChrome.swift` treats a narrow Split View window on the Duo as a folded one. iOS ignores the request on the inner display, so it has no visible effect.
+- Nothing here ran on a physical device. Android was not touched.
