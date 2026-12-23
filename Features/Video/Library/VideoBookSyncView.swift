@@ -1,32 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
 
-/// Video transfers are always explicit. Opening this sheet lists only metadata.
-struct VideoBookSyncView: View {
+extension VideoEpisode {
+    var label: String? {
+        switch (season, episode) {
+        case (let s?, let e?): "S\(s) · Episode \(e)"
+        case (_, let e?): "Episode \(e)"
+        case (let s?, _): "Season \(s)"
+        default: nil
+        }
+    }
+}
+
+struct VideoTransferButton: View {
     let library: VideoLibraryStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var remote: [BookSyncVideo] = []
-    @State private var missingCopies = Set<String>()
-    @State private var failure: String?
-    @State private var candidate: LocalMovie?
-    @State private var operation: Task<Void, Never>?
-    @State private var activeID: UUID?
-    @State private var activity: String?
-    @State private var progress = 0.0
-    @State private var loaded = false
-    @State private var settings = HttpSyncSettingsStore.shared
-
-    private var onDevice: [LocalMovie] {
-        library.movies.filter { !missingCopies.contains($0.id) }
-    }
-
-    private var available: [BookSyncVideo] {
-        let installed = Set(onDevice.map(\.id))
-        return remote.filter { !installed.contains($0.id) }
-    }
+    let job: VideoTransfers.Job
+    private var active: Bool { library.videoTransfers.jobs.first?.id == job.id }
+    private var progress: Double { active ? library.videoTransfers.fraction : 0 }
 
     var body: some View {
-        NavigationStack {
+        Button { library.videoTransfers.cancel(job, in: library) } label: {
+            ZStack {
+                Circle().stroke(.secondary.opacity(0.25), lineWidth: 3)
+                Circle().trim(from: 0, to: progress)
+                    .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.linear(duration: 0.12), value: progress)
+                Image(systemName: active ? "stop.fill" : "clock").font(.caption)
+            }
+            .frame(width: 26, height: 26)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Cancel transfer of \(job.title)")
+        .accessibilityValue(active ? progress.formatted(.percent.precision(.fractionLength(0))) : "Queued")
+    }
+}
+
+/// Opening the sheet fetches metadata only. A tap on the arrow queues the entire episode.
+struct VideoBookSyncView: View {
+    let library: VideoLibraryStore
+    let play: (LocalMovie) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var candidate: LocalMovie?
+    @State private var path: [String] = []
+    @State private var selected: [String: String] = [:]
+    private var settings: HttpSyncSettingsStore { .shared }
+    private var sync: VideoTransfers { library.videoTransfers }
+    private var groups: [VideoShowGroup<BookSyncVideo>] { VideoShowGroup.group(sync.remote) }
+    private var installed: Set<String> { Set(library.movies.map(\.id)).subtracting(sync.missing) }
+
+    var body: some View {
+        NavigationStack(path: $path) {
             List {
                 if !settings.isConfigured {
                     Section {
@@ -35,167 +61,194 @@ struct VideoBookSyncView: View {
                         Text("Connect your Book Sync account to transfer a video, its Japanese subtitles and its translated SRT together.")
                     }
                 } else {
-                    if let activity {
+                    if sync.refreshing && !sync.loaded { ProgressView("Checking Book Sync…") }
+                    if let error = sync.listingError {
                         Section {
-                            if progress > 0 { ProgressView(activity, value: progress) }
-                            else { ProgressView(activity) }
-                            Button("Cancel", role: .cancel) { cancel() }
+                            Text(error)
+                            Button("Retry listing") { Task { await sync.refresh(library) } }
                         }
                     }
-                    if let failure {
-                        Section {
-                            Text(failure)
-                            Button("Retry listing") { refresh() }
-                        }
-                    }
-                    Section("In Book Sync") {
-                        if loaded && available.isEmpty { Text("No other videos to download.").foregroundStyle(.secondary) }
-                        ForEach(available) { item in
-                            Button { download(item) } label: {
-                                Label {
-                                    VStack(alignment: .leading) {
-                                        Text(item.title)
-                                        if missingCopies.contains(item.id) {
-                                            Text("Restore missing video").font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Text(ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                } icon: { Image(systemName: "icloud.and.arrow.down") }
-                            }
-                            .accessibilityLabel("Download \(item.title)")
-                        }
-                    }
-                    .disabled(operation != nil)
-                    if !onDevice.isEmpty {
-                        Section {
-                            ForEach(onDevice) { movie in
-                                Button { candidate = movie } label: {
-                                    Label {
-                                        VStack(alignment: .leading) {
-                                            Text(movie.title)
-                                            if remote.contains(where: { $0.id == movie.id }) {
-                                                Text("In Book Sync").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    } icon: { Image(systemName: "icloud.and.arrow.up") }
-                                }
-                                .accessibilityLabel("Upload \(movie.title)")
-                                .accessibilityValue(remote.contains(where: { $0.id == movie.id }) ? "In Book Sync" : "Local copy")
-                            }
-                        } header: { Text("On this device") } footer: {
-                            Text("Each upload needs a video, Japanese subtitles and a translated SRT. Leave this screen open until the transfer finishes.")
-                        }
-                        .disabled(operation != nil)
-                    }
+                    catalogue
                 }
             }
             .navigationTitle("Book Sync")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(operation != nil) }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 if settings.isConfigured {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Refresh", systemImage: "arrow.clockwise") { refresh() }.disabled(operation != nil)
+                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await sync.refresh(library) } }
+                            .disabled(sync.refreshing)
                     }
                 }
             }
-            .confirmationDialog("Upload “\(candidate?.title ?? "")” to Book Sync?",
-                                isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }),
-                                titleVisibility: .visible, presenting: candidate) { movie in
-                Button("Upload all three files") { upload(movie) }
-            } message: { _ in
-                Text("Anyone using this library can download the video and both subtitle files. Uploading again updates the library copy.")
-            }
-            .interactiveDismissDisabled(operation != nil)
-            .onChange(of: settings.currentConfig().generation, initial: true) { _, _ in
-                cancel()
-                candidate = nil
-                remote = []
-                missingCopies = []
-                loaded = false
-                failure = nil
-                if settings.isConfigured { refresh() }
-            }
-            .onDisappear { cancel() }
-        }
-    }
-
-    private func cancel() {
-        operation?.cancel()
-        if let activeID { ScreenAwake.set(.videoTransfer(activeID), false) }
-        activeID = nil
-        operation = nil
-        activity = nil
-    }
-
-    private func run(_ title: String, keepAwake: Bool = false,
-                     work: @escaping @MainActor (BookSyncVideoStore, HttpSyncConfig, UUID) async throws -> Void) {
-        let config = settings.currentConfig()
-        guard config.isConfigured, operation == nil else { return }
-        let id = UUID()
-        activeID = id
-        activity = title
-        failure = nil
-        progress = 0
-        let store = BookSyncVideoStore(transport: HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token))
-        // A cancelled transfer can still be unwinding while its replacement is active.
-        if keepAwake { ScreenAwake.set(.videoTransfer(id), true) }
-        operation = Task {
-            defer {
-                if keepAwake { ScreenAwake.set(.videoTransfer(id), false) }
-                if activeID == id {
-                    operation = nil
-                    activeID = nil
-                    activity = nil
+            .navigationDestination(for: String.self) { key in
+                if let group = groups.first(where: { $0.id == key }) {
+                    episodeList(group)
                 }
             }
-            do {
-                try Task.checkCancellation()
-                try await work(store, config, id)
-            } catch {
-                guard activeID == id, settings.currentConfig() == config, !Task.isCancelled else { return }
-                failure = error.localizedDescription.replacingOccurrences(of: config.token, with: "••••")
-                settings.rejectIfUnauthorized((error as? HttpSyncError)?.statusCode, for: config)
+            .sheet(item: $candidate) { movie in
+                VideoUploadForm(library: library, movie: movie)
+            }
+        }
+        .task(id: settings.currentConfig().generation) {
+            candidate = nil
+            selected = [:]
+            path = []
+            sync.connect(library)
+            if settings.isConfigured { await sync.refresh(library) }
+        }
+    }
+
+    @ViewBuilder private var catalogue: some View {
+        let installed = installed
+        let shows = groups.filter { $0.name != nil }
+        let remoteIDs = Set(sync.remote.map(\.id))
+        let local = library.movies.filter { installed.contains($0.id) && !remoteIDs.contains($0.id) }
+        if !shows.isEmpty {
+            Section("Shows") {
+                ForEach(shows) { group in
+                    let suggestion = sync.historyReady ? library.suggestedEpisode(in: group.items, installed: installed, watched: sync.watched) : nil
+                    // Keep the tapped episode in place through completion so the same button becomes Play.
+                    let shown = group.items.first { $0.id == selected[group.id] } ?? suggestion
+                    HStack {
+                        Button { path.append(group.id) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder.fill").font(.title2).foregroundStyle(.tint)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(group.name ?? "").font(.headline)
+                                    if let shown {
+                                        let prefix = installed.contains(shown.id) ? "On device" : "Up next"
+                                        Text("\(prefix) · \(shown.episodeInfo.label ?? shown.title)")
+                                            .font(.subheadline).foregroundStyle(.secondary)
+                                    } else {
+                                        Text(group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes").font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open show \(group.name ?? "")")
+                        .accessibilityIdentifier("video-cloud-show-\(group.id)")
+                        if let shown { action(shown, pin: group.id) }
+                    }
+                }
+            }
+        }
+        if let ungrouped = groups.first(where: { $0.name == nil }) {
+            Section("Videos") {
+                ForEach(ungrouped.items) { item in episodeRow(item) }
+            }
+        } else if sync.loaded && sync.remote.isEmpty {
+            Text("No videos in Book Sync yet.").foregroundStyle(.secondary)
+        }
+        if !local.isEmpty {
+            Section("Upload from this device") {
+                ForEach(local) { movie in
+                    VStack(alignment: .leading) {
+                        if let job = sync.jobs.first(where: { $0.movieID == movie.id }) {
+                            HStack {
+                                Text(movie.title)
+                                Spacer()
+                                VideoTransferButton(library: library, job: job)
+                            }
+                        } else {
+                            Button { candidate = movie } label: {
+                                Label(movie.title, systemImage: "icloud.and.arrow.up")
+                            }
+                            .disabled(!sync.loaded)
+                            .accessibilityLabel("Upload \(movie.title)")
+                        }
+                        failure(movie.id)
+                    }
+                }
             }
         }
     }
 
-    private func refresh() {
-        run("Checking Book Sync…") { store, config, id in
-            let entries = try await store.list()
-            let missing = await VideoLibraryStore.missingCopies(in: library.movies, root: library.root)
-            guard activeID == id, settings.currentConfig() == config else { return }
-            missingCopies = missing
-            remote = entries
-            loaded = true
+    private func episodeList(_ group: VideoShowGroup<BookSyncVideo>) -> some View {
+        let suggestion = sync.historyReady ? library.suggestedEpisode(in: group.items, installed: installed, watched: sync.watched) : nil
+        return ScrollViewReader { proxy in
+            List(group.items) { item in
+                episodeRow(item, upNext: item.id == suggestion?.id).id(item.id)
+            }
+            .navigationTitle(group.name ?? "")
+            .onAppear {
+                if let next = selected[group.id] ?? suggestion?.id { proxy.scrollTo(next, anchor: .center) }
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
     }
 
-    private func report(_ id: UUID) -> BookSyncVideoStore.Progress {
-        { fraction in Task { @MainActor in if activeID == id { progress = fraction } } }
+    private func episodeRow(_ item: BookSyncVideo, upNext: Bool = false) -> some View {
+        let movie = localCopy(item)
+        return HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                if let label = item.episodeInfo.label {
+                    Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                Text(item.title).font(.headline)
+                HStack {
+                    if upNext { Text("Up next").foregroundStyle(.tint).bold() }
+                    if movie != nil { Text("On device") }
+                    else if sync.missing.contains(item.id) { Text("Restore missing video") }
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                failure(item.id)
+            }
+            Spacer(minLength: 4)
+            if let movie, !sync.jobs.contains(where: { $0.movieID == item.id }) {
+                Menu {
+                    Button("Upload again…", systemImage: "icloud.and.arrow.up") { candidate = movie }
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("More options for \(movie.title)")
+                .buttonStyle(.borderless)
+            }
+            action(item)
+        }
+        .padding(.vertical, 3)
     }
 
-    private func upload(_ movie: LocalMovie) {
-        run("Uploading \(movie.title)…", keepAwake: true) { store, config, id in
-            let files = try await library.transferSource(for: movie)
-            guard activeID == id, settings.currentConfig() == config else { return }
-            let entry = try await store.upload(files, progress: report(id))
-            guard activeID == id, settings.currentConfig() == config else { return }
-            remote.removeAll { $0.id == entry.id }
-            remote.append(entry)
-            await library.progressSync.refresh(library, id: movie.id)
+    @ViewBuilder private func failure(_ id: String) -> some View {
+        if let text = sync.failures[id] {
+            Text(text).font(.caption).foregroundStyle(.red)
         }
     }
 
-    private func download(_ item: BookSyncVideo) {
-        run("Downloading \(item.title)…", keepAwake: true) { store, config, id in
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(StorageCleanup.videoSessionPrefix + id.uuidString)
-            defer { try? FileManager.default.removeItem(at: folder) }
-            let download = try await store.download(item, to: folder, progress: report(id))
-            try await library.install(download) { activeID == id && settings.currentConfig() == config }
-            if activeID == id { missingCopies.remove(item.id) }
-            await library.progressSync.refresh(library, id: item.id)
+    private func localCopy(_ item: BookSyncVideo) -> LocalMovie? {
+        sync.missing.contains(item.id) ? nil : library.movies.first { $0.id == item.id }
+    }
+
+    @ViewBuilder private func action(_ item: BookSyncVideo, pin: String? = nil) -> some View {
+        if let job = sync.jobs.first(where: { $0.movieID == item.id }) {
+            VideoTransferButton(library: library, job: job)
+        } else if let movie = localCopy(item) {
+            Button { play(movie) } label: {
+                Image(systemName: "play.circle.fill").font(.title).frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Play \(item.title)")
+        } else {
+            Button {
+                if let pin { selected[pin] = item.id }
+                sync.enqueue(.download(item), in: library)
+            } label: {
+                Image(systemName: sync.failures[item.id] == nil ? "arrow.down.circle" : "arrow.clockwise.circle")
+                    .font(.title).frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Download \(item.title)")
         }
     }
 }

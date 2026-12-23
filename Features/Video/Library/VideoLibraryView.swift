@@ -29,6 +29,8 @@ struct VideoLibraryView: View {
     var makeLookup: () -> PodcastTranscriptLookup = { PodcastTranscriptLookup() }
     @State private var unlabelled: [URL] = []
     @State private var showingBookSync = false
+    @State private var syncSelection: LocalMovie?
+    @State private var openShow: String?
     @State private var importing = false
     @State private var importFolder = false
     @State private var importStorage: VideoStorage = .copy
@@ -40,7 +42,10 @@ struct VideoLibraryView: View {
     private var canPresentPlayback: Bool { unlabelled.isEmpty && !showingBookSync && !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
 
     private var movies: [LocalMovie] {
-        library.movies.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
+        library.movies.filter {
+            search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
+                || $0.episodeInfo.show?.localizedCaseInsensitiveContains(search) == true
+        }
             .sorted { lhs, rhs in
                 let leftDate = library.state(for: lhs).position.date
                 let rightDate = library.state(for: rhs).position.date
@@ -52,21 +57,63 @@ struct VideoLibraryView: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(movies) { movie in
-                    row(movie)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Remove", systemImage: "trash", role: .destructive) { removing = movie }
-                        }
-                        .contextMenu {
-                            if movie.isExternal {
-                                Button("Reconnect video…", systemImage: "externaldrive") { beginImport(storage: .external) }
+                let folders = VideoShowGroup.group(movies).filter { $0.name != nil }
+                let pending = library.videoTransfers.jobs
+                if !pending.isEmpty {
+                    Section("Transfers") {
+                        ForEach(pending) { job in
+                            HStack {
+                                Text(job.title)
+                                Spacer()
+                                VideoTransferButton(library: library, job: job)
                             }
-                            Button("Remove…", systemImage: "trash", role: .destructive) { removing = movie }
+                        }
+                    }
+                }
+                if !folders.isEmpty {
+                    Section("Shows") {
+                        ForEach(folders) { group in
+                            Button { openShow = group.id } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill").font(.title2).foregroundStyle(.tint)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(group.name ?? "").font(.headline)
+                                        Text(group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes")
+                                            .font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                                }
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open show \(group.name ?? "")")
+                            .accessibilityIdentifier("video-local-show-\(group.id)")
+                        }
+                    }
+                }
+                ForEach(movies.filter { $0.episodeInfo.showKey == nil }) { movie in
+                    localRow(movie)
+                }
+            }
+            .navigationDestination(item: $openShow) { key in
+                if let group = VideoShowGroup.group(library.movies).first(where: { $0.id == key }) {
+                    List(group.items) { movie in localRow(movie) }
+                        .navigationTitle(group.name ?? "")
+                        .toolbar {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button("Book Sync", systemImage: "icloud") { showingBookSync = true }
+                                    .accessibilityIdentifier("video-book-sync")
+                            }
                         }
                 }
             }
+            .onChange(of: library.movies.map(\.episodeInfo.showKey)) { _, keys in
+                if let openShow, !keys.contains(openShow) { self.openShow = nil }
+            }
             .overlay {
-                if library.movies.isEmpty {
+                if library.movies.isEmpty && library.videoTransfers.jobs.isEmpty {
                     ContentUnavailableView {
                         Label("No videos", systemImage: "play.rectangle")
                     } description: {
@@ -77,7 +124,7 @@ struct VideoLibraryView: View {
                         Button("Play from a drive…") { beginImport(storage: .external) }
                             .accessibilityIdentifier("video-add-external")
                     }
-                } else if movies.isEmpty {
+                } else if movies.isEmpty && library.videoTransfers.jobs.isEmpty {
                     ContentUnavailableView.search(text: search)
                 }
             }
@@ -103,7 +150,17 @@ struct VideoLibraryView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingBookSync) { VideoBookSyncView(library: library) }
+        .sheet(isPresented: $showingBookSync, onDismiss: {
+            if let selection = syncSelection {
+                syncSelection = nil
+                selectedMovie = library.movies.first { $0.id == selection.id }
+            }
+        }) {
+            VideoBookSyncView(library: library) { movie in
+                syncSelection = movie
+                showingBookSync = false
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: importFolder ? [.folder] : [.data, .movie, .plainText], allowsMultipleSelection: true) { result in
             switch result {
             // Start the video just opened; a folder of several episodes stays in the list.
@@ -182,10 +239,26 @@ struct VideoLibraryView: View {
         HStack(spacing: 4) { Image(systemName: systemImage); Text(text) }.accessibilityElement(children: .combine)
     }
 
+    private func localRow(_ movie: LocalMovie) -> some View {
+        row(movie)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Remove", systemImage: "trash", role: .destructive) { removing = movie }
+            }
+            .contextMenu {
+                if movie.isExternal {
+                    Button("Reconnect video…", systemImage: "externaldrive") { beginImport(storage: .external) }
+                }
+                Button("Remove…", systemImage: "trash", role: .destructive) { removing = movie }
+            }
+    }
+
     private func row(_ movie: LocalMovie) -> some View {
         let state = library.state(for: movie)
         return Button { selectedMovie = movie } label: {
             VStack(alignment: .leading, spacing: 6) {
+                if let label = movie.episodeInfo.label {
+                    Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                }
                 Text(movie.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 12) {
                     note(movie.subtitleFile == nil ? "No subtitles yet" : "Japanese subtitles", systemImage: "captions.bubble")

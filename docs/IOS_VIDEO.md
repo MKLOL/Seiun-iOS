@@ -41,11 +41,30 @@ reader already has one.
 
 ## Book Sync
 
-Open the cloud button on Video. Connect a private library and choose an episode under **On this
-device**. Confirm **Upload all three files**. On another device, open the same library, select the
-episode under **In Book Sync** and keep the sheet open until the transfer finishes. Uploading again
-updates the shared copy. Local removal leaves that copy intact. A listing fetches metadata only.
-Seiun prevents automatic screen locking during the transfer. Keep the app in the foreground. Everyone with access to the account can download its videos.
+Open the cloud button on Video. Connect a private library and choose a video under
+**Upload from this device**. Upload it as a standalone video, choose an existing show or
+create a new one. Enter the season and episode if known, then tap **Upload**. Everyone
+with access to this account can download the video and both subtitle files. Tap the ellipsis
+on an episode and choose **Upload again** to update its files or move it to a different show.
+Removing a local copy leaves the shared copy intact.
+
+Book Sync and Video group episodes by show, including older titles such as *Frieren-e13*.
+Book Sync suggests the next missing episode based on the show's playback history. Tap the
+down arrow to queue it, or open the folder and choose another episode. The circle fills as
+bytes arrive. Tap the square to cancel. You can close Book Sync and use the app while the
+download continues. The Play button appears after the video and both tracks are verified.
+Playback starts when you tap Play.
+
+Book Sync looks for the furthest episode you’ve started, in season and episode order.
+If you’re partway through it and need a copy on this device, Book Sync suggests it first.
+Otherwise it suggests the next missing episode. With no history it starts at the first gap. It treats a video
+as watched for this suggestion once you reach 95% or the last second. A download alone
+doesn’t count as watching.
+
+iOS manages the transfer of each part in the background. If iOS suspends or ends the app,
+open Seiun to continue interrupted downloads. Pending downloads belong to the connected
+account. Switching accounts or disconnecting cancels them. Uploads must be started again
+after quitting the app.
 
 With Book Sync connected, the latest playback position follows the same video across devices.
 This also works for matching local copies and linked files. Only an explicit upload transfers media.
@@ -61,11 +80,26 @@ timing, playback preferences and study notes stay on the device.
 
 `BookSyncVideo.swift` streams independent 32 MiB parts through the existing HTTP key-value API.
 The app sets no cap on total movie bytes. Available disk, provider quotas, network timeouts and
-the safety limit of 50 MB per subtitle still apply. A retry reuses matching segments. A file that changes between reads cannot overwrite a previously published segment with different bytes. The small
-catalogue entry under `videos/v1/index/` is published after the movie and both subtitle objects
-are verified. Abandoned uploads may leave unlisted parts on the service. A download checks both
-tracks and the whole movie digest before installing in the app. This is a Seiun transfer format.
+the safety limit of 50 MB per subtitle still apply. Retried uploads reuse matching segments.
+If the file changes during upload, the existing segments stay intact. The catalogue entry
+under `videos/v1/index/` is published after the movie and both subtitle objects are verified.
+Abandoned uploads may leave unlisted parts on the service. A resumed download keeps complete
+parts. Seiun checks both subtitle tracks and the digest of the entire movie before installation.
 Clients without this feature ignore the video namespace.
+
+Android and iOS share three optional catalogue fields. `show` is a display name up to
+256 UTF-8 bytes. `season` and `episode` are numbers from 0 to 9999. An absent show name
+lets the app infer the show from titles like *Frieren S01E13*. An empty name explicitly
+keeps the video standalone. Moving an episode changes the catalogue entry while keeping
+its media, subtitle and playback keys. Refreshing Book Sync also updates show assignments
+for installed copies.
+
+A bulk upload may also publish `videos/v1/index/catalogue.json` (up to 2 MiB). It maps
+each movie ID to a JSON string containing the exact UTF-8 contents of its `entry.json`.
+The listing remains authoritative. Seiun checks the account's cached metadata first and
+only reads the snapshot for uncached entries. Each row must match the listed byte count
+and SHA-256 ETag. Missing or stale rows fall back to individual requests, as does a broken
+snapshot. Browsing the catalogue never fetches movie or subtitle files.
 
 The movie bytes stay unchanged. Japanese SRTs keep their original encoding. ASS, SSA and WebVTT
 are exported to a timed Japanese SRT with text and readings, without the source typography.
@@ -145,6 +179,8 @@ audio blocks, a seek and translated text. UI checks include a rendered translati
 trio. The tests use silent audio output. Keep personal media and test screenshots out of Git.
 
 `tools/test_ios_parity.py` runs a synthetic three-file upload and restore with a loopback server.
+The video test creates a show, checks the recommendation, observes partial progress, closes
+Book Sync during the download and verifies that explicit playback includes both subtitle tracks.
 Set `TEST_RUNNER_HOSHI_LARGE_VIDEO_TEST=1` for a 1 GiB plus 37 byte transfer instead of the
 normal two-part boundary test. Set `HOSHI_IOS_DEVICE_FAMILY="iPhone Duo"` to include the live
 fold and rotation scenarios.

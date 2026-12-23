@@ -108,6 +108,7 @@ struct SeiunApp: App {
                     LocalFileServer.shared.endBackgroundTask()
                     LocalFileServer.shared.setAudioServer(enabled: userConfig.enableLocalAudio)
                     HttpSyncManager.shared.resumePolling()
+                    VideoTransfers.reconnectIfNeeded()
                     Task { await HttpStatisticsLane.shared.refresh() }
                     ICloudReadingStatistics.shared.onForeground()
                     AnonymousStatsReporter.shared.onForeground()
@@ -123,6 +124,9 @@ struct SeiunApp: App {
                 default:
                     break
                 }
+            }
+            .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in
+                VideoTransfers.reconnectIfNeeded()
             }
             .onChange(of: userConfig.enableLocalAudio) { _, _ in
                 LocalFileServer.shared.setAudioServer(enabled: userConfig.enableLocalAudio)
@@ -250,6 +254,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         if identifier == HttpSyncBackgroundDownloads.identifier {
             HttpSyncBackgroundDownloads.shared.registerBackgroundCompletion(completionHandler)
             HttpSyncBackgroundDownloads.shared.restore()
+            VideoTransfers.reconnectIfNeeded()
             return
         }
         completionHandler()

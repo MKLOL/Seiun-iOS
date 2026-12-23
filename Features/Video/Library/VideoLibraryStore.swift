@@ -20,6 +20,9 @@ nonisolated struct LocalMovie: Codable, Identifiable, Sendable {
     var subtitleFile: String?
     var subtitleName: String?
     var addedAt: Date
+    var show: String?
+    var season: Int?
+    var episode: Int?
     var isExternal: Bool { localVideoFile == nil && !bookmark.isEmpty }
 }
 
@@ -78,6 +81,7 @@ final class VideoLibraryStore {
     private let cancelTranscription: @MainActor (String) -> Void
     let root: URL
     let writer: String
+    let videoTransfers = VideoTransfers()
     let progressSync: VideoProgressSync
     let progressWriter: String
     @ObservationIgnored private(set) var progressJournal = VideoProgressJournal()
@@ -841,6 +845,58 @@ final class VideoLibraryStore {
 }
 
 extension VideoLibraryStore {
+    /// Use the most recent local or remote checkpoint for each episode. A download
+    /// alone is never evidence that earlier episodes have been watched.
+    func suggestedEpisode(in items: [BookSyncVideo], installed: Set<String>,
+                          watched: [String: VideoProgress]) -> BookSyncVideo? {
+        guard items.first?.episodeInfo.showKey != nil else { return nil }
+        let account = progressSync.config?.account
+        var suggestion: BookSyncVideo?
+        for item in items {
+            let remote = watched[item.id]
+            let local = states[item.id].flatMap { VideoProgress.saved(scoped($0, account: account)) }
+            let point = [remote, local].compactMap { $0 }.max()
+            let missing = !installed.contains(item.id)
+            if let point, point.positionMs > 0 {
+                let duration = point.durationMs > 0 ? point.durationMs : max(remote?.durationMs ?? 0, local?.durationMs ?? 0)
+                let completed = duration > 0 && (duration - point.positionMs <= 1_000
+                    || Double(point.positionMs) >= 0.95 * Double(duration))
+                suggestion = missing && !completed ? item : nil
+            } else if missing && suggestion == nil {
+                suggestion = item
+            }
+        }
+        return suggestion
+    }
+
+    func assignEpisode(_ entry: BookSyncVideo, to movie: LocalMovie) throws {
+        guard entry.id == movie.id, movies.contains(where: { $0.id == movie.id && $0.addedAt == movie.addedAt })
+        else { throw VideoTransferError.changed }
+        try applyEpisodes([entry])
+    }
+
+    /// Another device may assign an already downloaded file to a show.
+    /// Update the snapshot once without touching the media, tracks or playback clock.
+    func applyEpisodes(_ entries: [BookSyncVideo]) throws {
+        var byID = [String: BookSyncVideo]()
+        for entry in entries where entry.show != nil && entry.isValid { byID[entry.id] = entry }
+        var updated = movies
+        var changed = false
+        for (index, movie) in movies.enumerated() {
+            guard let item = byID[movie.id] else { continue }
+            guard movie.show != item.show || movie.season != item.season || movie.episode != item.episode else { continue }
+            updated[index].show = item.show
+            updated[index].season = item.season
+            updated[index].episode = item.episode
+            changed = true
+        }
+        guard changed else { return }
+        let previous = movies
+        movies = updated
+        do { try writeSnapshot() }
+        catch { movies = previous; throw error }
+    }
+
     func transferSource(for movie: LocalMovie) async throws -> VideoTransferSource {
         guard let track = try await loadTrack(for: movie) else { throw VideoTransferError.missingText }
         let lines = try await translatedLines(for: movie, track: track)
@@ -914,6 +970,11 @@ extension VideoLibraryStore {
         defer { if !committed { try? fm.moveItem(at: video, to: download.video) } }
         var movie = prior ?? LocalMovie(id: entry.id, title: entry.title, bookmark: Data(), addedAt: Date())
         movie.localVideoFile = videoName
+        if entry.show != nil {
+            movie.show = entry.show
+            movie.season = entry.season
+            movie.episode = entry.episode
+        }
         let previous = states[entry.id]
         if !keepTrack {
             movie.subtitleFile = subName

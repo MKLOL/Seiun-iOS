@@ -62,6 +62,15 @@ struct VideoUITestFixture: View {
             let seconds = Int(HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] ?? "") ?? 60
             if size.count == 2 { try await VideoTestClip.write(to: video, seconds: seconds, width: size[0], height: size[1]) }
             else { try await VideoTestClip.write(to: video, seconds: seconds) }
+            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_SYNC_URL"] != nil {
+                // Use a valid 4 MiB MP4 free-space box so a background URLSession
+                // delivers intermediate progress even for the tiny synthetic clip.
+                let file = try FileHandle(forWritingTo: video)
+                defer { try? file.close() }
+                try file.seekToEnd()
+                try file.write(contentsOf: Data([0, 0x40, 0, 0]) + Data("free".utf8))
+                try file.write(contentsOf: Data(count: 4 * 1_024 * 1_024 - 8))
+            }
             let translationMode = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"]
             let overlap = translationMode == "overlap"
             let second = "\n\n2\n00:00:00,400 --> 00:00:50,000\n"

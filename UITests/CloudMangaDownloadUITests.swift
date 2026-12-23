@@ -56,7 +56,7 @@ final class CloudMangaDownloadUITests: XCTestCase {
 
     /// Only the loopback test library receives this generated clip. A fresh launch
     /// clears the fixture directory, simulating a second device with no video files.
-    @MainActor func testThreeVideoFilesUploadAndReopenWithTranslation() throws {
+    @MainActor func testThreeVideoFilesUploadAndReopenWithTranslation() async throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
         let url = try XCTUnwrap(environment["HOSHI_KV_BASE_URL"])
@@ -66,6 +66,7 @@ final class CloudMangaDownloadUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = url
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = try XCTUnwrap(environment["HOSHI_KV_TOKEN"])
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] = "150"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "1"
         XCUIDevice.shared.orientation = .portrait
         app.launch()
@@ -83,8 +84,27 @@ final class CloudMangaDownloadUITests: XCTestCase {
         }
         waitUntil(upload, "enabled == true")
         upload.tap()
-        app.buttons["Upload all three files"].tap()
-        waitUntil(upload, "value == 'In Book Sync' AND enabled == true")
+        let confirm = app.buttons["video-upload-confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+        confirm.tap()
+        let more = app.buttons["More options for Test Clip"]
+        XCTAssertTrue(more.waitForExistence(timeout: 30), app.debugDescription)
+        more.tap()
+        app.buttons["Upload again…"].tap()
+        let picker = app.buttons["video-upload-show"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        picker.tap()
+        app.buttons["New show…"].tap()
+        let name = app.textFields["video-upload-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
+        name.tap()
+        name.typeText("Test Show")
+        waitUntil(confirm, "enabled == true")
+        capture(app, "video-create-show")
+        confirm.tap()
+        let folder = app.buttons["video-cloud-show-test show"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 30), app.debugDescription)
+        capture(app, "video-show-published")
         app.terminate()
 
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] = "[]"
@@ -93,13 +113,38 @@ final class CloudMangaDownloadUITests: XCTestCase {
         sync.tap()
         let download = app.buttons["Download Test Clip"]
         XCTAssertTrue(download.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(folder.waitForExistence(timeout: 10), app.debugDescription)
+        capture(app, "video-up-next")
+        folder.tap()
+        XCTAssertTrue(app.staticTexts["Episode 1"].waitForExistence(timeout: 10), app.debugDescription)
+        let token = try XCTUnwrap(environment["HOSHI_KV_TOKEN"])
+        try await slowNextDownload(url: url, token: token, key: "videos/v1/files/", seconds: 0.35,
+                                   count: 3, chunkDelay: 0.09)
         download.tap()
-        XCTAssertTrue(upload.waitForExistence(timeout: 30), app.debugDescription)
-        waitUntil(upload, "enabled == true")
+        // iPad exposes both the sheet and the underlying library's transfer row.
+        let cancel = app.buttons.matching(NSPredicate(format: "label == %@", "Cancel transfer of Test Clip")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "Starting a transfer needs no confirmation.")
+        waitUntil(cancel, "value != '0%' AND value != '100%' AND value != 'Queued' AND value != nil")
+        capture(app, "video-downloading")
         app.buttons["Done"].tap()
+        XCTAssertTrue(sync.waitForExistence(timeout: 5), app.debugDescription)
+        let localFolder = app.buttons["video-local-show-test show"]
+        XCTAssertTrue(localFolder.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertFalse(reveal.exists, "A download must never start the player.")
+        capture(app, "video-library-folders")
+        localFolder.tap()
         let movie = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-row-'")).firstMatch
         XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
-        movie.tap()
+        capture(app, "video-local-episodes")
+        sync.tap()
+        XCTAssertTrue(folder.waitForExistence(timeout: 15), app.debugDescription)
+        folder.tap()
+        let play = app.buttons["Play Test Clip"]
+        XCTAssertTrue(play.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(download.exists)
+        capture(app, "video-ready-to-play")
+        play.tap()
         // XCUI can wait for the entire clip to finish while synchronizing animations.
         // Verify the downloaded Japanese track, then seek to the exact translated cue.
         let transcript = app.buttons["video-subtitle-list"]
@@ -116,12 +161,14 @@ final class CloudMangaDownloadUITests: XCTestCase {
         capture(app, "video-downloaded-translation")
     }
 
-    private func slowNextDownload(url: String, token: String, key: String, seconds: Double) async throws {
+    private func slowNextDownload(url: String, token: String, key: String, seconds: Double,
+                                  count: Int = 1, chunkDelay: Double = 0) async throws {
         var request = URLRequest(url: try XCTUnwrap(URL(string: url + "/_test/download_next")))
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["pathPrefix": "/v1/kv/" + key, "firstByteDelay": seconds])
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["pathPrefix": "/v1/kv/" + key, "firstByteDelay": seconds,
+                                                                    "count": count, "chunkDelay": chunkDelay])
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }

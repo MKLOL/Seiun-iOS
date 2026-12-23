@@ -553,9 +553,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
     /// Leaving the app replaces the decoder, which must not turn "finished" into "stopped just before the end".
     @MainActor func testFinishedVideoStartsOverOnTheFirstPlayAfterLeavingTheApp() async throws {
-        let (playback, _, _) = try await playing(seconds: 6)
+        let (playback, movie, library) = try await playing(seconds: 6)
         try await Self.wait(15, "the end") { !playback.intendsToPlay }
         XCTAssertNil(playback.error)
+        let state = try XCTUnwrap(library.states[movie.id])
+        let saved = try XCTUnwrap(VideoProgress.saved(state))
+        XCTAssertGreaterThan(saved.durationMs, 5_000)
+        XCTAssertEqual(saved.positionMs, saved.durationMs)
+        XCTAssertEqual(VideoProgress.resumeTime(state), 0)
         for round in 1...2 {
             let ended = playback.time
             XCTAssertGreaterThan(ended, 3)
@@ -793,6 +798,263 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let other = try await reloaded.translatedLines(for: movie, track: replacement)
         XCTAssertTrue(other.isEmpty, "Translations belong to the exact Japanese source")
     }
+
+    private func catalogueEntry(_ title: String, show: String? = nil, season: Int? = nil,
+                                episode: Int? = nil, bytes: Int = 10) -> BookSyncVideo {
+        let hash = ContentHash.text(title)
+        return BookSyncVideo(id: hash, title: title, container: "mp4", bytes: bytes, digest: hash,
+                             japanese: hash, translated: hash, show: show, season: season, episode: episode)
+    }
+
+    func testBookSyncGroupsLegacyTitlesAndExplicitSeasonsWithoutChangingKeys() throws {
+        let legacy = catalogueEntry("Frieren-e13")
+        let data = try JSONEncoder().encode(legacy)
+        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(original["show"])
+        let old = try JSONDecoder().decode(BookSyncVideo.self, from: data)
+        XCTAssertEqual(old.episodeInfo, VideoEpisode(show: "Frieren", episode: 13))
+        let custom = catalogueEntry("Episode", show: "Frieren", season: 2, episode: 1)
+        let standalone = catalogueEntry("Frieren-e12", show: "")
+        let groups = VideoShowGroup.group([custom, standalone, old, catalogueEntry("FRIEREN S01E03"),
+                                          catalogueEntry("Frieren - 002"), catalogueEntry("A Movie 2026")])
+        XCTAssertEqual(groups.map(\.id), ["frieren", ""])
+        XCTAssertEqual(groups[0].items.map(\.episodeInfo.episode), [2, 3, 13, 1])
+        XCTAssertEqual(Set(groups[1].items.map(\.title)), ["A Movie 2026", "Frieren-e12"])
+        let local = LocalMovie(id: custom.id, title: "Episode", bookmark: Data(), addedAt: Date(),
+                               show: "Frieren", season: 2, episode: 1)
+        XCTAssertEqual(VideoShowGroup.group([local]).first?.id, "frieren")
+        XCTAssertEqual(local.episodeInfo, custom.episodeInfo)
+        var moved = custom
+        moved.show = "Other"
+        XCTAssertEqual(custom.key, moved.key)
+        XCTAssertEqual(custom.partKey(0), moved.partKey(0))
+        XCTAssertEqual(custom.sourceKey, moved.sourceKey)
+        XCTAssertEqual(custom.translationKey, moved.translationKey)
+        XCTAssertTrue(standalone.isValid)
+        for invalid in ["\n", "Leading ", "Trailing\u{7F}mark", String(repeating: "空", count: 86)] {
+            XCTAssertFalse(catalogueEntry("Any", show: invalid).isValid)
+        }
+        XCTAssertFalse(catalogueEntry("Any", show: "", episode: 1).isValid)
+        XCTAssertFalse(catalogueEntry("Any", show: "Name", season: -1).isValid)
+        XCTAssertFalse(catalogueEntry("Any", show: "Name", episode: 10_000).isValid)
+    }
+
+    @MainActor func testBookSyncNextEpisodeUsesUninstalledHistoryAndRespectsLaterRewinds() async throws {
+        let files = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: files) }
+        let library = VideoLibraryStore(directory: files)
+        let episodes = (12...16).map { catalogueEntry("Frieren-e\($0)") }
+        let id = episodes[1].id
+        let kv = MemoryVideoKV(), store = BookSyncVideoStore(transport: kv)
+        let key = VideoProgress.prefix + id + "/"
+        func seed(_ writer: String, time: Int64, at: Int64) async throws {
+            let value = VideoProgress(positionMs: time, durationMs: 1_470_000, updatedAtMs: at)
+            _ = try await kv.put(key: key + String(repeating: writer, count: 32) + ".json",
+                                 contentType: "application/json", body: JSONEncoder().encode(value))
+        }
+        try await seed("a", time: 1_470_000, at: 1)
+        try await seed("b", time: 783_599, at: 2)
+        try await seed("c", time: 1_480_000, at: 3)
+        let watched = try await store.watched(episodes)
+        XCTAssertEqual(watched[id]?.positionMs, 783_599)
+        XCTAssertNil(library.states[id])
+        XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [], watched: watched)?.id, id)
+        XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [id, episodes[4].id], watched: watched)?.episodeInfo.episode, 14)
+        XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [id], watched: [:])?.episodeInfo.episode, 12)
+        try await seed("a", time: 1_450_000, at: 4)
+        let finished = try await store.watched(episodes)
+        XCTAssertEqual(library.suggestedEpisode(in: episodes, installed: [], watched: finished)?.episodeInfo.episode, 14)
+        XCTAssertNil(library.suggestedEpisode(in: episodes, installed: Set(episodes.suffix(3).map(\.id)), watched: finished))
+        XCTAssertNil(library.suggestedEpisode(in: [catalogueEntry("Film")], installed: [], watched: [:]))
+    }
+
+    func testBookSyncCatalogueRefreshReadsOnlyChangedMetadataAndRespectsAccounts() async throws {
+        let cloud = MemoryVideoKV()
+        let account = UUID().uuidString
+        func add(_ entry: BookSyncVideo) async throws {
+            _ = try await cloud.put(key: entry.key, contentType: "application/json", body: JSONEncoder().encode(entry))
+        }
+        for index in 1...250 { try await add(catalogueEntry("Series-e\(index)")) }
+        let store = BookSyncVideoStore(transport: cloud, account: account)
+        let result = try await store.list()
+        XCTAssertEqual(result.count, 250)
+        var reads = await cloud.readCount
+        XCTAssertEqual(reads, 250)
+        var item = result[0]
+        item.show = "Reassigned"
+        try await add(item)
+        let fresh = try await BookSyncVideoStore(transport: cloud, account: account).list()
+        XCTAssertEqual(fresh.first(where: { $0.id == item.id })?.show, "Reassigned")
+        reads = await cloud.readCount
+        XCTAssertEqual(reads, 251)
+        let other = try await BookSyncVideoStore(transport: cloud).list()
+        reads = await cloud.readCount
+        XCTAssertEqual(reads, 501)
+        XCTAssertEqual(other.count, 250)
+        try await cloud.delete(key: item.key)
+        let removed = try await store.list()
+        XCTAssertFalse(removed.contains(where: { $0.id == item.id }))
+    }
+
+    func testBookSyncBulkCatalogueReads250EpisodesInOneGETAndCachesByAccount() async throws {
+        let cloud = MemoryVideoKV(), account = UUID().uuidString
+        let store = BookSyncVideoStore(transport: cloud, account: account)
+        var rows = [String: String]()
+        let entries = (1...250).map { catalogueEntry("日本語 \"E\($0)\"", show: "日本語", season: 1, episode: $0) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        for item in entries {
+            let raw = try encoder.encode(item)
+            _ = try await cloud.put(key: item.key, contentType: "application/json", body: raw)
+            rows[item.id] = String(decoding: raw, as: UTF8.self)
+        }
+        _ = try await cloud.put(key: BookSyncVideo.catalogueKey, contentType: "application/json", body: encoder.encode(rows))
+        let result = try await store.list()
+        XCTAssertEqual(result, entries)
+        let again = try await BookSyncVideoStore(transport: cloud, account: account).list()
+        XCTAssertEqual(result, again)
+        let reads = await cloud.readKeys
+        XCTAssertEqual(reads, [BookSyncVideo.catalogueKey])
+        _ = try await BookSyncVideoStore(transport: cloud).list()
+        let afterSwitch = await cloud.readKeys
+        XCTAssertEqual(afterSwitch, [BookSyncVideo.catalogueKey, BookSyncVideo.catalogueKey])
+        let downloads = await cloud.downloadKeys
+        XCTAssertTrue(downloads.isEmpty)
+    }
+
+    func testBookSyncBulkCatalogueOnlyUsesExactListedRowsAndValidMetadata() async throws {
+        let cloud = MemoryVideoKV(), store = BookSyncVideoStore(transport: cloud)
+        var rows = [String: String]()
+        let items = (1...7).map { catalogueEntry("A-e\($0)", show: $0 == 6 ? "Invalid " : "Alpha", episode: $0) }
+        for item in items {
+            let raw = try JSONEncoder().encode(item)
+            _ = try await cloud.put(key: item.key, contentType: "application/json", body: raw)
+            rows[item.id] = String(decoding: raw, as: UTF8.self)
+        }
+        rows[items[1].id] = rows[items[1].id]?.replacingOccurrences(of: "Alpha", with: "Gamma") // same byte count
+        rows[items[2].id] = nil
+        await cloud.listSize(111, for: items[3].key)
+        await cloud.listETag("other", for: items[4].key)
+        try await cloud.delete(key: items[6].key)
+        _ = try await cloud.put(key: BookSyncVideo.catalogueKey, contentType: "application/json", body: JSONEncoder().encode(rows))
+        let result = try await store.list()
+        XCTAssertEqual(result, Array(items.prefix(5)))
+        let reads = await cloud.readKeys
+        XCTAssertEqual(reads.first, BookSyncVideo.catalogueKey)
+        XCTAssertEqual(Set(reads.dropFirst()), Set(items[1...4].map(\.key)))
+    }
+
+    func testBookSyncBrokenMissingOrOversizedCatalogueCannotHideVideos() async throws {
+        let item = catalogueEntry("A-e1")
+        for (index, payload) in [Data("{".utf8), Data("{}".utf8), Data(repeating: 0, count: BookSyncVideo.catalogueLimit + 1)].enumerated() {
+            let cloud = MemoryVideoKV(), store = BookSyncVideoStore(transport: cloud)
+            _ = try await cloud.put(key: item.key, contentType: "application/json", body: JSONEncoder().encode(item))
+            _ = try await cloud.put(key: BookSyncVideo.catalogueKey, contentType: "application/json", body: payload)
+            if index == 1 { await cloud.failRead(BookSyncVideo.catalogueKey) }
+            let result = try await store.list()
+            XCTAssertEqual(result, [item])
+            let reads = await cloud.readKeys
+            XCTAssertEqual(reads, index == 2 ? [item.key] : [BookSyncVideo.catalogueKey, item.key])
+        }
+    }
+
+    func testBookSyncPartialHistorySurvivesOneBadGETButOutageIsReported() async throws {
+        let kv = MemoryVideoKV(), store = BookSyncVideoStore(transport: kv)
+        let episodes = [catalogueEntry("Show-e1"), catalogueEntry("Show-e2")]
+        let history = VideoProgress(positionMs: 5000, durationMs: 6000, updatedAtMs: 1000)
+        let keys = episodes.map { VideoProgress.prefix + $0.id + "/" + String(repeating: "a", count: 32) + ".json" }
+        for key in keys { _ = try await kv.put(key: key, contentType: "application/json", body: JSONEncoder().encode(history)) }
+        await kv.failRead(keys[0])
+        let result = try await store.watched(episodes)
+        XCTAssertEqual(result, [episodes[1].id: history])
+        await kv.failRead(keys[1])
+        do {
+            _ = try await BookSyncVideoStore(transport: kv).watched(episodes)
+            XCTFail("An outage must not make watched shows look new.")
+        } catch let error as URLError { XCTAssertEqual(error.code, .badServerResponse) }
+    }
+
+    func testBookSyncProgressUsesActualPartBytesAndIgnoresUnrelatedTransfers() {
+        let size = BookSyncVideo.partBytes
+        let item = catalogueEntry("Video", bytes: size + size / 2)
+        func sample(_ key: String, _ done: Int, _ upload: Bool = false) -> Double? {
+            item.downloadFraction(.init(key: key, uploading: upload, completed: Int64(done), total: -1))
+        }
+        XCTAssertEqual(sample(item.partKey(0), size / 2), 1.0 / 3)
+        XCTAssertEqual(sample(item.partKey(0), size), 2.0 / 3)
+        XCTAssertEqual(sample(item.partKey(1), size / 8), 0.75)
+        XCTAssertEqual(sample(item.partKey(1), size), 1)
+        XCTAssertNil(sample(item.partKey(2), size))
+        XCTAssertNil(sample(item.sourceKey, size))
+        XCTAssertNil(sample(item.partKey(0), size, true))
+        XCTAssertNil(sample(catalogueEntry("Different").partKey(0), size))
+    }
+
+
+    @MainActor func testBookSyncShowUploadResumeAndReinstallKeepBothLibrariesConsistent() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Episode.mp4")
+        let source = folder.appendingPathComponent("Episode.ja.srt")
+        let translation = folder.appendingPathComponent("Episode.translated.srt")
+        let notes = "1\n00:00:00,200 --> 00:00:02,800\nLocal notes"
+        try Data(repeating: 4, count: BookSyncVideo.partBytes).write(to: video)
+        let staging = folder.appendingPathComponent("Staging")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        let partial = staging.appendingPathComponent("episode.mp4")
+        try fm.copyItem(at: video, to: partial)
+        for (url, suffix) in [(video, [1, 2, 3]), (partial, [0])] {
+            let file = try FileHandle(forWritingTo: url)
+            try file.seekToEnd()
+            try file.write(contentsOf: Data(suffix.map(UInt8.init)))
+            try file.close()
+        }
+        try Self.subtitles.write(to: source, atomically: true, encoding: .utf8)
+        try notes.write(to: translation, atomically: true, encoding: .utf8)
+        let original = VideoLibraryStore(directory: folder.appendingPathComponent("Original"))
+        let added = await original.importURLs([video, source, translation])
+        let movie = try XCTUnwrap(added)
+        let files = try await original.transferSource(for: movie)
+        let kv = MemoryVideoKV(), store = BookSyncVideoStore(transport: kv)
+        let episode = VideoEpisode(show: "A Show", season: 2, episode: 14)
+        let entry = try await store.upload(files, episode: episode) { _ in }
+        try original.assignEpisode(entry, to: movie)
+        XCTAssertEqual(VideoLibraryStore(directory: original.root).movies.first?.episodeInfo, episode)
+        let listed = try await store.list()
+        XCTAssertEqual(listed, [entry])
+        XCTAssertEqual(listed.first?.episodeInfo, episode)
+
+        let resumed = try await store.download(entry, to: staging) { _ in }
+        let requested = await kv.downloadKeys
+        XCTAssertEqual(requested, [entry.partKey(1)], "Resuming must skip completed parts and discard a torn tail.")
+        let destination = VideoLibraryStore(directory: folder.appendingPathComponent("Destination"))
+        try await destination.install(resumed) { true }
+        let reopened = VideoLibraryStore(directory: destination.root)
+        XCTAssertEqual(reopened.movies.first?.episodeInfo, episode)
+        let local = try XCTUnwrap(reopened.movies.first)
+        let track = try XCTUnwrap(reopened.track(for: local))
+        let translations = try await reopened.translatedLines(for: local, track: track)
+        XCTAssertEqual(translations[track.cues[0].id], "Local notes")
+        let next = VideoEpisode(show: "Reassigned", season: 1, episode: 3)
+        let changed = try await store.upload(files, episode: next) { _ in }
+        XCTAssertEqual(entry.partKey(0), changed.partKey(0))
+        try reopened.applyEpisodes([changed])
+        XCTAssertEqual(VideoLibraryStore(directory: reopened.root).movies.first?.episodeInfo, next)
+        let preserved = try reopened.resolve(local)
+        XCTAssertEqual(try ContentHash.movie(at: preserved), movie.id)
+        let bad = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: bad) }
+        try fm.createDirectory(at: bad, withIntermediateDirectories: true)
+        let badVideo = bad.appendingPathComponent("episode.mp4")
+        try Data(repeating: 0, count: entry.bytes).write(to: badVideo)
+        do {
+            _ = try await store.download(entry, to: bad) { _ in }
+            XCTFail("A corrupt previous attempt must never reach installation.")
+        } catch VideoTransferError.invalid {}
+        XCTAssertFalse(fm.fileExists(atPath: badVideo.path))
+    }
+
 
     @MainActor func testBookSyncRepairsMissingMediaAfterDeviceRestoreWithoutLosingStudyData() async throws {
         let fm = FileManager.default
@@ -1222,7 +1484,13 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     private var offline = false
     private var slow = false
     private var delayNextWrite = false
-    private(set) var readCount = 0
+    private(set) var readKeys = [String]()
+    var readCount: Int { readKeys.count }
+    private var brokenReads = Set<String>()
+    private var sizes = [String: Int]()
+    func failRead(_ key: String) { brokenReads.insert(key) }
+    func listSize(_ size: Int, for key: String) { sizes[key] = size }
+    func listETag(_ etag: String, for key: String) { etags[key] = etag }
     private(set) var writeCount = 0
     func setOffline(_ value: Bool) { offline = value }
     func slowList() { slow = true }
@@ -1245,10 +1513,13 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
         try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL))
     }
     func get(key: String) async throws -> HttpSyncKvFetched? {
-        readCount += 1
+        readKeys.append(key)
+        if brokenReads.contains(key) { throw URLError(.badServerResponse) }
         return bodies[key].map { .init(body: $0, contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data($0)) }
     }
+    private(set) var downloadKeys = [String]()
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
+        downloadKeys.append(key)
         guard let body = bodies[key] else { return nil }
         try body.write(to: targetURL)
         return .init(contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data(body))
@@ -1256,7 +1527,7 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
         if slow { await Task { try? await Task.sleep(for: .milliseconds(600)) }.value }
         return .init(keys: etags.filter { $0.key.hasPrefix(prefix ?? "") }
-            .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: bodies[$0.key]?.count) })
+            .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: sizes[$0.key] ?? bodies[$0.key]?.count) })
     }
     func delete(key: String) async throws { bodies[key] = nil; etags[key] = nil }
 }
@@ -1484,5 +1755,131 @@ nonisolated final class VideoPositionSyncTests: XCTestCase {
         let start = ContinuousClock.now
         await library.progressSync.beforeOpening(library, id: id, budget: .milliseconds(40))
         XCTAssertLessThan(start.duration(to: .now), .milliseconds(400))
+    }
+}
+
+/// Exercise the same persistent queue the two video screens share. A synchronous
+/// main-actor turn lets us test cancellation and relaunch before a request is sent.
+nonisolated final class VideoTransferQueueTests: XCTestCase {
+    @MainActor private final class Account {
+        var current = HttpSyncConfig(baseURL: "https://library.invalid", token: "queue-private-credential")
+        let kv = MemoryVideoKV()
+        func queue() -> VideoTransfers {
+            VideoTransfers(connection: { self.current }, clientFor: { _, _ in self.kv })
+        }
+    }
+
+    private func clip(_ digit: Character) -> BookSyncVideo {
+        let key = String(repeating: digit, count: 64)
+        return BookSyncVideo(id: key, title: "Show-e\(digit)", container: "mp4", bytes: 123,
+                             digest: key, japanese: key, translated: key)
+    }
+
+    @MainActor private func library() throws -> VideoLibraryStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return VideoLibraryStore(directory: root)
+    }
+
+    @MainActor func testQueueDeduplicatesRestoresAndCancelsWithoutPlayback() throws {
+        let account = Account(), library = try library()
+        let queue = account.queue()
+        queue.connect(library)
+        let a = clip("1"), b = clip("2")
+        for item in [a, a, b] { queue.enqueue(.download(item), in: library) }
+        XCTAssertEqual(queue.jobs.map(\.movieID), [a.id, b.id])
+        let index = library.root.appendingPathComponent("BookSyncDownloads/queue.json")
+        let bytes = try Data(contentsOf: index)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(account.current.token))
+        let restored = account.queue()
+        restored.connect(library)
+        XCTAssertEqual(queue.jobs.map(\.id), restored.jobs.map(\.id))
+        restored.cancel(try XCTUnwrap(restored.jobs.first), in: library)
+        XCTAssertEqual(restored.jobs.map(\.movieID), [b.id])
+        restored.cancel(try XCTUnwrap(restored.jobs.first), in: library)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path))
+        XCTAssertNil(library.requestedPlayback)
+        for job in queue.jobs { queue.cancel(job, in: library) }
+    }
+
+    @MainActor func testRestoredQueueSkipsInstalledVideoButStillRepairsMissingMedia() async throws {
+        let account = Account(), first = try library(), item = clip("3")
+        let queue = account.queue()
+        queue.connect(first)
+        queue.enqueue(.download(item), in: first)
+        let index = first.root.appendingPathComponent("BookSyncDownloads/queue.json")
+        let saved = try Data(contentsOf: index)
+        queue.cancel(try XCTUnwrap(queue.jobs.first), in: first)
+        let media = first.root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        let copy = media.appendingPathComponent(item.id + ".mp4")
+        try Data([1, 2, 3]).write(to: copy)
+        // Simulate a process exit after installing the files and before retiring the job.
+        try saved.write(to: index)
+        let reopened = VideoLibraryStore(directory: first.root)
+        XCTAssertEqual(reopened.movies.first?.id, item.id)
+        let restored = account.queue()
+        restored.connect(reopened)
+        for _ in 0..<100 where !restored.jobs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(restored.jobs.isEmpty)
+        XCTAssertTrue(restored.failures.isEmpty)
+        let reads = await account.kv.readCount
+        XCTAssertEqual(reads, 0, "The downloaded copy is already present.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path))
+        try FileManager.default.removeItem(at: copy)
+        restored.enqueue(.download(item), in: reopened)
+        for _ in 0..<100 where !restored.jobs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let after = await account.kv.readCount
+        XCTAssertGreaterThan(after, 0, "A missing local copy must still request the bundle.")
+    }
+
+    @MainActor func testRefreshPersistsShowOnExistingCopyAndDiscardsOldAccountResponse() async throws {
+        let account = Account(), first = try library(), queue = account.queue()
+        var item = clip("4")
+        let media = first.root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        let copy = media.appendingPathComponent(item.id + ".mp4")
+        try Data([1]).write(to: copy)
+        let library = VideoLibraryStore(directory: first.root)
+        item.show = "New home"
+        item.season = 2
+        item.episode = 4
+        _ = try await account.kv.put(key: item.key, contentType: "application/json", body: JSONEncoder().encode(item))
+        await queue.refresh(library)
+        XCTAssertNil(queue.listingError)
+        XCTAssertEqual(library.movies.first?.episodeInfo, item.episodeInfo)
+        XCTAssertEqual(VideoLibraryStore(directory: first.root).movies.first?.episodeInfo, item.episodeInfo)
+        item.show = "Signed out"
+        _ = try await account.kv.put(key: item.key, contentType: "application/json", body: JSONEncoder().encode(item))
+        await account.kv.slowList()
+        let request = Task { await queue.refresh(library) }
+        for _ in 0..<100 where !queue.refreshing { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(queue.refreshing)
+        account.current = HttpSyncConfig(baseURL: account.current.baseURL, token: "other-library", generation: 1)
+        queue.connect(library)
+        await request.value
+        XCTAssertTrue(queue.remote.isEmpty)
+        XCTAssertEqual(VideoLibraryStore(directory: first.root).movies.first?.show, "New home")
+        XCTAssertEqual(try Data(contentsOf: copy), Data([1]))
+        let downloads = await account.kv.downloadKeys
+        XCTAssertTrue(downloads.isEmpty)
+    }
+
+    @MainActor func testAccountSwitchCancelsQueuedTransfersAndDoesNotImportTheOldQueue() throws {
+        let account = Account(), library = try library()
+        let queue = account.queue()
+        queue.connect(library)
+        queue.enqueue(.download(clip("1")), in: library)
+        queue.enqueue(.download(clip("2")), in: library)
+        account.current = HttpSyncConfig(baseURL: account.current.baseURL, token: "different", generation: 1)
+        queue.enqueue(.download(clip("3")), in: library)
+        XCTAssertEqual(queue.jobs.count, 2, "A stale row cannot start requests on the other account.")
+        let restored = account.queue()
+        restored.connect(library)
+        XCTAssertTrue(restored.jobs.isEmpty)
+        queue.connect(library)
+        XCTAssertTrue(queue.jobs.isEmpty)
+        XCTAssertTrue(library.movies.isEmpty)
     }
 }

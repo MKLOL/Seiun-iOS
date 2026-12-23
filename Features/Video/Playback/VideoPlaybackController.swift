@@ -530,7 +530,12 @@ final class VideoPlaybackController: NSObject {
             } else {
                 let ended = hasStarted && (duration > 0 || videoSize != .zero)
                 // The paused preview shown after leaving the app can stop at any place, not only at the end.
-                if !needsFreshPlaybackAfterRecovery { reachedEnd = ended }
+                if !needsFreshPlaybackAfterRecovery {
+                    reachedEnd = ended
+                    // VLC's last sample can precede the final frame. Preserve completion in
+                    // Book Sync and only restart at zero when the viewer chooses to replay.
+                    if ended, wantsPlayback, duration > 0, time >= duration - 2 { time = duration }
+                }
                 finishPlayback(failed: !ended)
             }
             return
