@@ -195,7 +195,9 @@ nonisolated final class UsageLog: @unchecked Sendable {
               historyCalendar: Calendar = StatisticsZone.historyCalendar) async -> (events: [UsageEvent], firstDayKey: String?) {
         let cutover = ReadingDay.travelCutover(resetHour: resetHour, historyCalendar: historyCalendar)
         return await withCheckedContinuation { continuation in
-            queue.async { [self] in
+            // Statistics is on screen and waits for this. The log's own priority is for events that
+            // nobody waits for: on a busy device today's activity came seconds after the rest.
+            queue.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
                 var folders: [(URL, String)] = [(directory, "local")]
                 let devices = directory.appendingPathComponent("devices")
                 for folder in (try? FileManager.default.contentsOfDirectory(at: devices, includingPropertiesForKeys: nil)) ?? [] where Self.validDevice(folder.lastPathComponent) {
