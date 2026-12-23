@@ -74,8 +74,11 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(reveal.waitForExistence(timeout: 60), app.debugDescription)
         XCTAssertTrue(wait { play.label == "Pause" && reveal.isHittable })
         XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
+        // The cover display of a folded Duo keeps a column beside the app for the clock.
+        let available = app.buttons["video-tap-toggle"].frame.width
+        XCTAssertGreaterThan(available, app.windows.firstMatch.frame.width * 0.8)
         XCTAssertGreaterThanOrEqual(subtitle.frame.width + reveal.frame.width + 8,
-                                    min(452, app.windows.firstMatch.frame.width) - 42,
+                                    min(452, available) - 42,
                                     "Use available width for subtitles and their translation button")
         XCTAssertTrue(wait { abs(subtitle.frame.midY - reveal.frame.midY) < 3
             && reveal.frame.minX > subtitle.frame.midX && app.frame.contains(reveal.frame) },
