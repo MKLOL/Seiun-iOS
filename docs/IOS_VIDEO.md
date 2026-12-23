@@ -124,12 +124,11 @@ The app leaves linked drives and existing video copies alone.
 | Opened files | `Features/Video/Library/VideoOpenedFile.swift`, `HoshiReader-Info.plist` | Decides whether a file handed to the app is for Video or for the bookshelf. The document types and the declarations for MKV, WebM, SRT, ASS and WebVTT are Hoshi Video's. |
 | Turning | `VideoOrientation` in `Features/Video/Player/VideoPlayerChrome.swift` | The app delegate asks it which way the device may turn: upright only on an iPhone unless a player is on screen, every way on an iPad. Leaving the player sideways turns the app upright again. |
 
-The file layout and `library.json` format are the ones Hoshi Video uses, so a library can be moved
-across later without conversion.
+The file layout and `library.json` format are the ones Hoshi Video used.
 
-## Other Hoshi Video features
+## What Hoshi Video had
 
-Hoshi Video has these and the reader's Video tab does not:
+Hoshi Video is retired. It had these and the Video tab does not:
 
 - Study statistics and the streak. Watching and lookups in Video are not counted anywhere.
 - Automatic translation requests and image translation.
@@ -157,6 +156,8 @@ Hoshi Video has these and the reader's Video tab does not:
 The default checks run with generated files. `VideoTestClip` (Debug only) writes a short grey H.264 clip.
 
 - `Libraries/ViewerCore`: `tools/test-viewer-core.sh`, which builds the shared core for the Mac and runs `swift test`.
+- `tools/subtitles`: `python3 tools/subtitles/test_check_subtitles.py`. `seiun-srt.sh` there checks a translated file with
+  the import code of the app. Its README describes the format.
 - `Tests/Integration/VideoPlaybackTests.swift`: adds a generated clip and subtitle file to a
   throwaway library and plays it through VLC inside the app: duration, subtitle lines, pause, seek,
   saved delay and speed, reopening, and removal that deletes the copy and leaves the source.
