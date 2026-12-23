@@ -15,14 +15,12 @@ the text. When you meet a word you don't know, tap it to see what it means and s
 It is free and open source. Once your dictionaries are downloaded, looking up words works offline.
 There is also an [Android app](https://github.com/MKLOL/Hoshi-Reader-Android).
 
-<!-- SCREENSHOTS A: uncomment when the files exist.
 <p align="center">
   <img src="Pictures/readme/library.jpg" alt="The library with manga and books" width="165">
   <img src="Pictures/readme/manga-lookup.jpg" alt="A word looked up in a manga speech bubble" width="165">
   <img src="Pictures/readme/book-vertical.jpg" alt="A book with vertical text and a dictionary card" width="165">
   <img src="Pictures/readme/podcast-read-along.jpg" alt="A transcript that follows a recording" width="165">
 </p>
--->
 
 [Get the app](#get-the-app) · [First steps](#first-steps) · [What's new](docs/CHANGELOG.md)
 
@@ -56,11 +54,9 @@ glossary, so you can try all this right away.
 
 [More about video](docs/IOS_VIDEO.md)
 
-<!-- SCREENSHOTS B: uncomment when the file exists.
 <p align="center">
   <img src="Pictures/readme/video-lookup.jpg" alt="A word looked up in the subtitles of a paused video on an iPad" width="560">
 </p>
--->
 
 ### Listen to podcasts and recordings
 
@@ -98,11 +94,9 @@ glossary, so you can try all this right away.
   weeks and months.
 - Turn on iCloud to add up your reading on all your Apple devices.
 
-<!-- SCREENSHOTS C: uncomment when the file exists.
 <p align="center">
-  <img src="Pictures/readme/statistics.jpg" alt="Reading streak and statistics on an iPad" width="560">
+  <img src="Pictures/readme/statistics.jpg" alt="Today's reading, repeated words and the reading streak on an iPad" width="400">
 </p>
--->
 
 ## Get the app
 
@@ -125,6 +119,10 @@ Two more things are optional, both under **Settings → About → Private access
 - **Private library:** with an access token for a Book Sync library, your books, reading positions,
   statistics and settings stay the same on all your devices, including Android. You can also upload
   videos, back up recordings and, if the library offers them, listen to podcast lessons.
+
+## Problems and ideas
+
+Found a bug or missing something? [Open an issue](https://github.com/MKLOL/Seiun-iOS/issues).
 
 ## Privacy
 
@@ -165,6 +163,9 @@ Seiun is a fork of [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) by **
 reader, popup dictionary, audiobooks and much of the app's design come from there. Thank you. Some
 features follow [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android) by
 **HuangAntimony**.
+
+The screenshots show works by other people that may be shared. See
+[their authors and licenses](Pictures/readme/CREDITS.md).
 
 ### Libraries
 
