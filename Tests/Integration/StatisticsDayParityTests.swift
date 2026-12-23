@@ -375,6 +375,12 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertTrue(result.exchanged)
         uploaded = try await seconds(); XCTAssertEqual(uploaded, 1_000)
         try await assertQuiet("the upload that waited")
+
+        // One book on its own is exchanged without the server's listing.
+        try ReadingStatisticsStore.save([row("2026-10-04", seconds: 50)], root: root, scheduleSync: false)
+        result = try await exchange(listed: false)
+        XCTAssertTrue(result.exchanged, "new reading, without a listing")
+        uploaded = try await seconds(); XCTAssertEqual(uploaded, 1_050)
     }
     @MainActor func testAndroidMonthlyShardsCountRemoteOnlyAndDeletedBooks() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
