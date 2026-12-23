@@ -44,6 +44,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         config.setURLSchemeHandler(ReaderFontHandler(), forURLScheme: "hoshi-font")
         config.userContentController.add(context.coordinator, name: "textSelected")
         config.userContentController.add(context.coordinator, name: "restoreCompleted")
+        config.userContentController.add(context.coordinator, name: "openAgain")
         config.userContentController.add(context.coordinator, name: "selectionState")
         config.userContentController.add(context.coordinator, name: "sentenceTranslate")
         config.userContentController.add(context.coordinator, name: "imageTapped")
@@ -164,6 +165,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         coordinator.webView = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "textSelected")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "restoreCompleted")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "openAgain")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "selectionState")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sentenceTranslate")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "imageTapped")
@@ -236,6 +238,11 @@ struct ScrollReaderWebView: UIViewRepresentable {
                         parent.onImageTapped(target)
                     }
                 }
+                return
+            }
+            if message.name == "openAgain" {
+                // The book's style sheet lays its text out in other blocks at the new size.
+                if message.body as? Int == layout, let webView = message.webView { openChapterAgain(webView) }
                 return
             }
             if message.name == "restoreCompleted" {
@@ -340,15 +347,15 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 laidOutSize = parent.viewSize
                 return
             }
-            reloadLostPage(webView)
+            openChapterAgain(webView)
         }
         
         @objc private func readerBecameVisible() {
             guard let webView, LostPageRecovery.isVisible(webView) else { return }
-            if recovery.becameVisible() { reloadLostPage(webView) } else { layOutAgain() }
+            if recovery.becameVisible() { openChapterAgain(webView) } else { layOutAgain() }
         }
         
-        private func reloadLostPage(_ webView: WKWebView) {
+        private func openChapterAgain(_ webView: WKWebView) {
             guard let url = currentURL else { return }
             pendingProgress = parent.bridge.progress
             pendingFragment = parent.bridge.fragment
@@ -386,7 +393,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
             guard !waitsForForeground else { return }
             laidOutSize = size
             // There is no page left to lay out. A new size is a reason to try it once more.
-            guard !isLost else { return reloadLostPage(webView) }
+            guard !isLost else { return openChapterAgain(webView) }
             isInPlace = false
             fadesIn = false
             layout += 1

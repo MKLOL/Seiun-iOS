@@ -449,8 +449,11 @@ window.hoshiReader = {
         if (!this.isOpen) return;
         await this.viewportSettled();
         if (this.layout !== layout) return;
-        window.hoshiTextLayout?.resize(this);
-        this.showPendingPlace();
+        let openAgain = false;
+        try { openAgain = window.hoshiTextLayout?.resize(this) === true; }
+        catch (error) { console.error('hoshiTextLayout', error); }
+        if (openAgain) window.webkit.messageHandlers.openAgain.postMessage(layout);
+        else this.showPendingPlace();
     },
     
     // Where to go once the chapter is laid out. A jump asked for until then replaces it.

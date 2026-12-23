@@ -411,10 +411,11 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             let value = try await page().callAsyncJavaScript("""
                 const root = document.documentElement, body = document.body, picture = document.querySelector('img')?.getBoundingClientRect();
                 const breaks = Array.from(document.querySelectorAll('.hoshi-sentence-page-break, .hoshi-sentence-block-break'));
-                const all = Array.from(document.querySelectorAll('body *'));
+                const all = Array.from(document.querySelectorAll('body *')), words = Array.from(document.querySelectorAll('.hoshi-word'));
                 return JSON.stringify({ window: hoshiReader.viewportSize(), root: [root.scrollWidth, root.scrollHeight], body: [body.scrollWidth, body.scrollHeight],
                     scroll: [body.scrollLeft, body.scrollTop, scrollX, scrollY].map(Math.round), picture: picture && [picture.width, picture.height].map(Math.round),
                     breaks: breaks.map(b => all.indexOf(b)),
+                    words: [words.length, words.reduce((lines, word) => lines + word.getClientRects().length, 0)],
                     smaller: Array.from(document.querySelectorAll('.hoshi-word')).filter(word => word.style.fontSize).map(word => Math.round(parseFloat(word.style.fontSize) * 10)) });
                 """, arguments: [:], in: nil, contentWorld: .page)
             return try XCTUnwrap(value as? String) + " place \(try await place())"
@@ -794,84 +795,82 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
-    /// A poem whose style sheet gives every line a block of its own on a wide page.
+    /// A poem whose style sheet gives every line a block of its own on a wide page. The word 朝日
+    /// stands across the end of a line, so it is one word only while the lines run on.
     private static let poem: String = {
-        let line = "<span class=\"line\">春の朝の光が静かな部屋に差し込んで、</span>"
+        let line = "<span class=\"line\">日が山の上に昇る静かな春の朝</span>"
         return "<style>@media (min-width: 600px) { .line { display: block; } }</style>"
             + (1...30).map { "<p>\($0)、" + String(repeating: line, count: 9) + "と、猫が言った。</p>" }.joined()
     }()
 
-    /// A book's own style sheet can lay out its text in other blocks for a wide page. The
-    /// sentences, and with them the page breaks, then begin elsewhere.
+    /// A book's own style sheet can lay out its text in other blocks for a wide page. Its words and
+    /// sentences, and with them the lines and page breaks, then end elsewhere.
     @MainActor func testAFoldFollowsABookThatLaysItsTextOutDifferentlyOnAWidePage() async throws {
         let folded = CGSize(width: 390, height: 760), unfolded = CGSize(width: 900, height: 640)
-        for vertical in [false, true] {
-            let reader = try await OpenBook(chapters: [Self.poem], continuous: false, vertical: vertical, size: folded)
+        for (continuous, vertical) in [(false, true), (false, false), (true, true), (true, false)] {
+            let name = "\(continuous ? "scrolling" : "paged") \(vertical ? "vertical" : "horizontal")"
+            let reader = try await OpenBook(chapters: [Self.poem], continuous: continuous, vertical: vertical, size: folded)
             var closed = false
             defer { if !closed { reader.close() } }
-            for _ in 0..<4 { try await reader.turnPage() }
+            if continuous { try await reader.scroll(views: 4) } else { for _ in 0..<4 { try await reader.turnPage() } }
             let saved = reader.model.currentProgress
             try await reader.resize(unfolded)
             let wide = try await reader.appearance()
             try await reader.resize(folded)
             let narrow = try await reader.appearance()
             let preserved = try await reader.page().evaluateJavaScript("hoshiTextLayout.textPreserved") as? Bool
-            XCTAssertEqual(preserved, true, "the text itself must not change")
-            XCTAssertEqual(reader.model.currentProgress, saved, "a fold is not reading")
+            XCTAssertEqual(preserved, true, "\(name): the text itself must not change")
+            XCTAssertEqual(reader.model.currentProgress, saved, "\(name): a fold is not reading")
             reader.close(deletingBook: false); closed = true
 
+            var words: [String] = []
             for (size, refitted) in [(unfolded, wide), (folded, narrow)] {
-                let opened = try await OpenBook(reopening: reader.root, continuous: false, vertical: vertical, size: size)
+                let opened = try await OpenBook(reopening: reader.root, continuous: continuous, vertical: vertical, size: size)
                 let fresh = try await opened.appearance()
+                words.append(try XCTUnwrap(fresh.firstMatch(of: /"words":\[[^\]]*\]/).map { String($0.output) }, fresh))
                 opened.close(deletingBook: false)
-                XCTAssertEqual(refitted, fresh, "\(vertical ? "vertical" : "horizontal"), \(Int(size.width)) wide: unlike the same book opened at this size")
+                XCTAssertEqual(refitted, fresh, "\(name), \(Int(size.width)) wide: unlike the same book opened at this size")
             }
+            XCTAssertNotEqual(words[0], words[1], "\(name): the poem's words end elsewhere on a wide page, or this proves nothing")
             try? FileManager.default.removeItem(at: reader.root)
         }
     }
 
-    /// Finding the sentences again must leave each translation button inside its own, and every
-    /// piece of text with a known place: bookmarks, highlights and lookups count from it.
-    @MainActor func testTranslationButtonsStayInTheirSentencesWhenAFoldFindsOthers() async throws {
+    /// A chapter opened again for its new size has its translation buttons in their sentences.
+    @MainActor func testTranslationButtonsAreBackWhenAFoldOpensTheChapterAgain() async throws {
         let folded = CGSize(width: 390, height: 760), unfolded = CGSize(width: 900, height: 640)
-        func addButtons(to reader: OpenBook) async throws {
-            let count = try await reader.page().callAsyncJavaScript("""
-                const { chars } = hoshiTranslations.scanChapter(), anchors = [];
-                let start = 0;
-                chars.forEach((character, index) => {
-                    if (character !== 'た') return;
-                    anchors.push({ id: String(index), start, len: index + 1 - start, text: chars.slice(start, index + 1).join('') });
-                    start = index + 1;
-                });
-                return hoshiTranslations.apply(anchors);
-                """, arguments: [:], in: nil, contentWorld: .page) as? Int
-            XCTAssertEqual(count, 30)
-        }
-        func content(of reader: OpenBook) async throws -> String {
-            let value = try await reader.page().callAsyncJavaScript("""
-                const walker = hoshiReader.createWalker();
-                let count = 0, node;
-                while ((node = walker.nextNode())) {
-                    if (node.length && hoshiReader.nodeStartOffsets.get(node) !== count) return 'unknown place: ' + node.textContent;
-                    count += hoshiReader.countChars(node.textContent);
-                }
-                return document.body.innerHTML.replaceAll(' class=""', '').replaceAll(/ hoshi-sentence-(page|block)-break(-host)?/g, '');
-                """, arguments: [:], in: nil, contentWorld: .page)
-            return try XCTUnwrap(value as? String)
-        }
         let reader = try await OpenBook(chapters: [Self.poem], continuous: false, vertical: false, size: folded)
-        var closed = false
-        defer { if !closed { reader.close() } }
-        try await addButtons(to: reader)
+        defer { reader.close() }
+        let anchors = try await reader.page().callAsyncJavaScript("""
+            const { chars } = hoshiTranslations.scanChapter(), anchors = [];
+            let start = 0;
+            chars.forEach((character, index) => {
+                if (character !== 'た') return;
+                anchors.push({ id: String(index), start, len: index + 1 - start, text: chars.slice(start, index + 1).join('') });
+                start = index + 1;
+            });
+            return JSON.stringify(anchors);
+            """, arguments: [:], in: nil, contentWorld: .page) as? String
+        let bridge = reader.model.bridge
+        bridge.updateState(url: try XCTUnwrap(bridge.chapterURL), progress: reader.model.currentProgress, sentenceAnchors: try XCTUnwrap(anchors))
         try await reader.resize(unfolded)
-        let refitted = try await content(of: reader)
-        reader.close(deletingBook: false); closed = true
-        let opened = try await OpenBook(reopening: reader.root, continuous: false, vertical: false, size: unfolded)
-        defer { opened.close() }
-        try await addButtons(to: opened)
-        let fresh = try await content(of: opened)
-        XCTAssertTrue(fresh.contains("hoshi-tl") && fresh.contains("hoshi-sentence-end"), fresh)
-        XCTAssertEqual(refitted, fresh)
+        let buttons = try await reader.page().callAsyncJavaScript("""
+            return Array.from(document.querySelectorAll('.hoshi-tl')).filter(button => button.closest('p').textContent.trim().startsWith(
+                String(Array.from(document.querySelectorAll('.hoshi-tl')).indexOf(button) + 1) + '、')).length;
+            """, arguments: [:], in: nil, contentWorld: .page) as? Int
+        XCTAssertEqual(buttons, 30)
+    }
+
+    /// The page stays hidden until it stands at its place, so nothing that goes wrong while the
+    /// text is fitted may keep it from getting there.
+    @MainActor func testAPageIsShownAfterAFoldThatCouldNotFitItsText() async throws {
+        for continuous in [false, true] {
+            let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: continuous, vertical: false, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            _ = try await reader.page().evaluateJavaScript("hoshiTextLayout.resize = () => { throw new Error('fixture'); }; 0")
+            try await reader.resize(CGSize(width: 900, height: 640))
+            XCTAssertEqual(try reader.page().alpha, 1, continuous ? "scrolling" : "paged")
+        }
     }
 
     /// When a page of vertical text gets wider, WebKit can leave its document scrolled sideways by
