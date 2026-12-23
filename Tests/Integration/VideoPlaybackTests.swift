@@ -93,9 +93,16 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(try parts(study.replacingOccurrences(of: "\n", with: "\r\n"), reply).rows, ["Word Reading", "今日 きょう", "は は"])
         // Code keeps its lines as they are, and a table after it is still a table.
         let code = "| not | a |\n|---|---|\nnote"
-        let mixed = try parts("```\n\(code)\n```\n\n\(study)", reply)
-        XCTAssertEqual(mixed.text.first, code)
-        XCTAssertEqual(mixed.rows, lesson.rows)
+        for fence in ["```", "````", "~~~"] {
+            let mixed = try parts("\(fence)\n\(code)\n\(fence)\n\n\(study)", reply)
+            XCTAssertEqual(mixed.text.first, code, fence)
+            XCTAssertEqual(mixed.rows, lesson.rows, fence)
+        }
+        XCTAssertEqual(try parts("```x``` is code.\n\n\(study)", reply).rows, lesson.rows, "code within a line opens no block")
+        // A model can get stuck on a row of dashes. Fitting it must not hold up the card.
+        let started = ProcessInfo.processInfo.systemUptime
+        _ = try parts("| a |\n|" + String(repeating: "-", count: 20_000) + "x", reply)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 2)
     }
 
     func testOptionalSampleMediaRequiresEveryVideoCompanion() throws {

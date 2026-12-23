@@ -463,9 +463,9 @@ struct TranslationMarkdownParser: MarkupParser {
     /// blank line below a table whose rows start with a pipe, as Android does, and leaves code
     /// blocks alone; the library still reads all of the Markdown.
     private static func separatingTables(_ markdown: String) -> String {
-        let codeOrTable = #/^[ \t]*```(?s:.*?)(?:\n[ \t]*```|\z)|^[ \t]*\|[^\n]*\n[ \t]*\|[ \t:|\-]*-[ \t:|\-]*\r?(?:\n[ \t]*\|[^\n]*)*\n(?=[ \t]*[^|\s])/#
+        let codeOrTable = #/^[ \t]*(`{3,}|~{3,})[^\n`]*(?=\n|\z)(?s:.*?)(?:\n[ \t]*\1|\z)|^[ \t]*\|[^\n]*\n[ \t]*\|[ \t:|]*-[ \t:|\-]*\r?(?:\n[ \t]*\|[^\n]*)*\n(?=[ \t]*[^|\s])/#
             .anchorsMatchLineEndings().matchingSemantics(.unicodeScalar)
-        return markdown.replacing(codeOrTable) { $0.output.unicodeScalars.last == "\n" ? $0.output + "\n" : $0.output }
+        return markdown.replacing(codeOrTable) { $0.0.unicodeScalars.last == "\n" ? $0.0 + "\n" : $0.0 }
     }
 }
 
