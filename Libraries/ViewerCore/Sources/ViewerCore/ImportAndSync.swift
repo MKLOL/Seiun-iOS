@@ -12,6 +12,7 @@ public enum SubtitleSelection {
         struct Files: Decodable {
             let japanese: Int?
             let translation: Int?
+            let other: Int?
         }
         var roles: [String?] = []
         var videos: [Files] = []
@@ -50,6 +51,12 @@ public enum SubtitleSelection {
 
     public static func best(for movieStem: String, files: [URL]) -> URL? {
         assignments(movieStems: [movieStem], files: files)[movieStem]
+    }
+
+    /// A file named after one of the videos but marked with another language, as in `Movie.en.srt`.
+    /// It is never taken for the Japanese track.
+    public static func otherLanguage(movieStems: [String], files: [URL]) -> URL? {
+        match(files, to: movieStems).videos.lazy.compactMap(\.other).first.map { files[$0] }
     }
 
     /// Prefer the most specific movie name when a subtitle could match several library titles.

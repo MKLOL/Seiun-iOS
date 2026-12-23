@@ -104,6 +104,7 @@ final class SharedCaseTests: XCTestCase {
         struct Match: Decodable {
             let japanese: String?
             let translation: String?
+            let other: String?
         }
         let name: String
         let videos: [String]
@@ -120,6 +121,7 @@ final class SharedCaseTests: XCTestCase {
             for (video, match) in zip(item.videos, item.matches) {
                 XCTAssertEqual(assigned[video], match.japanese.map(url), "\(item.name): \(video)")
                 XCTAssertEqual(SubtitleSelection.translationSidecar(for: video, files: files), match.translation.map(url), "\(item.name): \(video)")
+                XCTAssertEqual(SubtitleSelection.otherLanguage(movieStems: [video], files: files.filter { !assigned.values.contains($0) }) != nil, match.other != nil, "\(item.name): \(video)")
             }
             for (file, role) in zip(files, item.roles ?? []) {
                 XCTAssertEqual(SubtitleSelection.isTranslationSidecar(file), role == "translation", file.path)

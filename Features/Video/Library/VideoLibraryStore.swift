@@ -574,12 +574,17 @@ final class VideoLibraryStore {
         }
         let assignments = SubtitleSelection.assignments(movieStems: movies.map(\.title), files: subtitles)
         var attachedExisting: [LocalMovie] = []
+        var problems: [String] = []
         for movie in movies where companion == nil && !handledMovies.contains(movie.id) {
             if let subtitle = assignments[movie.title] {
                 do {
-                    try await attachSubtitle(subtitle, to: movie.id)
+                    try await addSubtitle(subtitle, to: movie)
                     if let updated = movies.first(where: { $0.id == movie.id }) { attachedExisting.append(updated) }
-                } catch { Diagnostics.failure("library.operation_failed", error); self.error = error.localizedDescription }
+                } catch {
+                    Diagnostics.failure("library.operation_failed", error)
+                    problems.append("\(movie.title): \(error.localizedDescription)")
+                    continue // Its translation belongs to the track that was not added.
+                }
             }
             if let sidecar = SubtitleSelection.translationSidecar(for: movie.title, files: subtitles) { sidecars.append((movie.id, sidecar)) }
         }
@@ -597,19 +602,24 @@ final class VideoLibraryStore {
             }
             importStatus = "Importing translations for \(movie.title)…"
             do {
-                _ = try await importTranslations(sidecar, for: movie)
+                // Only a video chosen with the file, or its folder, was chosen for a change.
+                _ = try await importTranslations(sidecar, for: movie, replacing: handledMovies.contains(movieID))
                 handledSidecars += 1
                 if !handledMovies.contains(movieID), !attachedExisting.contains(where: { $0.id == movieID }) {
                     attachedExisting.append(movie)
                 }
             }
-            catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(sidecar.lastPathComponent): \(error.localizedDescription)" }
+            catch { Diagnostics.failure("library.operation_failed", error); problems.append("\(sidecar.lastPathComponent): \(error.localizedDescription)") }
         }
+        if !problems.isEmpty { self.error = problems.joined(separator: "\n\n") }
         if !opened.isEmpty { return opened.count == 1 ? opened.first : nil }
+        if !problems.isEmpty { return nil }
         if attachedExisting.count == 1 { return attachedExisting.first }
         if !subtitles.isEmpty && attachedExisting.isEmpty && handledSidecars == 0 && self.error == nil {
             if subtitles.allSatisfy(SubtitleSelection.isTranslationSidecar) {
                 self.error = "No matching video found. Select the video, Japanese subtitles and matching .translated.srt together, or import the translation in Subtitle Settings."
+            } else if let other = SubtitleSelection.otherLanguage(movieStems: movies.map(\.title), files: subtitles) {
+                self.error = "“\(other.lastPathComponent)” is not Japanese. To add a translation with the same lines as the Japanese subtitles, name it like the video and end the name with .translated.srt."
             } else {
                 self.error = subtitles.count == 1
                     ? "Could not find a video matching “\(subtitles[0].lastPathComponent)” in Video. Add the video first, or select the video and subtitle file together."
@@ -696,14 +706,22 @@ final class VideoLibraryStore {
 
     /// Resolve the current track from the library. A player can still hold the movie value
     /// from before its Japanese subtitles were attached or replaced.
+    /// `replacing: false` adds missing lines and refuses a file that would change one.
     @discardableResult
-    func importTranslations(_ url: URL, for movie: LocalMovie) async throws -> Int {
+    func importTranslations(_ url: URL, for movie: LocalMovie, replacing: Bool = true) async throws -> Int {
         guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
         guard let name = movies.first(where: { $0.id == movie.id })?.subtitleFile else {
             throw PretranslatedSRT.InvalidFile(reason: "Add Japanese subtitles to the video first.")
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if !replacing, let track = try await loadTrack(for: movie) {
+            let saved = try await translatedLines(for: movie, track: track)
+            let lines = try await Task.detached(priority: .userInitiated) {
+                try PretranslatedSRT.parse(MediaImporter.subtitle(url), source: track)
+            }.value
+            guard lines.allSatisfy({ saved[$0.cue.id] == nil || saved[$0.cue.id] == $0.translation }) else { throw SubtitlesKept() }
+        }
         let count = try await sidecars.merge(url, root: root, movieID: movie.id, japanese: name)
         translationRevision &+= 1
         return count
@@ -719,6 +737,26 @@ final class VideoLibraryStore {
             }
         }
         return lines
+    }
+
+    struct SubtitlesKept: LocalizedError {
+        var errorDescription: String? {
+            "The video already has other subtitles, so these were not added and nothing was changed. To replace them, play the video and open Subtitle Settings."
+        }
+    }
+
+    /// Subtitles opened without a video go to the one they are named after. Nobody chose that video, so this
+    /// only adds a missing track. The same content needs no change: another copy would hide its translations.
+    private func addSubtitle(_ url: URL, to movie: LocalMovie) async throws {
+        guard let name = movie.subtitleFile,
+              FileManager.default.fileExists(atPath: root.appendingPathComponent("Subtitles").appendingPathComponent(name).path) else {
+            return try await attachSubtitle(url, to: movie.id)
+        }
+        let selected = try await Task.detached(priority: .userInitiated) {
+            try SubtitleTrack(data: MediaImporter.subtitle(url), filename: url.lastPathComponent)
+        }.value
+        // A saved track that cannot be read any more is still not this one.
+        guard let current = try? await loadTrack(for: movie), current.cues == selected.cues else { throw SubtitlesKept() }
     }
 
     func attachSubtitle(_ url: URL, to id: String, ifStillMissingFor original: LocalMovie? = nil) async throws {

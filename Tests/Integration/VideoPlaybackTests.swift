@@ -799,6 +799,70 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertTrue(other.isEmpty, "Translations belong to the exact Japanese source")
     }
 
+    @MainActor func testSubtitlesOpenedAloneNeverReplaceWhatAVideoShows() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("Source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        func srt(_ lines: String...) -> String {
+            lines.enumerated().map { "\($0 + 1)\n00:00:0\($0 + 1),000 --> 00:00:0\($0 + 1),900\n\($1)\n" }.joined(separator: "\n")
+        }
+        func file(_ name: String, _ text: String) throws -> URL {
+            let url = source.appendingPathComponent(name)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        var movies: [LocalMovie] = []
+        for (name, seconds) in [("Harbour 01", 2), ("Harbour 02", 3)] {
+            let video = source.appendingPathComponent(name + ".mp4")
+            try await VideoTestClip.write(to: video, seconds: seconds)
+            let added = await library.importURLs([video])
+            movies.append(try XCTUnwrap(added))
+        }
+        let japanese = srt("食べる", "飲む", "寝る")
+        try await library.attachSubtitle(file("mine.srt", japanese), to: movies[0].id)
+        try await library.importTranslations(file("notes.srt", srt("Eat\nMy note", "Drink")), for: movies[0])
+        func shown() async throws -> [String?] {
+            let track = try await library.loadTrack(for: movies[0])
+            let cues = try XCTUnwrap(track)
+            let lines = try await library.translatedLines(for: movies[0], track: cues)
+            return cues.cues.flatMap { [$0.text, lines[$0.id]] }
+        }
+        let before = try await shown()
+        XCTAssertEqual(before, ["食べる", "Eat\nMy note", "飲む", "Drink", "寝る", nil])
+
+        for files in [["Harbour 01.ja.srt": srt("別の行")],
+                      ["Harbour 01.ja.srt": srt("別の行"), "Harbour 01.translated.srt": srt("Another line")],
+                      ["Harbour 01.translated.srt": srt("Eat", "Drink")],
+                      ["Harbour 01.en.srt": srt("English")]] {
+            library.error = nil
+            let result = await library.importURLs(try files.map { try file($0.key, $0.value) }, openForPlayback: true)
+            XCTAssertNil(result)
+            XCTAssertNotNil(library.error, "\(files.keys)")
+            XCTAssertNil(library.requestedPlayback)
+            let after = try await shown()
+            XCTAssertEqual(after, before, "\(files.keys)")
+        }
+        library.error = nil
+        // The same content with other bytes is no replacement, and must not hide its translations.
+        let same = await library.importURLs([try file("Harbour 01.ja.srt", japanese + "\n\n\n")])
+        XCTAssertEqual(same?.id, movies[0].id)
+        XCTAssertNil(library.error)
+        let unchanged = try await shown()
+        XCTAssertEqual(unchanged, before)
+        // One video that keeps its subtitles does not stop the others.
+        _ = await library.importURLs([try file("Harbour 01.ja.srt", srt("別の行")), try file("Harbour 02.ja.srt", srt("猫"))])
+        XCTAssertTrue(library.error?.contains("Harbour 01") == true && library.error?.contains("Harbour 02") == false, library.error ?? "")
+        XCTAssertNotNil(library.movies.first { $0.id == movies[1].id }?.subtitleFile)
+        library.error = nil
+        // Lines that have no translation yet can be added.
+        _ = await library.importURLs([try file("Harbour 01.translated.srt", "3\n00:00:03,000 --> 00:00:03,900\nSleep\n")])
+        XCTAssertNil(library.error)
+        let added = try await shown()
+        XCTAssertEqual(added, ["食べる", "Eat\nMy note", "飲む", "Drink", "寝る", "Sleep"])
+    }
+
     private func catalogueEntry(_ title: String, show: String? = nil, season: Int? = nil,
                                 episode: Int? = nil, bytes: Int = 10) -> BookSyncVideo {
         let hash = ContentHash.text(title)
