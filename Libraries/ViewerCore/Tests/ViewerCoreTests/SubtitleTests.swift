@@ -153,9 +153,9 @@ final class SubtitleTests: XCTestCase {
     func testMalformedAndZeroLengthCues() throws {
         XCTAssertThrowsError(try track("not subtitles"))
         XCTAssertThrowsError(try track("1\n00:00:04,000 --> 00:00:03,000\n逆"))
-        XCTAssertNil(SubtitleTrack.seconds("00:99:00"))
-        XCTAssertNil(SubtitleTrack.seconds("nan:00:00"))
-        XCTAssertEqual(SubtitleTrack.seconds("01:02:03.45"), 3723.45)
+        XCTAssertThrowsError(try track("1\n00:99:00 --> 01:40:00\n一"))
+        XCTAssertThrowsError(try track("1\nnan:00:00 --> 01:00:00\n一"))
+        XCTAssertEqual(try track("1\n01:02:03.45 --> 01:02:04\n一").cues[0].start, 3723.45)
     }
     func testPositioningTagsAndDirectionMarksAreNotShown() throws {
         let t = try track(#"""

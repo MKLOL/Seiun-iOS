@@ -113,7 +113,7 @@ The app leaves linked drives and existing video copies alone.
 
 | Piece | File | What it does |
 | --- | --- | --- |
-| Core | `Libraries/ViewerCore` | Subtitle files into timed lines, inline readings, tap offsets, seek and picture geometry, the saved state of a video. A local Swift package with no dependencies and its own tests (`swift test`). |
+| Core | `Libraries/ViewerCore` | Subtitle files into timed lines, inline readings, tap offsets, seek and picture geometry, the saved state of a video. A local Swift package with its own tests (`tools/test-viewer-core.sh`). The rules for subtitle files come from the shared core. |
 | Library | `Features/Video/Library/VideoLibraryStore.swift` | The list of videos and their saved state in `Application Support/HoshiVideo/library.json`, copies in `Media/`, subtitle files in `Subtitles/`. Copies are named by content hash, so a lost index is rebuilt from the files. |
 | Importer | `Features/Video/Library/VideoMediaImporter.swift` | Copies or bookmarks a chosen file. A video left on a drive is reached through a security-scoped bookmark and watched for removal. |
 | Playback | `Features/Video/Playback/VideoPlaybackController.swift` | One VLC player: open, play, pause, seek, subtitle timing, crop and zoom, audio tracks, progress saving, pausing when the app leaves the foreground, `LongFormAudioCoordinator` handoff with podcasts/audiobooks, and `ScreenAwake` integration. |
@@ -145,20 +145,16 @@ Hoshi Video has these and the reader's Video tab does not:
   stable 4.0; this is the version Hoshi Video ships, pinned exactly. It is a dynamic framework:
   47 MiB of the 110 MiB unsigned Release build for a device, before the App Store compresses it. It
   carries no privacy manifest of its own.
-- **Subtitle readers.** `ViewerCore/Subtitles.swift` reads SRT, ASS, SSA and WebVTT itself. It
-  came over with the core, with its tests. The player depends on details of what it returns:
-  WebVTT `<ruby>` boundaries and inline readings such as `学校(がっこう)` are kept as offsets so a
-  tap lands on the right character, and SRT files with missing blank lines are tolerated.
-  [SwiftSubtitles](https://github.com/dagronf/SwiftSubtitles) (MIT) reads the same formats and is
-  the library to try in its place. Its README does not say whether inline markup survives
-  decoding, so replacing the readers needs a trial against the `ViewerCore` subtitle tests. That
-  trial has not been done.
+- **Seiun Core** (`Dependencies/SuiStudyCore`) reads and writes subtitle files and matches translated files to
+  them. Android runs the same code, and tests in both apps run the case files in its `fixtures/subtitles`. Two
+  things stay here on purpose: the fingerprint and the line IDs that name saved translations, and the folding of
+  readings such as `学校(がっこう)`, which runs while a subtitle is laid out.
 
 ## Tests
 
 The default checks run with generated files. `VideoTestClip` (Debug only) writes a short grey H.264 clip.
 
-- `Libraries/ViewerCore`: `swift test`.
+- `Libraries/ViewerCore`: `tools/test-viewer-core.sh`, which builds the shared core for the Mac and runs `swift test`.
 - `Tests/Integration/VideoPlaybackTests.swift`: adds a generated clip and subtitle file to a
   throwaway library and plays it through VLC inside the app: duration, subtitle lines, pause, seek,
   saved delay and speed, reopening, and removal that deletes the copy and leaves the source.

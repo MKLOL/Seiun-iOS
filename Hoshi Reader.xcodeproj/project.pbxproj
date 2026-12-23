@@ -528,7 +528,11 @@
 				"$(HOSHI_CORE_SOURCE)/src/manga.rs",
 				"$(HOSHI_CORE_SOURCE)/src/statistics_merge.rs",
 				"$(HOSHI_CORE_SOURCE)/src/streak.rs",
+				"$(HOSHI_CORE_SOURCE)/src/subtitles.rs",
 				"$(HOSHI_CORE_SOURCE)/src/sync.rs",
+				"$(HOSHI_CORE_SOURCE)/src/text.rs",
+				"$(HOSHI_CORE_SOURCE)/src/translations.rs",
+				"$(HOSHI_CORE_SOURCE)/src/cp932.bin",
 			);
 			name = "Build Sui Study Core";
 			outputPaths = (

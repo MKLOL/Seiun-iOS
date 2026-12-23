@@ -152,7 +152,6 @@ final class PretranslatedSRTTests: XCTestCase {
     }
     func testNonFiniteAndUnboundedSourceTimesRejected() {
         for value in ["inf:00:00,000", "1e99:00:00,000", "10000:00:00,000", "nan:00:00,000"] {
-            XCTAssertNil(SubtitleTrack.seconds(value))
             XCTAssertThrowsError(try SubtitleTrack(data: Data("1\n00:00:00,000 --> \(value)\nText\n".utf8), filename: "bad.srt"))
         }
     }
