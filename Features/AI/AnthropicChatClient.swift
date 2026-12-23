@@ -31,7 +31,7 @@ nonisolated struct AnthropicChatClient {
     /// word table for a whole page.
     static let maxTokens = 8192
     /// Long enough to write that much. The reply arrives all at once, so nothing is heard until then.
-    private static let replyTimeout: TimeInterval = 180
+    private static let replyTimeout: TimeInterval = 300
 
     init() {}
 

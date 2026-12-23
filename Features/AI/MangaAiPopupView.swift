@@ -460,9 +460,12 @@ struct TranslationMarkdownParser: MarkupParser {
     /// A Markdown table goes on until a blank line, and the library has no setting for that. The
     /// `Grammar:` note of a study subtitle stands right below its word table, because a subtitle
     /// cannot hold a blank line, and was drawn as the table's last row. This only adds the missing
-    /// blank line, as Android does; the library still reads all of the Markdown.
+    /// blank line below a table whose rows start with a pipe, as Android does, and leaves code
+    /// blocks alone; the library still reads all of the Markdown.
     private static func separatingTables(_ markdown: String) -> String {
-        markdown.replacingOccurrences(of: #"(?m)^([ \t]*\|[^\n]*)\n(?=[ \t]*[^|\s])"#, with: "$1\n\n", options: .regularExpression)
+        let codeOrTable = #/^[ \t]*```(?s:.*?)(?:\n[ \t]*```|\z)|^[ \t]*\|[^\n]*\n[ \t]*\|[ \t:|\-]*-[ \t:|\-]*\r?(?:\n[ \t]*\|[^\n]*)*\n(?=[ \t]*[^|\s])/#
+            .anchorsMatchLineEndings().matchingSemantics(.unicodeScalar)
+        return markdown.replacing(codeOrTable) { $0.output.unicodeScalars.last == "\n" ? $0.output + "\n" : $0.output }
     }
 }
 

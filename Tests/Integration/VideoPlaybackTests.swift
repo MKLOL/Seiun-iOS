@@ -65,9 +65,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
     /// A subtitle cannot hold a blank line, so the grammar note stands right below the word table.
     @MainActor func testANoteBelowTheWordTableIsNotItsLastRow() throws {
-        func parts(_ notes: String) throws -> (rows: [String], text: [String]) {
+        func parts(_ notes: String, _ parse: @MainActor (String) throws -> AttributedString = VideoStudyNotesParser().attributedString) throws -> (rows: [String], text: [String]) {
             var rows: [Int: String] = [:], text: [Int: String] = [:]
-            let content = try VideoStudyNotesParser().attributedString(for: notes)
+            let content = try parse(notes)
             for run in content.runs {
                 let piece = String(content[run.range].characters), kinds = run.presentationIntent?.components ?? []
                 if let row = kinds.first(where: { if case .tableRow = $0.kind { true } else if case .tableHeaderRow = $0.kind { true } else { false } }) {
@@ -88,6 +88,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(last.text, [])
         // A table without outer pipes has no line that could tell a note from a row.
         XCTAssertEqual(try parts("A | B\n--- | ---\nx | y").rows, ["A B", "x y"])
+        XCTAssertEqual(try parts("| A | B |\n--- | ---\n| x | y |").rows, ["A B", "x y"])
+        let reply = TranslationMarkdownParser().attributedString
+        XCTAssertEqual(try parts(study.replacingOccurrences(of: "\n", with: "\r\n"), reply).rows, ["Word Reading", "今日 きょう", "は は"])
+        // Code keeps its lines as they are, and a table after it is still a table.
+        let code = "| not | a |\n|---|---|\nnote"
+        let mixed = try parts("```\n\(code)\n```\n\n\(study)", reply)
+        XCTAssertEqual(mixed.text.first, code)
+        XCTAssertEqual(mixed.rows, lesson.rows)
     }
 
     func testOptionalSampleMediaRequiresEveryVideoCompanion() throws {
