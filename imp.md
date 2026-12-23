@@ -1390,3 +1390,35 @@ The release-gate UI tests did not pass in one complete run at the end, because o
 - The Duo subtitle width, sentence breaks in books whose own CSS changes `display` by screen width, covers made on the main thread, and Claude's reply limit were taken up on 2026-12-23, below.
 - The orientation check in `VideoPlayerChrome.swift` treats a narrow Split View window on the Duo as a folded one. iOS ignores the request on the inner display, so it has no visible effect.
 - Nothing here ran on a physical device. Android was not touched.
+
+## 2026-12-23 — Last known points and an App Store review (Claude)
+
+The owner asked for every known iOS problem to be fixed and for a reviewer to say what is left before the App Store. Two other passes read the fixes; what the first one found is fixed too. User-visible changes are in `docs/CHANGELOG.md`, the owner's open decisions in `docs/APP_STORE_CHECKLIST.md`.
+
+### Worth knowing
+
+- **Books whose style sheet makes other blocks at another width** open their chapter again after a fold (`hoshiTextLayout.resize` returns true, the page posts `openAgain`). Words are held together in boxes that cannot be taken apart in place, so finding only the sentences again was not enough. All other books are still laid out without loading.
+- **Tests are silent.** Podcasts, audiobooks and word audio are muted when `VideoDefaults.isTestRun` is true: XCTest is loaded, or an environment variable starts with `HOSHI_UI_TESTING`. Video had this before.
+- **The Duo subtitle test was wrong, not the app.** The cover display keeps a column for the clock, so the test measures against the width the video has.
+- **Tables in translations.** A Markdown table runs on until a blank line, and a subtitle cannot hold one. `TranslationMarkdownParser` adds the line below tables whose rows start with a pipe, as Android's `normalizeTables` does.
+- **A search in the Dictionary tab** that found nothing is repeated when the first dictionary is there. The sample manga's glossary does not count as a dictionary (`DictionaryManager.canLookUpWords`).
+- **Claude** may write 8,192 tokens and has 300 seconds. Only what is written is billed.
+- `ship.sh` stops an upload when one of the four welcome samples is missing; they are not in git.
+
+### Checked
+
+| Run (iOS 27.3 simulators, muted) | iPhone | Duo | iPad |
+| --- | --- | --- | --- |
+| Hosted tests | 629 of 630 | 628 of 629 | 628 of 629 |
+| Tests with the sync server | 36 of 36 | 36 of 36 | 36 of 36 |
+| UI tests | 23 of 23 | 32 of 32 | 23 of 23 |
+
+The one hosted failure is `PodcastTranscriptHTTPTests`, which needs the sync server and passes with it. The regression tests in `Tests/Regression` pass. After the full round, two small corrections (`d57945e`, `71e6a74`) were checked with the hosted and server tests on the iPhone, the UI tests on the Duo and the regression tests; the iPad was not run again.
+
+### Still open
+
+- The decisions and checks in the App Store checklist.
+- The model list for Claude (`ChatModelCatalog.swift`) names older models. Anthropic guaranteed Haiku 4.5, the cheap choice and the fallback, only until October 15, 2026.
+- The tutorial's page two names しおり, but only し opens it; manga is being worked on by the owner.
+- A tap on an unknown word in a manga says nothing, unlike in Podcasts and Video.
+- Nothing here ran on a physical device. Android was not touched.
