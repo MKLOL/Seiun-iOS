@@ -143,8 +143,8 @@ The [privacy policy](PRIVACY.md) has the details and the contact for questions.
 
 ## Development
 
-You need Xcode, Rust 1.85 or newer, and read access to the private Sui Study Core repository, which is
-included as a submodule.
+You need Xcode and Rust 1.85 or newer. The rules shared with the Android app live in
+[Seiun Core](https://github.com/MKLOL/Seiun-Core), which is included as a submodule.
 
 1. Clone with `--recurse-submodules`, or run `git submodule update --init` after cloning.
 2. Run `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` on Apple Silicon. For Intel
