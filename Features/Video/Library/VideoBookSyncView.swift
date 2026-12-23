@@ -40,6 +40,12 @@ struct VideoTransferButton: View {
 
 /// Opening the sheet fetches metadata only. A tap on the arrow queues the entire episode.
 struct VideoBookSyncView: View {
+    static func showCaption(_ shown: BookSyncVideo, installed: Bool, suggestion: BookSyncVideo?) -> String {
+        let label = shown.episodeInfo.label ?? shown.title
+        if installed { return "On device · \(label)" }
+        return shown.id == suggestion?.id ? "Up next · \(label)" : label
+    }
+
     let library: VideoLibraryStore
     let play: (LocalMovie) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -118,8 +124,7 @@ struct VideoBookSyncView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(group.name ?? "").font(.headline)
                                     if let shown {
-                                        let prefix = installed.contains(shown.id) ? "On device" : "Up next"
-                                        Text("\(prefix) · \(shown.episodeInfo.label ?? shown.title)")
+                                        Text(Self.showCaption(shown, installed: installed.contains(shown.id), suggestion: suggestion))
                                             .font(.subheadline).foregroundStyle(.secondary)
                                     } else {
                                         Text(group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes").font(.subheadline).foregroundStyle(.secondary)

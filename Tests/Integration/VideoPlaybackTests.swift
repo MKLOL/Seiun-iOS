@@ -859,6 +859,16 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(VideoAudioChoice.preferredIndex(saved: "7", languages: languages), 2)
     }
 
+    @MainActor func testBookSyncPinnedCaptionFollowsCurrentRecommendation() throws {
+        let pinned = catalogueEntry("Show S01E25")
+        let next = catalogueEntry("Show S02E01")
+        let label = try XCTUnwrap(pinned.episodeInfo.label)
+        XCTAssertEqual(VideoBookSyncView.showCaption(pinned, installed: false, suggestion: pinned), "Up next · \(label)")
+        XCTAssertEqual(VideoBookSyncView.showCaption(pinned, installed: false, suggestion: nil), label)
+        XCTAssertEqual(VideoBookSyncView.showCaption(pinned, installed: false, suggestion: next), label)
+        XCTAssertEqual(VideoBookSyncView.showCaption(pinned, installed: true, suggestion: next), "On device · \(label)")
+    }
+
     @MainActor func testBookSyncSkipsUnnumberedExtrasAcrossSeasons() throws {
         let files = try Self.folder()
         defer { try? FileManager.default.removeItem(at: files) }
@@ -1842,6 +1852,31 @@ nonisolated final class VideoTransferQueueTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return VideoLibraryStore(directory: root)
+    }
+
+    @MainActor func testFailedBonusHistoryDoesNotHideNextSeason() async throws {
+        let account = Account(), library = try library(), queue = account.queue()
+        account.current = HttpSyncConfig(baseURL: account.current.baseURL, token: UUID().uuidString)
+        var finale = clip("1"), premiere = clip("2"), credits = clip("3")
+        finale.show = "Haikyuu"; finale.season = 1; finale.episode = 25
+        premiere.show = "Haikyuu"; premiere.season = 2; premiere.episode = 1
+        credits.show = "Haikyuu"; credits.season = 1
+        let items = [finale, premiere, credits]
+        let kv = account.kv
+        for item in items {
+            _ = try await kv.put(key: item.key, contentType: "application/json", body: JSONEncoder().encode(item))
+        }
+        func key(_ item: BookSyncVideo) -> String {
+            VideoProgress.prefix + item.id + "/" + String(repeating: "a", count: 32) + ".json"
+        }
+        let done = VideoProgress(positionMs: 100_000, durationMs: 100_000, updatedAtMs: 1)
+        for item in [finale, credits] {
+            _ = try await kv.put(key: key(item), contentType: "application/json", body: JSONEncoder().encode(done))
+        }
+        await kv.failRead(key(credits))
+        await queue.refresh(library)
+        XCTAssertEqual(queue.suggestion(in: items, installed: [], library: library)?.id, premiere.id)
+        XCTAssertNil(queue.suggestion(in: [credits], installed: [], library: library))
     }
 
     @MainActor func testPartialHistorySuppressesOnlyAffectedShowAndRetriesAfterOutage() async throws {

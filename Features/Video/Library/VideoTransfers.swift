@@ -42,8 +42,8 @@ import ViewerCore
     var historyReady: Bool { history != nil }
 
     func suggestion(in items: [BookSyncVideo], installed: Set<String>, library: VideoLibraryStore) -> BookSyncVideo? {
-        guard let history, !items.contains(where: { history.failed.contains($0.id) }) else { return nil }
-        return library.suggestedEpisode(in: items, installed: installed, watched: history.points)
+        guard let history else { return nil }
+        return library.suggestedEpisode(in: items, installed: installed, watched: history.points, failed: history.failed)
     }
 
     private(set) var loaded = false

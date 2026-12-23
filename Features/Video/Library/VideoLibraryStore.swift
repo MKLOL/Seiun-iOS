@@ -848,12 +848,13 @@ extension VideoLibraryStore {
     /// Use the most recent local or remote checkpoint for each episode. A download
     /// alone is never evidence that earlier episodes have been watched.
     func suggestedEpisode(in items: [BookSyncVideo], installed: Set<String>,
-                          watched: [String: VideoProgress]) -> BookSyncVideo? {
+                          watched: [String: VideoProgress], failed: Set<String> = []) -> BookSyncVideo? {
         guard items.first?.episodeInfo.showKey != nil else { return nil }
         let account = progressSync.config?.account
         let numbered = items.filter { $0.episodeInfo.episode != nil }
         var suggestion: BookSyncVideo?
         for item in numbered.isEmpty ? items : numbered {
+            guard !failed.contains(item.id) else { return nil }
             let remote = watched[item.id]
             let local = states[item.id].flatMap { VideoProgress.saved(scoped($0, account: account)) }
             let point = [remote, local].compactMap { $0 }.max()
