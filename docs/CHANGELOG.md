@@ -59,6 +59,12 @@
 
 ### Fixed
 
+- A long reply from Claude is no longer cut off after 2,048 tokens. The limit is 8,192 now, and Claude has three minutes to write that much. Newer Claude models think before they answer, which could use up the old limit before the answer began.
+- The note below the word table of a translated subtitle, such as "Grammar: …", stands below the table instead of being its last row. The same goes for AI replies.
+- Book Sync suggests a show's first episode before its specials (season 0), which come after the seasons.
+- Covers for books that came without one are made in the background. The shelf used to stand still for them, for example after a big sync.
+- Statistics shows today's activity sooner on a busy device.
+- Folding or rotating a book whose own style sheet lays its lines out differently on a wide page, as some poems do, places the page breaks as if the book had been opened at that size.
 - EPUBs keep your place inside a long paragraph when the device is folded, unfolded or rotated, or the book is opened again. Both layouts could go back to the paragraph's first line or skip the rest of it.
 - Turning the page as a chapter changes, by hand or by the audiobook, no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.
 - Folding, unfolding or rotating the device, or moving a Split View divider, lays the open page of a book out again at once. It used to load the whole chapter anew, which took a second or more.
