@@ -5,10 +5,8 @@
 //  Copyright © 2026 Manhhao.
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
-//  Manga reading statistics sheet, presented from the reader's overflow menu. Mirrors Android's
-//  `features/mangareader/MangaStatisticsSheet.kt`: saved All Time totals and the estimated-pace
-//  estimate first, then Session and Today, with a start/pause control and a progress bar.
-//  "Pages" are stored in the shared `Statistics.charactersRead` field by `MangaStatisticsTracker`.
+//  The tracker stores forward page turns in Statistics.charactersRead.
+//  Only the All Time calculation limits those turns to progress through the volume.
 //
 
 import SwiftUI
@@ -23,38 +21,28 @@ struct MangaStatisticsView: View {
 
     private var statistics: MangaStatisticsTracker? { model.statistics }
 
-    private var progress: Double {
-        guard model.pageCount > 0 else { return 0 }
-        return min(1, max(0, Double(model.pageIndex + 1) / Double(model.pageCount)))
-    }
-
     var body: some View {
+        let position = Self.visiblePage(index: model.pageIndex, count: model.pageCount, twoPage: model.twoPageActive)
         NavigationStack {
             List {
                 Section {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Page \(min(model.pageIndex + 1, max(model.pageCount, 1))) of \(model.pageCount)")
+                            Text("Page \(position) of \(model.pageCount)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            ProgressView(value: progress)
+                            ProgressView(value: Double(position), total: Double(max(model.pageCount, 1)))
                         }
                     }
                 }
 
                 if let statistics {
                     let allTime = statistics.allTime
-                    let estimatedSeconds = Self.estimatedPageSeconds(allTime)
                     statisticsSection(
                         title: "All Time",
                         stat: allTime,
                         characters: model.allTimeCharacters,
-                        pace: ("Estimated Pace", estimatedSeconds),
-                        extraRows: [
-                            ("Pages Remaining", remainingPages.formatted()),
-                            ("Time to Finish", Self.secondsRemaining(remainingPages: remainingPages, averagePageSeconds: estimatedSeconds)
-                                .map { StatisticsNumbers.formattedDuration($0) } ?? Self.pacePending),
-                        ]
+                        volume: Self.volumeProgress(allTime, position: position, pageCount: model.pageCount)
                     )
                     statisticsSection(
                         title: "Session",
@@ -89,21 +77,26 @@ struct MangaStatisticsView: View {
         title: String,
         stat: Statistics,
         characters: Int,
-        pace: (label: String, secondsPerPage: Double?)? = nil,
-        extraRows: [(String, String)] = [],
+        volume: VolumeProgress? = nil,
         isTracking: Bool = false,
         showToggle: Bool = false
     ) -> some View {
         Section {
             statRow("Characters Read", characters.formatted())
-            statRow("Pages Read", "\(stat.charactersRead.formatted())")
-            let readingPace = pace ?? (label: "Average Pace", secondsPerPage: Self.averagePageSeconds(stat))
-            let formattedPace = readingPace.secondsPerPage.map { seconds in
+            statRow("Page Turns", stat.charactersRead.formatted())
+            if let volume, volume.pages != stat.charactersRead {
+                statRow("Pages Used for Pace", volume.pages.formatted())
+            }
+            let pageSeconds = volume == nil ? Self.averagePageSeconds(stat) : volume?.secondsPerPage
+            let formattedPace = pageSeconds.map { seconds in
                 "\((3600 / seconds).formatted(.number.precision(.fractionLength(1)))) pages / h"
             }
-            statRow(readingPace.label, formattedPace ?? Self.pacePending)
+            statRow("Average Pace", formattedPace ?? Self.pacePending)
             statRow("Reading Time", StatisticsNumbers.formattedDuration(stat.readingTime))
-            ForEach(extraRows, id: \.0) { statRow($0.0, $0.1) }
+            if let volume {
+                statRow("Pages Remaining", volume.remainingPages.formatted())
+                statRow("Time to Finish", volume.remainingSeconds.map(StatisticsNumbers.formattedDuration) ?? Self.pacePending)
+            }
         } header: {
             HStack {
                 Text(title)
@@ -127,38 +120,36 @@ struct MangaStatisticsView: View {
         }
     }
 
-    /// Pages left to the end of the volume after the last page on screen (never negative).
-    private var remainingPages: Int {
-        let lastShown = model.twoPageActive
-            ? min(MangaReaderViewModel.spreadStart(model.pageIndex) + 1, model.pageCount - 1) : model.pageIndex
-        return max(model.pageCount - (lastShown + 1), 0)
+    /// The last page of a spread is also the point from which the remaining pages are counted.
+    static func visiblePage(index: Int, count: Int, twoPage: Bool) -> Int {
+        guard count > 0 else { return 0 }
+        let page = min(max(index, 0), count - 1)
+        let last = twoPage ? min(MangaReaderViewModel.spreadStart(page) + 1, count - 1) : page
+        return last + 1
     }
 
     nonisolated static let pacePending = "Read a page to estimate"
 
-    /// Manga's shared statistics row stores the number of pages in charactersRead.
+    nonisolated struct VolumeProgress: Equatable {
+        let pages: Int
+        let remainingPages: Int
+        let secondsPerPage: Double?
+        let remainingSeconds: Double?
+    }
+
+    nonisolated static func volumeProgress(_ statistics: Statistics, position: Int, pageCount: Int) -> VolumeProgress? {
+        var payload: [String: Any] = ["pages": statistics.charactersRead, "position": position, "pageCount": pageCount]
+        if statistics.readingTime.isFinite { payload["readingSeconds"] = statistics.readingTime }
+        guard let result = try? HoshiCore.call("manga.progress", payload: payload) as? [String: Any],
+              let pages = result["pages"] as? Int, let remaining = result["remainingPages"] as? Int else { return nil }
+        return VolumeProgress(pages: pages, remainingPages: remaining,
+                              secondsPerPage: (result["secondsPerPage"] as? String).flatMap(Double.init),
+                              remainingSeconds: (result["remainingSeconds"] as? String).flatMap(Double.init))
+    }
+
     nonisolated static func averagePageSeconds(_ statistics: Statistics) -> Double? {
-        pageSeconds(statistics, estimate: false)
-    }
-
-    nonisolated static func estimatedPageSeconds(_ statistics: Statistics) -> Double? {
-        pageSeconds(statistics, estimate: true)
-    }
-
-    nonisolated private static func pageSeconds(_ statistics: Statistics, estimate: Bool) -> Double? {
         guard statistics.readingTime.isFinite else { return nil }
-        var payload: [String: Any] = ["pages": statistics.charactersRead, "readingSeconds": statistics.readingTime]
-        if estimate {
-            payload["samples"] = statistics.mangaPageSeconds.map { [$0.key, $0.value] }
-        }
+        let payload: [String: Any] = ["pages": statistics.charactersRead, "readingSeconds": statistics.readingTime]
         return ((try? HoshiCore.call("manga.pace", payload: payload)) as? String).flatMap(Double.init)
-    }
-
-    nonisolated static func secondsRemaining(remainingPages: Int, averagePageSeconds: Double?) -> Double? {
-        var payload: [String: Any] = ["remainingPages": remainingPages]
-        if let averagePageSeconds, averagePageSeconds.isFinite {
-            payload["secondsPerPage"] = averagePageSeconds
-        }
-        return ((try? HoshiCore.call("manga.remaining-seconds", payload: payload)) as? String).flatMap(Double.init)
     }
 }

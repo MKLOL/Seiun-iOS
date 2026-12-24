@@ -59,14 +59,16 @@ nonisolated final class StatisticsRobustnessTests: XCTestCase {
         XCTAssertEqual(row(1, samples: [10: .max - 1, 20: .max]).medianPageSeconds, 20)
         XCTAssertEqual(row(1, samples: [10: 2, 20: 1, 30: 1]).medianPageSeconds, 15)
     }
-    func testImportedTotalsAndFinishEstimatesStayWithinDurationsRange() {
+    func testImportedTotalsAndFinishEstimatesStayWithinDurationsRange() throws {
         let cap = Duration.seconds(Int.max)
         XCTAssertEqual(StatisticsNumbers.safeDuration(.greatestFiniteMagnitude), cap)
         XCTAssertEqual(StatisticsNumbers.safeDuration(.infinity), cap)
         XCTAssertEqual(StatisticsNumbers.safeDuration(.nan), .zero)
         XCTAssertEqual(StatisticsNumbers.safeDuration(-1), .zero)
         XCTAssertEqual(StatisticsNumbers.safeDuration(1.5), .milliseconds(1500))
-        let estimate = MangaStatisticsView.secondsRemaining(remainingPages: 100, averagePageSeconds: Double(Int.max))!
+        var volume = row(1)
+        volume.readingTime = Double(Int.max)
+        let estimate = try XCTUnwrap(MangaStatisticsView.volumeProgress(volume, position: 1, pageCount: 101)?.remainingSeconds)
         XCTAssertEqual(StatisticsNumbers.safeDuration(estimate), cap)
         XCTAssertFalse(StatisticsNumbers.formattedDuration(estimate).isEmpty)
         XCTAssertFalse(StatisticsNumbers.formattedDuration(.greatestFiniteMagnitude).isEmpty)

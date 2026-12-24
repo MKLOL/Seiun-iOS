@@ -2,7 +2,7 @@ import XCTest
 @testable import Sui_Manga
 
 /// Android `MangaReadingPaceTest`: completed manga pages persist as a per-day/device seconds
-/// histogram and merge without losing samples. The ETA trims reliable page observations.
+/// histogram and merge without losing samples. Pace uses the entire recorded reading time.
 nonisolated final class MangaReadingPaceTests: XCTestCase {
     private let phone = ReadingDevice(id: "phone", name: "Phone")
     private let tablet = ReadingDevice(id: "tablet", name: "Tablet")
@@ -45,106 +45,99 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
     @MainActor func testTtuDayExportsDoNotDuplicateDevicePageSamples() {
         XCTAssertEqual(ReadingStatisticsStore.collapsed([day(samples: [30: 2])]).first?.mangaPageSeconds, [:])
     }
-    func testRemainingTimeFallsBackToUnroundedAverageWithIncompleteTiming() throws {
-        // These short page samples would put the median at 232.3 pages per hour.
+    func testEntireReadingTimeCountsEvenWhenTheSlowestFivePagesTakeHalfOfIt() throws {
+        // Trimming this complete histogram used to leave 856 seconds for 40 turns (168.2 pages/h).
+        var statistics = day(samples: [1: 5, 21: 24, 22: 16, 150: 3, 210: 1, 213: 1])
+        statistics.charactersRead = 50
+        statistics.readingTime = 1_734
+
+        let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221))
+        XCTAssertEqual(progress.pages, 43)
+        XCTAssertEqual(progress.remainingPages, 178)
+        let pace = try XCTUnwrap(progress.secondsPerPage)
+        XCTAssertEqual(pace, 1_734.0 / 43)
+        XCTAssertEqual(3600 / pace, 89.3, accuracy: 0.05)
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds), 7_177.953488372093, accuracy: 0.000_001)
+        XCTAssertEqual(MangaStatisticsView.averagePageSeconds(statistics), 1_734.0 / 50)
+
+        statistics.mangaPageSeconds = [:]
+        XCTAssertEqual(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221), progress)
+    }
+
+    func testJumpAheadCannotCreateReadingCreditAndRereadingCannotInflateProgress() throws {
+        var statistics = day()
+        statistics.charactersRead = 12
+        statistics.readingTime = 481.25
+        let jumped = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 90, pageCount: 100))
+        XCTAssertEqual(jumped.pages, 12)
+        XCTAssertEqual(jumped.secondsPerPage, 481.25 / 12)
+        XCTAssertEqual(jumped.remainingSeconds, 481.25 / 12 * 10)
+        let reread = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 5, pageCount: 100))
+        XCTAssertEqual(reread.pages, 5)
+        XCTAssertEqual(reread.secondsPerPage, 481.25 / 5)
+        XCTAssertEqual(reread.remainingPages, 95)
+        XCTAssertEqual(statistics.charactersRead, 12)
+    }
+
+    @MainActor func testSpreadPositionIsTheLastPageShownAndNeverExceedsTheBook() throws {
+        var statistics = day()
+        statistics.charactersRead = 50
+        statistics.readingTime = 1_760
+        XCTAssertEqual(MangaStatisticsView.visiblePage(index: 42, count: 221, twoPage: false), 43)
+        for index in [42, 43] {
+            let position = MangaStatisticsView.visiblePage(index: index, count: 221, twoPage: true)
+            XCTAssertEqual(position, 44)
+            let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: position, pageCount: 221))
+            XCTAssertEqual(progress.pages, 44)
+            XCTAssertEqual(progress.remainingPages, 177)
+            XCTAssertEqual(progress.remainingSeconds, 7_080)
+        }
+        XCTAssertEqual(MangaStatisticsView.visiblePage(index: 220, count: 221, twoPage: true), 221)
+        XCTAssertEqual(MangaStatisticsView.visiblePage(index: 0, count: 0, twoPage: true), 0)
+    }
+
+    func testEarlierShortSampleHistoryNoLongerBiasesPaceOrETA() throws {
         var statistics = day(samples: [15: 75, 16: 75])
         statistics.charactersRead = 150
         statistics.readingTime = 6_164
-
-        let average = try XCTUnwrap(MangaStatisticsView.averagePageSeconds(statistics))
-        XCTAssertEqual(3600 / average, 87.60545100584037, accuracy: 0.000_001)
-        let estimate = try XCTUnwrap(MangaStatisticsView.estimatedPageSeconds(statistics))
-        XCTAssertEqual(estimate, average)
-        let seconds = try XCTUnwrap(MangaStatisticsView.secondsRemaining(remainingPages: 103, averagePageSeconds: estimate))
-        XCTAssertEqual(seconds, 4_232.613333333334, accuracy: 0.000_001)
-
-        statistics.mangaPageSeconds = [:] // Old history with no page samples works too.
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), average)
+        let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 150, pageCount: 253))
+        XCTAssertEqual(progress.secondsPerPage, 6_164.0 / 150)
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds), 4_232.613333333334, accuracy: 0.000_001)
     }
 
-    func testReliableTimingTrimsPageObservationsAndKeepsPartialBuckets() throws {
-        var statistics = day(samples: [1: 3, 20: 4, 40: 11, 500: 2, -1: 100, 900: 0])
-        statistics.charactersRead = 20
-        statistics.readingTime = 1_523
-        XCTAssertEqual(MangaStatisticsView.averagePageSeconds(statistics), 76.15)
-        let estimate = try XCTUnwrap(MangaStatisticsView.estimatedPageSeconds(statistics))
-        XCTAssertEqual(estimate, 32.5625)
-        XCTAssertEqual(MangaStatisticsView.secondsRemaining(remainingPages: 103, averagePageSeconds: estimate), 3_353.9375)
-    }
-
-    func testAndroidRecordedPaceFixtureKeepsPartialHistogramBuckets() {
-        var statistics = day(samples: [1000: 1, 40: 14, 1: 1, 10: 3, 100: 1, -1: 100, 900: 0])
-        statistics.charactersRead = 20
-        statistics.readingTime = 1_691
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 36.25)
-        XCTAssertEqual(MangaStatisticsView.secondsRemaining(remainingPages: 10, averagePageSeconds: 36.25), 362.5)
-        statistics.charactersRead = 25
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 67.64)
-        statistics.charactersRead = 10
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 169.1)
-    }
-
-    func testSparseOrDisproportionateTimingUsesAllRecordedPagesAndSeconds() {
-        var statistics = day(samples: [1: 1, 30: 7, 89: 1])
-        statistics.charactersRead = 9
-        statistics.readingTime = 300
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 300.0 / 9)
-
-        statistics.mangaPageSeconds = [1: 1, 30: 16, 119: 1] // 18 pages and 600 seconds
-        statistics.charactersRead = 20
-        statistics.readingTime = 600
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 30)
-        statistics.charactersRead = 21
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 600.0 / 21)
-        statistics.charactersRead = 17
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 600.0 / 17)
-
-        statistics.charactersRead = 20
-        statistics.readingTime = 700
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 35)
-        statistics.readingTime = 500
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 25)
-    }
-
-    func testTenPagesAndBothTimeCoverageBoundariesCount() {
-        var statistics = day(samples: [1: 1, 99: 1, 100: 8]) // 900 of 1,000 seconds
-        statistics.charactersRead = 10
-        statistics.readingTime = 1_000
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 799.0 / 8)
-        statistics.mangaPageSeconds = [1: 1, 100: 8, 299: 1] // 1,100 of 1,000 seconds
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 100)
-    }
-
-    func testAndroidPaceBitsSurviveTheCoreBridge() {
+    func testAndroidPaceBitsSurviveTheCoreBridge() throws {
         var statistics = day(samples: [185: 126_420_183, 8: 627_563_288])
         statistics.charactersRead = 753_983_455
         statistics.readingTime = 17_187.030244680296
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics)?.bitPattern, 0x3ef7e6fa694a7977)
+        let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 753_983_455, pageCount: 753_983_456))
+        XCTAssertEqual(progress.secondsPerPage?.bitPattern, 0x3ef7e6fa694a7977)
     }
 
-    func testExcessiveHistogramCountsCannotOverflow() {
+    func testMissingPagesOrInvalidTimesCannotProduceAPaceAndFinishedBooksHaveNoTimeLeft() throws {
         var statistics = day(samples: [1: .max, 2: .max])
-        statistics.charactersRead = .max
-        statistics.readingTime = Double(Int.max)
-        XCTAssertEqual(MangaStatisticsView.estimatedPageSeconds(statistics), 1)
-    }
-    func testRemainingTimeRequiresValidReadingHistoryUnlessTheBookIsFinished() {
-        var statistics = day(samples: [30: 1])
+        statistics.readingTime = 10
         XCTAssertNil(MangaStatisticsView.averagePageSeconds(statistics))
+        let empty = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 1, pageCount: 10))
+        XCTAssertEqual(empty.pages, 0)
+        XCTAssertNil(empty.secondsPerPage)
+        XCTAssertNil(empty.remainingSeconds)
+
         statistics.charactersRead = 10
         for time in [0.0, -30, .nan, .infinity, .leastNonzeroMagnitude] {
             statistics.readingTime = time
             XCTAssertNil(MangaStatisticsView.averagePageSeconds(statistics))
-            XCTAssertNil(MangaStatisticsView.estimatedPageSeconds(statistics))
+            let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 10, pageCount: 20))
+            XCTAssertNil(progress.secondsPerPage)
+            XCTAssertNil(progress.remainingSeconds)
+            let finished = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 20, pageCount: 20))
+            XCTAssertEqual(finished.remainingPages, 0)
+            XCTAssertEqual(finished.remainingSeconds, 0)
         }
-        statistics.charactersRead = 0
-        statistics.readingTime = 10
-        XCTAssertNil(MangaStatisticsView.averagePageSeconds(statistics))
-        XCTAssertNil(MangaStatisticsView.secondsRemaining(remainingPages: 10, averagePageSeconds: nil))
-        XCTAssertNil(MangaStatisticsView.secondsRemaining(remainingPages: 10, averagePageSeconds: .greatestFiniteMagnitude))
-        XCTAssertEqual(MangaStatisticsView.secondsRemaining(remainingPages: 0, averagePageSeconds: nil), 0)
-        XCTAssertEqual(MangaStatisticsView.secondsRemaining(remainingPages: -1, averagePageSeconds: 30), 0)
+        statistics.readingTime = .greatestFiniteMagnitude
+        let overflow = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 1, pageCount: 10))
+        XCTAssertNil(overflow.remainingSeconds)
     }
+
     func testAndroidWireFormatRoundTripsDropsInvalidBucketsAndOmitsEmptyHistograms() throws {
         let json = #"[{"title":"Manga","dateKey":"2026-11-01","charactersRead":2,"readingTime":70.0,"minReadingSpeed":0,"altMinReadingSpeed":0,"lastReadingSpeed":0,"maxReadingSpeed":0,"lastStatisticModified":5,"deviceId":"tablet","mangaPageSeconds":{"30":1,"40":1,"x":9,"-5":2}}]"#
         let decoded = try JSONDecoder().decode([Statistics].self, from: Data(json.utf8))
