@@ -89,6 +89,38 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(blended.explanation, "Based on text left and your reading history. 34 quick page turns (3s or less).")
     }
 
+    func testThreeBookForecastLimitsOneSlowVolumeWithoutChangingMeasuredPace() throws {
+        var statistics = day(samples: [40: 20])
+        statistics.charactersRead = 20
+        statistics.readingTime = 800
+        let history = [3_000.0, 4_000.0, 9_000.0].map {
+            MangaForecast.PriorBook(pages: 100, characters: 10_000, readingSeconds: $0)
+        }
+        let forecast = MangaForecast(pageCharacters: Array(repeating: 100, count: 31), priorBooks: history)
+        let volume = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 21, pageCount: 31, forecast: forecast))
+        XCTAssertEqual(volume.historyBooks, 3)
+        XCTAssertEqual(volume.secondsPerPage, 40)
+        // The adjusted rates of 36, 48 and 72 give 60 pages at 52 seconds per page.
+        XCTAssertEqual(try XCTUnwrap(volume.remainingSeconds), 490, accuracy: 0.000_001)
+        XCTAssertEqual(volume.finishText, "≈ 8m")
+    }
+
+    func testForecastWeightsWordlessPagesAndCapsDenseCreditPages() throws {
+        var statistics = day(samples: [40: 3])
+        statistics.charactersRead = 3
+        statistics.readingTime = 120
+        func remaining(_ first: Int, _ credits: Int) throws -> Double {
+            let forecast = MangaForecast(pageCharacters: [100, 100, 100, first, 100, credits, 0], priorBooks: [])
+            let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 4, pageCount: 7, forecast: forecast))
+            XCTAssertEqual(progress.secondsPerPage, 40)
+            return try XCTUnwrap(progress.remainingSeconds)
+        }
+        let wordless = 40.0 * (5 + 116 + 270) / 116
+        XCTAssertEqual(try remaining(0, 300), wordless, accuracy: 0.000_001)
+        XCTAssertEqual(try remaining(0, Int(Int32.max)), wordless, accuracy: 0.000_001)
+        XCTAssertEqual(try remaining(20, 300), 40.0 * (44 + 116 + 270) / 116, accuracy: 0.000_001)
+    }
+
     func testTextlessForecastExplainsTheThreeSecondBoundaryWithoutClaimingOCR() throws {
         var statistics = day(samples: [3: 1, 4: 1, 30: 2])
         statistics.charactersRead = 4
