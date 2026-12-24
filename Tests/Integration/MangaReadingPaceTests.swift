@@ -64,7 +64,7 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221), progress)
     }
 
-    func testForecastExcludesQuickTurnsFromETAWithoutChangingMeasuredAverage() throws {
+    func testForecastCountsQuickTurnsWithoutChangingMeasuredAverage() throws {
         var statistics = day(samples: [1: 34, 105: 16])
         statistics.charactersRead = 50
         statistics.readingTime = 1_734
@@ -77,7 +77,7 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(3600 / (try XCTUnwrap(volume.secondsPerPage)), 89.3, accuracy: 0.05)
         XCTAssertEqual(try XCTUnwrap(volume.remainingSeconds), 19_290.75, accuracy: 0.000_001)
         XCTAssertEqual(volume.finishText, "≈ 5h 22m")
-        XCTAssertTrue(try XCTUnwrap(volume.explanation).contains("34 quick page turns excluded from the estimate."))
+        XCTAssertEqual(volume.explanation, "Based on text left and your pace in this book. 34 quick page turns (3s or less).")
 
         let prior = MangaForecast.PriorBook(pages: 100, characters: 10_000, readingSeconds: 5_000)
         let blended = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221,
@@ -86,7 +86,21 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(blended.secondsPerPage, volume.secondsPerPage)
         XCTAssertEqual(try XCTUnwrap(blended.remainingSeconds), 2_334.0 / 26 * 178, accuracy: 0.000_001)
         XCTAssertEqual(blended.finishText, "≈ 4h 26m")
-        XCTAssertTrue(try XCTUnwrap(blended.explanation).contains("Based on text left and your reading history."))
+        XCTAssertEqual(blended.explanation, "Based on text left and your reading history. 34 quick page turns (3s or less).")
+    }
+
+    func testTextlessForecastExplainsTheThreeSecondBoundaryWithoutClaimingOCR() throws {
+        var statistics = day(samples: [3: 1, 4: 1, 30: 2])
+        statistics.charactersRead = 4
+        statistics.readingTime = 67
+        let forecast = MangaForecast(pageCharacters: Array(repeating: 0, count: 20), priorBooks: [])
+        let volume = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 5, pageCount: 20, forecast: forecast))
+        XCTAssertEqual(volume.secondsPerPage, 67.0 / 4)
+        XCTAssertEqual(volume.quickTurns, 1)
+        XCTAssertEqual(volume.explanation, "Based on your reading history. 1 quick page turn (3s or less).")
+        statistics.mangaPageSeconds = [4: 1, 5: 1, 29: 2]
+        let normal = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 5, pageCount: 20, forecast: forecast))
+        XCTAssertEqual(normal.explanation, "Based on your reading history.")
     }
 
     func testDenserUpcomingPagesRaiseTheEstimateWithoutChangingAveragePace() throws {

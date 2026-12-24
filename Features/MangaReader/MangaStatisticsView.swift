@@ -142,6 +142,7 @@ struct MangaStatisticsView: View {
         let secondsPerPage: Double?
         let remainingSeconds: Double?
         let hasForecast: Bool
+        let hasText: Bool
         let quickTurns: Int
         let historyBooks: Int
 
@@ -161,11 +162,13 @@ struct MangaStatisticsView: View {
 
         var explanation: String? {
             guard hasForecast, remainingSeconds != nil, remainingPages > 0 else { return nil }
-            let basis = historyBooks > 0 ? "Based on text left and your reading history."
-                                         : "Based on text left and your pace in this book."
+            let basis: String
+            if !hasText { basis = "Based on your reading history." }
+            else if historyBooks > 0 { basis = "Based on text left and your reading history." }
+            else { basis = "Based on text left and your pace in this book." }
             guard quickTurns > 0 else { return basis }
             let turns = quickTurns == 1 ? "1 quick page turn" : "\(quickTurns.formatted()) quick page turns"
-            return "\(basis) \(turns) excluded from the estimate."
+            return "\(basis) \(turns) (3s or less)."
         }
     }
 
@@ -186,7 +189,8 @@ struct MangaStatisticsView: View {
         return VolumeProgress(pages: pages, remainingPages: remaining,
                               secondsPerPage: (result["secondsPerPage"] as? String).flatMap(Double.init),
                               remainingSeconds: (result["remainingSeconds"] as? String).flatMap(Double.init),
-                              hasForecast: hasForecast, quickTurns: result["quickTurns"] as? Int ?? 0,
+                              hasForecast: hasForecast, hasText: forecast?.pageCharacters.contains { $0 > 0 } == true,
+                              quickTurns: result["quickTurns"] as? Int ?? 0,
                               historyBooks: result["historyBooks"] as? Int ?? 0)
     }
 
