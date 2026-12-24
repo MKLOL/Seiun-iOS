@@ -126,6 +126,19 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         XCTAssertEqual(browser.selections.count, 1, "A timestamp starts playback without selecting its digits.")
     }
 
+    @MainActor func testATranscriptOpensAtItsTop() async throws {
+        // Whether the font or the readings are ready first differs from one opening to the next.
+        for _ in 0..<8 {
+            let browser = try TranscriptTestBrowser(width: 220, height: 400)
+            defer { browser.close() }
+            let web = try await browser.loadedWebView()
+            try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true' && document.getElementById('reader-style').textContent !== ''")
+            _ = try await web.callAsyncJavaScript("await document.fonts.ready", arguments: [:], in: nil, contentWorld: .page)
+            let position = try await web.evaluateJavaScript("window.scrollY") as? Double
+            XCTAssertEqual(try XCTUnwrap(position), 0, "The page's own margins must not count as a place to keep.")
+        }
+    }
+
     @MainActor func testFollowingRevealsCurrentLineWithoutMovingIndependentReading() async throws {
         let browser = try TranscriptTestBrowser(width: 220, height: 400)
         defer { browser.close() }

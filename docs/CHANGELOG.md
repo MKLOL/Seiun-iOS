@@ -60,6 +60,7 @@
 
 ### Fixed
 
+- A podcast's text opens at its top. It often opened a few points further down.
 - A long reply from Claude is no longer cut off after 2,048 tokens. The limit is 8,192 now, and Claude has five minutes to write that much. Newer Claude models think before they answer, which could use up the old limit before the answer began.
 - The note below the word table of a translated subtitle, such as "Grammar: …", stands below the table instead of being its last row. The same goes for AI replies.
 - Book Sync suggests a show's first episode before its specials (season 0), which come after the seasons.

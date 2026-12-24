@@ -115,6 +115,25 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
 
         func update() {
             guard ready, let webView else { return }
+            // The style comes before the text. A change of style keeps the reader's place, and on a
+            // new page that took the margins for a place and opened it scrolled down.
+            // Playback redraws this view five times a second. Build the stylesheet, which checks
+            // the font file on disk, only when one of its inputs changed.
+            let traits = UITraitCollection(userInterfaceStyle: parent.colorScheme == .dark ? .dark : .light)
+            let inputs = StyleInputs(config: parent.config, color: UIColor.label.resolvedColor(with: traits).hexString)
+            let css = inputs == styleInputs && !awaitingFontFile ? style : stylesheet(inputs)
+            styleInputs = inputs
+            if style != css {
+                style = css
+                clearSelection()
+                webView.callAsyncJavaScript("""
+                    const revision = ++window.hoshiTranscript.layoutRevision;
+                    const anchor = window.hoshiTranscript.visibleAnchor();
+                    document.getElementById('reader-style').textContent = css;
+                    await document.fonts.ready;
+                    if (revision === window.hoshiTranscript.layoutRevision) window.hoshiTranscript.restoreAnchor(anchor);
+                    """, arguments: ["css": css], in: nil, in: .page) { _ in }
+            }
             if document != parent.transcript {
                 cancel()
                 document = parent.transcript
@@ -141,23 +160,6 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                     self.parent.onTapOutside()
                     self.webView?.callAsyncJavaScript("window.hoshiTranscript.setReadings(readings)", arguments: ["readings": readings], in: nil, in: .page) { _ in }
                 }
-            }
-            // Playback redraws this view five times a second. Build the stylesheet, which checks
-            // the font file on disk, only when one of its inputs changed.
-            let traits = UITraitCollection(userInterfaceStyle: parent.colorScheme == .dark ? .dark : .light)
-            let inputs = StyleInputs(config: parent.config, color: UIColor.label.resolvedColor(with: traits).hexString)
-            let css = inputs == styleInputs && !awaitingFontFile ? style : stylesheet(inputs)
-            styleInputs = inputs
-            if style != css {
-                style = css
-                clearSelection()
-                webView.callAsyncJavaScript("""
-                    const revision = ++window.hoshiTranscript.layoutRevision;
-                    const anchor = window.hoshiTranscript.visibleAnchor();
-                    document.getElementById('reader-style').textContent = css;
-                    await document.fonts.ready;
-                    if (revision === window.hoshiTranscript.layoutRevision) window.hoshiTranscript.restoreAnchor(anchor);
-                    """, arguments: ["css": css], in: nil, in: .page) { _ in }
             }
             if revision != parent.selectionRevision {
                 revision = parent.selectionRevision
