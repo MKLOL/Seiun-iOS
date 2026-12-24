@@ -1421,4 +1421,14 @@ The one hosted failure is `PodcastTranscriptHTTPTests`, which needs the sync ser
 - The model list for Claude (`ChatModelCatalog.swift`) names older models. Anthropic guaranteed Haiku 4.5, the cheap choice and the fallback, only until October 15, 2026.
 - The tutorial's page two names しおり, but only し opens it; manga is being worked on by the owner.
 - A tap on an unknown word in a manga says nothing, unlike in Podcasts and Video.
-- Nothing here ran on a physical device. Android was not touched.
+- iOS asks for the passcode before the first UI test on a phone, so `DeviceAcceptanceUITests` (background playback, lock screen, backup from the menu) has not run yet.
+- VLCKit, real videos, headphones, calls and folding were not tried on a device. Android was not touched.
+
+### On an iPhone 17 Pro (Development build, muted)
+
+- Hosted tests: 629 passed, 31 skipped, and `PodcastTranscriptHTTPTests` failed for want of the sync server. The same code on simulators: 633 passed and that one failed on the iPhone. The UI tests on the Duo and the iPad passed before the transcript fix below; the podcast ones ran again after it, on the iPad.
+- `testForegroundPollNeverStallsTheMainThreadWithALargeLibrary` measured 4.6 ms once, with 4 ms allowed, while five test runs shared the Mac. It passes when run alone, and failed now and then on older code too.
+- The hosted suite ran on a physical device for the first time. Only tests needed changing for it, except for one bug it found: the transcript page got its style after its text, and `visibleAnchor` and `restoreAnchor` then took the margins for a place to keep. The page opened 8 points down in 25 of 39 openings, and WebKit sometimes put that offset back over a scroll that came right after it. The style is now applied first (`PodcastTranscriptWebView.update`).
+- `DeviceAcceptanceTests`: Apple's model made six timed lines of the welcome recording, and a recording went to iCloud (Development) and came back byte for byte.
+- A device's temporary folder is `/private/var/…`, which `resolvingSymlinksInPath` shortens to `/var/…`. `loadFileURL` refuses a chapter whose address and read-access folder differ in that. Books are in Application Support, which has the short name already, so only the tests were affected.
+- A worktree that changes to another commit keeps its old `Dependencies/SuiStudyCore`. Run `git submodule update` there before building, or subtitles fail in ways that look like app bugs.
