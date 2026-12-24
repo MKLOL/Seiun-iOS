@@ -56,6 +56,7 @@ final class MangaReaderViewModel {
     private(set) var usage: ReaderUsageSession?
     let statisticsOrigin = UUID()
     private(set) var statistics: MangaStatisticsTracker?
+    @ObservationIgnored private var pageCharacters: [Int]?
     private var pagesRead = 0
     private var resumeTracking = false
     private(set) var sessionCharacters = 0
@@ -201,11 +202,21 @@ final class MangaReaderViewModel {
         resumeTracking = false
     }
 
-    private func recordTurn(to index: Int) {
-        guard statistics?.isTracking == true, index > pageIndex, let book else { return }
-        pagesRead += index - pageIndex
-        let characters = book.pages[pageIndex..<index].reduce(0) { sum, page in
-            sum + page.textBoxes.reduce(0) { $0 + $1.lines.reduce(0) { $0 + $1.filter { !$0.isWhitespace }.utf16.count } }
+    /// The book is immutable for this reader. Refresh other volumes only on opening the sheet.
+    func loadForecast() async -> MangaForecast? {
+        guard let book, let bookRoot else { return nil }
+        let forecast = await MangaForecast.load(current: metadata, pages: book.pages, cached: pageCharacters,
+                                                 directory: bookRoot.deletingLastPathComponent())
+        guard !Task.isCancelled else { return nil }
+        pageCharacters = forecast.pageCharacters
+        return forecast
+    }
+
+    private func recordTurn(_ completed: Range<Int>) {
+        guard statistics?.isTracking == true, !completed.isEmpty, let book else { return }
+        pagesRead += completed.count
+        let characters = completed.reduce(0) { sum, index in
+            sum + (pageCharacters?[index] ?? book.pages[index].ocrCharacterCount)
         }
         let device = ReadingDevice.current
         let day = MangaStatisticsTracker.dateKey(for: .now)
@@ -357,7 +368,6 @@ final class MangaReaderViewModel {
                 if direction == .forward { finishOnLastSpread() }
                 return
             }
-            recordTurn(to: target)
             goToPage(target, isTurn: true)
             return
         }
@@ -366,7 +376,6 @@ final class MangaReaderViewModel {
             pageCount: pageCount,
             direction: direction
         ) else { return }
-        recordTurn(to: target)
         goToPage(target, isTurn: true)
     }
 
@@ -376,7 +385,9 @@ final class MangaReaderViewModel {
         usage?.record(.page, source: isTurn ? nil : "jump", page: index + 1, from: pageIndex + 1, to: index + 1)
         // A spread turn completes every page that was on screen, including an odd page's partner.
         let shown = twoPageActive ? Self.spreadStart(pageIndex) : pageIndex
-        statistics?.pageChanged(currentPage: pagesRead, completedPages: isTurn ? max(0, index - shown) : 0)
+        let completed = isTurn && index > pageIndex ? shown..<index : 0..<0
+        recordTurn(completed)
+        statistics?.pageChanged(currentPage: pagesRead, completedPages: completed.count)
         persistStatistics()
         // The view observes pageIndex to drive the directional page-turn slide and re-render.
         pageIndex = index
@@ -555,5 +566,40 @@ extension String {
         var s = self
         while s.hasPrefix("/") { s.removeFirst() }
         return s
+    }
+}
+
+/// Immutable inputs for one presentation of the statistics sheet. Only counts go to Core.
+nonisolated struct MangaForecast: Sendable {
+    struct PriorBook: Sendable, Equatable {
+        let pages: Int
+        let characters: Int
+        let readingSeconds: Double
+    }
+
+    let pageCharacters: [Int]
+    let priorBooks: [PriorBook]
+
+    @concurrent static func load(current: BookMetadata, pages: [MokuroPage], cached: [Int]?, directory: URL) async -> Self {
+        let counts = cached ?? pages.map(\.ocrCharacterCount)
+        let snapshot = await StatisticsOverview.librarySnapshot(in: directory)
+        return Self(pageCharacters: counts, priorBooks: history(snapshot.books, excluding: current))
+    }
+
+    static func history(_ books: [BookReadingSummary], excluding current: BookMetadata) -> [PriorBook] {
+        // Cloud-only summaries use the hashed sync ID until the volume is installed locally.
+        func key(_ book: BookMetadata) -> String {
+            guard let id = syncId(for: book) else { return book.id.uuidString }
+            return id.hasPrefix("icloud:") ? id : "icloud:" + ICloudStatisticsDay.bookKey(id)
+        }
+        var ids: Set = [current.id]
+        var keys: Set = [key(current)]
+        return books.compactMap { summary in
+            guard summary.isManga, summary.pages > 0, summary.characters > 0,
+                  summary.seconds.isFinite, summary.seconds > 0, !ids.contains(summary.id),
+                  keys.insert(key(summary.book)).inserted else { return nil }
+            ids.insert(summary.id)
+            return PriorBook(pages: summary.pages, characters: summary.characters, readingSeconds: summary.seconds)
+        }
     }
 }

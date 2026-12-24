@@ -30,6 +30,13 @@ nonisolated struct MokuroPage: Codable, Equatable {
     let imageWidth: Int
     let imageHeight: Int
     let textBoxes: [MokuroTextBox]
+
+    /// The same non-whitespace UTF-16 units for completed turns and upcoming pages.
+    var ocrCharacterCount: Int {
+        textBoxes.reduce(0) { count, box in
+            count + box.lines.reduce(0) { $0 + $1.filter { !$0.isWhitespace }.utf16.count }
+        }
+    }
 }
 
 /// One OCR text region, positioned in image-pixel coordinates relative to the page image.

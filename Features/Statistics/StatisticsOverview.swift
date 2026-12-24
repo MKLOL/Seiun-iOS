@@ -391,9 +391,16 @@ nonisolated enum StatisticsMath {
 
     private func loadSnapshot(_ directory: URL, _ resetHour: Int, _ calendar: Calendar) async -> StatisticsOverviewSnapshot {
         if let customLoader { return await customLoader(directory, resetHour, calendar) }
+        return await Self.librarySnapshot(in: directory, resetHour: resetHour, calendar: calendar, fallback: snapshot)
+    }
+
+    /// Share the fingerprinted, off-main reader without initiating sync or migration from a reader sheet.
+    static func librarySnapshot(in directory: URL, resetHour: Int = ReadingDay.resetHour,
+                                calendar: Calendar = StatisticsZone.calendar,
+                                fallback: StatisticsOverviewSnapshot? = nil) async -> StatisticsOverviewSnapshot {
         Self.nextSharedRead += 1
         let read = Self.nextSharedRead
-        let previous = Self.sharedSnapshot ?? snapshot
+        let previous = Self.sharedSnapshot ?? fallback
         let result = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: resetHour, calendar: calendar, reusing: previous, cloudBooks: ICloudReadingStatistics.shared.books)
         if !Task.isCancelled && read > Self.latestSharedRead {
             Self.latestSharedRead = read

@@ -14,6 +14,7 @@ import Combine
 
 struct MangaStatisticsView: View {
     @State private var now = Date.now
+    @State private var forecast: MangaForecast?
     @AppStorage(ReadingDay.resetKey) private var resetHour = 3
     let model: MangaReaderViewModel
     let userConfig: UserConfig
@@ -42,7 +43,7 @@ struct MangaStatisticsView: View {
                         title: "All Time",
                         stat: allTime,
                         characters: model.allTimeCharacters,
-                        volume: Self.volumeProgress(allTime, position: position, pageCount: model.pageCount)
+                        volume: Self.volumeProgress(allTime, position: position, pageCount: model.pageCount, forecast: forecast)
                     )
                     statisticsSection(
                         title: "Session",
@@ -62,6 +63,7 @@ struct MangaStatisticsView: View {
                 // Refresh the snapshot so the displayed reading time reflects elapsed session time.
                 model.persistStatistics()
             }
+            .task(id: model.bookRoot) { forecast = await model.loadForecast() }
             .navigationTitle("Manga Statistics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -95,7 +97,11 @@ struct MangaStatisticsView: View {
             statRow("Reading Time", StatisticsNumbers.formattedDuration(stat.readingTime))
             if let volume {
                 statRow("Pages Remaining", volume.remainingPages.formatted())
-                statRow("Time to Finish", volume.remainingSeconds.map(StatisticsNumbers.formattedDuration) ?? Self.pacePending)
+                let pending = forecast == nil && volume.remainingPages > 0
+                statRow("Time to Finish", pending ? "Estimating…" : volume.finishText)
+                if let explanation = volume.explanation {
+                    Text(explanation).font(.caption).foregroundStyle(.secondary)
+                }
             }
         } header: {
             HStack {
@@ -135,16 +141,53 @@ struct MangaStatisticsView: View {
         let remainingPages: Int
         let secondsPerPage: Double?
         let remainingSeconds: Double?
+        let hasForecast: Bool
+        let quickTurns: Int
+        let historyBooks: Int
+
+        var finishText: String {
+            guard remainingPages > 0 else { return "0s" }
+            guard let seconds = remainingSeconds else { return "Keep reading to estimate" }
+            return hasForecast ? Self.approximateTime(seconds) : StatisticsNumbers.formattedDuration(seconds)
+        }
+
+        static func approximateTime(_ seconds: Double) -> String {
+            guard seconds >= 60 else { return "<1m" }
+            let minutes = StatisticsNumbers.integer((seconds / 60).rounded())
+            guard minutes >= 60 else { return "≈ \(minutes)m" }
+            let remainder = minutes % 60
+            return "≈ \(minutes / 60)h" + (remainder == 0 ? "" : " \(remainder)m")
+        }
+
+        var explanation: String? {
+            guard hasForecast, remainingSeconds != nil, remainingPages > 0 else { return nil }
+            let basis = historyBooks > 0 ? "Based on text left and your reading history."
+                                         : "Based on text left and your pace in this book."
+            guard quickTurns > 0 else { return basis }
+            let turns = quickTurns == 1 ? "1 quick page turn" : "\(quickTurns.formatted()) quick page turns"
+            return "\(basis) \(turns) excluded from the estimate."
+        }
     }
 
-    nonisolated static func volumeProgress(_ statistics: Statistics, position: Int, pageCount: Int) -> VolumeProgress? {
+    nonisolated static func volumeProgress(_ statistics: Statistics, position: Int, pageCount: Int,
+                                           forecast: MangaForecast? = nil) -> VolumeProgress? {
         var payload: [String: Any] = ["pages": statistics.charactersRead, "position": position, "pageCount": pageCount]
         if statistics.readingTime.isFinite { payload["readingSeconds"] = statistics.readingTime }
+        let hasForecast = pageCount > 0 && forecast?.pageCharacters.count == pageCount
+        if hasForecast, let forecast {
+            payload["pageCharacters"] = forecast.pageCharacters
+            payload["samples"] = statistics.mangaPageSeconds.map { [$0.key, $0.value] }
+            payload["priorBooks"] = forecast.priorBooks.map { book -> [String: Any] in
+                ["pages": book.pages, "characters": book.characters, "readingSeconds": book.readingSeconds]
+            }
+        }
         guard let result = try? HoshiCore.call("manga.progress", payload: payload) as? [String: Any],
               let pages = result["pages"] as? Int, let remaining = result["remainingPages"] as? Int else { return nil }
         return VolumeProgress(pages: pages, remainingPages: remaining,
                               secondsPerPage: (result["secondsPerPage"] as? String).flatMap(Double.init),
-                              remainingSeconds: (result["remainingSeconds"] as? String).flatMap(Double.init))
+                              remainingSeconds: (result["remainingSeconds"] as? String).flatMap(Double.init),
+                              hasForecast: hasForecast, quickTurns: result["quickTurns"] as? Int ?? 0,
+                              historyBooks: result["historyBooks"] as? Int ?? 0)
     }
 
     nonisolated static func averagePageSeconds(_ statistics: Statistics) -> Double? {

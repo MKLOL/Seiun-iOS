@@ -64,6 +64,127 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221), progress)
     }
 
+    func testForecastExcludesQuickTurnsFromETAWithoutChangingMeasuredAverage() throws {
+        var statistics = day(samples: [1: 34, 105: 16])
+        statistics.charactersRead = 50
+        statistics.readingTime = 1_734
+        let pages = Array(repeating: 100, count: 221)
+        let volume = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221,
+            forecast: MangaForecast(pageCharacters: pages, priorBooks: [])))
+        XCTAssertEqual(volume.pages, 43)
+        XCTAssertEqual(volume.quickTurns, 34)
+        XCTAssertEqual(volume.historyBooks, 0)
+        XCTAssertEqual(3600 / (try XCTUnwrap(volume.secondsPerPage)), 89.3, accuracy: 0.05)
+        XCTAssertEqual(try XCTUnwrap(volume.remainingSeconds), 19_290.75, accuracy: 0.000_001)
+        XCTAssertEqual(volume.finishText, "≈ 5h 22m")
+        XCTAssertTrue(try XCTUnwrap(volume.explanation).contains("34 quick page turns excluded from the estimate."))
+
+        let prior = MangaForecast.PriorBook(pages: 100, characters: 10_000, readingSeconds: 5_000)
+        let blended = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 43, pageCount: 221,
+            forecast: MangaForecast(pageCharacters: pages, priorBooks: [prior])))
+        XCTAssertEqual(blended.historyBooks, 1)
+        XCTAssertEqual(blended.secondsPerPage, volume.secondsPerPage)
+        XCTAssertEqual(try XCTUnwrap(blended.remainingSeconds), 2_334.0 / 26 * 178, accuracy: 0.000_001)
+        XCTAssertEqual(blended.finishText, "≈ 4h 26m")
+        XCTAssertTrue(try XCTUnwrap(blended.explanation).contains("Based on text left and your reading history."))
+    }
+
+    func testDenserUpcomingPagesRaiseTheEstimateWithoutChangingAveragePace() throws {
+        var statistics = day(samples: [40: 20])
+        statistics.charactersRead = 20
+        statistics.readingTime = 800
+        func forecast(_ characters: Int) throws -> MangaStatisticsView.VolumeProgress {
+            let pages = Array(repeating: 80, count: 20) + Array(repeating: characters, count: 80)
+            return try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 20, pageCount: 100,
+                forecast: MangaForecast(pageCharacters: pages, priorBooks: [])))
+        }
+        let sparse = try forecast(40), dense = try forecast(120)
+        XCTAssertEqual(sparse.secondsPerPage, dense.secondsPerPage)
+        XCTAssertLessThan(try XCTUnwrap(sparse.remainingSeconds), try XCTUnwrap(dense.remainingSeconds))
+    }
+
+    func testInsufficientHistoryNeverFallsBackToNaiveETAAndFinishedHasZeroLeft() throws {
+        var statistics = day(samples: [30: 2])
+        statistics.charactersRead = 2
+        statistics.readingTime = 60
+        let forecast = MangaForecast(pageCharacters: Array(repeating: 100, count: 20), priorBooks: [])
+        let partial = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 2, pageCount: 20, forecast: forecast))
+        XCTAssertEqual(partial.secondsPerPage, 30)
+        XCTAssertNil(partial.remainingSeconds)
+        XCTAssertNil(partial.explanation)
+        XCTAssertEqual(partial.finishText, "Keep reading to estimate")
+        let finished = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 20, pageCount: 20, forecast: forecast))
+        XCTAssertEqual(finished.finishText, "0s")
+        XCTAssertNil(finished.explanation)
+        let legacy = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 2, pageCount: 20))
+        XCTAssertEqual(legacy.finishText, StatisticsNumbers.formattedDuration(540))
+        XCTAssertNil(legacy.explanation)
+    }
+
+    func testForecastUsesApproximateMinutesAndHandlesOversizedTimes() {
+        let format = MangaStatisticsView.VolumeProgress.approximateTime
+        XCTAssertEqual(format(0.2), "<1m")
+        XCTAssertEqual(format(59.99), "<1m")
+        XCTAssertEqual(format(60), "≈ 1m")
+        XCTAssertEqual(format(3_570), "≈ 1h")
+        XCTAssertEqual(format(13_080), "≈ 3h 38m")
+        XCTAssertFalse(format(.greatestFiniteMagnitude).isEmpty)
+    }
+
+    func testHistoryExcludesCurrentBookAndAliasesDuplicatesAndIncompleteTotals() {
+        func book(_ key: String, id: UUID = UUID(), type: ContentType = .mokuro) -> BookMetadata {
+            BookMetadata(id: id, title: "Manga", cover: nil, folder: nil, lastAccess: .distantPast, contentType: type, syncId: key)
+        }
+        func summary(_ book: BookMetadata, pages: Int = 30, characters: Int = 1500, seconds: Double = 900) -> BookReadingSummary {
+            var statistics = day()
+            statistics.charactersRead = pages
+            statistics.readingTime = seconds
+            let text = MangaTextStatistic(dateKey: statistics.dateKey, charactersRead: characters)
+            return BookReadingSummary(book: book, reading: [statistics], mangaText: [text], finished: false, days: [], devices: [])
+        }
+        let current = book("current"), prior = book("prior")
+        let rows = [
+            summary(current), summary(book("current")), summary(book("renamed", id: current.id)),
+            summary(book("icloud:" + ICloudStatisticsDay.bookKey("current"))),
+            summary(book("novel", type: .epub)), summary(book("no-pages"), pages: 0),
+            summary(book("no-ocr"), characters: 0), summary(book("no-time"), seconds: 0),
+            summary(prior), summary(book("prior")), summary(book("duplicate", id: prior.id)),
+            summary(book("icloud:" + ICloudStatisticsDay.bookKey("prior")))
+        ]
+        XCTAssertEqual(MangaForecast.history(rows, excluding: current), [.init(pages: 30, characters: 1_500, readingSeconds: 900)])
+    }
+
+    func testColdLocalForecastCountsUTF16AndSkipsPartialBooksThenRefreshesOnReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("manga-pace-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prior = root.appendingPathComponent("prior")
+        try FileManager.default.createDirectory(at: prior, withIntermediateDirectories: true)
+        let metadata = BookMetadata(title: "Prior", cover: nil, folder: "prior", lastAccess: .distantPast, contentType: .mokuro, syncId: "prior")
+        let current = BookMetadata(title: "Current", cover: nil, folder: "current", lastAccess: .distantPast, contentType: .mokuro, syncId: "current")
+        try JSONEncoder().encode(metadata).write(to: prior.appendingPathComponent(FileNames.metadata))
+        try Data("{}".utf8).write(to: prior.appendingPathComponent(FileNames.mokuro))
+        var row = day()
+        row.charactersRead = 30
+        row.readingTime = 900
+        try JSONEncoder().encode([row]).write(to: prior.appendingPathComponent(FileNames.statistics))
+
+        func page(_ index: Int, _ boxes: [[String]]) -> MokuroPage {
+            MokuroPage(index: index, imagePath: "page.png", imageWidth: 320, imageHeight: 640, textBoxes: boxes.map {
+                MokuroTextBox(left: 0, top: 0, width: 20, height: 40, fontSize: 10, vertical: true, lines: $0)
+            })
+        }
+        let pages = [page(0, [["漢　字", "あ い"], ["𠮷"]]), page(1, []), page(2, [["\t読\n"]])]
+        let cold = await MangaForecast.load(current: current, pages: pages, cached: nil, directory: root)
+        XCTAssertEqual(cold.pageCharacters, [6, 0, 1])
+        XCTAssertTrue(cold.priorBooks.isEmpty)
+
+        let text = MangaTextStatistic(dateKey: row.dateKey, charactersRead: 1_500, deviceId: row.deviceId)
+        try JSONEncoder().encode([text]).write(to: prior.appendingPathComponent(FileNames.mangaStatistics))
+        let warm = await MangaForecast.load(current: current, pages: pages, cached: cold.pageCharacters, directory: root)
+        XCTAssertEqual(warm.pageCharacters, cold.pageCharacters)
+        XCTAssertEqual(warm.priorBooks, [.init(pages: 30, characters: 1_500, readingSeconds: 900)])
+    }
+
     func testJumpAheadCannotCreateReadingCreditAndRereadingCannotInflateProgress() throws {
         var statistics = day()
         statistics.charactersRead = 12
@@ -77,6 +198,47 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(reread.secondsPerPage, 481.25 / 5)
         XCTAssertEqual(reread.remainingPages, 95)
         XCTAssertEqual(statistics.charactersRead, 12)
+    }
+
+    @MainActor func testResumeOnOddSpreadCountsBothPagesForTurnsCharactersAndTiming() async throws {
+        let id = "spread-" + UUID().uuidString
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(id, isDirectory: true)
+        let journal = ReadingPositionRepository.journalURL(id, in: ReadingPositionRepository.shared.directory)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: journal)
+        }
+        let book = BookMetadata(title: "Spread", cover: nil, folder: id, lastAccess: .distantPast, contentType: .mokuro, syncId: id)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try BookStorage.save(book, inside: root, as: FileNames.metadata)
+        let pages: [[String: Any]] = (0..<8).map { index in
+            let text = index == 4 ? "日本" : index == 5 ? "あ いう" : "他"
+            let box: [String: Any] = ["box": [0, 0, 20, 80], "lines": [text], "font_size": 12]
+            return ["img_path": "\(index).png", "img_width": 320, "img_height": 640, "blocks": [box]]
+        }
+        try JSONSerialization.data(withJSONObject: ["pages": pages]).write(to: root.appendingPathComponent(FileNames.mokuro))
+        try BookStorage.save(Bookmark(chapterIndex: 5, progress: 0.75, characterCount: 6, lastModified: .now),
+                             inside: root, as: FileNames.bookmark)
+        let model = MangaReaderViewModel(metadata: book)
+        defer { model.usage?.close(); model.twoPageEnabled = false }
+        await model.load(controller: MangaWebViewController(), userConfig: UserConfig(), bookmarkRefresh: { _ in })
+        model.twoPageEnabled = true
+        model.isLandscape = true
+        if model.statistics?.isTracking == false { model.toggleStatisticsTracking() }
+        XCTAssertEqual(model.pageIndex, 5)
+        for pass in 1...2 {
+            if pass == 2 {
+                model.goToPage(5)
+                let forecast = await model.loadForecast()
+                XCTAssertEqual(forecast?.pageCharacters, [1, 1, 1, 1, 2, 3, 1, 1])
+            }
+            model.navigate(.forward)
+            XCTAssertEqual(model.pageIndex, 6)
+            let statistics = try XCTUnwrap(model.statistics?.allTime)
+            XCTAssertEqual(statistics.charactersRead, 2 * pass)
+            XCTAssertEqual(statistics.mangaPageSeconds.values.reduce(0, +), 2 * pass)
+            XCTAssertEqual(model.allTimeCharacters, 5 * pass)
+        }
     }
 
     @MainActor func testSpreadPositionIsTheLastPageShownAndNeverExceedsTheBook() throws {
