@@ -75,8 +75,8 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(volume.quickTurns, 34)
         XCTAssertEqual(volume.historyBooks, 0)
         XCTAssertEqual(3600 / (try XCTUnwrap(volume.secondsPerPage)), 89.3, accuracy: 0.05)
-        XCTAssertEqual(try XCTUnwrap(volume.remainingSeconds), 19_290.75, accuracy: 0.000_001)
-        XCTAssertEqual(volume.finishText, "≈ 5h 22m")
+        XCTAssertEqual(try XCTUnwrap(volume.remainingSeconds), 1_700.0 / 16 * 178, accuracy: 0.000_001)
+        XCTAssertEqual(volume.finishText, "≈ 5h 15m")
         XCTAssertEqual(volume.explanation, "Based on text left and your pace in this book. 34 quick page turns (3s or less).")
 
         let prior = MangaForecast.PriorBook(pages: 100, characters: 10_000, readingSeconds: 5_000)
@@ -84,8 +84,8 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
             forecast: MangaForecast(pageCharacters: pages, priorBooks: [prior])))
         XCTAssertEqual(blended.historyBooks, 1)
         XCTAssertEqual(blended.secondsPerPage, volume.secondsPerPage)
-        XCTAssertEqual(try XCTUnwrap(blended.remainingSeconds), 2_334.0 / 26 * 178, accuracy: 0.000_001)
-        XCTAssertEqual(blended.finishText, "≈ 4h 26m")
+        XCTAssertEqual(try XCTUnwrap(blended.remainingSeconds), 2_300.0 / 26 * 178, accuracy: 0.000_001)
+        XCTAssertEqual(blended.finishText, "≈ 4h 22m")
         XCTAssertEqual(blended.explanation, "Based on text left and your reading history. 34 quick page turns (3s or less).")
     }
 
@@ -141,7 +141,7 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         statistics.readingTime = 800
         func forecast(_ characters: Int) throws -> MangaStatisticsView.VolumeProgress {
             let pages = Array(repeating: 80, count: 20) + Array(repeating: characters, count: 80)
-            return try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 20, pageCount: 100,
+            return try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: 21, pageCount: 100,
                 forecast: MangaForecast(pageCharacters: pages, priorBooks: [])))
         }
         let sparse = try forecast(40), dense = try forecast(120)
@@ -246,6 +246,21 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(statistics.charactersRead, 12)
     }
 
+    func testJumpBackKeepsObservedPaceWithoutTreatingCoverAsRepresentative() throws {
+        var statistics = day(samples: [40: 50])
+        statistics.charactersRead = 50
+        statistics.readingTime = 2_000
+        for cover in [0, 100, 300] {
+            let forecast = MangaForecast(pageCharacters: [cover] + Array(repeating: 100, count: 150), priorBooks: [])
+            for position in [1, 2] {
+                let progress = try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: position,
+                    pageCount: 151, forecast: forecast))
+                XCTAssertEqual(progress.pages, position)
+                XCTAssertEqual(progress.remainingSeconds, Double(151 - position) * 40)
+            }
+        }
+    }
+
     @MainActor func testResumeOnOddSpreadCountsBothPagesForTurnsCharactersAndTiming() async throws {
         let id = "spread-" + UUID().uuidString
         let root = try BookStorage.getBooksDirectory().appendingPathComponent(id, isDirectory: true)
@@ -302,6 +317,42 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         }
         XCTAssertEqual(MangaStatisticsView.visiblePage(index: 220, count: 221, twoPage: true), 221)
         XCTAssertEqual(MangaStatisticsView.visiblePage(index: 0, count: 0, twoPage: true), 0)
+    }
+
+    @MainActor func testSpreadForecastCountsBothVisiblePagesUntilTheFinalSpread() throws {
+        var statistics = day(samples: [60: 4])
+        statistics.charactersRead = 4
+        statistics.readingTime = 240
+        func progress(_ pages: [Int], index: Int, twoPage: Bool = true) throws -> MangaStatisticsView.VolumeProgress {
+            let position = MangaStatisticsView.visiblePage(index: index, count: pages.count, twoPage: twoPage)
+            let forecast = MangaForecast(pageCharacters: pages, priorBooks: [])
+            return try XCTUnwrap(MangaStatisticsView.volumeProgress(statistics, position: position, pageCount: pages.count,
+                                                                   forecast: forecast, twoPage: twoPage))
+        }
+
+        for count in [17, 18] {
+            // From pages 5–6, turn past pages 5–16 to reach the final spread in either book.
+            var pages = Array(repeating: 100, count: count)
+            let spread = try progress(pages, index: 4)
+            XCTAssertEqual(spread.pages, 4)
+            XCTAssertEqual(spread.remainingPages, count - 6)
+            XCTAssertEqual(spread.remainingSeconds, 720)
+            XCTAssertEqual(try progress(pages, index: 5), spread)
+            let single = try progress(pages, index: 4, twoPage: false)
+            XCTAssertEqual(single.remainingSeconds, Double(count - 5) * 60)
+
+            for index in 16..<count {
+                pages[index] = 300
+                XCTAssertEqual(try progress(pages, index: 4), spread)
+                XCTAssertEqual(try progress(pages, index: index).remainingSeconds, 0)
+            }
+            pages[4] = 300
+            let denseFirst = try progress(pages, index: 4)
+            XCTAssertGreaterThan(try XCTUnwrap(denseFirst.remainingSeconds), 720)
+            pages[4] = 100
+            pages[5] = 300
+            XCTAssertEqual(try progress(pages, index: 5), denseFirst)
+        }
     }
 
     func testEarlierShortSampleHistoryNoLongerBiasesPaceOrETA() throws {

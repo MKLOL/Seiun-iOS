@@ -23,7 +23,8 @@ struct MangaStatisticsView: View {
     private var statistics: MangaStatisticsTracker? { model.statistics }
 
     var body: some View {
-        let position = Self.visiblePage(index: model.pageIndex, count: model.pageCount, twoPage: model.twoPageActive)
+        let twoPage = model.twoPageActive
+        let position = Self.visiblePage(index: model.pageIndex, count: model.pageCount, twoPage: twoPage)
         NavigationStack {
             List {
                 Section {
@@ -43,7 +44,8 @@ struct MangaStatisticsView: View {
                         title: "All Time",
                         stat: allTime,
                         characters: model.allTimeCharacters,
-                        volume: Self.volumeProgress(allTime, position: position, pageCount: model.pageCount, forecast: forecast)
+                        volume: Self.volumeProgress(allTime, position: position, pageCount: model.pageCount,
+                                                    forecast: forecast, twoPage: twoPage)
                     )
                     statisticsSection(
                         title: "Session",
@@ -173,11 +175,13 @@ struct MangaStatisticsView: View {
     }
 
     nonisolated static func volumeProgress(_ statistics: Statistics, position: Int, pageCount: Int,
-                                           forecast: MangaForecast? = nil) -> VolumeProgress? {
+                                           forecast: MangaForecast? = nil, twoPage: Bool = false) -> VolumeProgress? {
         var payload: [String: Any] = ["pages": statistics.charactersRead, "position": position, "pageCount": pageCount]
         if statistics.readingTime.isFinite { payload["readingSeconds"] = statistics.readingTime }
         let hasForecast = pageCount > 0 && forecast?.pageCharacters.count == pageCount
         if hasForecast, let forecast {
+            // Progress uses the last visible page. Reading time includes the entire open spread.
+            payload["spreadSize"] = twoPage ? 2 : 1
             payload["pageCharacters"] = forecast.pageCharacters
             payload["samples"] = statistics.mangaPageSeconds.map { [$0.key, $0.value] }
             payload["priorBooks"] = forecast.priorBooks.map { book -> [String: Any] in
