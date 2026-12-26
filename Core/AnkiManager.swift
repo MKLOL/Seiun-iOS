@@ -46,12 +46,15 @@ class AnkiManager {
     var canAddNotes: Bool { selectedDeck != nil && selectedNoteType != nil }
 
     var needsAudio: Bool {
-        fieldMappings.values.contains(Handlebars.audio.rawValue)
+        fieldMappings.values.contains { $0.contains(Handlebars.audio.rawValue) }
     }
     
     var needsSasayakiAudio: Bool {
-        fieldMappings.values.contains(Handlebars.sasayakiAudio.rawValue)
+        fieldMappings.values.contains { $0.contains(Handlebars.sasayakiAudio.rawValue) }
     }
+
+    /// The last card asked for the word's pronunciation and went to Anki without it.
+    private(set) var lastNoteLacksAudio = false
     
     var useAnkiConnect: Bool = false
     var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
@@ -177,6 +180,7 @@ class AnkiManager {
     }
 
     func addNote(content: [String: String], context: MiningContext) async -> Bool {
+        lastNoteLacksAudio = false
         guard let deck = selectedDeck,
               let noteType = selectedNoteType else {
             return false
@@ -185,7 +189,42 @@ class AnkiManager {
         if useAnkiConnect {
             return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType)
         }
+
+        let playsWord = fieldMappings.values.contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == Handlebars.audio.rawValue
+        }
+        lastNoteLacksAudio = needsAudio && (!playsWord || (content["audio"] ?? "").isEmpty)
+        if let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType) {
+            await UIApplication.shared.open(url)
+        }
         
+        return false
+    }
+
+    /// AnkiMobile downloads a sound only when its link is the whole field and ends in the extension of an
+    /// audio file. For any other address its documentation suggests an unused argument with the extension.
+    static func ankiMobileAudioLink(_ link: String) -> String {
+        guard !link.isEmpty, !audioExtensions.contains(where: { link.lowercased().hasSuffix("." + $0) }) else { return link }
+        return link + (link.contains("?") ? "&" : "?") + "ext=." + audioExtension(URL(string: link), mimeType: nil)
+    }
+
+    private static let audioExtensions: Set = ["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"]
+
+    /// The extension Anki players choose a decoder by. Word recordings are MP3 unless the server says otherwise.
+    private static func audioExtension(_ url: URL?, mimeType: String?) -> String {
+        if let known = url?.pathExtension.lowercased(), audioExtensions.contains(known) { return known }
+        switch mimeType?.lowercased() {
+        case "audio/mp4", "audio/x-m4a", "audio/m4a": return "m4a"
+        case "audio/aac": return "aac"
+        case "audio/ogg", "application/ogg": return "ogg"
+        case "audio/opus": return "opus"
+        case "audio/wav", "audio/x-wav", "audio/wave": return "wav"
+        case "audio/flac", "audio/x-flac": return "flac"
+        default: return "mp3"
+        }
+    }
+
+    func ankiMobileURL(content: [String: String], context: MiningContext, deck: String, noteType: String) -> URL? {
         let singleGlossaries: [String: String]
         if let json = content["singleGlossaries"],
            let data = json.data(using: .utf8),
@@ -214,7 +253,14 @@ class AnkiManager {
         }
         
         for (field, fieldContent) in fieldMappings {
-            var value = fieldContent.replacing(Self.handlebarRegex) { match in
+            var template = fieldContent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue {
+                // Next to other text a sound's address would stay on the card as text.
+                template = fieldContent
+                    .replacingOccurrences(of: Handlebars.audio.rawValue, with: "")
+                    .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: "")
+            }
+            var value = template.replacing(Self.handlebarRegex) { match in
                 return handlebarToValue(handlebar: String(match.0), context: context, content: content, singleGlossaries: singleGlossaries)
             }
             if !value.isEmpty {
@@ -242,12 +288,26 @@ class AnkiManager {
         queryItems.append(URLQueryItem(name: "x-success", value: successURL))
         
         urlComponents?.queryItems = queryItems
-        
-        if let url = urlComponents?.url {
-            await UIApplication.shared.open(url)
-        }
-        
-        return false
+        return urlComponents?.url
+    }
+
+    /// The recording at a link from an audio source, or nil when there is none.
+    private static func downloadWordAudio(_ link: String?) async -> (data: Data, fileExtension: String)? {
+        guard let link, let url = URL(string: link),
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15)),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else { return nil }
+        // Some servers answer a missing word with a page instead of an error.
+        let type = http.mimeType?.lowercased() ?? ""
+        guard !type.hasPrefix("text/"), type != "application/json" else { return nil }
+        return (data, audioExtension(url, mimeType: type))
+    }
+
+    /// Puts a recording in Anki's media folder. Returns the text that plays it on a card.
+    private func storeSound(_ data: Data, filename: String) async -> String? {
+        guard let stored = try? await ankiConnectRequest(action: "storeMediaFile", params: [
+            "filename": filename, "data": data.base64EncodedString()
+        ]) as? String, !stored.isEmpty else { return nil }
+        return "[sound:\(stored)]"
     }
     
     private func addNoteAnkiConnect(content: [String: String], context: MiningContext, deck: String, noteType: String) async -> Bool {
@@ -260,20 +320,26 @@ class AnkiManager {
             singleGlossaries = [:]
         }
         
+        var wordSound: String?
+        if needsAudio, let audio = await Self.downloadWordAudio(content["audio"]) {
+            wordSound = await storeSound(audio.data, filename: "sui_audio_\(audio.data.sha1).\(audio.fileExtension)")
+        }
+        var sentenceSound: String?
+        if needsSasayakiAudio, let data = context.sasayakiAudioData {
+            sentenceSound = await storeSound(data, filename: "sui_sasayaki_\(data.sha1).m4a")
+        }
+
         var fields: [String: String] = [:]
-        var audioFields: [String] = []
-        var sasayakiAudioFields: [String] = []
         var pictureFields: [String] = []
         
         for (field, fieldContent) in fieldMappings {
-            if fieldContent == Handlebars.audio.rawValue {
-                audioFields.append(field)
-            } else if fieldContent == Handlebars.sasayakiAudio.rawValue {
-                sasayakiAudioFields.append(field)
-            } else if fieldContent == Handlebars.bookCover.rawValue {
+            if fieldContent == Handlebars.bookCover.rawValue {
                 pictureFields.append(field)
             } else {
-                fields[field] = fieldContent.replacing(Self.handlebarRegex) { match in
+                let template = fieldContent
+                    .replacingOccurrences(of: Handlebars.audio.rawValue, with: wordSound ?? "")
+                    .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: sentenceSound ?? "")
+                fields[field] = template.replacing(Self.handlebarRegex) { match in
                     handlebarToValue(handlebar: String(match.0), context: context, content: content, singleGlossaries: singleGlossaries)
                 }
             }
@@ -303,30 +369,6 @@ class AnkiManager {
             "fields": fields,
             "options": options
         ]
-        
-        var audio: [[String: Any]] = []
-        if !audioFields.isEmpty, let audioURL = content["audio"],
-           let url = URL(string: audioURL),
-           let (audioData, audioResponse) = try? await URLSession.shared.data(from: url),
-           let httpResponse = audioResponse as? HTTPURLResponse,
-           (200...299).contains(httpResponse.statusCode),
-           !audioData.isEmpty {
-            audio.append([
-                "data": audioData.base64EncodedString(),
-                "filename": "sui_audio_\(audioData.sha1).mp3",
-                "fields": audioFields
-            ])
-        }
-        if !sasayakiAudioFields.isEmpty, let audioData = context.sasayakiAudioData {
-            audio.append([
-                "data": audioData.base64EncodedString(),
-                "filename": "sui_sasayaki_\(audioData.sha1).m4a",
-                "fields": sasayakiAudioFields
-            ])
-        }
-        if !audio.isEmpty {
-            note["audio"] = audio
-        }
         
         if !pictureFields.isEmpty, let coverURL = context.coverURL,
            let coverData = try? Data(contentsOf: coverURL) {
@@ -364,6 +406,7 @@ class AnkiManager {
         do {
             let result = try await ankiConnectRequest(action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
+            lastNoteLacksAudio = needsAudio && wordSound == nil
             addWord(content["expression"] ?? "")
             LocalFileServer.shared.clearMedia()
             
@@ -503,7 +546,7 @@ class AnkiManager {
                 }
                 return coverPath ?? ""
             case .audio:
-                return content["audio"] ?? ""
+                return Self.ankiMobileAudioLink(content["audio"] ?? "")
             case .sasayakiAudio:
                 guard let data = context.sasayakiAudioData else { return "" }
                 LocalFileServer.shared.setSasayakiAudio(data)

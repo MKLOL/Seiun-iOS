@@ -1,0 +1,245 @@
+import Network
+import SwiftUI
+import WebKit
+import XCTest
+@testable import Sui_Manga
+
+/// A word added from the popup takes its pronunciation along. Stands in for the audio source and for Anki
+/// on a computer; nothing here plays a sound or reaches a real Anki.
+nonisolated final class AnkiAudioTests: XCTestCase {
+    private static let recording = Data([0x49, 0x44, 0x33, 4]) + Data((0..<4_000).map { UInt8($0 % 251) })
+
+    @MainActor func testAddingAWordStoresItsSoundAndPlaysItFromTheCard() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Audio": "{audio}", "Spaced": " {audio}\n",
+                            "Mixed": "<b>{reading}</b> {audio}"], server: server) {
+            let page = try await addFromPopup("猫", reading: "ねこ", server: server)
+            let stored = try XCTUnwrap(server.requests("storeMediaFile").first)
+            XCTAssertEqual(server.requests("storeMediaFile").count, 1)
+            XCTAssertEqual(stored["data"] as? String, Self.recording.base64EncodedString())
+            let name = try XCTUnwrap(stored["filename"] as? String)
+            XCTAssertTrue(name.hasPrefix("sui_audio_") && name.hasSuffix(".mp3"), name)
+
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            let fields = try XCTUnwrap(note["fields"] as? [String: String])
+            XCTAssertEqual(fields["Expression"], "猫")
+            XCTAssertEqual(fields["Audio"], "[sound:\(name)]")
+            XCTAssertEqual(fields["Spaced"]?.trimmingCharacters(in: .whitespacesAndNewlines), "[sound:\(name)]")
+            XCTAssertEqual(fields["Mixed"], "<b>ねこ</b> [sound:\(name)]")
+            XCTAssertEqual(page.audio, "♪", "Nothing went wrong, so the popup reports nothing")
+            XCTAssertEqual(page.mine, "✓")
+            XCTAssertFalse(AnkiManager.shared.lastNoteLacksAudio)
+        }
+    }
+
+    @MainActor func testACardWithoutItsSoundIsAddedAndSaysSo() async throws {
+        for failure in [StandIn.Failure.noRecording, .missingFile, .pageInsteadOfSound, .ankiRefusesMedia] {
+            let server = try await StandIn.start(failure)
+            defer { server.stop() }
+            try await withAnki(["Expression": "{expression}", "Audio": "{audio}"], server: server) {
+                let page = try await addFromPopup("猫", reading: "ねこ", server: server)
+                let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+                XCTAssertEqual((note["fields"] as? [String: String])?["Audio"], "", "\(failure)")
+                XCTAssertEqual(page.audio, "✕", "\(failure)")
+                XCTAssertEqual(page.mine, "✓", "\(failure)")
+            }
+        }
+    }
+
+    @MainActor func testTheSoundIsNotFetchedForACardThatHasNoPlaceForIt() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let page = try await addFromPopup("猫", reading: "ねこ", server: server)
+            XCTAssertEqual(server.paths.filter { $0.hasPrefix("/source") || $0.hasPrefix("/word") }, [])
+            XCTAssertEqual(page.audio, "♪")
+        }
+    }
+
+    @MainActor func testAnkiMobileGetsALinkItDownloads() throws {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.fieldMappings = ["Audio": "{audio} ", "Mixed": "{reading} {audio}", "Two": "{expression}{audio}"]
+        func fields(_ audio: String) throws -> [String: String] {
+            let url = try XCTUnwrap(anki.ankiMobileURL(
+                content: ["expression": "猫", "reading": "ねこ", "audio": audio],
+                context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil), deck: "Japanese", noteType: "Lapis"))
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        }
+        // AnkiMobile reads the extension off the end of the link.
+        for (link, expected) in [
+            "http://localhost:8765/localaudio/nhk16/a.mp3": "http://localhost:8765/localaudio/nhk16/a.mp3",
+            "https://audio.example/a.OGG": "https://audio.example/a.OGG",
+            "https://audio.example/get": "https://audio.example/get?ext=.mp3",
+            "https://audio.example/?term=%E7%8C%AB&reading=x": "https://audio.example/?term=%E7%8C%AB&reading=x&ext=.mp3",
+            "https://audio.example/a.m4a?key=1": "https://audio.example/a.m4a?key=1&ext=.m4a",
+        ] {
+            let sent = try fields(link)
+            XCTAssertEqual(sent["fldAudio"], expected)
+            XCTAssertEqual(sent["fldMixed"], "ねこ ", "An address next to text would stay on the card as text")
+            XCTAssertEqual(sent["fldTwo"], "猫")
+        }
+        XCTAssertNil(try fields("")["fldAudio"])
+    }
+
+    // MARK: - The real popup
+
+    /// Taps + on the word and returns the two buttons as they are right after the card was added.
+    @MainActor private func addFromPopup(_ word: String, reading: String, server: StandIn) async throws -> (audio: String, mine: String) {
+        let sources = String(decoding: try JSONEncoder().encode(["\(server.base)/source?term={term}&reading={reading}"]), as: UTF8.self)
+        let content = """
+        <script>
+            window.audioSources = \(sources);
+            window.needsAudio = \(AnkiManager.shared.needsAudio);
+            window.canMine = true;
+            window.allowDupes = false;
+            window.useAnkiConnect = true;
+        </script>
+        <div id="entries-container"></div>
+        """
+        let popup = PopupWebView(content: content, position: .zero, clearSelection: false, lookupEntries: [[
+            "expression": word, "reading": reading, "matched": word, "rules": [], "frequencies": [], "pitches": [],
+            "glossaries": [["dictionary": "First", "content": "Definition"]],
+        ]], onMine: { content in
+            await AnkiManager.shared.addNote(content: content, context: MiningContext(sentence: word, documentTitle: nil, coverURL: nil))
+        })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: popup)
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func findWebView(_ view: UIView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            return view.subviews.lazy.compactMap { findWebView($0) }.first
+        }
+        for _ in 0..<800 {
+            if let web = findWebView(window),
+               (try? await web.evaluateJavaScript("document.querySelector('.mine-button')?.disabled === false")) as? Bool == true {
+                let result = try await web.callAsyncJavaScript("""
+                const mine = document.querySelector('.mine-button'), audio = document.querySelector('.audio-button');
+                let reported = audio.textContent;
+                new MutationObserver(() => { if (audio.textContent === '✕') reported = '✕'; }).observe(audio, {childList: true});
+                mine.click();
+                for (let n = 0; n < 1000 && !mine.classList.contains('duplicate'); n++) await new Promise(done => setTimeout(done, 10));
+                return [reported, mine.textContent];
+                """, contentWorld: .page) as? [String]
+                let texts = try XCTUnwrap(result)
+                return (texts[0], texts[1])
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("The popup never offered to add the word")
+        return ("", "")
+    }
+
+    // MARK: - Anki settings
+
+    @MainActor private struct Settings {
+        let deck = AnkiManager.shared.selectedDeck, type = AnkiManager.shared.selectedNoteType
+        let mappings = AnkiManager.shared.fieldMappings, connect = AnkiManager.shared.useAnkiConnect
+        let config = AnkiManager.shared.ankiConnectConfig, types = AnkiManager.shared.availableNoteTypes
+        let words = AnkiManager.shared.savedWords, dupes = AnkiManager.shared.allowDupes
+        let wordsFile = try? Data(contentsOf: BookStorage.getAppDirectory().appendingPathComponent("anki_words.json"))
+
+        func restore() {
+            let anki = AnkiManager.shared
+            anki.selectedDeck = deck; anki.selectedNoteType = type; anki.fieldMappings = mappings; anki.useAnkiConnect = connect
+            anki.ankiConnectConfig = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
+            guard let file = try? BookStorage.getAppDirectory().appendingPathComponent("anki_words.json") else { return }
+            if let wordsFile { try? wordsFile.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    @MainActor private func withAnki(_ mappings: [String: String], server: StandIn, _ body: () async throws -> Void) async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.selectedDeck = "Japanese"; anki.selectedNoteType = "Lapis"; anki.fieldMappings = mappings
+        anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: ["Expression", "Audio"])]
+        anki.useAnkiConnect = true; anki.savedWords = []; anki.allowDupes = false
+        anki.ankiConnectConfig = AnkiConnectConfig(url: "\(server.base)/anki", timeout: 5, duplicateScope: .collection, forceSync: false)
+        try await body()
+    }
+}
+
+/// One local server for the audio source, its recordings and AnkiConnect.
+@MainActor private final class StandIn {
+    enum Failure { case noRecording, missingFile, pageInsteadOfSound, ankiRefusesMedia }
+
+    private let listener: NWListener
+    private let failure: Failure?
+    private var actions: [(name: String, params: [String: Any])] = []
+    private(set) var paths: [String] = []
+    var base: String { "http://localhost:\(listener.port?.rawValue ?? 0)" }
+
+    func requests(_ action: String) -> [[String: Any]] { actions.filter { $0.name == action }.map(\.params) }
+    func stop() { listener.cancel() }
+
+    static func start(_ failure: Failure? = nil) async throws -> StandIn {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        let server = StandIn(try NWListener(using: parameters), failure)
+        server.listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            Task { @MainActor in server.receive(connection, Data()) }
+        }
+        server.listener.start(queue: .main)
+        for _ in 0..<500 where server.listener.port?.rawValue ?? 0 == 0 || server.listener.state != .ready {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return server
+    }
+
+    private init(_ listener: NWListener, _ failure: Failure?) { self.listener = listener; self.failure = failure }
+
+    private func receive(_ connection: NWConnection, _ received: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, _, error in
+            Task { @MainActor in
+                guard let data, !data.isEmpty, error == nil else { connection.cancel(); return }
+                let all = received + data
+                guard let end = all.range(of: Data("\r\n\r\n".utf8)) else { self.receive(connection, all); return }
+                let head = String(decoding: all[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+                let length = head.first { $0.lowercased().hasPrefix("content-length:") }
+                    .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+                let body = all[end.upperBound...]
+                guard body.count >= length else { self.receive(connection, all); return }
+                let path = head[0].split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                let reply = self.reply(path, Data(body))
+                let header = "HTTP/1.1 \(reply.status)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(header.utf8) + reply.body, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+    }
+
+    private func reply(_ path: String, _ body: Data) -> (status: String, type: String, body: Data) {
+        paths.append(path)
+        func json(_ value: Any) -> (String, String, Data) {
+            ("200 OK", "application/json", (try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)) ?? Data())
+        }
+        if path.hasPrefix("/source") {
+            return json(["type": "audioSourceList", "audioSources": failure == .noRecording ? [] : [["name": "Test", "url": "\(base)/word?id=1"]]])
+        }
+        if path.hasPrefix("/word") {
+            if failure == .missingFile { return ("404 Not Found", "audio/mpeg", Data()) }
+            if failure == .pageInsteadOfSound { return ("200 OK", "text/html; charset=utf-8", Data("<p>Not found</p>".utf8)) }
+            return ("200 OK", "audio/mpeg", AnkiAudioTests.sample)
+        }
+        guard let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let action = request["action"] as? String else { return ("400 Bad Request", "text/plain", Data()) }
+        let params = request["params"] as? [String: Any] ?? [:]
+        actions.append((action, params))
+        func answer(_ result: Any) -> (String, String, Data) { json(["result": result, "error": NSNull()]) }
+        switch action {
+        case "storeMediaFile":
+            return failure == .ankiRefusesMedia ? json(["result": NSNull(), "error": "disk full"]) : answer(params["filename"] ?? "")
+        case "canAddNotesWithErrorDetail": return answer([["canAdd": requests("addNote").isEmpty]])
+        case "addNote": return answer(1_700_000_000_000)
+        default: return answer(6)
+        }
+    }
+}
+
+private extension AnkiAudioTests {
+    static var sample: Data { recording }
+}

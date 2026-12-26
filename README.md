@@ -110,7 +110,8 @@ Seiun needs an iPhone or iPad with iOS 18 or later. It is not on the App Store. 
 2. In **Books**, tap **+** to add manga. EPUB import is in the **⋯** menu. **Podcasts** and **Video**
    have their own **+**.
 3. Tap a word.
-4. To save words, open **Settings → Anki** and connect AnkiMobile.
+4. To save words, open **Settings → Anki** and connect AnkiMobile. For the word's sound, add an audio
+   source in **Settings → Advanced → Audio** and put `{audio}` in a field of its own.
 
 Two more things are optional, both under **Settings → About → Private access**:
 

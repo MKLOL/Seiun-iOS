@@ -10,6 +10,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AnkiView: View {
+    @Environment(UserConfig.self) private var userConfig
     @State private var ankiManager = AnkiManager.shared
     @State private var dictionaryManager = DictionaryManager.shared
     @State private var isImporting = false
@@ -98,7 +99,7 @@ struct AnkiView: View {
             if ankiManager.isConnected,
                let typeName = ankiManager.selectedNoteType,
                let noteType = ankiManager.availableNoteTypes.first(where: { $0.name == typeName }) {
-                Section("Fields") {
+                Section {
                     ForEach(noteType.fields, id: \.self) { field in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(field)
@@ -152,6 +153,13 @@ struct AnkiView: View {
                             .onSubmit {
                                 ankiManager.save()
                             }
+                    }
+                } header: {
+                    Text("Fields")
+                } footer: {
+                    if ankiManager.needsAudio && userConfig.enabledAudioSources.isEmpty {
+                        Text("Cards get no pronunciation yet. Add an audio source in Settings → Advanced → Audio.")
+                            .foregroundStyle(.red)
                     }
                 }
             }

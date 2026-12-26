@@ -177,7 +177,11 @@ function createEntryHeader(entry, idx) {
         },
         onclick: async () => {
             mineButton.disabled = true;
-            const isAnkiConnect = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection);
+            const result = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection);
+            const audioButton = buttonsContainer.querySelector('.audio-button');
+            if (result?.lacksAudio && audioButton) {
+                showAudioError(audioButton);
+            }
             const checkDuplicate = async () => {
                 const wasAdded = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
                 mineButton.textContent = wasAdded ? '✓' : '+';
@@ -187,7 +191,7 @@ function createEntryHeader(entry, idx) {
                 mineButton.disabled = wasAdded && !window.allowDupes;
             };
             
-            if (isAnkiConnect) {
+            if (result?.added) {
                 await checkDuplicate();
             } else {
                 setTimeout(checkDuplicate, 1000);

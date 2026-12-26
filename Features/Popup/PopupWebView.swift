@@ -300,7 +300,8 @@ struct PopupWebView: UIViewRepresentable {
             guard active, message.frameInfo.isMainFrame, !parent.isPreview else { return (false, nil) }
             if !hasContent && message.name != "duplicateCheck" { return (nil, nil) }
             if message.name == "mineEntry", let content = message.body as? [String: String] {
-                return (await parent.onMine?(content) ?? false, nil)
+                let added = await parent.onMine?(content) ?? false
+                return (["added": added, "lacksAudio": AnkiManager.shared.lastNoteLacksAudio], nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)
