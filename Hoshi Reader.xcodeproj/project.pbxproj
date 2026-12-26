@@ -8,6 +8,14 @@
 
 /* Begin PBXBuildFile section */
 		FE1200010000000000000002 /* YomitanDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200010000000000000001; };
+		FE1200020000000000000072 /* BookSyncTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000071; };
+		FE1200020000000000000062 /* BookSyncStatistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000061; };
+		FE1200020000000000000052 /* BookSyncPodcasts.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000051; };
+		FE1200020000000000000042 /* BookSyncPodcastDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000041; };
+		FE1200020000000000000032 /* BookSyncDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000031; };
+		FE1200020000000000000022 /* BookSyncClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000021; };
+		FE1200020000000000000012 /* BookSyncArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000011; };
+		FE1200020000000000000002 /* BookSyncAnonymousStats.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200020000000000000001; };
 		FE1200010000000000000012 /* SuiPopupWebViewPool.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1200010000000000000011; };
 		482B74F22F4664CB00398222 /* SwiftUIIntrospect in Frameworks */ = {isa = PBXBuildFile; productRef = 482B74F12F4664CB00398222 /* SwiftUIIntrospect */; };
 		48568A5B2F1E7F5C00F9C126 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 48568A462F1E7F5C00F9C126 /* Assets.xcassets */; };
@@ -84,6 +92,14 @@
 
 /* Begin PBXFileReference section */
 		FE1200010000000000000001 /* YomitanDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YomitanDownload.swift; path = apple/YomitanDownload.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000071 /* BookSyncTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncTransport.swift; path = apple/BookSync/BookSyncTransport.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000061 /* BookSyncStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncStatistics.swift; path = apple/BookSync/BookSyncStatistics.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000051 /* BookSyncPodcasts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncPodcasts.swift; path = apple/BookSync/BookSyncPodcasts.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000041 /* BookSyncPodcastDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncPodcastDownloads.swift; path = apple/BookSync/BookSyncPodcastDownloads.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000031 /* BookSyncDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncDownloads.swift; path = apple/BookSync/BookSyncDownloads.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000021 /* BookSyncClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncClient.swift; path = apple/BookSync/BookSyncClient.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000011 /* BookSyncArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncArchive.swift; path = apple/BookSync/BookSyncArchive.swift; sourceTree = HOSHI_CORE_SOURCE; };
+		FE1200020000000000000001 /* BookSyncAnonymousStats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookSyncAnonymousStats.swift; path = apple/BookSync/BookSyncAnonymousStats.swift; sourceTree = HOSHI_CORE_SOURCE; };
 		FE1200010000000000000011 /* SuiPopupWebViewPool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SuiPopupWebViewPool.swift; path = apple/SuiPopupWebViewPool.swift; sourceTree = HOSHI_CORE_SOURCE; };
 		FD3BCB23D1FB45B1866D45D1 /* Version.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = "<group>"; };
 		1AF21FD83BC8A779CCA7B886 /* SyncIntegrationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SyncIntegrationTests.swift; sourceTree = "<group>"; };
@@ -573,6 +589,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				FE1200010000000000000002 /* YomitanDownload.swift in Sources */,
+				FE1200020000000000000072 /* BookSyncTransport.swift in Sources */,
+				FE1200020000000000000062 /* BookSyncStatistics.swift in Sources */,
+				FE1200020000000000000052 /* BookSyncPodcasts.swift in Sources */,
+				FE1200020000000000000042 /* BookSyncPodcastDownloads.swift in Sources */,
+				FE1200020000000000000032 /* BookSyncDownloads.swift in Sources */,
+				FE1200020000000000000022 /* BookSyncClient.swift in Sources */,
+				FE1200020000000000000012 /* BookSyncArchive.swift in Sources */,
+				FE1200020000000000000002 /* BookSyncAnonymousStats.swift in Sources */,
 				FE1200010000000000000012 /* SuiPopupWebViewPool.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

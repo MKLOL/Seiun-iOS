@@ -4,8 +4,8 @@ import CryptoKit
 /// Each installation owns only its own gzip keys. Other devices' raw logs stay in a separate cache.
 @MainActor final class HttpUsageLane {
     static let shared = HttpUsageLane()
-    static let prefix = "sync/maps/usage/"
-    static let suffix = ".ndjson.gz"
+    static let prefix = BookSyncStatistics.usagePrefix
+    static let suffix = BookSyncStatistics.usageSuffix
     nonisolated struct Key: Sendable { let device: String; let day: String?; let month: String }
     private struct Index: Codable {
         var scope = ""
@@ -121,7 +121,7 @@ import CryptoKit
                 if blocked(key, meta.etag) { continue }
                 do {
                     try checkCurrent()
-                    guard let fetched = try await transport.getBounded(key: key, maxBytes: UsageGzip.compressedLimit) else { throw HttpSyncError("Usage log disappeared", skip: true) }
+                    let fetched = try await BookSyncStatistics.fetchUsage(key, transport: transport)
                     try checkCurrent()
                     let decode = Task.detached(priority: .utility) { (try Self.days(UsageGzip.expand(fetched.body), key: parsed), Self.hash(fetched.body)) }
                     let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
@@ -142,8 +142,8 @@ import CryptoKit
             let byMonth = Dictionary(grouping: ownFiles, by: { String($0.day.prefix(7)) })
             var units: [(key: String, files: [UsageLog.DayFile], finished: Bool)] = []
             for (month, files) in byMonth {
-                if month < currentMonth { units.append((Self.prefix + deviceID + "/" + month + Self.suffix, files, true)) }
-                else { for file in files { units.append((Self.prefix + deviceID + "/" + file.day + Self.suffix, [file], file.day < currentDay)) } }
+                if month < currentMonth { units.append((BookSyncStatistics.usageKey(device: deviceID, period: month), files, true)) }
+                else { for file in files { units.append((BookSyncStatistics.usageKey(device: deviceID, period: file.day), [file], file.day < currentDay)) } }
             }
             var confirmed = Set<String>(), pushed = false
             for unit in units.sorted(by: { $0.key < $1.key }) {
@@ -165,7 +165,7 @@ import CryptoKit
                     try checkCurrent()
                     let body = compressed.0
                     if index.hashes[unit.key] != compressed.1 || metas[unit.key] == nil {
-                        let response = try await transport.put(key: unit.key, contentType: "application/gzip", body: body)
+                        let response = try await BookSyncStatistics.publishUsage(unit.key, body: body, transport: transport)
                         try checkCurrent()
                         index.applied[unit.key] = response.etag; index.hashes[unit.key] = compressed.1; pushed = true
                     }
@@ -176,7 +176,7 @@ import CryptoKit
             // Only own past-day keys are removed, after their complete month was confirmed.
             for (key, meta) in metas {
                 guard let parsed = keys[key], parsed.device == deviceID, parsed.day != nil, parsed.month < currentMonth,
-                      confirmed.contains(Self.prefix + deviceID + "/" + parsed.month + Self.suffix), !blocked(key, meta.etag),
+                      confirmed.contains(BookSyncStatistics.usageKey(device: deviceID, period: parsed.month)), !blocked(key, meta.etag),
                       readThisPass.contains(key) || (meta.etag != nil && index.applied[key] == meta.etag) else { continue }
                 do { try checkCurrent(); try await transport.delete(key: key); try checkCurrent(); index.applied.removeValue(forKey: key); index.hashes.removeValue(forKey: key); failures.removeValue(forKey: key) }
                 catch { try checkCurrent(); fail(key, meta.etag, error) }

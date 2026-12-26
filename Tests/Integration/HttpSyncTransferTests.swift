@@ -313,6 +313,33 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         let attempts = try await logs(base: base, token: token).filter { ($0["path"] as? String) == "/v1/kv/" + key && ($0["method"] as? String) == "GET" }
         XCTAssertEqual(attempts.compactMap { $0["status"] as? Int }, [429, 200])
     }
+    @MainActor func testCompletedBackgroundPartIsReusedOnlyForItsRequestAndSize() async throws {
+        let (base, token) = try await connectToFixture()
+        let dir = try temporaryDirectory()
+        let client = HttpSyncKvClient(baseURL: base, bearerToken: token)
+        let transport = HttpSyncWriteTrackingTransport(base: client)
+        let bytes = Data("completed archive part".utf8)
+        let target = dir.appendingPathComponent("0.part")
+        let digestSource = dir.appendingPathComponent("source")
+        try bytes.write(to: digestSource)
+        let digest = try BookSyncArchive<String>.sha256OfFile(digestSource)
+        let id = "restored-" + UUID().uuidString
+        let key = HttpSyncBookParts.prefix(id, digest: digest) + "0.part"
+        _ = try await client.put(key: key, contentType: "application/octet-stream", body: bytes)
+        // Simulate the system delegate installing the part before the importer relaunches.
+        let first = try await client.downloadToFile(key: key, targetURL: target)
+        XCTAssertNotNil(first)
+        try await client.delete(key: key)
+        let archive = BookSyncArchive<String>(parts: .init(threshold: 1, partBytes: bytes.count))
+        let manifest = BookSyncManifest(sha256: digest, sizeBytes: Int64(bytes.count), originalName: "book", format: "mokuro")
+        let keys = HttpSyncPayloadKeys(syncId: id, manga: true, split: true)
+        let zip = try await archive.downloadVerified(transport: transport, syncId: id, keys: keys,
+                                                     manifest: manifest, directory: dir)
+        XCTAssertEqual(try Data(contentsOf: zip), bytes)
+        let requests = try await logs(base: base, token: token)
+        XCTAssertEqual(requests.filter { ($0["path"] as? String) == "/v1/kv/" + key && ($0["method"] as? String) == "GET" }.count, 1)
+    }
+
     @MainActor func testCompletedBackgroundArchiveSurvivesReconcileRestartWithoutAnotherDownload() async throws {
         let (base, token) = try await connectToFixture()
         let corpusPath = try XCTUnwrap(ProcessInfo.processInfo.environment["HOSHI_SYNC_CORPUS"])

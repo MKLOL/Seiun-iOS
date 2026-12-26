@@ -3,7 +3,7 @@ import zlib
 
 /// Use the platform's zlib gzip implementation for framing, compression and CRC validation.
 nonisolated enum UsageGzip {
-    static let compressedLimit = 16 * 1024 * 1024
+    static let compressedLimit = BookSyncStatistics.usageLimit
     static let expandedLimit = 64 * 1024 * 1024
     static func compress(_ data: Data) throws -> Data { try process(data, decompress: false, outputLimit: compressedLimit) }
     static func expand(_ data: Data, maxBytes: Int = expandedLimit) throws -> Data { try process(data, decompress: true, outputLimit: min(expandedLimit, max(0, maxBytes))) }

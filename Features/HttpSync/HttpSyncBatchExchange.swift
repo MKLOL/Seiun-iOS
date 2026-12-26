@@ -708,16 +708,13 @@ final class HttpSyncBatchState {
     private func listAllMetadata(transport: HttpSyncKvTransport, stillCurrent: @MainActor () -> Bool = { true }) async throws -> HttpSyncKvList {
         var keys: [HttpSyncKvKeyMeta] = []
         var cursor: String?
+        var seen = Set<String>()
         repeat {
             let page = try await transport.list(prefix: nil, since: nil, cursor: cursor, limit: 2_000)
             try ensureCurrent(stillCurrent)
+            cursor = try page.nextCursor(checking: &seen)
             keys.append(contentsOf: page.keys)
-            guard page.truncated == true else { break }
-            guard let next = page.nextCursor else {
-                throw HttpSyncError("The server truncated its metadata list without a cursor.")
-            }
-            cursor = next
-        } while true
+        } while cursor != nil
         return HttpSyncKvList(keys: keys)
     }
 

@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 nonisolated struct ReadingStatisticsBlob: Codable {
     var version = 2
@@ -16,13 +15,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
 @MainActor final class HttpReadingStatisticsSync {
     static let shared = HttpReadingStatisticsSync()
     nonisolated static let stateFile = ".http_sync_statistics_state.json"
-    private nonisolated struct Stamp: Codable {
-        var localHash: String
-        var remoteSize: Int
-        var remoteStamp: String
-        var remoteETag: String? = nil
-        var pendingUpload: Bool? = nil
-    }
+    private typealias Stamp = BookSyncStatistics.Stamp
     private var busy: Set<String> = []
     private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -63,33 +56,19 @@ nonisolated struct MangaStatisticsBlob: Codable {
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent(ReadingStatisticsStore.migration).path) else { return false }
         let state = BookStorage.load([String: Stamp].self, from: root.appendingPathComponent(stateFile)) ?? [:]
         func isUnchanged<T>(_ key: String, _ rows: [T], _ body: Data) -> Bool {
-            pendingUpload(key: key, hasRows: !rows.isEmpty, localHash: hash(body), old: state[key], listing: listing, uploadLocal: uploadLocal) == false
+            BookSyncStatistics.pendingUpload(key: key, hasRows: !rows.isEmpty, localHash: BookSyncStatistics.hash(body), old: state[key], listing: listing, uploadLocal: uploadLocal) == false
         }
         do {
             let reading = try ReadingStatisticsStore.strictReading(root: root)
-            guard isUnchanged("books/\(id)/statistics", reading, try encode(ReadingStatisticsBlob(syncId: id, entries: reading))) else { return false }
+            guard isUnchanged(BookSyncStatistics.legacyKey(id, manga: false), reading, try encode(ReadingStatisticsBlob(syncId: id, entries: reading))) else { return false }
             guard ReadingStatisticsStore.contentType(root: root) == .mokuro else { return true }
             let text = try ReadingStatisticsStore.strictText(root: root)
-            return isUnchanged("books/\(id)/manga_statistics", text, try encode(MangaStatisticsBlob(syncId: id, entries: text)))
+            return isUnchanged(BookSyncStatistics.legacyKey(id, manga: true), text, try encode(MangaStatisticsBlob(syncId: id, entries: text)))
         } catch { return false } // The exchange itself reports what cannot be read.
-    }
-    /// Nil when the rows or the server's copy changed since the last exchange. Otherwise there is
-    /// nothing to fetch, and this is whether an upload still waits.
-    private nonisolated static func pendingUpload(key: String, hasRows: Bool, localHash: String, old: Stamp?, listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool) -> Bool? {
-        guard let listing else {
-            if let old { return old.localHash == localHash ? old.pendingUpload == true : nil }
-            return hasRows ? nil : false
-        }
-        // Absence is only a snapshot. A peer may have written this key after the listing;
-        // fetch again before a nonempty upload so we merge rather than erase its first day.
-        guard let meta = listing[key] else { return hasRows ? nil : false }
-        guard let old, old.localHash == localHash, old.remoteSize == meta.size, old.remoteStamp == meta.lastModified,
-              let etag = meta.etag, !etag.isEmpty, old.remoteETag == etag, old.pendingUpload != true || !uploadLocal else { return nil }
-        return old.pendingUpload == true
     }
 
     private func exchangeReading(root: URL, id: String, transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool, stillCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
-        try await exchangeRows(root: root, key: "books/\(id)/statistics", transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent,
+        try await exchangeRows(root: root, key: BookSyncStatistics.legacyKey(id, manga: false), transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent,
             load: { try ReadingStatisticsStore.strictReading(root: root) },
             save: { try ReadingStatisticsStore.save($0, root: root, scheduleSync: false) },
             merge: Statistics.merged, mergeConflicts: { latest, remote, document in
@@ -106,7 +85,7 @@ nonisolated struct MangaStatisticsBlob: Codable {
             })
     }
     private func exchangeText(root: URL, id: String, transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool, stillCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
-        try await exchangeRows(root: root, key: "books/\(id)/manga_statistics", transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent,
+        try await exchangeRows(root: root, key: BookSyncStatistics.legacyKey(id, manga: true), transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent,
             load: { try ReadingStatisticsStore.strictText(root: root) },
             save: { try ReadingStatisticsStore.saveText($0, root: root, scheduleSync: false) },
             merge: MangaTextStatistic.merged, mergeConflicts: { latest, remote, _ in
@@ -120,7 +99,6 @@ nonisolated struct MangaStatisticsBlob: Codable {
                 return blob.entries
             })
     }
-    private nonisolated static func hash(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
     private func checkCurrent(_ stillCurrent: @MainActor () -> Bool) throws {
         try Task.checkCancellation()
         guard stillCurrent() else { throw CancellationError() }
@@ -154,38 +132,11 @@ nonisolated struct MangaStatisticsBlob: Codable {
     private func exchangeRows<T: Equatable>(root: URL, key: String, transport: any HttpSyncKvTransport,
         listing: [String: HttpSyncKvKeyMeta]?, uploadLocal: Bool, stillCurrent: @MainActor () -> Bool, load: () throws -> [T], save: ([T]) throws -> Void,
         merge: ([T]) -> [T], mergeConflicts: ([T], [T], Data?) -> [T], encode: ([T]) throws -> Data, decode: (Data) throws -> [T]) async throws -> Bool {
-        try checkCurrent(stillCurrent)
-        let local = try load()
-        let body = try encode(local)
-        let localHash = Self.hash(body)
-        let stateURL = root.appendingPathComponent(Self.stateFile)
-        var state = BookStorage.load([String: Stamp].self, from: stateURL) ?? [:]
-        if let pending = Self.pendingUpload(key: key, hasRows: !local.isEmpty, localHash: localHash, old: state[key], listing: listing, uploadLocal: uploadLocal) { return pending }
-        if let meta = listing?[key], (meta.size ?? 0) > 4 * 1024 * 1024 { throw HttpSyncError("Statistics exceed the size limit") }
-        let fetched = try await transport.getBounded(key: key, maxBytes: 4 * 1024 * 1024)
-        try checkCurrent(stillCurrent)
-        if let fetched, fetched.body.count > 4 * 1024 * 1024 { throw HttpSyncError("Statistics exceed the size limit") }
-        let remote = try fetched.map { merge(try decode($0.body)) } ?? []
-        // The reader can save while GET is in flight. Re-read before merging.
-        guard FileManager.default.fileExists(atPath: root.path) else { return true }
-        let latest = try load()
-        let merged = mergeConflicts(latest, remote, fetched?.body)
-        if merged != latest { try save(merged) }
-        if merged.isEmpty && fetched == nil { return true }
-        let mergedBody = try encode(merged)
-        let size: Int
-        let stamp: String
-        let etag: String?
-        if merged != remote && uploadLocal {
-            let written = try await transport.put(key: key, contentType: "application/json; charset=utf-8", body: mergedBody)
-            try checkCurrent(stillCurrent)
-            size = mergedBody.count; stamp = written.lastModified; etag = written.etag
-        } else {
-            size = fetched?.body.count ?? 0; stamp = fetched?.lastModified ?? ""; etag = fetched?.etag ?? ""
-        }
-        guard FileManager.default.fileExists(atPath: root.path) else { return true }
-        state[key] = Stamp(localHash: Self.hash(mergedBody), remoteSize: size, remoteStamp: stamp, remoteETag: etag, pendingUpload: !uploadLocal && merged != remote)
-        try BookStorage.save(state, inside: root, as: Self.stateFile)
-        return true
+        try await BookSyncStatistics.exchangeRows(
+            stillExists: { FileManager.default.fileExists(atPath: root.path) },
+            loadState: { BookStorage.load([String: Stamp].self, from: root.appendingPathComponent(Self.stateFile)) ?? [:] },
+            saveState: { try BookStorage.save($0, inside: root, as: Self.stateFile) },
+            key: key, transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent,
+            load: load, save: save, merge: merge, mergeConflicts: mergeConflicts, encode: encode, decode: decode)
     }
 }

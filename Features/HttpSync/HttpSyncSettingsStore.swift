@@ -214,51 +214,14 @@ final class HttpSyncSettingsStore {
     }
 
     nonisolated private static func normalizeBaseURL(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while s.hasSuffix("/") { s.removeLast() }
-        return s
+        HttpSyncConfig.normalizeBaseURL(raw)
     }
 
-    /// Permit explicit self-hosted LAN endpoints; public endpoints still require TLS.
     nonisolated static func isSecureBaseURL(_ raw: String) -> Bool {
-        let normalized = normalizeBaseURL(raw)
-        guard let components = URLComponents(string: normalized),
-              let scheme = components.scheme?.lowercased(),
-              let host = components.host?.lowercased(),
-              !host.isEmpty else { return false }
-        if scheme == "https" { return true }
-        if scheme == "http" {
-            return isLocalHost(host)
-        }
-        return false
+        HttpSyncConfig.isSecureBaseURL(raw)
     }
 
     nonisolated static func isLocalHost(_ raw: String) -> Bool {
-        let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if host == "localhost" || host == "::1" || host.hasSuffix(".local") { return true }
-        if host.contains(":"), host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80:") { return true }
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return false }
-        let octets = parts.compactMap { Int($0) }
-        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
-        return octets[0] == 10 || octets[0] == 127 ||
-            (octets[0] == 192 && octets[1] == 168) ||
-            (octets[0] == 172 && (16...31).contains(octets[1])) ||
-            (octets[0] == 169 && octets[1] == 254)
+        HttpSyncConfig.isLocalHost(raw)
     }
-}
-
-/// Sendable snapshot of the bits a transport needs, so the reconciler/manager can build a
-/// `HttpSyncKvClient` without touching the `@MainActor` store off the main thread.
-nonisolated struct HttpSyncConfig: Sendable, Equatable {
-    let baseURL: String
-    let token: String
-    /// Distinguishes an old A operation from a new A after switching A → B → A.
-    let generation: UInt64
-    init(baseURL: String, token: String, generation: UInt64 = 0) {
-        self.baseURL = baseURL; self.token = token; self.generation = generation
-    }
-    var isConfigured: Bool { !baseURL.isEmpty && !token.isEmpty && HttpSyncSettingsStore.isSecureBaseURL(baseURL) }
-    /// Names the library in files on this device without storing its token.
-    var account: String { PodcastRules.account(baseURL: baseURL, token: token) }
 }

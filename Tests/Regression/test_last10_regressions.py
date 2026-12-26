@@ -75,10 +75,12 @@ class LastTenRegressionTests(unittest.TestCase):
         settings = read("Features/HttpSync/HttpSyncSettingsStore.swift")
         self.assertIn("static func isSecureBaseURL", settings)
         self.assertRegex(settings, r"var isConfigured: Bool \{[^}]*Self\.isSecureBaseURL\(baseURL\)", re.S)
-        self.assertRegex(settings, r"var isConfigured: Bool \{[^}]*HttpSyncSettingsStore\.isSecureBaseURL\(baseURL\)", re.S)
+        self.assertIn("HttpSyncConfig.isSecureBaseURL(raw)", settings)
+        transport = read("Dependencies/SuiStudyCore/apple/BookSync/BookSyncTransport.swift")
+        self.assertRegex(transport, r"var isConfigured: Bool \{[^}]*Self\.isSecureBaseURL\(baseURL\)", re.S)
 
     def test_http_sync_retries_rate_limits_and_resumes_from_checkpoint(self):
-        kv = read("Features/HttpSync/HttpSyncKv.swift")
+        kv = read("Dependencies/SuiStudyCore/apple/BookSync/BookSyncClient.swift")
         reconciler = read("Features/HttpSync/HttpSyncReconciler.swift")
         gate = method_body(kv, "func wait() async throws")
 

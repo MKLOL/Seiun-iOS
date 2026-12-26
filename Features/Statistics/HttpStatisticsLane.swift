@@ -247,7 +247,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             guard let parsed = HttpStatisticsLane.parse(key), parsed.month != "settings" else { continue }
             do {
                 let body = try Data(contentsOf: cacheURL(key: key, scope: scope, booksDirectory: booksDirectory))
-                guard body.count <= 4 * 1024 * 1024, SHA256.hash(data: body).lowercaseHex == hashes[key] else { disk.invalidShards.insert(key); continue }
+                guard body.count <= BookSyncStatistics.rowsLimit, SHA256.hash(data: body).lowercaseHex == hashes[key] else { disk.invalidShards.insert(key); continue }
                 let shard = try decoder.decode(HttpStatisticsShard.self, from: body)
                 guard shard.deviceId == parsed.device, shard.month == parsed.month else { disk.invalidShards.insert(key); continue }
                 for (id, book) in shard.books where StatisticsHistory.validID(id) {
@@ -331,7 +331,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
 /// Legacy per-book keys remain bidirectional so devices can upgrade independently.
 @Observable @MainActor final class HttpStatisticsLane {
     static let shared = HttpStatisticsLane()
-    nonisolated static let prefix = "sync/maps/stats/"
+    nonisolated static let prefix = BookSyncStatistics.prefix
     var lastChecked: Date?
     var problem: String?
     private struct Index: Codable, Equatable {
@@ -377,20 +377,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
     }
     private func sha(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
     nonisolated static func parse(_ key: String) -> (device: String, month: String)? {
-        guard key.hasPrefix(prefix) else { return nil }
-        let parts = key.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2, StatisticsHistory.validID(parts[0]) else { return nil }
-        if parts[1] == "settings.json" { return (parts[0], "settings") }
-        guard parts[1].hasSuffix(".json") else { return nil }
-        let month = String(parts[1].dropLast(5))
-        // This fixed wire grammar needs no calendar or ICU formatter. It is evaluated for
-        // every device-month key before the five-second poll's unchanged-listing skip.
-        let bytes = Array(month.utf8)
-        guard bytes.count == 7, bytes[4] == 45,
-              [0, 1, 2, 3, 5, 6].allSatisfy({ (48...57).contains(bytes[$0]) }),
-              bytes[0...3].contains(where: { $0 != 48 }),
-              (1...12).contains(Int(bytes[5] - 48) * 10 + Int(bytes[6] - 48)) else { return nil }
-        return (parts[0], month)
+        BookSyncStatistics.parse(key)
     }
     func schedule(flush: Bool = false) {
         let config = HttpSyncSettingsStore.shared.currentConfig()
@@ -438,7 +425,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
 
     @discardableResult func poll(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], scope: String, stillCurrent: @escaping @MainActor () -> Bool = { true }) -> Task<Void, Never>? {
         guard polling == nil, !Task.isCancelled, stillCurrent() else { return nil }
-        let keys = listing.filter { Self.parse($0.key) != nil }.mapValues(Self.listed)
+        let keys = listing.filter { Self.parse($0.key) != nil }.mapValues(BookSyncStatistics.listed)
         if let previous = polledStatistics, previous.scope == scope, previous.keys == keys,
            clock().timeIntervalSince(previous.at) < 60 { return nil }
         pollRevision &+= 1
@@ -455,10 +442,10 @@ nonisolated struct HttpStatisticsDisk: Sendable {
     }
     private func noteUploaded(_ response: HttpSyncKvWriteResponse, key: String, scope: String, observed: HttpSyncKvKeyMeta?) {
         guard var previous = polledStatistics, previous.scope == scope,
-              previous.keys[key] == observed.map(Self.listed) else { return }
+              previous.keys[key] == observed.map(BookSyncStatistics.listed) else { return }
         // A pass may have waited behind a later poll. Change only a key still matching this
         // pass's observation; never replace another account or a newer server observation.
-        previous.keys[key] = Self.listed(response)
+        previous.keys[key] = BookSyncStatistics.listed(response)
         polledStatistics = previous
     }
     func markFailed(_ error: Error) {
@@ -502,7 +489,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             }
             let disk = try await readDisk(booksDirectory, index: index, stillCurrent: stillCurrent) { rootErrors.append($0) }
             try checkCurrent()
-            let listed = Self.statisticsListing(listing)
+            let listed = BookSyncStatistics.statisticsListing(listing)
             if !flush, !retryFailed, failures.isEmpty, rootErrors.isEmpty, disk.invalidShards.isEmpty,
                index.settled == settledSignature(disk, listed) {
                 try await finish()
@@ -540,9 +527,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 var unsaved: Set<String> = [], unsavedError: Error?
                 do {
                     try checkCurrent()
-                    guard let fetched = try await transport.getBounded(key: meta.key, maxBytes: parsed.month == "settings" ? 65_536 : 4 * 1024 * 1024) else {
-                        throw HttpSyncError("Statistics disappeared", skip: true)
-                    }
+                    let fetched = try await BookSyncStatistics.fetchShard(meta.key, transport: transport)
                     try checkCurrent()
                     if parsed.month == "settings" {
                         let version = try JSONDecoder().decode(Version.self, from: fetched.body).version
@@ -639,7 +624,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             var listedAfter = listed
             if flush || now.timeIntervalSince(lastPush) >= 30 {
                 for (month, shard) in shards.months.sorted(by: { $0.key < $1.key }) {
-                    let key = Self.prefix + own.id + "/" + month + ".json"
+                    let key = BookSyncStatistics.shardKey(device: own.id, month: month)
                     var shard = shard
                     let unsaved = failures[key]?.books ?? []
                     if !complete || !unsaved.isEmpty, listing[key] != nil {
@@ -649,22 +634,22 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     }
                     guard index.hashes[key] != shard.sha || listing[key] == nil else { continue }
                     // Never overwrite a server month this install has not successfully read.
-                    guard listing[key] == nil || readThisPass.contains(key) || (index.applied[key] != nil && index.applied[key] == listing[key]?.etag), !unsaved.isEmpty || !blocked(key, listing[key]?.etag) else { continue }
+                    guard BookSyncStatistics.canPublish(key, listing: listing, readThisPass: readThisPass, applied: index.applied), !unsaved.isEmpty || !blocked(key, listing[key]?.etag) else { continue }
                     do {
-                        let response = try await transport.put(key: key, contentType: "application/json; charset=utf-8", body: shard.body)
+                        let response = try await BookSyncStatistics.publish(key, body: shard.body, transport: transport)
                         try checkCurrent()
                         noteUploaded(response, key: key, scope: scope, observed: listing[key])
                         try await HttpStatisticsDisk.cache(shard.body, key: key, scope: scope, booksDirectory: booksDirectory)
                         try checkCurrent()
                         index.applied[key] = unsaved.isEmpty ? response.etag : nil; index.hashes[key] = shard.sha
                         if unsaved.isEmpty { failures.removeValue(forKey: key) } else { failures[key]?.etag = response.etag }
-                        listedAfter[key] = Self.listed(response)
+                        listedAfter[key] = BookSyncStatistics.listed(response)
                     } catch { try checkCurrent(); fail(key, listing[key]?.etag, error) }
                 }
                 lastPush = now
             }
             let monthsSynced = shards.months.allSatisfy { month, shard in
-                let key = Self.prefix + own.id + "/" + month + ".json"
+                let key = BookSyncStatistics.shardKey(device: own.id, month: month)
                 return index.hashes[key] == shard.sha && listedAfter[key] != nil
             }
             var local = StatisticsPreferencesStore.load(defaults: defaults)
@@ -712,16 +697,16 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 local.timeZone = zone ?? local.timeZone
                 StatisticsPreferencesStore.save(local, defaults: defaults)
             }
-            let settingsKey = Self.prefix + own.id + "/settings.json", settingsBody = try encode(local)
+            let settingsKey = BookSyncStatistics.shardKey(device: own.id, month: "settings"), settingsBody = try encode(local)
             if local.updatedAt > 0, index.hashes[settingsKey] != sha(settingsBody) || listing[settingsKey] == nil,
-               listing[settingsKey] == nil || readThisPass.contains(settingsKey) || (index.applied[settingsKey] != nil && index.applied[settingsKey] == listing[settingsKey]?.etag), !blocked(settingsKey, listing[settingsKey]?.etag) {
+               BookSyncStatistics.canPublish(settingsKey, listing: listing, readThisPass: readThisPass, applied: index.applied), !blocked(settingsKey, listing[settingsKey]?.etag) {
                 do {
-                    let response = try await transport.put(key: settingsKey, contentType: "application/json; charset=utf-8", body: settingsBody)
+                    let response = try await BookSyncStatistics.publish(settingsKey, body: settingsBody, transport: transport)
                     try checkCurrent()
                     noteUploaded(response, key: settingsKey, scope: scope, observed: listing[settingsKey])
                     index.applied[settingsKey] = response.etag; index.hashes[settingsKey] = sha(settingsBody); index.preferences[settingsKey] = local
                     failures.removeValue(forKey: settingsKey)
-                    listedAfter[settingsKey] = Self.listed(response)
+                    listedAfter[settingsKey] = BookSyncStatistics.listed(response)
                 } catch { try checkCurrent(); fail(settingsKey, listing[settingsKey]?.etag, error) }
             }
             // The stamps read before the exchange: a save after it must still look new.
@@ -751,12 +736,6 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         let absorbed = await HttpStatisticsDisk.read(booksDirectory: booksDirectory, stateFile: HttpReadingStatisticsSync.stateFile, applied: index.applied, hashes: index.hashes, scope: index.scope, validatedDisk: index.validatedDisk)
         guard !Task.isCancelled, stillCurrent() else { throw CancellationError() }
         return absorbed
-    }
-    private static func listed(_ meta: HttpSyncKvKeyMeta) -> String { "\(meta.etag ?? "")|\(meta.size ?? -1)|\(meta.lastModified)" }
-    /// The statistics keys as listed, so an unchanged server is recognized without reading anything.
-    private static func statisticsListing(_ listing: [String: HttpSyncKvKeyMeta]) -> [String: String] {
-        listing.filter { key, _ in parse(key) != nil || (key.hasPrefix("books/") && (key.hasSuffix("/statistics") || key.hasSuffix("/manga_statistics"))) }
-            .mapValues(listed)
     }
     private func settledSignature(_ disk: HttpStatisticsDisk, _ listed: [String: String]) -> String {
         let preferences = StatisticsPreferencesStore.load(defaults: defaults)

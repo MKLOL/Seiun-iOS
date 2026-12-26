@@ -89,27 +89,9 @@ nonisolated private let httpSyncReplacementPreservedFiles = httpSyncPayloadExclu
 /// `parseBookKey` matches a closed set of suffixes and skips anything else without fetching it, so
 /// routing novels here means the Android client never downloads a book it was not built to expect
 /// and needs no changes at all. See docs/EPUB_TRANSLATION_ARCHITECTURE.md §4.
-nonisolated struct HttpSyncPayloadKeys {
-    let zip: String
-    let manifest: String
-
-    var split: Bool { manifest.hasSuffix(".parts.v1") }
-
-    static func forFormat(_ format: ContentType, syncId: String, split: Bool = false) -> HttpSyncPayloadKeys {
-        if split {
-            let name = format == .mokuro ? "payload" : "epub"
-            let key = "books/\(syncId)/\(name).parts.v1"
-            // The ZIP key is used only as a distinct download cache identity.
-            return HttpSyncPayloadKeys(zip: key, manifest: key)
-        }
-        switch format {
-        case .mokuro:
-            return HttpSyncPayloadKeys(zip: SyncKeys.payloadZip(syncId),
-                                       manifest: SyncKeys.payloadManifest(syncId))
-        case .epub:
-            return HttpSyncPayloadKeys(zip: SyncKeys.epubZip(syncId),
-                                       manifest: SyncKeys.epubManifest(syncId))
-        }
+nonisolated extension HttpSyncPayloadKeys {
+    static func forFormat(_ format: ContentType, syncId: String, split: Bool = false) -> Self {
+        .init(syncId: syncId, manga: format == .mokuro, split: split)
     }
 }
 
@@ -118,8 +100,8 @@ nonisolated struct HttpSyncPayloadKeys {
 /// main actor (callers `await` it from a detached context).
 nonisolated struct HttpSyncPayloadCodec {
     var parts = HttpSyncBookParts()
-    private static let jsonEncoder = JSONEncoder()
-    private static let jsonDecoder = JSONDecoder()
+    private typealias Archive = BookSyncArchive<ContentType>
+    private var archive: Archive { Archive(parts: parts) }
 
     func cachedPayloadSha(bookRoot: URL) -> String? {
         let cache = bookRoot.appendingPathComponent(httpSyncPayloadShaCacheFilename)
@@ -368,19 +350,6 @@ nonisolated struct HttpSyncPayloadCodec {
             if let refusal { writeDirtyMarker(refusal, bookRoot: bookRoot) }
             throw storageFormatChanged
         }
-        let keys = large ? split : standard
-        if large {
-            try await parts.upload(zipURL, id: syncId, digest: sha, size: size, transport: transport)
-            // A transfer can run for minutes. A peer could have published a
-            // different edition while these immutable parts were in flight.
-            guard try await fetchManifest(transport: transport, keys: standard) == nil,
-                  try await fetchManifest(transport: transport, keys: split) == existing else {
-                throw HttpSyncError("This book changed on another device. Sync again before uploading.")
-            }
-        } else {
-            _ = try await transport.putFile(key: keys.zip, contentType: "application/zip", fileURL: zipURL)
-        }
-        try Task.checkCancellation()
         let manifest = HttpSyncPayloadManifest(
             sha256: sha,
             sizeBytes: size,
@@ -388,12 +357,8 @@ nonisolated struct HttpSyncPayloadCodec {
             format: format,
             contentSha256: contentSha
         )
-        let body = try Self.jsonEncoder.encode(manifest)
-        _ = try await transport.put(
-            key: keys.manifest,
-            contentType: "application/json; charset=utf-8",
-            body: body
-        )
+        try await archive.upload(zipURL, syncId: syncId, standard: standard, split: split,
+                                 existing: existing, manifest: manifest, transport: transport)
         if format == .mokuro {
             await publishCloudCover(transport: transport, syncId: syncId, bookRoot: bookRoot, archiveSHA: sha)
         }
@@ -441,7 +406,7 @@ nonisolated struct HttpSyncPayloadCodec {
         guard let fetchedManifest = try await transport.get(key: keys.manifest) else {
             throw HttpSyncError("No payload manifest for \(syncId).")
         }
-        let manifest = try Self.decodeManifest(fetchedManifest, keys: keys)
+        let manifest = try Archive.decodeManifest(fetchedManifest, keys: keys)
         guard manifest.sizeBytes >= 0, Self.isPayloadDigest(manifest.sha256) else {
             throw HttpSyncError("Payload manifest for \(syncId) has an invalid size or SHA-256 digest.")
         }
@@ -456,39 +421,10 @@ nonisolated struct HttpSyncPayloadCodec {
         let directory = cache.directory(books: downloadCacheBooks ?? targetDir.deletingLastPathComponent(), key: keys.zip, archiveSHA: manifest.sha256)
         try cache.acquire(directory)
         defer { cache.release(directory) }
-        let zipURL = directory.appendingPathComponent("payload.zip")
-        // A completed background transfer may have outlived its importing process. Verify its
-        // manifest before reuse; a new manifest gets a distinct checkpoint directory.
-        let complete = await Task.detached(priority: .utility) {
-            let size = (try? zipURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? -1
-            return Int64(size) == manifest.sizeBytes && (try? Self.sha256OfFile(zipURL)) == manifest.sha256
-        }.value
+        let zipURL = try await archive.downloadVerified(transport: transport, syncId: syncId, keys: keys,
+                                                        manifest: manifest, directory: directory)
         try Task.checkCancellation()
-        if !complete {
-            if fileManager.fileExists(atPath: zipURL.path) {
-                try? fileManager.removeItem(at: zipURL)
-                try? fileManager.removeItem(at: zipURL.appendingPathExtension("response"))
-            }
-            if keys.split {
-                guard manifest.sizeBytes > parts.threshold, manifest.sizeBytes <= Int64.max / 3 else {
-                    throw HttpSyncError("Large book manifest has an invalid size.")
-                }
-                try await parts.download(zipURL, id: syncId, manifest: manifest, transport: transport)
-            } else if try await transport.downloadToFile(key: keys.zip, targetURL: zipURL) == nil {
-                throw HttpSyncError("Payload zip missing for \(syncId) (manifest existed).")
-            }
-        }
-        try Task.checkCancellation()
-        // Offload sha verification + unzip so a large download never blocks the UI. Reference
-        // FileManager.default inside the closure rather than capturing the local (non-Sendable)
-        // instance, so the detached closure stays Sendable.
         try await Task.detached(priority: .utility) {
-            let actualSha = try Self.sha256OfFile(zipURL)
-            let size = (try zipURL.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
-            if actualSha != manifest.sha256 || Int64(size) != manifest.sizeBytes {
-                try? FileManager.default.removeItem(at: directory)
-                throw HttpSyncError("Payload zip for \(syncId) failed sha256 check (expected \(manifest.sha256), got \(actualSha)).")
-            }
             try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
             do {
                 try ArchiveExtractor.unzip(zipURL, to: targetDir)
@@ -514,69 +450,20 @@ nonisolated struct HttpSyncPayloadCodec {
         // whose derivation differed (this app through 0.11.3), so it is corrected rather than
         // treated as corruption.
         if manifest.contentSha256 != contentSha {
-            try await repairManifest(transport: transport, keys: keys, verifiedAgainst: fetchedManifest.body, verified: verified)
+            try await archive.repairManifest(transport: transport, keys: keys, verifiedAgainst: fetchedManifest.body, verified: verified)
         }
         Self.writeZipSha(bookRoot: targetDir, sha: manifest.sha256)
         try? fileManager.removeItem(at: directory)
         return verified
     }
 
-    /// Republishes `verified` only while the server still serves byte-for-byte the manifest the
-    /// archive was checked against (`verifiedAgainst`, its raw body). Another device may have
-    /// published a new archive during this download; overwriting its manifest with the old sha256
-    /// and size would break the book for every device until that publisher syncs again. The raw
-    /// bytes are compared rather than decoded fields so a rewrite this client cannot represent (an
-    /// unknown field, a different note) is never clobbered either. The KV API has no conditional
-    /// PUT, so this re-fetch is the narrowest window available. A failed repair just repeats on the
-    /// next sync; cancellation still propagates.
-    private func repairManifest(
-        transport: HttpSyncKvTransport,
-        keys: HttpSyncPayloadKeys,
-        verifiedAgainst: Data,
-        verified: HttpSyncPayloadManifest
-    ) async throws {
-        do {
-            guard let current = try await transport.get(key: keys.manifest), current.body == verifiedAgainst else { return }
-            try await publishVerifiedContentSha(transport: transport, keys: keys, manifest: verified)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // The archive is verified and unpacked; only the server-side note is stale.
-        }
+    func fetchManifest(transport: HttpSyncKvTransport, keys: HttpSyncPayloadKeys) async throws -> HttpSyncPayloadManifest? {
+        try await archive.fetchManifest(transport: transport, keys: keys)
     }
 
-    /// Fetches just the remote manifest (no payload). `nil` if the server has none. Throws on
-    /// network errors or malformed JSON.
-    func fetchManifest(
-        transport: HttpSyncKvTransport,
-        keys: HttpSyncPayloadKeys
-    ) async throws -> HttpSyncPayloadManifest? {
-        guard let fetched = try await transport.get(key: keys.manifest) else { return nil }
-        return try Self.decodeManifest(fetched, keys: keys)
-    }
-
-    private static func decodeManifest(_ fetched: HttpSyncKvFetched, keys: HttpSyncPayloadKeys) throws -> HttpSyncPayloadManifest {
-        do {
-            return try jsonDecoder.decode(HttpSyncPayloadManifest.self, from: fetched.body)
-        } catch {
-            throw HttpSyncError("Manifest at \(keys.manifest): malformed JSON.")
-        }
-    }
-
-    /// Publish a content hash only after it was computed from the verified remote ZIP.
-    func publishVerifiedContentSha(
-        transport: HttpSyncKvTransport,
-        keys: HttpSyncPayloadKeys,
-        manifest: HttpSyncPayloadManifest
-    ) async throws {
-        guard manifest.contentSha256 != nil else {
-            throw HttpSyncError("Cannot publish an unverified payload content hash.")
-        }
-        _ = try await transport.put(
-            key: keys.manifest,
-            contentType: "application/json; charset=utf-8",
-            body: try Self.jsonEncoder.encode(manifest)
-        )
+    func publishVerifiedContentSha(transport: HttpSyncKvTransport, keys: HttpSyncPayloadKeys,
+                                   manifest: HttpSyncPayloadManifest) async throws {
+        try await archive.publishVerifiedContentSha(transport: transport, keys: keys, manifest: manifest)
     }
 
     // MARK: - Zip helpers
@@ -598,7 +485,7 @@ nonisolated struct HttpSyncPayloadCodec {
             withContentsOfDirectory: staging.path(percentEncoded: false)
         )
         guard ok else { throw HttpSyncError("Failed to zip book payload for upload.") }
-        return try sha256OfFile(zipURL)
+        return try Archive.sha256OfFile(zipURL)
     }
 
     /// Recursively copies `source` into `dest`, skipping excluded files and directories.
@@ -664,15 +551,6 @@ nonisolated struct HttpSyncPayloadCodec {
 
     private static func isPayloadDigest(_ digest: String) -> Bool {
         (try? HoshiCore.call("sync.is-payload-digest", payload: ["digest": digest]) as? Bool) == true
-    }
-
-    private static func sha256OfFile(_ url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        try hash(handle, into: &hasher)
-        let digest = hasher.finalize()
-        return "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Each read returns an autoreleased buffer. Without a pool per read they all stay in memory

@@ -73,7 +73,6 @@ nonisolated struct AnonymousStatsState: Codable, Equatable, Sendable {
 @Observable @MainActor
 final class AnonymousStatsReporter {
     static let shared = AnonymousStatsReporter()
-    nonisolated static let endpoint = URL(string: "https://dragos.games/api/book_sync/v1/stats")!
     static let sendInterval: TimeInterval = 20 * 60 * 60
     static let retryInterval: TimeInterval = 60 * 60
     enum Outcome: Equatable { case sent, rejected, failed, notDue, disabled, automatedRun }
@@ -166,7 +165,7 @@ final class AnonymousStatsReporter {
             catch is CancellationError { return enabled ? .failed : .disabled }
             catch { status = nil }
             guard enabled, readState()?.installId == id else { return .disabled }
-            let handled = status.map { (200...499).contains($0) && $0 != 408 && $0 != 429 } ?? false
+            let handled = AnonymousStatsTransport.handled(status)
             if handled { state.notBefore = nil; state.lastSentAt = now(); state.lastAttemptAt = nil }
             else { state.lastAttemptAt = now() }
             try writeState(state)
@@ -235,30 +234,4 @@ final class AnonymousStatsReporter {
         payload.readerVertical = defaults.object(forKey: "verticalWriting") as? Bool ?? true
         return payload
     }
-}
-
-/// An isolated, credential-free JSON POST. Redirects cannot forward a report elsewhere.
-private final class AnonymousStatsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    static func post(_ body: Data) async throws -> Int {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 20
-        let delegate = AnonymousStatsTransport()
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: AnonymousStatsReporter.endpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let (_, response) = try await session.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode ?? 0
-    }
-
-    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
-                               willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                               completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }

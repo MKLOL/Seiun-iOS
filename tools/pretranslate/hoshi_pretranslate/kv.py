@@ -1,7 +1,7 @@
 """Client for the Hoshi v2 sync KV store (`/v1/kv...`).
 
-Wire-compatible with the iOS `HttpSyncKvClient` (Features/HttpSync/HttpSyncKv.swift) and the
-Android `HttpSyncKv.kt`: same key escaping, same query encoding, same bearer header, and the same
+Wire-compatible with the Swift and Android Book Sync clients in Seiun Core
+under apple/BookSync and android/java/moe/sui/booksync. It matches their encoding, bearer header and
 process-wide request pacing. The server sits behind a 500 request/minute global limit, so every
 request goes through a 150 ms gate exactly like the apps do.
 """

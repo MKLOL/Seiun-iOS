@@ -19,9 +19,7 @@ nonisolated struct StatisticsRoot: Sendable {
 @MainActor enum StatisticsHistory {
     nonisolated static let directoryName = ".reading_history"
     nonisolated static func validID(_ id: String) -> Bool {
-        !id.isEmpty && id.utf8.count <= 64 && id.contains { $0 != "." } && id.utf8.allSatisfy {
-            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
-        }
+        BookSyncStatistics.validID(id)
     }
     nonisolated static func info(_ root: URL) -> StatisticsHistoryInfo? {
         BookStorage.load(StatisticsHistoryInfo.self, from: root.appendingPathComponent("history.json"))

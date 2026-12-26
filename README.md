@@ -154,6 +154,13 @@ You need Xcode and Rust 1.85 or newer. The rules shared with the Android app liv
 Xcode builds the shared study library for the selected destination. To adopt a tested change to it,
 update the submodule revision and run step 3 again.
 
+The iPhone and iPad target compiles Book Sync directly from
+`Dependencies/SuiStudyCore/apple/BookSync/`. Core handles authenticated requests, rate limits,
+resumable transfers, split archives and statistics exchange. The app connects Core to the Keychain
+and background session lifecycle, and installs the verified files. Run `swift test` inside the
+submodule for the shared Swift checks. The app's `tools/test_ios_parity.py` exercises the real HTTP
+client with a local test server and a disposable simulator.
+
 The welcome recording and video are [not part of the repository](docs/SAMPLE_MEDIA.md). The app builds
 and runs without them.
 

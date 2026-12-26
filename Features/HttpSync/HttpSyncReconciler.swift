@@ -2081,6 +2081,12 @@ struct HttpSyncReconciler {
         try check()
         return value
     }
+    @MainActor func downloadBookPart(key: String, targetURL: URL, expectedBytes: Int) async throws -> HttpSyncKvFileFetched? {
+        try check()
+        let value = try await base.downloadBookPart(key: key, targetURL: targetURL, expectedBytes: expectedBytes)
+        try check()
+        return value
+    }
     @MainActor func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
         try check()
         let value = try await base.list(prefix: prefix, since: since, cursor: cursor, limit: limit)

@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 nonisolated struct PodcastEpisode: Codable, Identifiable, Equatable, Sendable {
     let id: String
@@ -128,58 +127,5 @@ nonisolated enum PodcastLength: String, CaseIterable {
         case .medium: return (601...1200).contains(episode.durationSeconds)
         case .long: return episode.durationSeconds > 1200
         }
-    }
-}
-nonisolated enum PodcastRules {
-    static func validID(_ value: String) -> Bool { value.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
-    static func account(baseURL: String, token: String) -> String {
-        SHA256.hash(data: Data((baseURL + "\n" + token).utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-    static func display(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let result = value.replacingOccurrences(of: #"[\p{Z}\p{Cc}\p{Cf}]+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? nil : String(result.prefix(300))
-    }
-    /// Underlying file and transport errors can contain private paths or URLs. Only the
-    /// server's deliberately supplied error text is suitable for direct display.
-    static func failureMessage(_ error: Error) -> String {
-        if let error = error as? PodcastHTTPError { return display(error.message) ?? "The podcast request failed." }
-        if let error = error as? URLError {
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "The network connection was lost. Try again when connected."
-            case .timedOut: return "The podcast server took too long to respond. Try again."
-            case .cancelled: return "The download was cancelled."
-            default: return "Could not reach the podcast server. Try again."
-            }
-        }
-        if error is DecodingError { return "The podcast server returned an invalid response." }
-        if error is CocoaError { return "Could not save the lesson. Check the available storage and try again." }
-        return "The podcast operation failed. Try again."
-    }
-    static func decoder() -> JSONDecoder { let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase; return d }
-    static func encoder() -> JSONEncoder { let e = JSONEncoder(); e.keyEncodingStrategy = .convertToSnakeCase; e.outputFormatting = [.sortedKeys]; return e }
-}
-
-/// Session task IDs are unique for the lifetime of a URLSession. A generation distinguishes
-/// a cancelled transfer from a new one even when the user returns to the same account.
-nonisolated struct PodcastDownloadEpochs {
-    private var generation = 0
-    private var tasks: [Int: Int] = [:]
-    private var cancelledThrough: [String: Int] = [:]
-
-    mutating func record(_ taskID: Int) { tasks[taskID] = tasks[taskID] ?? generation }
-    mutating func retire(accounts: Set<String>) {
-        for account in accounts { cancelledThrough[account] = generation }
-        generation += 1
-    }
-    func isRetired(_ taskID: Int, account: String) -> Bool {
-        guard let cutoff = cancelledThrough[account] else { return false }
-        return (tasks[taskID] ?? -1) <= cutoff
-    }
-    func accepts(_ taskID: Int, account: String, currentTaskID: Int?) -> Bool {
-        guard !isRetired(taskID, account: account) else { return false }
-        if let currentTaskID { return currentTaskID == taskID }
-        // Unregistered callbacks may be queued completion events from a cold relaunch.
-        return tasks[taskID] == nil
     }
 }
