@@ -13,7 +13,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let server = try await StandIn.start()
         defer { server.stop() }
         try await withAnki(["Expression": "{expression}", "Audio": "{audio}", "Spaced": " {audio}\n",
-                            "Mixed": "<b>{reading}</b> {audio}"], server: server) {
+                            "Mixed": "<b>{reading}</b> {audio}", "Tagged": "[sound:{audio}] {reading}"], server: server) {
             let page = try await addFromPopup("猫", reading: "ねこ", server: server)
             let stored = try XCTUnwrap(server.requests("storeMediaFile").first)
             XCTAssertEqual(server.requests("storeMediaFile").count, 1)
@@ -27,14 +27,67 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(fields["Audio"], "[sound:\(name)]")
             XCTAssertEqual(fields["Spaced"]?.trimmingCharacters(in: .whitespacesAndNewlines), "[sound:\(name)]")
             XCTAssertEqual(fields["Mixed"], "<b>ねこ</b> [sound:\(name)]")
+            XCTAssertEqual(fields["Tagged"], "[sound:\(name)] ねこ", "The template had Anki's tag already")
             XCTAssertEqual(page.audio, "♪", "Nothing went wrong, so the popup reports nothing")
             XCTAssertEqual(page.mine, "✓")
-            XCTAssertFalse(AnkiManager.shared.lastNoteLacksAudio)
         }
     }
 
+    @MainActor func testTheSentenceFromTheAudiobookGoesAlongOrIsReportedMissing() async throws {
+        let clip = Data("a sentence".utf8)
+        for failure in [nil, StandIn.Failure.ankiRefusesMedia] {
+            let server = try await StandIn.start(failure)
+            defer { server.stop() }
+            try await withAnki(["Expression": "{expression}", "Sentence": "{sasayaki-audio}", "Tagged": "[sound:{sasayaki-audio}]"],
+                               server: server) {
+                let card = await add("猫", clip: clip)
+                XCTAssertTrue(card.added)
+                XCTAssertEqual(card.lacksAudio, failure != nil)
+                let stored = try XCTUnwrap(server.requests("storeMediaFile").first)
+                XCTAssertEqual(stored["data"] as? String, clip.base64EncodedString())
+                let sound = failure == nil ? "[sound:\(try XCTUnwrap(stored["filename"] as? String))]" : ""
+                let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+                let fields = try XCTUnwrap(note["fields"] as? [String: String])
+                XCTAssertEqual(fields["Sentence"], sound)
+                XCTAssertEqual(fields["Tagged"], sound)
+                // A book without an audiobook has no sentence to miss.
+                let plain = await add("犬", clip: nil)
+                XCTAssertTrue(plain.added)
+                XCTAssertFalse(plain.lacksAudio)
+            }
+        }
+    }
+
+    @MainActor func testAnkiOutOfReachIsAskedOnceAndTheWordCanBeAddedAgain() async throws {
+        let server = try await StandIn.start(.ankiHangsUp)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Audio": "{audio}", "Sentence": "{sasayaki-audio}"], server: server) {
+            let card = await add("猫", clip: Data("a sentence".utf8), audio: "\(server.base)/word?id=1")
+            XCTAssertFalse(card.added)
+            XCTAssertEqual(server.requests("addNote").count, 0, "It would wait for the whole timeout again")
+            XCTAssertEqual(Set(server.requests("storeMediaFile").compactMap { $0["filename"] as? String }).count, 1)
+            XCTAssertFalse(AnkiManager.shared.savedWords.contains("猫"))
+        }
+    }
+
+    @MainActor func testARecordingCalledTextIsStillARecording() async throws {
+        let server = try await StandIn.start(.recordingCalledText)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Audio": "{audio}"], server: server) {
+            let card = await add("猫", clip: nil, audio: "\(server.base)/word?id=1")
+            XCTAssertTrue(card.added)
+            XCTAssertFalse(card.lacksAudio)
+            XCTAssertEqual(server.requests("storeMediaFile").first?["data"] as? String, Self.recording.base64EncodedString())
+        }
+    }
+
+    @MainActor private func add(_ word: String, clip: Data?, audio: String = "") async -> MinedCard {
+        await AnkiManager.shared.addNote(content: ["expression": word, "audio": audio], context: MiningContext(
+            sentence: word, documentTitle: nil, coverURL: nil, sasayakiAudioData: clip))
+    }
+
     @MainActor func testACardWithoutItsSoundIsAddedAndSaysSo() async throws {
-        for failure in [StandIn.Failure.noRecording, .missingFile, .pageInsteadOfSound, .ankiRefusesMedia] {
+        for failure in [StandIn.Failure.noRecording, .missingFile, .pageInsteadOfSound, .messageInsteadOfSound, .ankiRefusesMedia] {
             let server = try await StandIn.start(failure)
             defer { server.stop() }
             try await withAnki(["Expression": "{expression}", "Audio": "{audio}"], server: server) {
@@ -60,7 +113,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     @MainActor func testAnkiMobileGetsALinkItDownloads() throws {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
-        anki.fieldMappings = ["Audio": "{audio} ", "Mixed": "{reading} {audio}", "Two": "{expression}{audio}"]
+        anki.fieldMappings = ["Audio": "{audio} ", "Mixed": "{reading} {audio}", "Two": "{expression}{audio}",
+                              "Tagged": "[sound:{audio}]", "Beside": "{reading}[sound:{audio}]"]
         func fields(_ audio: String) throws -> [String: String] {
             let url = try XCTUnwrap(anki.ankiMobileURL(
                 content: ["expression": "猫", "reading": "ねこ", "audio": audio],
@@ -80,6 +134,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(sent["fldAudio"], expected)
             XCTAssertEqual(sent["fldMixed"], "ねこ ", "An address next to text would stay on the card as text")
             XCTAssertEqual(sent["fldTwo"], "猫")
+            XCTAssertEqual(sent["fldTagged"], expected)
+            XCTAssertEqual(sent["fldBeside"], "ねこ")
         }
         XCTAssertNil(try fields("")["fldAudio"])
     }
@@ -165,7 +221,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 
 /// One local server for the audio source, its recordings and AnkiConnect.
 @MainActor private final class StandIn {
-    enum Failure { case noRecording, missingFile, pageInsteadOfSound, ankiRefusesMedia }
+    enum Failure { case noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, recordingCalledText, ankiRefusesMedia, ankiHangsUp }
 
     private let listener: NWListener
     private let failure: Failure?
@@ -206,6 +262,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 guard body.count >= length else { self.receive(connection, all); return }
                 let path = head[0].split(separator: " ").dropFirst().first.map(String.init) ?? "/"
                 let reply = self.reply(path, Data(body))
+                if self.failure == .ankiHangsUp, path.hasPrefix("/anki") { connection.cancel(); return }
                 let header = "HTTP/1.1 \(reply.status)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(header.utf8) + reply.body, completion: .contentProcessed { _ in connection.cancel() })
             }
@@ -223,7 +280,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         if path.hasPrefix("/word") {
             if failure == .missingFile { return ("404 Not Found", "audio/mpeg", Data()) }
             if failure == .pageInsteadOfSound { return ("200 OK", "text/html; charset=utf-8", Data("<p>Not found</p>".utf8)) }
-            return ("200 OK", "audio/mpeg", AnkiAudioTests.sample)
+            if failure == .messageInsteadOfSound { return ("200 OK", "text/plain", Data("見つかりません".utf8)) }
+            return ("200 OK", failure == .recordingCalledText ? "text/plain" : "audio/mpeg", AnkiAudioTests.sample)
         }
         guard let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let action = request["action"] as? String else { return ("400 Bad Request", "text/plain", Data()) }

@@ -60,7 +60,7 @@
 
 ### Fixed
 
-- Cards saved to Anki keep the word's pronunciation when `{audio}` shares a field with other text (AnkiConnect), and when the audio source's link does not end in a file name (AnkiMobile). If a card is saved without its sound, the ♪ button shows ✕ for a moment, and **Settings → Anki** says when no audio source is set up.
+- Cards saved to Anki keep the word's pronunciation when `{audio}` shares a field with other text (AnkiConnect), and when the audio source's link does not end in a file name (AnkiMobile). If a card is saved without its sound or its audiobook sentence, the ♪ button shows ✕ for a moment, and **Settings → Anki** says when no audio source is set up.
 - On a new device, books and reading positions arrive before the activity history of your other devices, which needs a request per device and day. If the app is closed during that first download, the next sync continues where it stopped.
 - Reading activity synced from another device or an older month is no longer copied again on each sync in rare cases, and a deleted or empty activity log no longer leaves an error or is asked for on every sync.
 - A reading history too large to upload no longer stops the clean-up of expired downloads.

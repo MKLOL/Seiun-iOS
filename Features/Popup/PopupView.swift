@@ -435,13 +435,14 @@ struct PopupView: View {
         return snapshot.results.map { PopupView.entryDict(from: $0) }
     }
 
-    private func mineEntry(content: [String: String], sentence: String) async -> Bool {
-        var sasayakiAudioData: Data?
+    private func mineEntry(content: [String: String], sentence: String) async -> MinedCard {
+        var sasayakiAudioData: Data?, lacksSentence = false
         if AnkiManager.shared.needsSasayakiAudio, let cue = sasayakiCue, let player = sasayakiPlayer, player.hasAudio {
             sasayakiAudioData = await player.cueSentenceAudio(cue, sentence: sentence)
+            lacksSentence = sasayakiAudioData == nil
         }
         
-        return await AnkiManager.shared.addNote(
+        var card = await AnkiManager.shared.addNote(
             content: content,
             context: MiningContext(
                 sentence: sentence,
@@ -450,6 +451,8 @@ struct PopupView: View {
                 sasayakiAudioData: sasayakiAudioData
             )
         )
+        if lacksSentence { card.lacksAudio = true }
+        return card
     }
     
     /// Converts a single ``LookupResult`` into the JS entry dictionary consumed by popup.js.

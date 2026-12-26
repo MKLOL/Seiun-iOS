@@ -127,7 +127,7 @@ struct PopupWebView: UIViewRepresentable {
     var cardStyle = PopupCardStyle()
     var isPreview = false
     var onFirstContent: (() -> Void)? = nil
-    var onMine: (([String: String]) async -> Bool)? = nil
+    var onMine: (([String: String]) async -> MinedCard)? = nil
     var onLookupRedirect: ((String) async -> [[String: Any]])? = nil
     var onTextSelected: ((SelectionData) async -> Int?)? = nil
     var onTapOutside: (() -> Void)? = nil
@@ -300,8 +300,8 @@ struct PopupWebView: UIViewRepresentable {
             guard active, message.frameInfo.isMainFrame, !parent.isPreview else { return (false, nil) }
             if !hasContent && message.name != "duplicateCheck" { return (nil, nil) }
             if message.name == "mineEntry", let content = message.body as? [String: String] {
-                let added = await parent.onMine?(content) ?? false
-                return (["added": added, "lacksAudio": AnkiManager.shared.lastNoteLacksAudio], nil)
+                let card = await parent.onMine?(content) ?? MinedCard()
+                return (["added": card.added, "lacksAudio": card.lacksAudio], nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)

@@ -61,6 +61,13 @@ struct MiningContext {
     var sasayakiAudioData: Data? = nil
 }
 
+/// What became of a word sent to Anki.
+struct MinedCard {
+    var added = false
+    /// The card asks for a sound that it went to Anki without.
+    var lacksAudio = false
+}
+
 struct DictionaryMedia: Decodable {
     let dictionary: String
     let path: String

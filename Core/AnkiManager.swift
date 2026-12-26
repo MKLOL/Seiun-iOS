@@ -53,9 +53,13 @@ class AnkiManager {
         fieldMappings.values.contains { $0.contains(Handlebars.sasayakiAudio.rawValue) }
     }
 
-    /// The last card asked for the word's pronunciation and went to Anki without it.
-    private(set) var lastNoteLacksAudio = false
-    
+    /// Handlebars for sounds as this app fills them in. Templates may already have Anki's own tag around them.
+    private static func untaggedSounds(_ template: String) -> String {
+        [Handlebars.audio.rawValue, Handlebars.sasayakiAudio.rawValue].reduce(template) {
+            $0.replacingOccurrences(of: "[sound:\($1)]", with: $1)
+        }
+    }
+
     var useAnkiConnect: Bool = false
     var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
     var isAnkiConnectReachable = false
@@ -179,11 +183,10 @@ class AnkiManager {
         selectedDeck = result.deck; selectedNoteType = result.model; fieldMappings = result.mappings
     }
 
-    func addNote(content: [String: String], context: MiningContext) async -> Bool {
-        lastNoteLacksAudio = false
+    func addNote(content: [String: String], context: MiningContext) async -> MinedCard {
         guard let deck = selectedDeck,
               let noteType = selectedNoteType else {
-            return false
+            return MinedCard()
         }
         
         if useAnkiConnect {
@@ -191,14 +194,13 @@ class AnkiManager {
         }
 
         let playsWord = fieldMappings.values.contains {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines) == Handlebars.audio.rawValue
+            Self.untaggedSounds($0).trimmingCharacters(in: .whitespacesAndNewlines) == Handlebars.audio.rawValue
         }
-        lastNoteLacksAudio = needsAudio && (!playsWord || (content["audio"] ?? "").isEmpty)
         if let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType) {
             await UIApplication.shared.open(url)
         }
         
-        return false
+        return MinedCard(lacksAudio: needsAudio && (!playsWord || (content["audio"] ?? "").isEmpty))
     }
 
     /// AnkiMobile downloads a sound only when its link is the whole field and ends in the extension of an
@@ -252,7 +254,8 @@ class AnkiManager {
             }
         }
         
-        for (field, fieldContent) in fieldMappings {
+        for (field, mapping) in fieldMappings {
+            let fieldContent = Self.untaggedSounds(mapping)
             var template = fieldContent.trimmingCharacters(in: .whitespacesAndNewlines)
             if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue {
                 // Next to other text a sound's address would stay on the card as text.
@@ -296,21 +299,29 @@ class AnkiManager {
         guard let link, let url = URL(string: link),
               let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15)),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else { return nil }
-        // Some servers answer a missing word with a page instead of an error.
+        // Some servers answer a missing word with a page instead of an error, and some call a recording text.
         let type = http.mimeType?.lowercased() ?? ""
-        guard !type.hasPrefix("text/"), type != "application/json" else { return nil }
+        guard type != "text/html", type != "application/json",
+              !type.hasPrefix("text/") || String(data: data, encoding: .utf8) == nil else { return nil }
         return (data, audioExtension(url, mimeType: type))
     }
 
-    /// Puts a recording in Anki's media folder. Returns the text that plays it on a card.
-    private func storeSound(_ data: Data, filename: String) async -> String? {
-        guard let stored = try? await ankiConnectRequest(action: "storeMediaFile", params: [
-            "filename": filename, "data": data.base64EncodedString()
-        ]) as? String, !stored.isEmpty else { return nil }
-        return "[sound:\(stored)]"
+    /// Puts a recording in Anki's media folder. Returns the text that plays it on a card, or nil when Anki
+    /// refuses the file. Throws when Anki can't be reached, because then it won't take the card either.
+    private func storeSound(_ data: Data, filename: String) async throws -> String? {
+        do {
+            let stored = try await ankiConnectRequest(action: "storeMediaFile", params: [
+                "filename": filename, "data": data.base64EncodedString()
+            ]) as? String
+            return stored.flatMap { $0.isEmpty ? nil : "[sound:\($0)]" }
+        } catch let error as URLError {
+            throw error
+        } catch {
+            return nil
+        }
     }
     
-    private func addNoteAnkiConnect(content: [String: String], context: MiningContext, deck: String, noteType: String) async -> Bool {
+    private func addNoteAnkiConnect(content: [String: String], context: MiningContext, deck: String, noteType: String) async -> MinedCard {
         let singleGlossaries: [String: String]
         if let json = content["singleGlossaries"],
            let data = json.data(using: .utf8),
@@ -320,14 +331,19 @@ class AnkiManager {
             singleGlossaries = [:]
         }
         
-        var wordSound: String?
-        if needsAudio, let audio = await Self.downloadWordAudio(content["audio"]) {
-            wordSound = await storeSound(audio.data, filename: "sui_audio_\(audio.data.sha1).\(audio.fileExtension)")
+        var wordSound: String?, sentenceSound: String?
+        do {
+            if needsAudio, let audio = await Self.downloadWordAudio(content["audio"]) {
+                wordSound = try await storeSound(audio.data, filename: "sui_audio_\(audio.data.sha1).\(audio.fileExtension)")
+            }
+            if needsSasayakiAudio, let data = context.sasayakiAudioData {
+                sentenceSound = try await storeSound(data, filename: "sui_sasayaki_\(data.sha1).m4a")
+            }
+        } catch {
+            return MinedCard()
         }
-        var sentenceSound: String?
-        if needsSasayakiAudio, let data = context.sasayakiAudioData {
-            sentenceSound = await storeSound(data, filename: "sui_sasayaki_\(data.sha1).m4a")
-        }
+        let lacksAudio = (needsAudio && wordSound == nil)
+            || (needsSasayakiAudio && context.sasayakiAudioData != nil && sentenceSound == nil)
 
         var fields: [String: String] = [:]
         var pictureFields: [String] = []
@@ -336,7 +352,7 @@ class AnkiManager {
             if fieldContent == Handlebars.bookCover.rawValue {
                 pictureFields.append(field)
             } else {
-                let template = fieldContent
+                let template = Self.untaggedSounds(fieldContent)
                     .replacingOccurrences(of: Handlebars.audio.rawValue, with: wordSound ?? "")
                     .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: sentenceSound ?? "")
                 fields[field] = template.replacing(Self.handlebarRegex) { match in
@@ -386,14 +402,14 @@ class AnkiManager {
                 let ext = URL(fileURLWithPath: media.path).pathExtension
                 let filename = ext.isEmpty ? "sui_dict_\(mediaData.sha1)" : "sui_dict_\(mediaData.sha1).\(ext)"
                 fields = fields.mapValues { $0.replacingOccurrences(of: media.filename, with: filename) }
-                guard !mediaData.isEmpty else { return false }
+                guard !mediaData.isEmpty else { return MinedCard() }
                 do {
                     let stored = try await ankiConnectRequest(action: "storeMediaFile", params: [
                         "filename": filename,
                         "data": mediaData.base64EncodedString()
                     ])
                     try AnkiConnectResponse.storedFilename(stored, expected: filename)
-                } catch { return false }
+                } catch { return MinedCard() }
             }
             note["fields"] = fields
         }
@@ -406,16 +422,15 @@ class AnkiManager {
         do {
             let result = try await ankiConnectRequest(action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
-            lastNoteLacksAudio = needsAudio && wordSound == nil
             addWord(content["expression"] ?? "")
             LocalFileServer.shared.clearMedia()
             
             if ankiConnectConfig?.forceSync == true {
                 await syncAnkiConnect()
             }
-            return true
+            return MinedCard(added: true, lacksAudio: lacksAudio)
         } catch {
-            return false
+            return MinedCard()
         }
     }
     
