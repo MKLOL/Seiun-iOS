@@ -2069,6 +2069,12 @@ struct HttpSyncReconciler {
         try check()
         return value
     }
+    @MainActor func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
+        try check()
+        let value = try await base.put(key: key, contentType: contentType, body: body, condition: condition)
+        try check()
+        return value
+    }
     @MainActor func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
         try check()
         let value = try await base.putFile(key: key, contentType: contentType, fileURL: fileURL)

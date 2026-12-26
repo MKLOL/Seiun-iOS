@@ -48,6 +48,12 @@ nonisolated final class HttpSyncWriteTrackingTransport: HttpSyncKvTransport, @un
         return response
     }
 
+    func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
+        let response = try await base.put(key: key, contentType: contentType, body: body, condition: condition)
+        record(.put(key: key, etag: response.etag))
+        return response
+    }
+
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
         let response = try await base.putFile(key: key, contentType: contentType, fileURL: fileURL)
         record(.put(key: key, etag: response.etag))

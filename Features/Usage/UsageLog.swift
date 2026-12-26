@@ -133,8 +133,11 @@ nonisolated final class UsageLog: @unchecked Sendable {
             }
         }
     }
-    func store(days: [String: Data], device: String?, mergeOwn: Bool) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    /// Return the merged files' stamp only when this snapshot contains every local record.
+    /// Capture it on the writer queue so a subsequent append cannot be acknowledged by mistake.
+    @discardableResult
+    func store(days: [String: Data], device: String?, mergeOwn: Bool) async throws -> String? {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, Error>) in
             queue.async { [self] in
                 do {
                     try prepareDirectory()
@@ -145,6 +148,8 @@ nonisolated final class UsageLog: @unchecked Sendable {
                     } else { folder = directory }
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     var changed = false
+                    var covered = device == nil && mergeOwn
+                    var stamps: [String] = []
                     for (day, data) in days {
                         guard day.count == 10, ReadingDay.parse(day) != nil else { throw HttpSyncError("Invalid usage day") }
                         let file = folder.appendingPathComponent(day + ".ndjson")
@@ -160,17 +165,19 @@ nonisolated final class UsageLog: @unchecked Sendable {
                             if !next.isEmpty && next.last != 10 { next.append(10) }
                             for line in data.split(separator: 10) {
                                 let event = Data(line)
-                                if let count = unmatched[event], count > 0 {
-                                    unmatched[event] = count - 1
+                                if let count = unmatched[event] {
+                                    unmatched[event] = count == 1 ? nil : count - 1
                                 } else {
                                     next.append(event); next.append(10)
                                 }
                             }
+                            if !unmatched.isEmpty { covered = false }
                         }
                         if next != old { try next.write(to: file, options: .atomic); changed = true }
+                        if covered, exists || !next.isEmpty { stamps.append(try DayFile(day: day, file: file).stamp) }
                     }
                     if changed { NotificationCenter.default.post(name: .usageLogChanged, object: nil) }
-                    continuation.resume()
+                    continuation.resume(returning: covered ? stamps.sorted().joined(separator: "|") : nil)
                 } catch { continuation.resume(throwing: error) }
             }
         }

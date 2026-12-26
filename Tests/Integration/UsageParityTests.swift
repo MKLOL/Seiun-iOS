@@ -333,6 +333,168 @@ nonisolated final class UsageParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testConcurrentCreateAndReplaceMergeDayAndMonthThenTransferNothing() async throws {
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        for monthly in [false, true] {
+            for replacing in [false, true] {
+                let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+                let now = at.addingTimeInterval(monthly ? 30 * 86400 : 0)
+                let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+                let transport = HttpSyncWriteTrackingTransport(base: kv)
+                log.append(event(.lookup, date: at, term: "local"))
+                let day = MangaStatisticsTracker.dateKey(for: at)
+                let key = BookSyncStatistics.usageKey(device: "ios", period: monthly ? String(day.prefix(7)) : day)
+                func line(_ term: String, _ seconds: TimeInterval) throws -> Data {
+                    var data = try JSONEncoder().encode(event(.lookup, date: at.addingTimeInterval(seconds), term: term))
+                    data.append(10)
+                    return data
+                }
+                let old = try replacing ? line("old", 10) : Data()
+                if replacing { _ = try await kv.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(old)) }
+                let winner = try UsageGzip.compress(old + line("winner", monthly ? 86400 : 60))
+                await kv.race(with: [winner])
+                let listing = await kv.metadata()
+                let errors = await lane.run(transport: transport, listing: listing, deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+                XCTAssertTrue(errors.isEmpty, "\(errors)")
+                let attempts = await kv.attempts
+                XCTAssertEqual(attempts, [listing[key]?.etag, "sha256:" + BookSyncStatistics.hash(winner)])
+                let updated = try await kv.get(key: key)
+                let lines = try UsageGzip.expand(XCTUnwrap(updated).body).split(separator: 10)
+                let expected = replacing ? ["local", "old", "winner"] : ["local", "winner"]
+                XCTAssertEqual(try lines.compactMap { try JSONDecoder().decode(UsageEvent.self, from: Data($0)).term }, expected)
+                let snapshot = await log.read(now: now)
+                XCTAssertEqual(snapshot.events.compactMap(\.term), expected)
+                let before = await kv.requests
+                _ = await lane.run(transport: transport, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+                let after = await kv.requests, deleted = await kv.deleted
+                XCTAssertEqual(before, after)
+                XCTAssertTrue(deleted.isEmpty)
+            }
+        }
+    }
+
+    @MainActor func testUnknownMonthlyRecordsAlreadyInRetainedDaysAreNotDuplicatedOnRestore() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-12T12:00:00Z"))
+        let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+        let unknown = Data("{\"futureTime\":\"later\"}\n".utf8)
+        let keys = ["2026-09-12", "2026-09-13", "2026-09"].map { BookSyncStatistics.usageKey(device: "ios", period: $0) }
+        for (key, data) in zip(keys, [unknown, unknown, unknown + unknown + unknown]) {
+            _ = try await kv.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(data))
+        }
+        let errors = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        XCTAssertTrue(errors.isEmpty, "\(errors)")
+        let writes = await kv.writes, files = try await log.ownFiles()
+        XCTAssertEqual(writes, keys)
+        let raw = try await log.bytes(files: files)
+        XCTAssertEqual(raw, unknown + unknown + unknown)
+        let before = await kv.requests
+        _ = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        let after = await kv.requests
+        XCTAssertEqual(before, after)
+    }
+
+    @MainActor func testOlderMonthCheckpointCannotDropUnknownRecordsOnReplacement() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        let now = at.addingTimeInterval(30 * 86400)
+        let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+        let key = BookSyncStatistics.usageKey(device: "ios", period: "2026-09")
+        let unknown = Data("{\"futureTime\":\"later\",\"extra\":[1,2]}\n".utf8)
+        let day = MangaStatisticsTracker.dateKey(for: at)
+        var known = try JSONEncoder().encode(event(.lookup, date: at, term: "known")); known.append(10)
+        let file = directory.appendingPathComponent(day + ".ndjson")
+        try known.write(to: file)
+        let body = try UsageGzip.compress(known + unknown + unknown)
+        let meta = try await kv.put(key: key, contentType: "application/gzip", body: body)
+        // An older client acknowledged only the day it knew how to decode.
+        let index: [String: Any] = ["scope": "a", "applied": [key: try XCTUnwrap(meta.etag)],
+            "hashes": [key: BookSyncStatistics.hash(body)], "days": [key: [day]],
+            "stamps": [key: try UsageLog.DayFile(day: day, file: file).stamp]]
+        try JSONSerialization.data(withJSONObject: index).write(to: directory.appendingPathComponent(".http_sync_usage_lane.json"))
+        log.append(event(.lookup, date: at.addingTimeInterval(86400), term: "new"))
+        let errors = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        XCTAssertTrue(errors.isEmpty, "\(errors)")
+        let updated = try await kv.get(key: key)
+        let raw = try UsageGzip.expand(XCTUnwrap(updated).body)
+        XCTAssertTrue(raw.starts(with: unknown + unknown + known))
+        XCTAssertEqual(raw.split(separator: 10).count, 4)
+        let before = await kv.requests
+        _ = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        let after = await kv.requests
+        XCTAssertEqual(before, after)
+    }
+
+    @MainActor func testTwoWritersConvergeDespiteDifferentLineOrderAndGzipHeaders() async throws {
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        let day = MangaStatisticsTracker.dateKey(for: at)
+        // Only the unknown field distinguishes these records. One event also occurs twice.
+        func line(_ value: String) -> Data {
+            Data("{\"at\":\(Int64(at.timeIntervalSince1970 * 1000)),\"utcOffset\":\"+00:00\",\"type\":\"word-looked-up\",\"future\":\"\(value)\"}\n".utf8)
+        }
+        let a = line("A"), b = line("B")
+        for monthly in [false, true] {
+            let one = try directory(), two = try directory()
+            defer { for dir in [one, two] { try? FileManager.default.removeItem(at: dir) } }
+            let now = at.addingTimeInterval(monthly ? 30 * 86400 : 0), kv = UsageMemoryKV()
+            let key = BookSyncStatistics.usageKey(device: "ios", period: monthly ? String(day.prefix(7)) : day)
+            let file1 = one.appendingPathComponent(day + ".ndjson"), file2 = two.appendingPathComponent(day + ".ndjson")
+            try (a + a).write(to: file1)
+            try (b + a).write(to: file2)
+            let first = HttpUsageLane(log: UsageLog(directory: one), now: { now })
+            let second = HttpUsageLane(log: UsageLog(directory: two), now: { now })
+            func sync(_ lane: HttpUsageLane) async {
+                let errors = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+                XCTAssertTrue(errors.isEmpty, "\(errors)")
+            }
+            await sync(first)
+            await sync(second)
+            await sync(first)
+            await sync(second)
+            let writes = await kv.writes
+            XCTAssertEqual(writes, [key, key])
+            XCTAssertEqual(try Data(contentsOf: file1), a + a + b)
+            XCTAssertEqual(try Data(contentsOf: file2), b + a + a)
+
+            var otherGzip = try UsageGzip.compress(b + a + a)
+            otherGzip[9] ^= 1 // Different encoder OS byte, identical records.
+            _ = try await kv.put(key: key, contentType: "application/gzip", body: otherGzip)
+            await sync(first)
+            await sync(second)
+            let remote = try await kv.get(key: key)
+            XCTAssertEqual(remote?.body, otherGzip)
+            let before = await kv.requests
+            await sync(first)
+            await sync(second)
+            let after = await kv.requests
+            XCTAssertEqual(before, after)
+        }
+    }
+
+    @MainActor func testRepeatedUsageConflictsStopAfterThreeAttemptsAndRemainRetryable() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(), log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+        log.append(event(.lookup, date: now, term: "local"))
+        let key = BookSyncStatistics.usageKey(device: "ios", period: MangaStatisticsTracker.dateKey(for: now))
+        let winners = try (1...3).map { index in
+            var data = try JSONEncoder().encode(event(.lookup, date: now, term: "winner-\(index)"))
+            data.append(10)
+            return try UsageGzip.compress(data)
+        }
+        await kv.race(with: winners)
+        let errors = await lane.run(transport: kv, listing: [:], deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        XCTAssertEqual(errors.count, 1)
+        let writes = await kv.writes, attempts = await kv.attempts, saved = try await kv.get(key: key)
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertTrue(writes.isEmpty)
+        XCTAssertEqual(saved?.body, winners.last)
+        let retried = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        XCTAssertTrue(retried.isEmpty, "\(retried)")
+        let updated = try await kv.get(key: key)
+        let lines = try UsageGzip.expand(XCTUnwrap(updated).body).split(separator: 10)
+        XCTAssertEqual(try lines.compactMap { try JSONDecoder().decode(UsageEvent.self, from: Data($0)).term }, ["local", "winner-1", "winner-2", "winner-3"])
+    }
+
     @MainActor func testOverlappingDaysAndMonthsKeepMaximumIdenticalEventCountForOwnAndPeer() async throws {
         let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
         let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
@@ -464,6 +626,9 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
     var requests = 0
     var writes: [String] = []
     var deleted: [String] = []
+    var attempts: [String?] = []
+    private var winners: [Data] = []
+    func race(with bodies: [Data]) { winners = bodies }
     private var failedRead: String?
     func failRead(of key: String) { failedRead = key }
     func metadata() -> [String: HttpSyncKvKeyMeta] {
@@ -471,7 +636,16 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
             result[value.key] = HttpSyncKvKeyMeta(key: value.key, lastModified: value.value.lastModified, etag: value.value.etag, size: value.value.size)
         }
     }
-    func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse { requests += 1; writes.append(key); data[key] = body; return metadata()[key]! }
+    func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
+        requests += 1; writes.append(key); data[key] = body; return metadata()[key]!
+    }
+    func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
+        requests += 1
+        attempts.append(condition.etag)
+        if !winners.isEmpty { data[key] = winners.removeFirst() }
+        guard metadata()[key]?.etag == condition.etag else { throw HttpSyncError("Changed", statusCode: 412) }
+        writes.append(key); data[key] = body; return metadata()[key]!
+    }
     func get(key: String) async throws -> HttpSyncKvFetched? {
         requests += 1
         if failedRead == key { failedRead = nil; throw URLError(.timedOut) }

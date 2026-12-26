@@ -6,6 +6,7 @@ import CryptoKit
     static let shared = HttpUsageLane()
     static let prefix = BookSyncStatistics.usagePrefix
     static let suffix = BookSyncStatistics.usageSuffix
+    private static let maxWriteAttempts = 3
     nonisolated struct Key: Sendable { let device: String; let day: String?; let month: String }
     private struct Index: Codable {
         var scope = ""
@@ -36,7 +37,7 @@ import CryptoKit
         return nil
     }
     nonisolated private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    nonisolated private static func days(_ data: Data, key: Key) throws -> [String: Data] {
+    nonisolated private static func days(_ data: Data, key: Key, ownLog: UsageLog?) async throws -> [String: Data] {
         if let day = key.day { return [day: data] }
         let first = key.month + "-01"
         let utc = StatisticsZone.calendar(zone: TimeZone(secondsFromGMT: 0)!)
@@ -46,11 +47,19 @@ import CryptoKit
         }
         let last = key.month + "-" + String(daysInMonth)
         var result: [String: Data] = [:]
+        var unplaced: [Data] = []
         var formatters: [String: DateFormatter] = [:]
         let decoder = JSONDecoder()
         for line in data.split(separator: 10) {
             try Task.checkCancellation()
-            guard let stamp = try? decoder.decode(LineStamp.self, from: Data(line)) else { continue }
+            guard let stamp = try? decoder.decode(LineStamp.self, from: Data(line)) else {
+                // Future formats may lack a timestamp we can read. Keep their bytes
+                // before replacing our own month. Peer logs remain read-only.
+                if ownLog != nil, line.contains(where: { $0 != 32 && $0 != 9 && $0 != 13 }) {
+                    unplaced.append(Data(line))
+                }
+                continue
+            }
             let zone = UsageEvent.instantZone(timeZone: stamp.timeZone, utcOffset: stamp.utcOffset)
             let formatter: DateFormatter
             if let old = formatters[zone.identifier] { formatter = old }
@@ -64,6 +73,27 @@ import CryptoKit
             // Only the cache filename is constrained; statistics use the event's actual clock.
             let fileDay = min(last, max(first, day))
             result[fileDay, default: Data()].append(contentsOf: line); result[fileDay]!.append(10)
+        }
+        if let ownLog, !unplaced.isEmpty {
+            // Retained day files may already contain these records. Match copies one
+            // for one on their original days, filing only the remainder on the first.
+            var remaining: [Data: Int] = [:]
+            for line in unplaced { remaining[line, default: 0] += 1 }
+            func place(_ line: Data, on day: String) {
+                guard let count = remaining[line] else { return }
+                remaining[line] = count == 1 ? nil : count - 1
+                result[day, default: Data()].append(line); result[day]!.append(10)
+            }
+            var scanned = 0
+            for file in try await ownLog.ownFiles() where file.day != first && file.day.hasPrefix(key.month + "-") {
+                try Task.checkCancellation()
+                if remaining.isEmpty { break }
+                let bytes = try await ownLog.bytes(files: [file])
+                scanned += bytes.count
+                guard scanned <= UsageGzip.expandedLimit else { throw HttpSyncError("Usage log exceeds the size limit") }
+                for line in bytes.split(separator: 10) { place(line, on: file.day) }
+            }
+            for line in unplaced { place(line, on: first) }
         }
         return result
     }
@@ -131,15 +161,19 @@ import CryptoKit
             func absorb(_ fetched: HttpSyncKvFetched, key: String, parsed: Key) async throws {
                 try checkCurrent()
                 let own = parsed.device == deviceID
-                let decode = Task.detached(priority: .utility) { (try Self.days(UsageGzip.expand(fetched.body), key: parsed), Self.hash(fetched.body)) }
+                let decode = Task.detached(priority: .utility) { [log] in
+                    (try await Self.days(UsageGzip.expand(fetched.body), key: parsed, ownLog: own ? log : nil), Self.hash(fetched.body))
+                }
                 let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
                 try checkCurrent()
                 let grouped = decoded.0
                 let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
-                try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || overlappingMonths.contains(month))
+                let coveredStamp = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || overlappingMonths.contains(month))
                 try checkCurrent()
                 index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()
-                if own { index.stamps.removeValue(forKey: key) }
+                // A complete remote history needs no rewrite for a different line order or gzip encoder.
+                // Extra local days still change the full unit's stamp and trigger publication.
+                if own { index.stamps[key] = coveredStamp }
                 readThisPass.insert(key); failures.removeValue(forKey: key)
             }
             for (key, meta) in sorted {
@@ -177,31 +211,48 @@ import CryptoKit
                 do {
                     var files = unit.files
                     var exists = metas[unit.key] != nil
-                    // A queued pass may predate another writer's first day or month.
-                    // Recheck an absent key and rebuild the snapshot after any merge.
-                    if !exists, let latest = try await transport.getBounded(key: unit.key, maxBytes: UsageGzip.compressedLimit) {
-                        try await absorb(latest, key: unit.key, parsed: parsed)
-                        files = try await log.ownFiles().filter { file in
-                            parsed.day.map { file.day == $0 } ?? file.day.hasPrefix(parsed.month + "-")
-                        }
-                        exists = true
-                    }
-                    try checkCurrent()
-                    guard !files.isEmpty else { continue }
-                    let stamp = files.map(\.stamp).joined(separator: "|")
-                    if exists, index.stamps[unit.key] == stamp { continue }
-                    let raw = try await log.bytes(files: files)
-                    try checkCurrent()
-                    let compressed = try await Task.detached { let body = try UsageGzip.compress(raw); return (body, Self.hash(body)) }.value
-                    try checkCurrent()
-                    let body = compressed.0
-                    if !exists || index.hashes[unit.key] != compressed.1 {
-                        let response = try await BookSyncStatistics.publishUsage(unit.key, body: body, transport: transport)
+                    var stamp = files.map(\.stamp).joined(separator: "|")
+                    // Older month checkpoints can omit unknown records. Recheck before
+                    // replacing a cached month, without refetching unchanged histories.
+                    let changedMonth = parsed.day == nil && cached.contains(unit.key) && index.stamps[unit.key] != stamp
+                    for attempt in 1...Self.maxWriteAttempts {
                         try checkCurrent()
-                        index.applied[unit.key] = response.etag; index.hashes[unit.key] = compressed.1; pushed = true
+                        // Recheck a missing target or a lost race. A month can gain whole days
+                        // during the merge, so rebuild the file set before taking a new snapshot.
+                        if !exists || changedMonth || attempt > 1 {
+                            let latest = try await transport.getBounded(key: unit.key, maxBytes: UsageGzip.compressedLimit)
+                            try checkCurrent()
+                            exists = latest != nil
+                            if let latest {
+                                try await absorb(latest, key: unit.key, parsed: parsed)
+                                files = try await log.ownFiles().filter { file in
+                                    parsed.day.map { file.day == $0 } ?? file.day.hasPrefix(parsed.month + "-")
+                                }
+                                try checkCurrent()
+                                stamp = files.map(\.stamp).joined(separator: "|")
+                            }
+                        }
+                        guard !files.isEmpty else { break }
+                        if exists, index.stamps[unit.key] == stamp { break }
+                        let raw = try await log.bytes(files: files)
+                        try checkCurrent()
+                        let (body, hash) = try await Task.detached { let body = try UsageGzip.compress(raw); return (body, Self.hash(body)) }.value
+                        try checkCurrent()
+                        if !exists || index.hashes[unit.key] != hash {
+                            // Only the GET we absorbed (or its verified cache entry) can authorize a replacement.
+                            let condition: HttpSyncKvWriteCondition = exists ? try .matching(index.applied[unit.key] ?? "") : .absent
+                            do {
+                                let response = try await BookSyncStatistics.publishUsage(unit.key, body: body, condition: condition, transport: transport)
+                                try checkCurrent()
+                                index.applied[unit.key] = response.etag; index.hashes[unit.key] = hash; pushed = true
+                            } catch let error as HttpSyncError where error.statusCode == 412 && attempt < Self.maxWriteAttempts {
+                                continue
+                            }
+                        }
+                        index.stamps[unit.key] = stamp; index.days[unit.key] = files.map(\.day)
+                        failures.removeValue(forKey: unit.key)
+                        break
                     }
-                    index.stamps[unit.key] = stamp; index.days[unit.key] = files.map(\.day)
-                    failures.removeValue(forKey: unit.key)
                 } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error) }
             }
             if pushed { lastPush = now }
