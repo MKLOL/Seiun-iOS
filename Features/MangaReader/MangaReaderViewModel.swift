@@ -569,12 +569,13 @@ extension String {
     }
 }
 
-/// Immutable inputs for one presentation of the statistics sheet. Only counts go to Core.
+/// The statistics sheet passes counts and normalized book identities to Core, never OCR text.
 nonisolated struct MangaForecast: Sendable {
     struct PriorBook: Sendable, Equatable {
         let pages: Int
         let characters: Int
         let readingSeconds: Double
+        var syncId: String?
     }
 
     let pageCharacters: [Int]
@@ -593,13 +594,16 @@ nonisolated struct MangaForecast: Sendable {
             return id.hasPrefix("icloud:") ? id : "icloud:" + ICloudStatisticsDay.bookKey(id)
         }
         var ids: Set = [current.id]
-        var keys: Set = [key(current)]
+        let currentKey = key(current)
         return books.compactMap { summary in
             guard summary.isManga, summary.pages > 0, summary.characters > 0,
-                  summary.seconds.isFinite, summary.seconds > 0, !ids.contains(summary.id),
-                  keys.insert(key(summary.book)).inserted else { return nil }
+                  summary.seconds.isFinite, summary.seconds > 0, !ids.contains(summary.id) else { return nil }
+            let identity = key(summary.book)
+            guard identity != currentKey else { return nil }
             ids.insert(summary.id)
-            return PriorBook(pages: summary.pages, characters: summary.characters, readingSeconds: summary.seconds)
+            // Core checks eligibility before deduplicating, so a partial copy cannot hide a usable one.
+            return PriorBook(pages: summary.pages, characters: summary.characters, readingSeconds: summary.seconds,
+                             syncId: identity)
         }
     }
 }

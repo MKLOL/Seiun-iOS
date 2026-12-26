@@ -185,7 +185,9 @@ struct MangaStatisticsView: View {
             payload["pageCharacters"] = forecast.pageCharacters
             payload["samples"] = statistics.mangaPageSeconds.map { [$0.key, $0.value] }
             payload["priorBooks"] = forecast.priorBooks.map { book -> [String: Any] in
-                ["pages": book.pages, "characters": book.characters, "readingSeconds": book.readingSeconds]
+                var prior: [String: Any] = ["pages": book.pages, "characters": book.characters, "readingSeconds": book.readingSeconds]
+                prior["syncId"] = book.syncId
+                return prior
             }
         }
         guard let result = try? HoshiCore.call("manga.progress", payload: payload) as? [String: Any],

@@ -177,7 +177,7 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertFalse(format(.greatestFiniteMagnitude).isEmpty)
     }
 
-    func testHistoryExcludesCurrentBookAndAliasesDuplicatesAndIncompleteTotals() {
+    func testHistoryExcludesCurrentBookAndAliasesDuplicatesAndIncompleteTotals() throws {
         func book(_ key: String, id: UUID = UUID(), type: ContentType = .mokuro) -> BookMetadata {
             BookMetadata(id: id, title: "Manga", cover: nil, folder: nil, lastAccess: .distantPast, contentType: type, syncId: key)
         }
@@ -197,7 +197,17 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
             summary(prior), summary(book("prior")), summary(book("duplicate", id: prior.id)),
             summary(book("icloud:" + ICloudStatisticsDay.bookKey("prior")))
         ]
-        XCTAssertEqual(MangaForecast.history(rows, excluding: current), [.init(pages: 30, characters: 1_500, readingSeconds: 900)])
+        func progress(_ books: [BookReadingSummary]) throws -> MangaStatisticsView.VolumeProgress {
+            let forecast = MangaForecast(pageCharacters: Array(repeating: 50, count: 11),
+                                         priorBooks: MangaForecast.history(books, excluding: current))
+            return try XCTUnwrap(MangaStatisticsView.volumeProgress(day(), position: 1, pageCount: 11, forecast: forecast))
+        }
+        let baseline = try progress(rows)
+        XCTAssertEqual(baseline.historyBooks, 1)
+        XCTAssertEqual(baseline.remainingSeconds, 360)
+        let partial = summary(book("prior"), pages: 2, characters: 100, seconds: 60)
+        XCTAssertEqual(try progress([partial] + rows), baseline)
+        XCTAssertEqual(try progress(rows + [summary(book("same-title-other-volume"))]).historyBooks, 2)
     }
 
     func testColdLocalForecastCountsUTF16AndSkipsPartialBooksThenRefreshesOnReopen() async throws {
@@ -228,7 +238,8 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         try JSONEncoder().encode([text]).write(to: prior.appendingPathComponent(FileNames.mangaStatistics))
         let warm = await MangaForecast.load(current: current, pages: pages, cached: cold.pageCharacters, directory: root)
         XCTAssertEqual(warm.pageCharacters, cold.pageCharacters)
-        XCTAssertEqual(warm.priorBooks, [.init(pages: 30, characters: 1_500, readingSeconds: 900)])
+        XCTAssertEqual(warm.priorBooks, [.init(pages: 30, characters: 1_500, readingSeconds: 900,
+                                               syncId: "icloud:" + ICloudStatisticsDay.bookKey("prior"))])
     }
 
     func testJumpAheadCannotCreateReadingCreditAndRereadingCannotInflateProgress() throws {
