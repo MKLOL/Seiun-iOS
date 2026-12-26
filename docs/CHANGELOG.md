@@ -61,6 +61,9 @@
 ### Fixed
 
 - Cards saved to Anki keep the word's pronunciation when `{audio}` shares a field with other text (AnkiConnect), and when the audio source's link does not end in a file name (AnkiMobile). If a card is saved without its sound, the ♪ button shows ✕ for a moment, and **Settings → Anki** says when no audio source is set up.
+- On a new device, books and reading positions arrive before the activity history of your other devices, which needs a request per device and day. If the app is closed during that first download, the next sync continues where it stopped.
+- Reading activity synced from another device or an older month is no longer copied again on each sync in rare cases, and a deleted or empty activity log no longer leaves an error or is asked for on every sync.
+- A reading history too large to upload no longer stops the clean-up of expired downloads.
 - A podcast's text opens at its top. It often opened a few points further down.
 - A long reply from Claude is no longer cut off after 2,048 tokens. The limit is 8,192 now, and Claude has five minutes to write that much. Newer Claude models think before they answer, which could use up the old limit before the answer began.
 - The note below the word table of a translated subtitle, such as "Grammar: …", stands below the table instead of being its last row. The same goes for AI replies.

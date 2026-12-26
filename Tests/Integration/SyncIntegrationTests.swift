@@ -396,8 +396,14 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         let text = MangaTextStatistic(dateKey: "2026-09-02", charactersRead: 30, lastModified: 1, deviceId: "two")
         _ = try await client.put(key: textKey, contentType: "application/json", body: JSONEncoder().encode(MangaStatisticsBlob(syncId: id, entries: [text])))
         try await client.delete(key: httpSyncBooksMapKey)
+        // An interrupted download from two weeks ago, which a working sync removes.
+        let expired = try BookStorage.getBooksDirectory().appendingPathComponent(".http-sync-downloads/" + String(repeating: "a", count: 64))
+        try FileManager.default.createDirectory(at: expired, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * HttpSyncDownloadCache.retention)], ofItemAtPath: expired.path)
         await HttpSyncManager.shared.syncNow()
         XCTAssertTrue(HttpSyncManager.shared.lastErrors.contains { $0.contains("size limit") })
+        XCTAssertTrue(HttpSyncManager.shared.lastError?.contains("size limit") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expired.path), "one oversized history must not stop the cleanup after every sync")
         let serverReading = try await client.get(key: readingKey)
         XCTAssertEqual(serverReading?.body, original)
         XCTAssertEqual(Set(try ReadingStatisticsStore.strictReading(root: manga.root).compactMap(\.deviceId)), ["one", "two"])
@@ -490,6 +496,41 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         try await clearServerRequests(); await syncNow()
         let unchanged = try await serverRequests()
         XCTAssertFalse(unchanged.contains { $0.path.hasSuffix(key) })
+    }
+
+    /// On a new phone another device's activity is one request per day, so the shelf comes first.
+    @MainActor func testANewPhoneGetsItsBooksBeforeOtherDevicesActivityLogs() async throws {
+        try await prepare()
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let device = "peer-" + UUID().uuidString, at = Date(timeIntervalSince1970: 1_790_000_000)
+        var keys: Set<String> = []
+        for index in 0..<8 {
+            let date = at.addingTimeInterval(Double(index) * 86400)
+            var line = try JSONEncoder().encode(UsageEvent(at: Int64(date.timeIntervalSince1970 * 1000), utcOffset: "+00:00", type: .lookup, term: device))
+            line.append(10)
+            let day = ReaderDateFormatting.shared.dayKey(for: date, timeZone: TimeZone(secondsFromGMT: 0)!)
+            let key = BookSyncStatistics.usageKey(device: device, period: day)
+            _ = try await client.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(line))
+            keys.insert(key)
+        }
+        var logsWhenShown: Int?
+        let observer = NotificationCenter.default.addObserver(forName: .hoshiLibraryChanged, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { logsWhenShown = UsageLog.shared.storedDays(of: device) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try await clearServerRequests()
+        await syncNow(downloadManga: false)
+        XCTAssertNoThrow(try book(Self.novelSyncId))
+        XCTAssertEqual(logsWhenShown, 0, "the last shelf reload of this sync does not wait for a log")
+        let gets = try await serverRequests().filter { $0.method == "GET" }.map(\.path)
+        let usage = gets.indices.filter { index in keys.contains { gets[index].hasSuffix($0) } }
+        XCTAssertEqual(usage.count, keys.count, "the same sync still reads every log")
+        let lastBook = try XCTUnwrap(gets.lastIndex { $0.contains("/v1/kv/books/") })
+        XCTAssertGreaterThan(try XCTUnwrap(usage.first), lastBook)
+        let snapshot = await UsageLog.shared.read(now: at.addingTimeInterval(9 * 86400))
+        XCTAssertEqual(snapshot.events.filter { $0.term == device }.count, keys.count)
+        XCTAssertFalse(HttpSyncManager.shared.isSyncing)
+        XCTAssertNil(HttpSyncManager.shared.progress)
     }
 
     @MainActor func testUnreadableReadingDataCannotBlockATappedCloudManga() async throws {
@@ -1088,6 +1129,12 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
             throw NSError(domain: "SyncIntegrationTests", code: status, userInfo: [NSLocalizedDescriptionKey: "\(method) \(path) -> \(status): \(String(data: data, encoding: .utf8) ?? "")"])
         }
         return data
+    }
+}
+
+private extension UsageLog {
+    func storedDays(of device: String) -> Int {
+        (try? FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("devices/" + device).path))?.count ?? 0
     }
 }
 

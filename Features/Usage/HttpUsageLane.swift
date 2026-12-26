@@ -7,8 +7,10 @@ import CryptoKit
     static let prefix = BookSyncStatistics.usagePrefix
     static let suffix = BookSyncStatistics.usageSuffix
     private static let maxWriteAttempts = 3
+    private static let readsPerCheckpoint = 20
+    private static let readsDuringFullSync = 5
     nonisolated struct Key: Sendable { let device: String; let day: String?; let month: String }
-    private struct Index: Codable {
+    nonisolated private struct Index: Codable, Sendable {
         var scope = ""
         var applied: [String: String] = [:]
         var hashes: [String: String] = [:]
@@ -22,7 +24,13 @@ import CryptoKit
         let timeZone: String?
     }
     private var failures: [String: Failure] = [:]
+    /// Own files known to hold their server copies. Only this process's appends can be trusted to
+    /// have kept them, so a relaunch reads a changed file's server copy once more.
+    private var merged: [String: String] = [:]
     private var lastPush = Date.distantPast
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private weak var fullSync: AnyObject?
     private let log: UsageLog
     private let clock: () -> Date
     var problem: String? { failures.values.compactMap(\.message).first }
@@ -47,17 +55,36 @@ import CryptoKit
         }
         let last = key.month + "-" + String(daysInMonth)
         var result: [String: Data] = [:]
-        var unplaced: [Data] = []
+        func file(_ line: Data, on day: String) { result[day, default: Data()].append(line); result[day]!.append(10) }
+        let lines = data.split(separator: 10).map { Data($0) }
+        var remaining: [Data: Int] = [:]
+        func take(_ line: Data) -> Bool {
+            guard let count = remaining[line] else { return false }
+            remaining[line] = count == 1 ? nil : count - 1
+            return true
+        }
+        if let ownLog {
+            // Retained day files may already contain these records, even on a day that their
+            // clock does not give. Match copies one for one on their original days first.
+            for line in lines { remaining[line, default: 0] += 1 }
+            var scanned = 0
+            for local in try await ownLog.ownFiles() where local.day.hasPrefix(key.month + "-") {
+                try Task.checkCancellation()
+                if remaining.isEmpty { break }
+                let bytes = try await ownLog.bytes(files: [local])
+                scanned += bytes.count
+                guard scanned <= UsageGzip.expandedLimit else { throw HttpSyncError("Usage log exceeds the size limit") }
+                for line in bytes.split(separator: 10) where take(line) { file(line, on: local.day) }
+            }
+        }
         var formatters: [String: DateFormatter] = [:]
         let decoder = JSONDecoder()
-        for line in data.split(separator: 10) {
+        for line in lines where ownLog == nil || take(line) {
             try Task.checkCancellation()
-            guard let stamp = try? decoder.decode(LineStamp.self, from: Data(line)) else {
+            guard let stamp = try? decoder.decode(LineStamp.self, from: line) else {
                 // Future formats may lack a timestamp we can read. Keep their bytes
                 // before replacing our own month. Peer logs remain read-only.
-                if ownLog != nil, line.contains(where: { $0 != 32 && $0 != 9 && $0 != 13 }) {
-                    unplaced.append(Data(line))
-                }
+                if ownLog != nil, line.contains(where: { $0 != 32 && $0 != 9 && $0 != 13 }) { file(line, on: first) }
                 continue
             }
             let zone = UsageEvent.instantZone(timeZone: stamp.timeZone, utcOffset: stamp.utcOffset)
@@ -71,34 +98,30 @@ import CryptoKit
             let day = formatter.string(from: Date(timeIntervalSince1970: Double(stamp.at) / 1000))
             // Keep older records even if the source writer filed them in a neighboring month.
             // Only the cache filename is constrained; statistics use the event's actual clock.
-            let fileDay = min(last, max(first, day))
-            result[fileDay, default: Data()].append(contentsOf: line); result[fileDay]!.append(10)
+            file(line, on: min(last, max(first, day)))
         }
-        if let ownLog, !unplaced.isEmpty {
-            // Retained day files may already contain these records. Match copies one
-            // for one on their original days, filing only the remainder on the first.
-            var remaining: [Data: Int] = [:]
-            for line in unplaced { remaining[line, default: 0] += 1 }
-            func place(_ line: Data, on day: String) {
-                guard let count = remaining[line] else { return }
-                remaining[line] = count == 1 ? nil : count - 1
-                result[day, default: Data()].append(line); result[day]!.append(10)
-            }
-            var scanned = 0
-            for file in try await ownLog.ownFiles() where file.day != first && file.day.hasPrefix(key.month + "-") {
-                try Task.checkCancellation()
-                if remaining.isEmpty { break }
-                let bytes = try await ownLog.bytes(files: [file])
-                scanned += bytes.count
-                guard scanned <= UsageGzip.expandedLimit else { throw HttpSyncError("Usage log exceeds the size limit") }
-                for line in bytes.split(separator: 10) { place(line, on: file.day) }
-            }
-            for line in unplaced { place(line, on: first) }
-        }
+        // An empty month needs a file as well. Without one it would be read again on every pass.
+        if ownLog != nil, result.isEmpty { result[first] = Data() }
         return result
     }
-    /// Called under the statistics lane's serialization, so manual, periodic and close passes cannot overlap.
+    @concurrent private static func save(_ index: Index, to url: URL) async throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(index)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }
+    }
+    /// A new phone needs a request per device and day of history, so a full sync puts its books
+    /// first and calls `run` itself after `endFullSync`. Until then its statistics exchange skips
+    /// usage, and a poll reads only a few logs: it holds the statistics lane that sync waits for.
+    func beginFullSync(_ transport: HttpSyncWriteTrackingTransport) { fullSync = transport }
+    func endFullSync(_ transport: HttpSyncWriteTrackingTransport) { if fullSync === transport { fullSync = nil } }
+
+    /// Called by the statistics lane and after a full sync. Passes never overlap.
     func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], deviceID: String, scope: String, flush: Bool, retryFailed: Bool, stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
+        if let fullSync, fullSync === (transport as AnyObject) { return [] }
+        if busy { await withCheckedContinuation { waiters.append($0) } }
+        busy = true
+        defer { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
         guard !Task.isCancelled, stillCurrent() else { return [] }
         let now = clock(), currentDay = MangaStatisticsTracker.dateKey(for: now), currentMonth = String(currentDay.prefix(7))
         var failures = self.failures, lastPush = self.lastPush
@@ -107,13 +130,13 @@ import CryptoKit
             try Task.checkCancellation()
             guard stillCurrent() else { throw CancellationError() }
         }
+        let indexURL = log.directory.appendingPathComponent(".http_sync_usage_lane.json")
+        var index = BookStorage.load(Index.self, from: indexURL) ?? Index()
         do {
-            let indexURL = log.directory.appendingPathComponent(".http_sync_usage_lane.json")
-            var index = BookStorage.load(Index.self, from: indexURL) ?? Index()
             if index.scope != scope {
                 try await log.clearDeviceDays()
                 try checkCurrent()
-                index = Index(scope: scope); failures = [:]; lastPush = .distantPast
+                index = Index(scope: scope); failures = [:]; merged = [:]; lastPush = .distantPast
             }
             // Every pass, including one that finds nothing to do, runs on the main actor between
             // frames. Each key is parsed once here and never inside another loop.
@@ -141,6 +164,14 @@ import CryptoKit
                 failures[key] = Failure(etag: etag, attempts: attempts, retry: now.addingTimeInterval(min(600, 30 * pow(2, Double(min(5, attempts - 1))))), message: message)
                 if let message { errors.append(message) }
             }
+            var monthStamps: [String: [Substring: String]] = [:]
+            func monthStamp(_ month: String, day: String) -> String? {
+                if let days = monthStamps[month] { return days[day[...]] }
+                var days: [Substring: String] = [:]
+                for stamp in (index.stamps[month] ?? "").split(separator: "|") { days[stamp.prefix(10)] = String(stamp) }
+                monthStamps[month] = days
+                return days[day[...]]
+            }
             var readThisPass = Set<String>()
             let sorted = metas.sorted(by: { $0.key < $1.key })
             // Check day files off the main actor before trusting an applied ETag.
@@ -150,11 +181,9 @@ import CryptoKit
                 if parsed.device == deviceID, let day = parsed.day, parsed.month < currentMonth {
                     // A day retained after compaction may have gained events from the month.
                     let month = BookSyncStatistics.usageKey(device: deviceID, period: parsed.month)
-                    if let included = index.stamps[month]?.split(separator: "|").first(where: { $0.hasPrefix(day + ":") }) {
-                        stamp = String(included)
-                    }
+                    stamp = monthStamp(month, day: day) ?? stamp
                 }
-                return UsageLog.CachedDays(key: key, days: index.days[key] ?? [], device: parsed.device == deviceID ? nil : parsed.device, stamp: stamp)
+                return UsageLog.CachedDays(key: key, days: index.days[key] ?? [], device: parsed.device == deviceID ? nil : parsed.device, stamp: stamp, merged: merged[key])
             }
             let cached = await log.complete(applied)
             try checkCurrent()
@@ -168,18 +197,21 @@ import CryptoKit
                 try checkCurrent()
                 let grouped = decoded.0
                 let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
-                let coveredStamp = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || overlappingMonths.contains(month))
+                let stored = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || overlappingMonths.contains(month))
                 try checkCurrent()
                 index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()
                 // A complete remote history needs no rewrite for a different line order or gzip encoder.
                 // Extra local days still change the full unit's stamp and trigger publication.
-                if own { index.stamps[key] = coveredStamp }
+                if let stored { index.stamps[key] = stored.covered ? stored.stamp : nil; merged[key] = stored.stamp }
                 readThisPass.insert(key); failures.removeValue(forKey: key)
             }
+            var reads = 0
             for (key, meta) in sorted {
                 let parsed = keys[key]!
                 if cached.contains(key) { continue }
                 if blocked(key, meta.etag) { continue }
+                if fullSync != nil, reads >= Self.readsDuringFullSync { break }
+                reads += 1
                 do {
                     try checkCurrent()
                     let fetched = try await BookSyncStatistics.fetchUsage(key, transport: transport)
@@ -188,6 +220,8 @@ import CryptoKit
                     try checkCurrent()
                     fail(key, meta.etag, error, quiet: (error as? HttpSyncError)?.skip == true)
                 }
+                // iOS can end the app during a long first pass. The next one continues from here.
+                if reads.isMultiple(of: Self.readsPerCheckpoint) { try? await Self.save(index, to: indexURL) }
             }
             let ownFiles = try await log.ownFiles()
             try checkCurrent()
@@ -197,6 +231,9 @@ import CryptoKit
                 if month < currentMonth { units.append((BookSyncStatistics.usageKey(device: deviceID, period: month), files, true)) }
                 else { for file in files { units.append((BookSyncStatistics.usageKey(device: deviceID, period: file.day), [file], file.day < currentDay)) } }
             }
+            // Nothing can clear a failure of a key that is gone, except one that is still to be sent.
+            let unsent = Set(units.map(\.key))
+            failures = failures.filter { metas[$0.key] != nil || unsent.contains($0.key) }
             var pushed = false
             for unit in units.sorted(by: { $0.key < $1.key }) {
                 try checkCurrent()
@@ -249,19 +286,19 @@ import CryptoKit
                                 continue
                             }
                         }
-                        index.stamps[unit.key] = stamp; index.days[unit.key] = files.map(\.day)
+                        index.stamps[unit.key] = stamp; index.days[unit.key] = files.map(\.day); merged[unit.key] = stamp
                         failures.removeValue(forKey: unit.key)
                         break
                     }
                 } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error) }
             }
             if pushed { lastPush = now }
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(index)
-            try FileManager.default.createDirectory(at: log.directory, withIntermediateDirectories: true)
-            if (try? Data(contentsOf: indexURL)) != data { try data.write(to: indexURL, options: .atomic) }
+            try await Self.save(index, to: indexURL)
             self.failures = failures; self.lastPush = lastPush
         } catch {
+            // Logs read before a stop are already stored. After an account change they are not ours to note.
+            guard stillCurrent() else { return [] }
+            try? await Self.save(index, to: indexURL)
             guard !Task.isCancelled, stillCurrent() else { return [] }
             errors.append(error.localizedDescription)
         }

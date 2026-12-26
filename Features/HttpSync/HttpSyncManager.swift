@@ -64,6 +64,8 @@ final class HttpSyncManager {
     /// flight just no-ops). Fire-and-forget pushes are independent.
     private var reconcileTask: Task<Void, Never>?
     private var reconcileTaskId: UUID?
+    /// The reading activity exchange after the last completed reconcile.
+    private var usageTask: Task<Void, Never>?
     private var bookmarkSyncTask: Task<Void, Never>?
     private var pollID = UUID()
     private var foreground = true
@@ -105,12 +107,14 @@ final class HttpSyncManager {
         }
         guard generation == cancellationGeneration else { return }
         await beginReconcile(preflight: nil).value
+        await usageTask?.value
     }
 
     func cancelSync() {
         HttpSyncCloudBooks.shared.withdrawRequests()
         cancellationGeneration &+= 1
         reconcileTask?.cancel()
+        usageTask?.cancel()
         mapExchangeTask?.cancel()
         fullRetryAfter = Date().addingTimeInterval(60)
         lastStatus = "Sync cancelled. Interrupted downloads can resume next time."
@@ -247,6 +251,8 @@ final class HttpSyncManager {
             }
         }
         guard !Task.isCancelled, settings.currentConfig() == config else { return }
+        HttpUsageLane.shared.beginFullSync(transport)
+        defer { HttpUsageLane.shared.endFullSync(transport) }
         libraryChanged = mapChanges.downloadedBookmarks > 0
         let positions = await HttpReadingPositionLane.shared.run(
             transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config)
@@ -312,6 +318,7 @@ final class HttpSyncManager {
             // Revealed downloads announce themselves; only moved positions change the shelf here.
             libraryChanged = result.downloadedBookmarks > 0
             log.info("syncNow done from maps: \(result.summary(), privacy: .public)")
+            syncUsage(transport: transport, listing: mapChanges.statisticsMetadata, config: config)
             return
         }
         let reconciler = HttpSyncReconciler(transport: transport, account: config.account, exchangeLegacyBookmarks: mapChanges.needsBootstrap,
@@ -360,18 +367,50 @@ final class HttpSyncManager {
         }
         libraryChanged = libraryChanged || result.downloadedBookmarks > 0
         noteFullReconcileOutcome(errors: result.errors)
+        // A history too large to upload stays that way. It is shown, but everything else worked.
+        let succeeded = result.errors.isEmpty
         for message in oversizedStatistics where !result.errors.contains(message) { result.errors.append(message) }
         lastErrors = result.errors
+        lastError = result.errors.first
         lastStatus = result.summary() + Self.readerPreferencesSummary(readerPreferencesOutcome)
-        if result.errors.isEmpty {
+        if succeeded {
             // A successful reconcile proves the server is reachable — reopen the breaker.
             notePushOutcome(success: true)
             await cleanExpiredDownloads()
+        }
+        if result.errors.isEmpty {
             log.info("syncNow done: \(result.summary(), privacy: .public)")
         } else {
-            lastError = result.errors.first
             log.error("syncNow finished with \(result.errors.count) error(s): \(result.summary(), privacy: .public)")
         }
+        syncUsage(transport: transport, listing: mapChanges.statisticsMetadata, config: config)
+    }
+
+    /// Exchanges the activity logs once the library is up to date. A new phone needs one request
+    /// per device and day of history, so this is a task of its own: neither the shelf nor the
+    /// next sync waits for it.
+    private func syncUsage(transport: HttpSyncWriteTrackingTransport, listing: [String: HttpSyncKvKeyMeta], config: HttpSyncConfig) {
+        guard !Task.isCancelled else { return }
+        let scope = statisticsScope(config)
+        let task = Task { @MainActor in
+            if !isSyncing {
+                progress = HttpSyncProgress(message: "Syncing reading activity", detail: "The first time on a device can take a minute.")
+            }
+            let errors = await HttpUsageLane.shared.run(
+                transport: transport, listing: listing, deviceID: ReadingDevice.current.id, scope: scope,
+                flush: true, retryFailed: true, stillCurrent: { self.settings.currentConfig() == config }
+            )
+            guard !isSyncing else { return }
+            progress = nil
+            guard !Task.isCancelled, settings.currentConfig() == config else { return }
+            for message in errors where !lastErrors.contains(message) { lastErrors.append(message) }
+            lastError = lastError ?? lastErrors.first
+        }
+        usageTask = task
+        var lease = UIBackgroundTaskIdentifier.invalid
+        func endLease() { if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid } }
+        lease = UIApplication.shared.beginBackgroundTask(withName: "Reading activity sync") { task.cancel(); endLease() }
+        Task { await task.value; endLease() }
     }
 
     /// Shows installed cloud manga once the bookmark maps and position histories have seen them.

@@ -85,6 +85,7 @@ nonisolated final class UsageLog: @unchecked Sendable {
         let day: String
         let file: URL
         let stamp: String
+        let isEmpty: Bool
 
         init(day: String, file: URL) throws {
             self.day = day
@@ -94,13 +95,30 @@ nonisolated final class UsageLog: @unchecked Sendable {
             let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
             let number = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
             stamp = "\(day):\(size):\(modified):\(number)"
+            isEmpty = size == 0
         }
+        /// Appending keeps the file and makes it longer. A restored log is another file or a shorter one.
+        func extends(_ earlier: Substring) -> Bool {
+            if earlier == stamp { return true }
+            let old = earlier.split(separator: ":"), new = stamp.split(separator: ":")
+            guard old.count == 4, new.count == 4, let before = UInt64(old[1]), let now = UInt64(new[1]) else { return false }
+            return old[0] == new[0] && old[3] == new[3] && now > before
+        }
+    }
+    /// What merging a copy of this device's own log left on disk.
+    struct Merged: Sendable {
+        /// The merged files, which hold every record of that copy.
+        let stamp: String
+        /// Whether the copy also held every local record, so there is nothing to upload.
+        let covered: Bool
     }
     private func prepareDirectory() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var root = directory, values = URLResourceValues(); values.isExcludedFromBackup = true
         try root.setResourceValues(values)
     }
+    /// The days that hold records. An empty file only notes that an empty server log was read, and
+    /// counting it as a day would make two installations with one device ID replace each other's month forever.
     func ownFiles() async throws -> [DayFile] {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
@@ -110,7 +128,8 @@ nonisolated final class UsageLog: @unchecked Sendable {
                     let result = try files.filter { $0.pathExtension == "ndjson" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file -> DayFile? in
                         let day = file.deletingPathExtension().lastPathComponent
                         guard day.count == 10, ReadingDay.isDay(day) else { return nil }
-                        return try DayFile(day: day, file: file)
+                        let entry = try DayFile(day: day, file: file)
+                        return entry.isEmpty ? nil : entry
                     }
                     continuation.resume(returning: result)
                 } catch { continuation.resume(throwing: error) }
@@ -133,11 +152,11 @@ nonisolated final class UsageLog: @unchecked Sendable {
             }
         }
     }
-    /// Return the merged files' stamp only when this snapshot contains every local record.
-    /// Capture it on the writer queue so a subsequent append cannot be acknowledged by mistake.
+    /// Return the merged files of this device's own log, or nil for another device's.
+    /// Capture them on the writer queue so a subsequent append cannot be acknowledged by mistake.
     @discardableResult
-    func store(days: [String: Data], device: String?, mergeOwn: Bool) async throws -> String? {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, Error>) in
+    func store(days: [String: Data], device: String?, mergeOwn: Bool) async throws -> Merged? {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Merged?, Error>) in
             queue.async { [self] in
                 do {
                     try prepareDirectory()
@@ -173,11 +192,13 @@ nonisolated final class UsageLog: @unchecked Sendable {
                             }
                             if !unmatched.isEmpty { covered = false }
                         }
-                        if next != old { try next.write(to: file, options: .atomic); changed = true }
-                        if covered, exists || !next.isEmpty { stamps.append(try DayFile(day: day, file: file).stamp) }
+                        // The file also records that an empty log was read.
+                        if next != old || !exists { try next.write(to: file, options: .atomic) }
+                        if next != old { changed = true }
+                        if device == nil { stamps.append(try DayFile(day: day, file: file).stamp) }
                     }
                     if changed { NotificationCenter.default.post(name: .usageLogChanged, object: nil) }
-                    continuation.resume(returning: covered ? stamps.sorted().joined(separator: "|") : nil)
+                    continuation.resume(returning: device == nil ? Merged(stamp: stamps.sorted().joined(separator: "|"), covered: covered) : nil)
                 } catch { continuation.resume(throwing: error) }
             }
         }
@@ -200,6 +221,8 @@ nonisolated final class UsageLog: @unchecked Sendable {
         let days: [String]
         let device: String?
         let stamp: String?
+        /// This device's files when this process last merged or uploaded the key.
+        let merged: String?
     }
     /// The keys whose day files are all still present, checked on the log's own queue.
     func complete(_ entries: [CachedDays]) async -> Set<String> {
@@ -210,11 +233,13 @@ nonisolated final class UsageLog: @unchecked Sendable {
                     if let device = entry.device { return hasDeviceDays(entry.days, device: device) }
                     // This device can replace its own remote copy. Re-merge it after a restore,
                     // even if every day still exists and the server ETag has not changed.
-                    guard let stamp = entry.stamp, !entry.days.isEmpty else { return false }
-                    let current = try? entry.days.map { day in
-                        try DayFile(day: day, file: directory.appendingPathComponent(day + ".ndjson")).stamp
-                    }.joined(separator: "|")
-                    return current == stamp
+                    guard !entry.days.isEmpty, let current = try? entry.days.map({ day in
+                        try DayFile(day: day, file: directory.appendingPathComponent(day + ".ndjson"))
+                    }) else { return false }
+                    if let stamp = entry.stamp, current.map(\.stamp).joined(separator: "|") == stamp { return true }
+                    // Reading only appends to the files, which then still hold all of the server's copy.
+                    guard let merged = entry.merged?.split(separator: "|"), merged.count == current.count else { return false }
+                    return zip(current, merged).allSatisfy { $0.extends($1) }
                 }.map(\.key)))
             }
         }
