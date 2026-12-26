@@ -250,7 +250,7 @@ nonisolated final class UsageParityTests: XCTestCase {
         XCTAssertEqual(requests, after)
     }
 
-    @MainActor func testOwnRestoredLogMergesBeforeUploadAndPastMonthsCompactOnlyOwnDays() async throws {
+    @MainActor func testOwnRestoredLogMergesBeforeUploadAndCompactionRetainsDays() async throws {
         let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
         let calendar = StatisticsZone.calendar(zone: TimeZone(secondsFromGMT: 0)!)
         let now = ReadingDay.parse("2026-10-12", calendar: calendar)!
@@ -270,8 +270,110 @@ nonisolated final class UsageParityTests: XCTestCase {
         let monthKey = HttpUsageLane.prefix + "ios/2026-09" + HttpUsageLane.suffix
         let uploaded = try await kv.get(key: monthKey)!
         XCTAssertEqual(try UsageGzip.expand(uploaded.body).split(separator: 10).count, 2)
-        let deleted = await kv.deleted; XCTAssertEqual(deleted, [ownDay])
+        let deleted = await kv.deleted; XCTAssertTrue(deleted.isEmpty)
+        let ownSaved = try await kv.get(key: ownDay); XCTAssertNotNil(ownSaved)
         let peerSaved = try await kv.get(key: peerDay); XCTAssertNotNil(peerSaved)
+        let previous = await kv.requests
+        _ = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "account-a", flush: true, retryFailed: true)
+        let after = await kv.requests
+        XCTAssertEqual(previous, after, "Keeping days must not cause a new transfer on every pass")
+    }
+
+    @MainActor func testTruncatedLocalDayCannotReplaceItsCompleteServerDayOrMonth() async throws {
+        let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        for monthly in [false, true] {
+            let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+            let now = instant.addingTimeInterval(monthly ? 30 * 86400 : 0)
+            let log = UsageLog(directory: directory), kv = UsageMemoryKV()
+            log.append(event(.lookup, date: instant, term: "first"))
+            log.append(event(.lookup, date: instant.addingTimeInterval(1), term: "second"))
+            let lane = HttpUsageLane(log: log, now: { now })
+            _ = await lane.run(transport: kv, listing: [:], deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            let day = MangaStatisticsTracker.dateKey(for: instant)
+            let key = BookSyncStatistics.usageKey(device: "ios", period: monthly ? String(day.prefix(7)) : day)
+            let file = directory.appendingPathComponent(day + ".ndjson")
+            let original = try Data(contentsOf: file)
+            var partial = Data(try XCTUnwrap(original.split(separator: 10).first)); partial.append(10)
+            try partial.write(to: file, options: .atomic)
+            let restart = HttpUsageLane(log: log, now: { now })
+            await kv.failRead(of: key)
+            let failed = await restart.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertFalse(failed.isEmpty)
+            let writesAfterFailure = await kv.writes
+            XCTAssertEqual(writesAfterFailure, [key])
+            let errors = await restart.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertTrue(errors.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            let server = try await kv.get(key: key)
+            XCTAssertEqual(try UsageGzip.expand(XCTUnwrap(server).body), original)
+        }
+    }
+
+    @MainActor func testStaleListingMergesNewlyPublishedDayOrMonthBeforeReplacingIt() async throws {
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        for monthly in [false, true] {
+            let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+            let now = at.addingTimeInterval(monthly ? 30 * 86400 : 0)
+            let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+            log.append(event(.lookup, date: at, term: "local"))
+            let day = MangaStatisticsTracker.dateKey(for: at)
+            let key = BookSyncStatistics.usageKey(device: "ios", period: monthly ? String(day.prefix(7)) : day)
+            let remoteAt = at.addingTimeInterval(monthly ? 86400 : 60)
+            var line = try JSONEncoder().encode(event(.lookup, date: remoteAt, term: "remote")); line.append(10)
+            _ = try await kv.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(line))
+            let errors = await lane.run(transport: kv, listing: [:], deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertTrue(errors.isEmpty)
+            let updated = try await kv.get(key: key)
+            let lines = try UsageGzip.expand(XCTUnwrap(updated).body).split(separator: 10)
+            XCTAssertEqual(try lines.map { try JSONDecoder().decode(UsageEvent.self, from: Data($0)).term }, ["local", "remote"])
+            let before = await kv.requests
+            _ = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            let after = await kv.requests
+            XCTAssertEqual(before, after)
+        }
+    }
+
+    @MainActor func testOverlappingDaysAndMonthsKeepMaximumIdenticalEventCountForOwnAndPeer() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        let now = at.addingTimeInterval(30 * 86400)
+        let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+        let day = MangaStatisticsTracker.dateKey(for: at), month = String(day.prefix(7))
+        var a = try JSONEncoder().encode(event(.lookup, date: at, term: "a")); a.append(10)
+        var b = try JSONEncoder().encode(event(.lookup, date: at, term: "b")); b.append(10)
+        for device in ["ios", "peer"] {
+            for (period, body) in [(day, a + a + b), (month, a + b + b)] {
+                let key = BookSyncStatistics.usageKey(device: device, period: period)
+                _ = try await kv.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(body))
+            }
+        }
+        for _ in 0..<2 {
+            let errors = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertTrue(errors.isEmpty)
+            for folder in [directory, directory.appendingPathComponent("devices/peer")] {
+                let data = try Data(contentsOf: folder.appendingPathComponent(day + ".ndjson"))
+                XCTAssertEqual(data, a + a + b + b)
+            }
+        }
+        let monthKey = BookSyncStatistics.usageKey(device: "ios", period: month)
+        let uploaded = try await kv.get(key: monthKey)
+        XCTAssertEqual(try UsageGzip.expand(XCTUnwrap(uploaded).body), a + a + b + b)
+    }
+
+    @MainActor func testLaterPeerDayAndCompactedMonthKeepEachOthersEvents() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
+        let now = at.addingTimeInterval(30 * 86400)
+        let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+        for (i, period) in ["2026-09", "2026-09-12", "2026-09"].enumerated() {
+            let key = BookSyncStatistics.usageKey(device: "peer", period: period)
+            var line = try JSONEncoder().encode(event(.lookup, date: at.addingTimeInterval(Double(i)), term: "event-\(i)")); line.append(10)
+            _ = try await kv.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(line))
+            let errors = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertTrue(errors.isEmpty)
+        }
+        let snapshot = await log.read(now: now)
+        XCTAssertEqual(snapshot.events.compactMap(\.term), ["event-0", "event-1", "event-2"])
     }
     @MainActor func testUsageAccountSwitchDropsOnlyOtherDevicesAndKeepsLocalReading() async throws {
         let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
@@ -362,13 +464,19 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
     var requests = 0
     var writes: [String] = []
     var deleted: [String] = []
+    private var failedRead: String?
+    func failRead(of key: String) { failedRead = key }
     func metadata() -> [String: HttpSyncKvKeyMeta] {
         data.mapValues { HttpSyncKvKeyMeta(key: "", lastModified: "2026-10-04T00:00:00Z", etag: "sha256:" + SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined(), size: $0.count) }.reduce(into: [:]) { result, value in
             result[value.key] = HttpSyncKvKeyMeta(key: value.key, lastModified: value.value.lastModified, etag: value.value.etag, size: value.value.size)
         }
     }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse { requests += 1; writes.append(key); data[key] = body; return metadata()[key]! }
-    func get(key: String) async throws -> HttpSyncKvFetched? { requests += 1; return data[key].map { HttpSyncKvFetched(body: $0, contentType: "application/gzip", lastModified: "2026-10-04T00:00:00Z", etag: metadata()[key]!.etag!) } }
+    func get(key: String) async throws -> HttpSyncKvFetched? {
+        requests += 1
+        if failedRead == key { failedRead = nil; throw URLError(.timedOut) }
+        return data[key].map { HttpSyncKvFetched(body: $0, contentType: "application/gzip", lastModified: "2026-10-04T00:00:00Z", etag: metadata()[key]!.etag!) }
+    }
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse { try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL)) }
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList { HttpSyncKvList(keys: Array(metadata().values)) }

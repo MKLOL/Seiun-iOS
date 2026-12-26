@@ -37,20 +37,22 @@ final class HttpReaderPreferencesLane {
             var keys = Set<String>()
             var metadata: [String: HttpSyncKvKeyMeta] = [:]
             var cursor: String?
-            var cursors = Set<String>()
+            var seen = Set<String>(), pages = 0
             if let listing {
                 metadata = listing.filter { $0.key.hasPrefix(ReaderPreferencesProtocol.prefix) }
                 keys = Set(metadata.keys)
             } else { repeat {
                 let page = try await transport.list(prefix: ReaderPreferencesProtocol.prefix, since: nil, cursor: cursor, limit: 256)
+                try Task.checkCancellation()
+                guard stillCurrent() else { return outcome }
+                cursor = try page.nextCursor(checking: &seen)
+                pages += 1
                 for meta in page.keys where meta.key.hasPrefix(ReaderPreferencesProtocol.prefix) { keys.insert(meta.key); metadata[meta.key] = meta }
                 guard keys.union([ownKey]).count <= 256 else { throw HttpSyncError("Too many reader preferences devices.") }
-                if page.truncated != true { break }
-                guard let next = page.nextCursor, !next.isEmpty, cursors.insert(next).inserted, cursors.count < 256 else {
+                guard cursor == nil || pages < 256 else {
                     throw HttpSyncError("Invalid reader preferences listing.")
                 }
-                cursor = next
-            } while true }
+            } while cursor != nil }
             guard keys.union([ownKey]).count <= 256 else { throw HttpSyncError("Too many reader preferences devices.") }
             store.noteServerTime(metadata.values.compactMap { parseRfc3339($0.lastModified) }.max())
             let initial = try store.snapshot()

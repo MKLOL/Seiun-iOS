@@ -451,7 +451,8 @@ nonisolated struct HttpStatisticsDisk: Sendable {
     func markFailed(_ error: Error) {
         problem = error is URLError ? "No connection. Other devices’ reading may be out of date." : "Could not check other devices’ reading: \(error.localizedDescription)"
     }
-    func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], scope: String = "", flush: Bool = false, retryFailed: Bool = false, stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
+    func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], scope: String = "", flush: Bool = false, retryFailed: Bool = false,
+             onOversizedWrite: ((String) -> Void)? = nil, stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
         if busy { await withCheckedContinuation { waiters.append($0) } }
         busy = true
         defer { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
@@ -504,7 +505,10 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 let attempts = (failures[key]?.attempts ?? 0) + 1
                 let message = quiet ? nil : "\(key): \(error.localizedDescription)"
                 failures[key] = Failure(etag: etag, retry: now.addingTimeInterval(min(600, 30 * pow(2, Double(min(5, attempts - 1))))), attempts: attempts, message: message)
-                if let message { errors.append(message) }
+                if let message {
+                    if let onOversizedWrite, (error as? HttpSyncError)?.oversizedStatisticsWrite == true { onOversizedWrite(message) }
+                    else { errors.append(message) }
+                }
             }
             func rootFor(_ id: String, title: String?, type: String?) throws -> URL {
                 if let existing = roots[id], let book = existing.book,

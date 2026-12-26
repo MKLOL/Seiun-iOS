@@ -132,6 +132,7 @@ struct HttpSyncReconciler {
     private let transport: HttpSyncKvTransport
     private let stillCurrent: @MainActor () -> Bool
     private let exchangeLegacyBookmarks: Bool
+    private let onOversizedStatisticsWrite: ((String) -> Void)?
     private let account: String?
     private let payloadCodec: HttpSyncPayloadCodec
     private let cloudBooks: HttpSyncCloudBooks
@@ -144,12 +145,14 @@ struct HttpSyncReconciler {
     /// `account` selects the staged deletions to publish; without one, none are.
     init(transport: HttpSyncKvTransport, account: String? = nil, exchangeLegacyBookmarks: Bool = true, cloudBooks: HttpSyncCloudBooks = .shared,
          parts: HttpSyncBookParts = HttpSyncBookParts(),
+         onOversizedStatisticsWrite: ((String) -> Void)? = nil,
          stillCurrent: @escaping @MainActor () -> Bool = { true }) {
         self.payloadCodec = HttpSyncPayloadCodec(parts: parts)
         self.transport = HttpSyncCurrentTransport(base: transport, stillCurrent: stillCurrent)
         self.stillCurrent = stillCurrent
         self.account = account
         self.exchangeLegacyBookmarks = exchangeLegacyBookmarks
+        self.onOversizedStatisticsWrite = onOversizedStatisticsWrite
         self.cloudBooks = cloudBooks
     }
 
@@ -776,7 +779,7 @@ struct HttpSyncReconciler {
                 }
             } catch {
                 guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
-                result.errors.append("Statistics \(id): \(errorText(error))")
+                reportStatisticsFailure(error, id: id, result: &result)
             }
         }
 
@@ -876,7 +879,7 @@ struct HttpSyncReconciler {
                 for key in ["books/\(id)/statistics", "books/\(id)/manga_statistics"] {
                     if let statisticsMeta = statisticsMetas[key] { markHandled(statisticsMeta) }
                 }
-            } catch { result.errors.append("Statistics \(id): \(errorText(error))") }
+            } catch { reportStatisticsFailure(error, id: id, result: &result) }
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             // Cancelled while it downloaded: the staged copy is kept for a later tap.
             guard cloudBooks.requestedSyncIds.contains(id) else { continue }
@@ -2032,6 +2035,15 @@ struct HttpSyncReconciler {
     private func jsonHasKey(_ data: Data, _ key: String) -> Bool {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return obj.keys.contains(key)
+    }
+
+    private func reportStatisticsFailure(_ error: Error, id: String, result: inout HttpSyncResult) {
+        let message = "Statistics \(id): \(errorText(error))"
+        if let onOversizedStatisticsWrite, (error as? HttpSyncError)?.oversizedStatisticsWrite == true {
+            onOversizedStatisticsWrite(message)
+        } else {
+            result.errors.append(message)
+        }
     }
 
     private func errorText(_ error: Error) -> String {

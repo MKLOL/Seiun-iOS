@@ -255,8 +255,13 @@ final class HttpSyncManager {
         // The metadata snapshot is also the availability index for statistics. Without it,
         // an installed tablet with missing history and missing sync state can return here
         // forever with an unchanged book map and an empty streak.
+        // Core rejects oversized statistics before sending a request. Keep that warning
+        // visible without blocking the independent map comparison and publication below.
+        var oversizedStatistics: [String] = []
+        func noteOversizedStatistics(_ message: String) { oversizedStatistics.append(message) }
         let statisticsErrors = await HttpStatisticsLane.shared.run(
             transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config), flush: true, retryFailed: true,
+            onOversizedWrite: noteOversizedStatistics,
             stillCurrent: { self.settings.currentConfig() == config }
         )
         guard !Task.isCancelled, settings.currentConfig() == config else { return }
@@ -277,7 +282,7 @@ final class HttpSyncManager {
             detail: "Saving the selected model and prompts before syncing books."
         )
         var appSettingsOutcome = HttpSyncReconciler.AppSettingsOutcome()
-        if let aiSettings, mapChanges.needsBootstrap || mapChanges.booksChanged || mapChanges.otherChanged || !statisticsErrors.isEmpty {
+        if let aiSettings, mapChanges.needsBootstrap || mapChanges.booksChanged || mapChanges.otherChanged || !statisticsErrors.isEmpty || !oversizedStatistics.isEmpty {
             appSettingsOutcome = await HttpSyncReconciler.syncAppSettings(
                 transport: transport,
                 settings: aiSettings, stillCurrent: { self.settings.currentConfig() == config }
@@ -293,6 +298,7 @@ final class HttpSyncManager {
             result.uploadedAppSettings = appSettingsOutcome.uploaded
             result.downloadedAppSettings = appSettingsOutcome.downloaded
             result.errors = statisticsErrors + positions.errors + videoErrors + readerPreferencesOutcome.errors + (appSettingsOutcome.error.map { [$0] } ?? [])
+            result.errors += oversizedStatistics
             // A manga installed by a stopped or failed pass is still waiting to be shown.
             guard let revealed = await revealReadyDownloads(transport: transport, config: config) else { return }
             result.downloadedBookmarks += revealed.moved
@@ -309,6 +315,7 @@ final class HttpSyncManager {
             return
         }
         let reconciler = HttpSyncReconciler(transport: transport, account: config.account, exchangeLegacyBookmarks: mapChanges.needsBootstrap,
+            onOversizedStatisticsWrite: noteOversizedStatistics,
             stillCurrent: { self.settings.currentConfig() == config })
         var revealedPositions = 0
         var result = await reconciler.syncOnce(sinceCursor: cursor, onProgress: { [weak self] update in
@@ -352,9 +359,10 @@ final class HttpSyncManager {
             settings.recordCursor(newCursor, for: config)
         }
         libraryChanged = libraryChanged || result.downloadedBookmarks > 0
+        noteFullReconcileOutcome(errors: result.errors)
+        for message in oversizedStatistics where !result.errors.contains(message) { result.errors.append(message) }
         lastErrors = result.errors
         lastStatus = result.summary() + Self.readerPreferencesSummary(readerPreferencesOutcome)
-        noteFullReconcileOutcome(errors: result.errors)
         if result.errors.isEmpty {
             // A successful reconcile proves the server is reachable — reopen the breaker.
             notePushOutcome(success: true)

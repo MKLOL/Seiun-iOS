@@ -40,12 +40,21 @@ nonisolated struct MangaStatisticsBlob: Codable {
         try checkCurrent(stillCurrent)
         guard !unchanged, FileManager.default.fileExists(atPath: root.path) else { return false }
         try ReadingStatisticsStore.migrate(root: root)
-        var exchanged = try await exchangeReading(root: root, id: syncId, transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent)
+        var exchanged = false
+        var oversizedReading: HttpSyncError?
+        do {
+            exchanged = try await exchangeReading(root: root, id: syncId, transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent)
+        } catch let error as HttpSyncError where error.oversizedStatisticsWrite {
+            // The merged rows are already safe on disk. Give the independent text key
+            // its turn before reporting the refused upload, without acknowledging it.
+            oversizedReading = error
+        }
         try checkCurrent(stillCurrent)
         if ReadingStatisticsStore.contentType(root: root) == .mokuro {
             exchanged = try await exchangeText(root: root, id: syncId, transport: transport, listing: listing, uploadLocal: uploadLocal, stillCurrent: stillCurrent) || exchanged
             try checkCurrent(stillCurrent)
         }
+        if let oversizedReading { throw oversizedReading }
         return exchanged
     }
 

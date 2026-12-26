@@ -94,6 +94,13 @@ import CryptoKit
                 if parsed.device == deviceID { ownKeysByMonth[parsed.month, default: []].append(key) }
             }
             let metas = listing.filter { keys[$0.key] != nil }
+            // The server cannot delete a day conditionally. Keep it alongside the month
+            // and merge overlapping snapshots in either arrival order.
+            let overlappingMonths = Set(keys.values.compactMap { parsed -> String? in
+                guard parsed.day != nil else { return nil }
+                let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
+                return metas[month] == nil ? nil : month
+            })
             func blocked(_ key: String, _ etag: String?) -> Bool {
                 guard !retryFailed, let failure = failures[key] else { return false }
                 return failure.etag == etag && failure.retry > now
@@ -106,32 +113,43 @@ import CryptoKit
             }
             var readThisPass = Set<String>()
             let sorted = metas.sorted(by: { $0.key < $1.key })
-            // An applied key is read again only when one of its cached day files is missing. That
-            // is a file check per day and key, so it is made once, off the main actor.
+            // Check day files off the main actor before trusting an applied ETag.
             let applied = sorted.compactMap { key, meta -> UsageLog.CachedDays? in
-                guard let etag = meta.etag, index.applied[key] == etag, let parsed = keys[key] else { return nil }
-                return UsageLog.CachedDays(key: key, days: index.days[key] ?? [], device: parsed.device == deviceID ? nil : parsed.device)
+                guard let etag = meta.etag, !etag.isEmpty, index.applied[key] == etag, let parsed = keys[key] else { return nil }
+                var stamp = index.stamps[key]
+                if parsed.device == deviceID, let day = parsed.day, parsed.month < currentMonth {
+                    // A day retained after compaction may have gained events from the month.
+                    let month = BookSyncStatistics.usageKey(device: deviceID, period: parsed.month)
+                    if let included = index.stamps[month]?.split(separator: "|").first(where: { $0.hasPrefix(day + ":") }) {
+                        stamp = String(included)
+                    }
+                }
+                return UsageLog.CachedDays(key: key, days: index.days[key] ?? [], device: parsed.device == deviceID ? nil : parsed.device, stamp: stamp)
             }
             let cached = await log.complete(applied)
             try checkCurrent()
-            // Day records sort before the corresponding compacted month. The month is authoritative.
+            func absorb(_ fetched: HttpSyncKvFetched, key: String, parsed: Key) async throws {
+                try checkCurrent()
+                let own = parsed.device == deviceID
+                let decode = Task.detached(priority: .utility) { (try Self.days(UsageGzip.expand(fetched.body), key: parsed), Self.hash(fetched.body)) }
+                let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
+                try checkCurrent()
+                let grouped = decoded.0
+                let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
+                try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || overlappingMonths.contains(month))
+                try checkCurrent()
+                index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()
+                if own { index.stamps.removeValue(forKey: key) }
+                readThisPass.insert(key); failures.removeValue(forKey: key)
+            }
             for (key, meta) in sorted {
-                let parsed = keys[key]!, own = parsed.device == deviceID
+                let parsed = keys[key]!
                 if cached.contains(key) { continue }
                 if blocked(key, meta.etag) { continue }
                 do {
                     try checkCurrent()
                     let fetched = try await BookSyncStatistics.fetchUsage(key, transport: transport)
-                    try checkCurrent()
-                    let decode = Task.detached(priority: .utility) { (try Self.days(UsageGzip.expand(fetched.body), key: parsed), Self.hash(fetched.body)) }
-                    let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
-                    try checkCurrent()
-                    let grouped = decoded.0
-                    try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own)
-                    try checkCurrent()
-                    index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()
-                    if own { index.stamps.removeValue(forKey: key) }
-                    readThisPass.insert(key); failures.removeValue(forKey: key)
+                    try await absorb(fetched, key: key, parsed: parsed)
                 } catch {
                     try checkCurrent()
                     fail(key, meta.etag, error, quiet: (error as? HttpSyncError)?.skip == true)
@@ -145,41 +163,46 @@ import CryptoKit
                 if month < currentMonth { units.append((BookSyncStatistics.usageKey(device: deviceID, period: month), files, true)) }
                 else { for file in files { units.append((BookSyncStatistics.usageKey(device: deviceID, period: file.day), [file], file.day < currentDay)) } }
             }
-            var confirmed = Set<String>(), pushed = false
+            var pushed = false
             for unit in units.sorted(by: { $0.key < $1.key }) {
                 try checkCurrent()
                 guard unit.finished || flush || now.timeIntervalSince(lastPush) >= 120, !blocked(unit.key, metas[unit.key]?.etag) else { continue }
                 guard let parsed = Self.parse(unit.key) else { continue }
                 // Merge every server copy for the month before a compaction or restore can replace it.
                 let unread = (ownKeysByMonth[parsed.month] ?? []).contains { key in
-                    guard parsed.day == nil || key == unit.key, let meta = metas[key] else { return false }
-                    return !readThisPass.contains(key) && (meta.etag == nil || index.applied[key] != meta.etag)
+                    guard parsed.day == nil || key == unit.key else { return false }
+                    return !readThisPass.contains(key) && !cached.contains(key)
                 }
                 guard !unread else { continue }
-                let stamp = unit.files.map(\.stamp).joined(separator: "|")
-                if index.stamps[unit.key] == stamp, metas[unit.key] != nil { confirmed.insert(unit.key); continue }
                 do {
-                    let raw = try await log.bytes(files: unit.files)
+                    var files = unit.files
+                    var exists = metas[unit.key] != nil
+                    // A queued pass may predate another writer's first day or month.
+                    // Recheck an absent key and rebuild the snapshot after any merge.
+                    if !exists, let latest = try await transport.getBounded(key: unit.key, maxBytes: UsageGzip.compressedLimit) {
+                        try await absorb(latest, key: unit.key, parsed: parsed)
+                        files = try await log.ownFiles().filter { file in
+                            parsed.day.map { file.day == $0 } ?? file.day.hasPrefix(parsed.month + "-")
+                        }
+                        exists = true
+                    }
+                    try checkCurrent()
+                    guard !files.isEmpty else { continue }
+                    let stamp = files.map(\.stamp).joined(separator: "|")
+                    if exists, index.stamps[unit.key] == stamp { continue }
+                    let raw = try await log.bytes(files: files)
                     try checkCurrent()
                     let compressed = try await Task.detached { let body = try UsageGzip.compress(raw); return (body, Self.hash(body)) }.value
                     try checkCurrent()
                     let body = compressed.0
-                    if index.hashes[unit.key] != compressed.1 || metas[unit.key] == nil {
+                    if !exists || index.hashes[unit.key] != compressed.1 {
                         let response = try await BookSyncStatistics.publishUsage(unit.key, body: body, transport: transport)
                         try checkCurrent()
                         index.applied[unit.key] = response.etag; index.hashes[unit.key] = compressed.1; pushed = true
                     }
-                    index.stamps[unit.key] = stamp; index.days[unit.key] = unit.files.map(\.day)
-                    confirmed.insert(unit.key); failures.removeValue(forKey: unit.key)
+                    index.stamps[unit.key] = stamp; index.days[unit.key] = files.map(\.day)
+                    failures.removeValue(forKey: unit.key)
                 } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error) }
-            }
-            // Only own past-day keys are removed, after their complete month was confirmed.
-            for (key, meta) in metas {
-                guard let parsed = keys[key], parsed.device == deviceID, parsed.day != nil, parsed.month < currentMonth,
-                      confirmed.contains(BookSyncStatistics.usageKey(device: deviceID, period: parsed.month)), !blocked(key, meta.etag),
-                      readThisPass.contains(key) || (meta.etag != nil && index.applied[key] == meta.etag) else { continue }
-                do { try checkCurrent(); try await transport.delete(key: key); try checkCurrent(); index.applied.removeValue(forKey: key); index.hashes.removeValue(forKey: key); failures.removeValue(forKey: key) }
-                catch { try checkCurrent(); fail(key, meta.etag, error) }
             }
             if pushed { lastPush = now }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]

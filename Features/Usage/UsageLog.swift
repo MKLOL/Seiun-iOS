@@ -85,6 +85,16 @@ nonisolated final class UsageLog: @unchecked Sendable {
         let day: String
         let file: URL
         let stamp: String
+
+        init(day: String, file: URL) throws {
+            self.day = day
+            self.file = file
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate.bitPattern ?? 0
+            let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+            let number = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            stamp = "\(day):\(size):\(modified):\(number)"
+        }
     }
     private func prepareDirectory() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -96,12 +106,11 @@ nonisolated final class UsageLog: @unchecked Sendable {
             queue.async { [self] in
                 do {
                     guard FileManager.default.fileExists(atPath: directory.path) else { continuation.resume(returning: []); return }
-                    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
+                    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
                     let result = try files.filter { $0.pathExtension == "ndjson" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file -> DayFile? in
                         let day = file.deletingPathExtension().lastPathComponent
                         guard day.count == 10, ReadingDay.isDay(day) else { return nil }
-                        let values = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                        return DayFile(day: day, file: file, stamp: "\(day):\(values.fileSize ?? 0):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)")
+                        return try DayFile(day: day, file: file)
                     }
                     continuation.resume(returning: result)
                 } catch { continuation.resume(throwing: error) }
@@ -143,10 +152,20 @@ nonisolated final class UsageLog: @unchecked Sendable {
                         let old = exists ? try Data(contentsOf: file) : Data()
                         var next = data
                         if mergeOwn {
-                            var known = Set(old.split(separator: 10).map(Data.init))
+                            // Legitimate events can share an identical millisecond and payload.
+                            // Match copies one for one, retaining the higher count from either log.
+                            var unmatched: [Data: Int] = [:]
+                            for line in old.split(separator: 10) { unmatched[Data(line), default: 0] += 1 }
                             next = old
                             if !next.isEmpty && next.last != 10 { next.append(10) }
-                            for line in data.split(separator: 10) where known.insert(Data(line)).inserted { next.append(contentsOf: line); next.append(10) }
+                            for line in data.split(separator: 10) {
+                                let event = Data(line)
+                                if let count = unmatched[event], count > 0 {
+                                    unmatched[event] = count - 1
+                                } else {
+                                    next.append(event); next.append(10)
+                                }
+                            }
                         }
                         if next != old { try next.write(to: file, options: .atomic); changed = true }
                     }
@@ -173,6 +192,7 @@ nonisolated final class UsageLog: @unchecked Sendable {
         let key: String
         let days: [String]
         let device: String?
+        let stamp: String?
     }
     /// The keys whose day files are all still present, checked on the log's own queue.
     func complete(_ entries: [CachedDays]) async -> Set<String> {
@@ -180,13 +200,17 @@ nonisolated final class UsageLog: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
                 continuation.resume(returning: Set(entries.filter { entry in
-                    entry.device.map { hasDeviceDays(entry.days, device: $0) } ?? hasOwnDays(entry.days)
+                    if let device = entry.device { return hasDeviceDays(entry.days, device: device) }
+                    // This device can replace its own remote copy. Re-merge it after a restore,
+                    // even if every day still exists and the server ETag has not changed.
+                    guard let stamp = entry.stamp, !entry.days.isEmpty else { return false }
+                    let current = try? entry.days.map { day in
+                        try DayFile(day: day, file: directory.appendingPathComponent(day + ".ndjson")).stamp
+                    }.joined(separator: "|")
+                    return current == stamp
                 }.map(\.key)))
             }
         }
-    }
-    func hasOwnDays(_ days: [String]) -> Bool {
-        days.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0 + ".ndjson").path) }
     }
     func hasDeviceDays(_ days: [String], device: String) -> Bool {
         days.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent("devices").appendingPathComponent(device).appendingPathComponent($0 + ".ndjson").path) }

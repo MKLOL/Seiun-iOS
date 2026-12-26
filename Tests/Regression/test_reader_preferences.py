@@ -17,6 +17,7 @@ class ReaderPreferencesExchangeTests(unittest.TestCase):
             executable = Path(directory) / "preferences"
             subprocess.run([
                 "swiftc", "-swift-version", "6", "-parse-as-library", *swift_hoshi_core_flags(),
+                str(ROOT / "Dependencies/SuiStudyCore/apple/BookSync/BookSyncTransport.swift"),
                 str(ROOT / "Features/HttpSync/ReaderPreferencesProtocol.swift"),
                 str(ROOT / "Features/HttpSync/HttpReaderPreferencesLane.swift"),
                 str(ROOT / "Tests/Fixtures/ReaderPreferencesHarness.swift"),

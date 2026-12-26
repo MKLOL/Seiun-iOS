@@ -120,6 +120,25 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertFalse(reopened.hasPending)
     }
 
+    @MainActor func testMissingBookmarkETagIsNeverAnEmptyCachedShard() async throws {
+        let (directory, book) = try fixture(), kv = BookmarkRaceKV()
+        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        _ = try await exchange.publishMaps(transport: kv, scope: "account")
+        let writes = await kv.writes
+        let ownKey = try XCTUnwrap(writes.last)
+        try await kv.delete(key: ownKey)
+        _ = try await exchange.syncMaps(transport: kv, scope: "account")
+        let position = HttpSyncBookmarkMapEntry(etag: "remote", lastModified: "2026-11-08T00:00:00Z", value: nil)
+        _ = try await kv.put(key: ownKey, contentType: "application/json", body: JSONEncoder().encode(["other": position]))
+        await kv.omitETag(for: ownKey)
+        try save(2, book: book, directory: directory)
+        exchange.queueBookmark(book: book)
+        _ = try await exchange.syncMaps(transport: kv, scope: "account")
+        let merged = try await kv.uploadedEntries()
+        XCTAssertEqual(merged["other"]?.etag, "remote")
+        XCTAssertEqual(merged["race"]?.value?.chapterIndex, 2)
+    }
+
     @MainActor func testAccountSwitchDuringRemoteMapGetCannotApplyOrAcknowledgeOldAccount() async throws {
         let (directory, book) = try fixture(), gate = BookmarkRaceGate(), kv = BookmarkRaceKV()
         try save(1, book: book, directory: directory)
@@ -314,6 +333,8 @@ private actor BookmarkRaceKV: HttpSyncKvTransport {
     var bodies: [String: Data] = [httpSyncBooksMapKey: Data("{}".utf8), httpSyncBookmarksMapPrefix + "remote.json": Data("{}".utf8)]
     var writes: [String] = []
     private var lists = 0
+    private var missingETag: String?
+    func omitETag(for key: String) { missingETag = key }
     private var gets = 0
     private var getGate: BookmarkRaceGate?
     private var putGate: BookmarkRaceGate?
@@ -345,7 +366,7 @@ private actor BookmarkRaceKV: HttpSyncKvTransport {
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
         lists += 1
-        return .init(keys: bodies.map { .init(key: $0.key, lastModified: "", etag: "etag-\($0.key)", size: $0.value.count) })
+        return .init(keys: bodies.map { .init(key: $0.key, lastModified: "", etag: $0.key == missingETag ? nil : "etag-\($0.key)", size: $0.value.count) })
     }
     func delete(key: String) async throws { bodies[key] = nil }
 }

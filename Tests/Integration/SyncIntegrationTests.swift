@@ -379,6 +379,35 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testOversizedLegacyMergeKeepsServerHistoryAndStillRepairsMapsAndMangaText() async throws {
+        try await prepare()
+        await syncNow()
+        let id = Self.mangaSyncId, manga = try book(id)
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let readingKey = BookSyncStatistics.legacyKey(id, manga: false)
+        let textKey = BookSyncStatistics.legacyKey(id, manga: true)
+        // Both inputs fit. The combined history alone exceeds the wire limit.
+        let padding = String(repeating: "x", count: BookSyncStatistics.rowsLimit / 2)
+        let local = Statistics.empty(title: padding, day: "2026-09-01", device: .init(id: "one", name: "One"))
+        let remote = Statistics.empty(title: padding, day: "2026-09-02", device: .init(id: "two", name: "Two"))
+        try ReadingStatisticsStore.save([local], root: manga.root, scheduleSync: false)
+        let original = try JSONEncoder().encode(ReadingStatisticsBlob(syncId: id, entries: [remote]))
+        _ = try await client.put(key: readingKey, contentType: "application/json", body: original)
+        let text = MangaTextStatistic(dateKey: "2026-09-02", charactersRead: 30, lastModified: 1, deviceId: "two")
+        _ = try await client.put(key: textKey, contentType: "application/json", body: JSONEncoder().encode(MangaStatisticsBlob(syncId: id, entries: [text])))
+        try await client.delete(key: httpSyncBooksMapKey)
+        await HttpSyncManager.shared.syncNow()
+        XCTAssertTrue(HttpSyncManager.shared.lastErrors.contains { $0.contains("size limit") })
+        let serverReading = try await client.get(key: readingKey)
+        XCTAssertEqual(serverReading?.body, original)
+        XCTAssertEqual(Set(try ReadingStatisticsStore.strictReading(root: manga.root).compactMap(\.deviceId)), ["one", "two"])
+        XCTAssertTrue(try ReadingStatisticsStore.strictText(root: manga.root).contains(text))
+        let restored = try await client.get(key: httpSyncBooksMapKey)
+        let books = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(restored).body)
+        XCTAssertNotNil(books[Self.novelSyncId])
+    }
+
+    @MainActor
     func testUnchangedBookMapRecoversMissingReadingAndMangaHistoryWithoutPayloadDownloads() async throws {
         try await prepare()
         let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)

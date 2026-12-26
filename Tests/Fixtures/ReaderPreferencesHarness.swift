@@ -2,28 +2,7 @@
 // when an iOS Simulator runtime is unavailable. Native store/UI coverage stays in XCTest.
 import Foundation
 
-nonisolated struct HttpSyncError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
-}
-nonisolated struct HttpSyncKvKeyMeta: Equatable, Sendable {
-    let key: String
-    var etag: String = ""
-    var lastModified: String = "2026-10-31T00:00:00Z"
-}
 nonisolated func parseRfc3339(_ value: String) -> Date? { try? Date(value, strategy: .iso8601) }
-nonisolated struct HttpSyncKvFetched: Sendable { let body: Data }
-nonisolated struct HttpSyncKvList: Sendable {
-    let keys: [HttpSyncKvKeyMeta]
-    var truncated: Bool? = false
-    var nextCursor: String? = nil
-}
-nonisolated protocol HttpSyncKvTransport: Sendable {
-    func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList
-    func getBounded(key: String, maxBytes: Int) async throws -> HttpSyncKvFetched?
-    func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvKeyMeta
-}
 @MainActor protocol ReaderPreferencesSyncing: AnyObject {
     var deviceId: String { get }
     func snapshot() throws -> [String: ReaderPreferenceRecord]
@@ -51,17 +30,19 @@ actor MemoryKV: HttpSyncKvTransport {
     func seed(_ blob: ReaderPreferencesBlob) throws { data[ReaderPreferencesProtocol.prefix + blob.deviceId] = try JSONEncoder().encode(blob) }
     func corrupt() { data[ReaderPreferencesProtocol.prefix + "bad"] = Data("broken".utf8) }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
-        .init(keys: data.keys.map { .init(key: $0, etag: data[$0]!.base64EncodedString()) })
+        .init(keys: data.keys.map { .init(key: $0, lastModified: "2026-10-31T00:00:00Z", etag: data[$0]!.base64EncodedString()) })
     }
-    func getBounded(key: String, maxBytes: Int) async throws -> HttpSyncKvFetched? {
+    func get(key: String) async throws -> HttpSyncKvFetched? {
         gets += 1
         guard let body = data[key] else { return nil }
-        precondition(body.count <= maxBytes)
-        return .init(body: body)
+        return .init(body: body, contentType: "application/json", lastModified: "", etag: "")
     }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvKeyMeta {
-        writes += 1; data[key] = body; return .init(key: key)
+        writes += 1; data[key] = body; return .init(key: key, lastModified: "")
     }
+    func delete(key: String) async throws { preconditionFailure("Unexpected DELETE") }
+    func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse { preconditionFailure("Unexpected upload") }
+    func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { preconditionFailure("Unexpected download") }
 }
 @main struct ReaderPreferencesHarness {
     @MainActor static func main() async throws {

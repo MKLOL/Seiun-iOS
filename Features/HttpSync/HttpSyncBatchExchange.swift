@@ -327,7 +327,7 @@ final class HttpSyncBatchState {
         }
 
         let remoteBooks: [String: String]
-        if !before.initialized || before.booksEtag != booksMeta.etag {
+        if !before.initialized || booksMeta.etag?.isEmpty != false || before.booksEtag != booksMeta.etag {
             guard let fetched = try await transport.get(key: httpSyncBooksMapKey) else {
                 throw HttpSyncError("The server's book map disappeared during sync.")
             }
@@ -340,8 +340,9 @@ final class HttpSyncBatchState {
 
         var shards: [String: [String: HttpSyncBookmarkMapEntry]] = [:]
         for meta in bookmarkMetas {
-            if before.initialized, before.bookmarkEtags[meta.key] == meta.etag {
-                shards[meta.key] = before.bookmarkShards[meta.key] ?? [:]
+            if before.initialized, let etag = meta.etag, !etag.isEmpty,
+               before.bookmarkEtags[meta.key] == etag, let cached = before.bookmarkShards[meta.key] {
+                shards[meta.key] = cached
             } else {
                 guard let fetched = try await transport.get(key: meta.key) else {
                     throw HttpSyncError("A bookmark-map shard disappeared during sync.")

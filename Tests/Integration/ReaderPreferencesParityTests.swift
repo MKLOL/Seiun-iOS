@@ -103,6 +103,18 @@ nonisolated final class ReaderPreferencesParityTests: XCTestCase {
         XCTAssertEqual(store.records["fontSize"]?.value, .number(30))
     }
 
+    @MainActor func testStandalonePreferencesRejectOverlappingPagesBeforeAnyMergeOrWrite() async throws {
+        let store = PreferencesMemoryStore(), kv = PreferencesMemoryKV()
+        store.records["fontSize"] = .init(value: .number(22), editedAt: 10, deviceId: "ios-a")
+        try await kv.seed(.init(deviceId: "android-a", records: ["fontSize": .init(value: .number(30), editedAt: 20, deviceId: "android-a")]))
+        await kv.repeatFirstPage()
+        let result = await HttpReaderPreferencesLane(store: store).run(transport: kv)
+        XCTAssertFalse(result.errors.isEmpty)
+        XCTAssertEqual(store.records["fontSize"]?.value, .number(22))
+        let writes = await kv.writes
+        XCTAssertTrue(writes.isEmpty)
+    }
+
     @MainActor func testMalformedShardBlocksPublicationAndChangedAccountBlocksApplication() async throws {
         let store = PreferencesMemoryStore(), kv = PreferencesMemoryKV()
         store.records["fontSize"] = .init(value: .number(22), editedAt: 10, deviceId: "ios-a")
@@ -363,6 +375,8 @@ private actor PreferencesMemoryKV: HttpSyncKvTransport {
     func seed(_ blob: ReaderPreferencesBlob) throws { bodies[ReaderPreferencesProtocol.prefix + blob.deviceId] = try JSONEncoder().encode(blob) }
     func seedRaw(key: String, data: Data) { bodies[key] = data }
     private var lastModified = ""
+    private var overlap = false
+    func repeatFirstPage() { overlap = true }
     func listed(at date: String) { lastModified = date }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
         bodies[key] = body; writes.append(key)
@@ -376,7 +390,9 @@ private actor PreferencesMemoryKV: HttpSyncKvTransport {
     }
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
-        .init(keys: bodies.keys.filter { $0.hasPrefix(prefix ?? "") }.map { .init(key: $0, lastModified: lastModified) })
+        let keys = bodies.keys.filter { $0.hasPrefix(prefix ?? "") }.map { HttpSyncKvKeyMeta(key: $0, lastModified: lastModified, etag: "etag") }
+        if overlap && cursor == nil { return .init(keys: keys, truncated: true, nextCursor: keys.last?.key) }
+        return .init(keys: keys)
     }
     func delete(key: String) async throws { bodies.removeValue(forKey: key) }
 }
