@@ -72,10 +72,10 @@ struct HttpSyncSettingsView: View {
                     }
                     .disabled(manager.isSyncing || starting || !store.isConfigured)
 
-                    if manager.isSyncing, let progress = manager.progress {
+                    if let progress = manager.progress {
                         HttpSyncProgressView(progress: progress, transfer: manager.transferProgress)
                     }
-                    if manager.isSyncing || starting {
+                    if manager.isSyncing || starting || manager.progress != nil {
                         Button("Cancel sync", role: .cancel) { manager.cancelSync() }
                     }
                 } footer: {

@@ -1,8 +1,9 @@
 import Foundation
 import CryptoKit
+import Observation
 
 /// Each installation owns only its own gzip keys. Other devices' raw logs stay in a separate cache.
-@MainActor final class HttpUsageLane {
+@Observable @MainActor final class HttpUsageLane {
     static let shared = HttpUsageLane()
     static let prefix = BookSyncStatistics.usagePrefix
     static let suffix = BookSyncStatistics.usageSuffix
@@ -30,7 +31,12 @@ import CryptoKit
     private var lastPush = Date.distantPast
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    private weak var fullSync: AnyObject?
+    @ObservationIgnored private weak var fullSync: AnyObject?
+    /// Set once a full sync starts, and kept by the running pass until it ends: the exchange after
+    /// that sync waits for this pass, also when the sync itself is already over.
+    private var yielding = false
+    /// Whether the last pass left logs for the exchange after a full sync.
+    private(set) var logsWaiting = false
     private let log: UsageLog
     private let clock: () -> Date
     var problem: String? { failures.values.compactMap(\.message).first }
@@ -45,7 +51,7 @@ import CryptoKit
         return nil
     }
     nonisolated private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    nonisolated private static func days(_ data: Data, key: Key, ownLog: UsageLog?) async throws -> [String: Data] {
+    nonisolated private static func days(_ data: Data, key: Key, own: Bool, log: UsageLog) async throws -> [String: Data] {
         if let day = key.day { return [day: data] }
         let first = key.month + "-01"
         let utc = StatisticsZone.calendar(zone: TimeZone(secondsFromGMT: 0)!)
@@ -63,28 +69,26 @@ import CryptoKit
             remaining[line] = count == 1 ? nil : count - 1
             return true
         }
-        if let ownLog {
-            // Retained day files may already contain these records, even on a day that their
-            // clock does not give. Match copies one for one on their original days first.
-            for line in lines { remaining[line, default: 0] += 1 }
-            var scanned = 0
-            for local in try await ownLog.ownFiles() where local.day.hasPrefix(key.month + "-") {
-                try Task.checkCancellation()
-                if remaining.isEmpty { break }
-                let bytes = try await ownLog.bytes(files: [local])
-                scanned += bytes.count
-                guard scanned <= UsageGzip.expandedLimit else { throw HttpSyncError("Usage log exceeds the size limit") }
-                for line in bytes.split(separator: 10) where take(line) { file(line, on: local.day) }
-            }
+        // Retained day files may already contain these records, even on a day that their
+        // clock does not give. Match copies one for one on their original days first.
+        for line in lines { remaining[line, default: 0] += 1 }
+        var scanned = 0
+        for local in try await log.files(device: own ? nil : key.device, month: key.month) {
+            try Task.checkCancellation()
+            if remaining.isEmpty { break }
+            let bytes = try await log.bytes(files: [local])
+            scanned += bytes.count
+            guard scanned <= UsageGzip.expandedLimit else { throw HttpSyncError("Usage log exceeds the size limit") }
+            for line in bytes.split(separator: 10) where take(line) { file(line, on: local.day) }
         }
         var formatters: [String: DateFormatter] = [:]
         let decoder = JSONDecoder()
-        for line in lines where ownLog == nil || take(line) {
+        for line in lines where take(line) {
             try Task.checkCancellation()
             guard let stamp = try? decoder.decode(LineStamp.self, from: line) else {
                 // Future formats may lack a timestamp we can read. Keep their bytes
                 // before replacing our own month. Peer logs remain read-only.
-                if ownLog != nil, line.contains(where: { $0 != 32 && $0 != 9 && $0 != 13 }) { file(line, on: first) }
+                if own, line.contains(where: { $0 != 32 && $0 != 9 && $0 != 13 }) { file(line, on: first) }
                 continue
             }
             let zone = UsageEvent.instantZone(timeZone: stamp.timeZone, utcOffset: stamp.utcOffset)
@@ -101,7 +105,7 @@ import CryptoKit
             file(line, on: min(last, max(first, day)))
         }
         // An empty month needs a file as well. Without one it would be read again on every pass.
-        if ownLog != nil, result.isEmpty { result[first] = Data() }
+        if own, result.isEmpty { result[first] = Data() }
         return result
     }
     @concurrent private static func save(_ index: Index, to url: URL) async throws {
@@ -113,16 +117,17 @@ import CryptoKit
     /// A new phone needs a request per device and day of history, so a full sync puts its books
     /// first and calls `run` itself after `endFullSync`. Until then its statistics exchange skips
     /// usage, and a poll reads only a few logs: it holds the statistics lane that sync waits for.
-    func beginFullSync(_ transport: HttpSyncWriteTrackingTransport) { fullSync = transport }
+    func beginFullSync(_ transport: HttpSyncWriteTrackingTransport) { fullSync = transport; yielding = true }
     func endFullSync(_ transport: HttpSyncWriteTrackingTransport) { if fullSync === transport { fullSync = nil } }
 
     /// Called by the statistics lane and after a full sync. Passes never overlap.
     func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], deviceID: String, scope: String, flush: Bool, retryFailed: Bool, stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
-        if let fullSync, fullSync === (transport as AnyObject) { return [] }
+        if let fullSync, fullSync === (transport as AnyObject) { logsWaiting = true; return [] }
         if busy { await withCheckedContinuation { waiters.append($0) } }
         busy = true
         defer { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
         guard !Task.isCancelled, stillCurrent() else { return [] }
+        yielding = fullSync != nil
         let now = clock(), currentDay = MangaStatisticsTracker.dateKey(for: now), currentMonth = String(currentDay.prefix(7))
         var failures = self.failures, lastPush = self.lastPush
         var errors: [String] = []
@@ -149,11 +154,11 @@ import CryptoKit
             let metas = listing.filter { keys[$0.key] != nil }
             // The server cannot delete a day conditionally. Keep it alongside the month
             // and merge overlapping snapshots in either arrival order.
-            let overlappingMonths = Set(keys.values.compactMap { parsed -> String? in
-                guard parsed.day != nil else { return nil }
+            var daysOfListedMonths: [String: [String]] = [:]
+            for (key, parsed) in keys where parsed.day != nil {
                 let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
-                return metas[month] == nil ? nil : month
-            })
+                if metas[month] != nil { daysOfListedMonths[month, default: []].append(key) }
+            }
             func blocked(_ key: String, _ etag: String?) -> Bool {
                 guard !retryFailed, let failure = failures[key] else { return false }
                 return failure.etag == etag && failure.retry > now
@@ -172,7 +177,7 @@ import CryptoKit
                 monthStamps[month] = days
                 return days[day[...]]
             }
-            var readThisPass = Set<String>()
+            var readThisPass = Set<String>(), answered = Set<String>()
             let sorted = metas.sorted(by: { $0.key < $1.key })
             // Check day files off the main actor before trusting an applied ETag.
             let applied = sorted.compactMap { key, meta -> UsageLog.CachedDays? in
@@ -191,13 +196,13 @@ import CryptoKit
                 try checkCurrent()
                 let own = parsed.device == deviceID
                 let decode = Task.detached(priority: .utility) { [log] in
-                    (try await Self.days(UsageGzip.expand(fetched.body), key: parsed, ownLog: own ? log : nil), Self.hash(fetched.body))
+                    (try await Self.days(UsageGzip.expand(fetched.body), key: parsed, own: own, log: log), Self.hash(fetched.body))
                 }
                 let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
                 try checkCurrent()
                 let grouped = decoded.0
                 let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
-                let stored = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || overlappingMonths.contains(month))
+                let stored = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || daysOfListedMonths[month] != nil)
                 try checkCurrent()
                 index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()
                 // A complete remote history needs no rewrite for a different line order or gzip encoder.
@@ -205,20 +210,28 @@ import CryptoKit
                 if let stored { index.stamps[key] = stored.covered ? stored.stamp : nil; merged[key] = stored.stamp }
                 readThisPass.insert(key); failures.removeValue(forKey: key)
             }
-            var reads = 0
+            var reads = 0, limited = false, cutOff = false
             for (key, meta) in sorted {
                 let parsed = keys[key]!
                 if cached.contains(key) { continue }
                 if blocked(key, meta.etag) { continue }
-                if fullSync != nil, reads >= Self.readsDuringFullSync { break }
+                // A month is matched with the days that are here, so it waits for a day that could
+                // not be fetched yet. A damaged or deleted day will never come: do not wait for it.
+                if let days = daysOfListedMonths[key], days.contains(where: { !cached.contains($0) && !answered.contains($0) }) { continue }
+                if yielding, reads >= Self.readsDuringFullSync { limited = true; break }
                 reads += 1
                 do {
                     try checkCurrent()
                     let fetched = try await BookSyncStatistics.fetchUsage(key, transport: transport)
+                    answered.insert(key)
                     try await absorb(fetched, key: key, parsed: parsed)
                 } catch {
                     try checkCurrent()
-                    fail(key, meta.etag, error, quiet: (error as? HttpSyncError)?.skip == true)
+                    let deleted = (error as? HttpSyncError)?.skip == true
+                    if deleted { answered.insert(key) }
+                    fail(key, meta.etag, error, quiet: deleted)
+                    cutOff = httpSyncIsCutOff(error)
+                    if cutOff { break }
                 }
                 // iOS can end the app during a long first pass. The next one continues from here.
                 if reads.isMultiple(of: Self.readsPerCheckpoint) { try? await Self.save(index, to: indexURL) }
@@ -237,6 +250,7 @@ import CryptoKit
             var pushed = false
             for unit in units.sorted(by: { $0.key < $1.key }) {
                 try checkCurrent()
+                if cutOff { break }
                 guard unit.finished || flush || now.timeIntervalSince(lastPush) >= 120, !blocked(unit.key, metas[unit.key]?.etag) else { continue }
                 guard let parsed = Self.parse(unit.key) else { continue }
                 // Merge every server copy for the month before a compaction or restore can replace it.
@@ -290,11 +304,11 @@ import CryptoKit
                         failures.removeValue(forKey: unit.key)
                         break
                     }
-                } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error) }
+                } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error); cutOff = httpSyncIsCutOff(error) }
             }
             if pushed { lastPush = now }
             try await Self.save(index, to: indexURL)
-            self.failures = failures; self.lastPush = lastPush
+            self.failures = failures; self.lastPush = lastPush; logsWaiting = limited
         } catch {
             // Logs read before a stop are already stored. After an account change they are not ours to note.
             guard stillCurrent() else { return [] }

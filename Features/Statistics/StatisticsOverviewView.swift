@@ -103,7 +103,7 @@ struct StatisticsOverviewView: View {
 private struct StatisticsSyncStatus: View {
     var body: some View {
         if let problem = HttpStatisticsLane.shared.problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
-        else if let checked = HttpStatisticsLane.shared.lastChecked { Text("Other devices checked \(checked.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }
+        else if let checked = HttpStatisticsLane.shared.lastChecked, !HttpUsageLane.shared.logsWaiting { Text("Other devices checked \(checked.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }
         else { Text("Checking other devices’ reading…").font(.caption).foregroundStyle(.secondary) }
     }
 }

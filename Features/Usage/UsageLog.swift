@@ -119,13 +119,16 @@ nonisolated final class UsageLog: @unchecked Sendable {
     }
     /// The days that hold records. An empty file only notes that an empty server log was read, and
     /// counting it as a day would make two installations with one device ID replace each other's month forever.
-    func ownFiles() async throws -> [DayFile] {
+    func ownFiles() async throws -> [DayFile] { try await files(device: nil, month: nil) }
+    /// The days of one device that hold records, or only those of one month; `device` is nil for this device.
+    func files(device: String?, month: String?) async throws -> [DayFile] {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 do {
-                    guard FileManager.default.fileExists(atPath: directory.path) else { continuation.resume(returning: []); return }
-                    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                    let result = try files.filter { $0.pathExtension == "ndjson" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file -> DayFile? in
+                    let folder = device.map { directory.appendingPathComponent("devices").appendingPathComponent($0) } ?? directory
+                    guard FileManager.default.fileExists(atPath: folder.path) else { continuation.resume(returning: []); return }
+                    let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    let result = try files.filter { $0.pathExtension == "ndjson" && $0.lastPathComponent.hasPrefix(month.map { $0 + "-" } ?? "") }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file -> DayFile? in
                         let day = file.deletingPathExtension().lastPathComponent
                         guard day.count == 10, ReadingDay.isDay(day) else { return nil }
                         let entry = try DayFile(day: day, file: file)
@@ -266,14 +269,17 @@ nonisolated final class UsageLog: @unchecked Sendable {
                 var retained: [URL: DecodedFile] = [:]
                 for (folder, namespace) in folders {
                     let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "ndjson" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-                    for (index, file) in files.enumerated() {
-                        guard file.deletingPathExtension().lastPathComponent >= sinceKey || index < 3,
+                    // An empty file, or one with no event this version knows, has no first day.
+                    var dated = 0
+                    for file in files {
+                        guard file.deletingPathExtension().lastPathComponent >= sinceKey || dated < 3,
                               let stamp = HttpStatisticsPreparedBook.Stamp.read(file) else { continue }
                         let decoded = decodedFiles[file].flatMap { $0.stamp == stamp ? $0 : nil }
                             ?? Self.decode(file, stamp: stamp, namespace: namespace)
                         guard let decoded else { continue }
                         retained[file] = decoded
-                        if index < 3 {
+                        if dated < 3, !decoded.events.isEmpty {
+                            dated += 1
                             for event in decoded.events {
                                 let calendar = event.date < cutover ? historyCalendar : StatisticsZone.calendar(zone: event.instantZone)
                                 let localDay = ReadingDay.date(at: event.date, resetHour: resetHour, calendar: calendar)

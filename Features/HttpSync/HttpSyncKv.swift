@@ -25,6 +25,11 @@ nonisolated extension HttpSyncKvClient {
     }
 }
 
+/// Whether any other request would fail as well: there is no connection, or the server refused the token.
+nonisolated func httpSyncIsCutOff(_ error: Error) -> Bool {
+    NetworkReachability.isNetworkFailure(error) || (error as? HttpSyncError)?.statusCode == 401
+}
+
 /// Records the exact ETags produced by one full reconcile. Comparing the post-reconcile list to
 /// this expected fingerprint distinguishes our own writes from a concurrent device write, so map
 /// publication is safe without forcing an otherwise identical second full scan.
@@ -37,43 +42,46 @@ nonisolated final class HttpSyncWriteTrackingTransport: HttpSyncKvTransport, @un
     private let base: HttpSyncKvTransport
     private let lock = NSLock()
     private var mutations: [Mutation] = []
+    private var cutOff = false
+    /// True while the newest request failed in a way that the next one would too.
+    var isCutOff: Bool { lock.withLock { cutOff } }
 
     init(base: HttpSyncKvTransport) {
         self.base = base
     }
 
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
-        let response = try await base.put(key: key, contentType: contentType, body: body)
+        let response = try await noting { try await base.put(key: key, contentType: contentType, body: body) }
         record(.put(key: key, etag: response.etag))
         return response
     }
 
     func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
-        let response = try await base.put(key: key, contentType: contentType, body: body, condition: condition)
+        let response = try await noting { try await base.put(key: key, contentType: contentType, body: body, condition: condition) }
         record(.put(key: key, etag: response.etag))
         return response
     }
 
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
-        let response = try await base.putFile(key: key, contentType: contentType, fileURL: fileURL)
+        let response = try await noting { try await base.putFile(key: key, contentType: contentType, fileURL: fileURL) }
         record(.put(key: key, etag: response.etag))
         return response
     }
 
     func get(key: String) async throws -> HttpSyncKvFetched? {
-        try await base.get(key: key)
+        try await noting { try await base.get(key: key) }
     }
 
     func getBounded(key: String, maxBytes: Int) async throws -> HttpSyncKvFetched? {
-        try await base.getBounded(key: key, maxBytes: maxBytes)
+        try await noting(raw: true) { try await base.getBounded(key: key, maxBytes: maxBytes) }
     }
 
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? {
-        try await base.downloadToFile(key: key, targetURL: targetURL)
+        try await noting(raw: true) { try await base.downloadToFile(key: key, targetURL: targetURL) }
     }
 
     func downloadBookPart(key: String, targetURL: URL, expectedBytes: Int) async throws -> HttpSyncKvFileFetched? {
-        try await base.downloadBookPart(key: key, targetURL: targetURL, expectedBytes: expectedBytes)
+        try await noting(raw: true) { try await base.downloadBookPart(key: key, targetURL: targetURL, expectedBytes: expectedBytes) }
     }
 
     func list(
@@ -82,11 +90,11 @@ nonisolated final class HttpSyncWriteTrackingTransport: HttpSyncKvTransport, @un
         cursor: String?,
         limit: Int?
     ) async throws -> HttpSyncKvList {
-        try await base.list(prefix: prefix, since: since, cursor: cursor, limit: limit)
+        try await noting { try await base.list(prefix: prefix, since: since, cursor: cursor, limit: limit) }
     }
 
     func delete(key: String) async throws {
-        try await base.delete(key: key)
+        try await noting { try await base.delete(key: key) }
         record(.delete(key: key))
     }
 
@@ -111,5 +119,19 @@ nonisolated final class HttpSyncWriteTrackingTransport: HttpSyncKvTransport, @un
 
     private func record(_ mutation: Mutation) {
         lock.withLock { mutations.append(mutation) }
+    }
+
+    /// Core turns a lost connection into an error without a status, except for bounded reads and
+    /// downloads (`raw`). Theirs without a status is a local limit, which only stops that one key.
+    private func noting<Value>(raw: Bool = false, _ request: () async throws -> Value) async throws -> Value {
+        do {
+            let value = try await request()
+            lock.withLock { cutOff = false }
+            return value
+        } catch {
+            let unanswered = (error as? HttpSyncError).map { !raw && $0.statusCode == nil } ?? false
+            lock.withLock { cutOff = unanswered || httpSyncIsCutOff(error) }
+            throw error
+        }
     }
 }

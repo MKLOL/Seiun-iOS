@@ -691,6 +691,67 @@ nonisolated final class UsageParityTests: XCTestCase {
         XCTAssertEqual(reads, 0)
     }
 
+    @MainActor func testAPollThatOutlivesAFullSyncKeepsItsLimitForTheExchangeBehindIt() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-12T12:00:00Z"))
+        let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+        let fullSync = HttpSyncWriteTrackingTransport(base: kv)
+        try await peerDays(45, before: now, on: kv)
+        let listing = await kv.metadata()
+        @MainActor func readsAfterPass(_ transport: any HttpSyncKvTransport) async -> Int {
+            let errors = await lane.run(transport: transport, listing: listing, deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertEqual(errors, [])
+            return await kv.reads.count
+        }
+        let third = expectation(description: "the poll reads its third log"), (gate, open) = AsyncStream<Void>.makeStream()
+        await kv.onRead(3) { third.fulfill(); for await _ in gate { break } }
+        lane.beginFullSync(fullSync)
+        let poll = Task { await readsAfterPass(kv) }
+        await fulfillment(of: [third], timeout: 5)
+        // The sync is over. Two exchanges wait for the poll, and the first is cancelled.
+        lane.endFullSync(fullSync)
+        let cancelled = Task { await readsAfterPass(fullSync) }
+        for _ in 0..<5 { await Task.yield() }
+        let exchange = Task { await readsAfterPass(fullSync) }
+        for _ in 0..<5 { await Task.yield() }
+        cancelled.cancel()
+        open.yield()
+        let stopped = await cancelled.value
+        XCTAssertLessThan(stopped, 20, "a cancelled exchange does not wait for every log of the poll")
+        _ = await poll.value
+        let reads = await exchange.value, snapshot = await log.read(now: now)
+        XCTAssertEqual(reads, 45, "the exchange after the sync reads the rest, each log once")
+        XCTAssertEqual(Set(snapshot.events.compactMap(\.term)).count, 45)
+    }
+
+    @MainActor func testALostConnectionEndsThePassButOneBadLogDoesNot() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-12T12:00:00Z"))
+        for error in [URLError(.notConnectedToInternet), HttpSyncError("Server error", statusCode: 500)] as [any Error] {
+            let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+            let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+            try await peerDays(30, before: now, on: kv)
+            let first = BookSyncStatistics.usageKey(device: "aaa", period: "2026-09-01"), lost = error is URLError
+            _ = try await kv.put(key: first, contentType: "application/gzip", body: UsageGzip.compress(line("first", now)))
+            _ = try await kv.put(key: BookSyncStatistics.usageKey(device: "aab", period: "2026-09-01"), contentType: "application/gzip", body: Data("bad gzip".utf8))
+            log.append(event(.lookup, date: now, term: "local"))
+            let listing = await kv.metadata(), written = await kv.writes.count
+            await kv.failRead(of: first, with: error)
+            var errors = await lane.run(transport: kv, listing: listing, deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            let reads = await kv.reads.count, writes = await kv.writes.count
+            XCTAssertEqual(errors.count, lost ? 1 : 2)
+            XCTAssertGreaterThanOrEqual(reads, lost ? 1 : 32)
+            if lost { XCTAssertEqual(reads, 1, "every other request would wait for its own timeout") }
+            XCTAssertEqual(writes - written, lost ? 0 : 1)
+
+            // With the connection back, the next pass reads and sends everything that is left.
+            errors = await lane.run(transport: kv, listing: listing, deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertEqual(errors.count, 1, "only the damaged log")
+            let snapshot = await log.read(now: now), sent = await kv.writes.count
+            XCTAssertEqual(Set(snapshot.events.compactMap(\.term)).count, 32)
+            XCTAssertEqual(sent - written, 1)
+        }
+    }
+
     /// Both histories need the same requests and file checks, so only the lookup of the retained
     /// days in their months can make this device's own history cost more.
     @MainActor func testOwnRetainedDaysCostNoMoreMainThreadTimeThanAnotherDevices() async throws {
@@ -799,6 +860,73 @@ nonisolated final class UsageParityTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: kept), misfiled + misfiled)
             XCTAssertEqual(snapshot.events.count, 2, "pass \(pass)")
         }
+    }
+
+    /// Older versions could file an event under a day that its own clock does not give. The server
+    /// keeps that day next to its month, and both hold the event.
+    @MainActor func testAnEventKeptUnderAnotherDayIsCountedOnceAcrossItsDayAndMonth() async throws {
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z")), now = at.addingTimeInterval(30 * 86400)
+        // It really occurred twice in the same millisecond, and the month knows one more event.
+        let misfiled = try line("misfiled", at), later = try line("later", at.addingTimeInterval(1))
+        for device in ["ios", "peer"] {
+            let day = BookSyncStatistics.usageKey(device: device, period: "2026-09-20"), month = BookSyncStatistics.usageKey(device: device, period: "2026-09")
+            for scenario in ["both at once", "the month later", "a failed day"] {
+                let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+                let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+                func pass() async -> [String] {
+                    await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+                }
+                _ = try await kv.put(key: day, contentType: "application/gzip", body: UsageGzip.compress(misfiled + misfiled))
+                if scenario == "the month later" {
+                    // This device would compact its own day itself, so its month is on the server first.
+                    if device == "ios" { continue }
+                    let errors = await pass()
+                    XCTAssertEqual(errors, [])
+                }
+                _ = try await kv.put(key: month, contentType: "application/gzip", body: UsageGzip.compress(misfiled + misfiled + later))
+                if scenario == "a failed day" {
+                    await kv.failRead(of: day, with: HttpSyncError("Server error", statusCode: 500))
+                    let errors = await pass(), reads = await kv.reads
+                    XCTAssertEqual(errors.count, 1)
+                    XCTAssertEqual(reads, [day], "the month waits for the day it is matched with")
+                }
+                let errors = await pass()
+                XCTAssertEqual(errors, [], "\(device), \(scenario)")
+                let before = await kv.requests
+                let again = await pass(), after = await kv.requests
+                XCTAssertEqual(again, [])
+                XCTAssertEqual(before, after, "an unchanged history transfers nothing")
+                let snapshot = await log.read(now: now)
+                XCTAssertEqual(snapshot.events.compactMap(\.term), ["misfiled", "misfiled", "later"], "\(device), \(scenario)")
+                let server = try await kv.get(key: month)
+                XCTAssertEqual(try UsageGzip.expand(XCTUnwrap(server).body).split(separator: 10).count, 3, "\(device), \(scenario)")
+            }
+        }
+    }
+
+    @MainActor func testAMonthDoesNotWaitForADamagedDay() async throws {
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z")), now = at.addingTimeInterval(30 * 86400)
+        for device in ["ios", "peer"] {
+            let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+            let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+            _ = try await kv.put(key: BookSyncStatistics.usageKey(device: device, period: "2026-09-11"), contentType: "application/gzip", body: Data("bad gzip".utf8))
+            _ = try await kv.put(key: BookSyncStatistics.usageKey(device: device, period: "2026-09"), contentType: "application/gzip", body: UsageGzip.compress(line("kept", at)))
+            let errors = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertEqual(errors.count, 1)
+            let snapshot = await log.read(now: now)
+            XCTAssertEqual(snapshot.events.compactMap(\.term), ["kept"], device)
+        }
+    }
+
+    @MainActor func testEmptyDaysDoNotHideTheFirstRecordedDay() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-01-20T12:00:00Z")), now = first.addingTimeInterval(200 * 86400)
+        let log = UsageLog(directory: directory)
+        var days: [String: Data] = ["2026-01-20": try line("first", first)]
+        for month in ["2025-10", "2025-11", "2025-12"] { days[month + "-01"] = Data() }
+        try await log.store(days: days, device: "peer", mergeOwn: false)
+        let snapshot = await log.read(now: now)
+        XCTAssertEqual(snapshot.firstDayKey, "2026-01-20")
     }
 
     @MainActor func testALineCutInsideACharacterLosesOnlyThatLine() async throws {
@@ -918,8 +1046,8 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
     var attempts: [String?] = []
     private var winners: [Data] = []
     func race(with bodies: [Data]) { winners = bodies }
-    private var failedRead: String?
-    func failRead(of key: String) { failedRead = key }
+    private var failedRead: (key: String, error: any Error)?
+    func failRead(of key: String, with error: any Error = URLError(.timedOut)) { failedRead = (key, error) }
     private var readHook: (number: Int, action: @Sendable () async -> Void)?
     /// Runs inside the pass's own request, before that read returns.
     func onRead(_ number: Int, _ action: @escaping @Sendable () async -> Void) { readHook = (number, action) }
@@ -945,7 +1073,7 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
     func get(key: String) async throws -> HttpSyncKvFetched? {
         requests += 1; reads.append(key)
         if let hook = readHook, hook.number == reads.count { readHook = nil; await hook.action() }
-        if failedRead == key { failedRead = nil; throw URLError(.timedOut) }
+        if let failure = failedRead, failure.key == key { failedRead = nil; throw failure.error }
         return data[key].map { HttpSyncKvFetched(body: $0, contentType: "application/gzip", lastModified: "2026-10-04T00:00:00Z", etag: meta(key)!.etag!) }
     }
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse { try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL)) }

@@ -268,6 +268,26 @@ nonisolated final class StatisticsRobustnessTests: XCTestCase {
         XCTAssertEqual(after, before)
         XCTAssertFalse(FileManager.default.fileExists(atPath: log.directory.appendingPathComponent(".http_sync_usage_lane.json").path))
     }
+
+    @MainActor func testActivityCountsAsUncheckedUntilTheExchangeAfterAFullSync() async throws {
+        let (root, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let kv = RobustnessKV(), usage = HttpUsageLane(log: UsageLog(directory: root.appendingPathComponent("usage-log")))
+        let lane = HttpStatisticsLane(directory: root, device: ReadingDevice(id: "ios", name: "iOS"), defaults: defaults, usageLane: usage)
+        for day in 1...8 {
+            _ = try await kv.put(key: BookSyncStatistics.usageKey(device: "android", period: "2026-09-0\(day)"), contentType: "application/gzip", body: UsageGzip.compress(Data()))
+        }
+        let listing = await kv.listing(), fullSync = HttpSyncWriteTrackingTransport(base: kv)
+        usage.beginFullSync(fullSync)
+        var errors = await lane.run(transport: fullSync, listing: listing, scope: "account-a")
+        XCTAssertTrue(usage.logsWaiting, "the sync reads its books before any log")
+        errors += await lane.run(transport: kv, listing: listing, scope: "account-a")
+        XCTAssertTrue(usage.logsWaiting, "a poll during the sync reads only a few logs")
+        usage.endFullSync(fullSync)
+        errors += await usage.run(transport: fullSync, listing: listing, deviceID: "ios", scope: "account-a", flush: true, retryFailed: true)
+        XCTAssertFalse(usage.logsWaiting)
+        XCTAssertEqual(errors, [])
+    }
 }
 
 @MainActor private final class RobustnessClock { var now = Date(timeIntervalSince1970: 1_791_000_000) }

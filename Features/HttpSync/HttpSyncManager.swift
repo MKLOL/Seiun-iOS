@@ -64,8 +64,9 @@ final class HttpSyncManager {
     /// flight just no-ops). Fire-and-forget pushes are independent.
     private var reconcileTask: Task<Void, Never>?
     private var reconcileTaskId: UUID?
-    /// The reading activity exchange after the last completed reconcile.
-    private var usageTask: Task<Void, Never>?
+    /// The reading activity exchange after the last completed reconcile, until it ends.
+    private(set) var usageTask: Task<Void, Never>?
+    private var usageTaskId: UUID?
     private var bookmarkSyncTask: Task<Void, Never>?
     private var pollID = UUID()
     private var foreground = true
@@ -73,7 +74,7 @@ final class HttpSyncManager {
     private var mapExchangeTaskId: UUID?
     private var mapExchangeReady: MapExchangeReady?
     private var fullRetryDeferredForReader = false
-    private var fullRetryAfter: Date?
+    private(set) var fullRetryAfter: Date?
 
     init(settings: HttpSyncSettingsStore? = nil, aiSettings: AiSettingsSyncing? = nil,
          batchState: HttpSyncBatchState? = nil,
@@ -93,7 +94,8 @@ final class HttpSyncManager {
     // MARK: - Manual reconcile
 
     /// Runs one full reconcile pass. Safe to call repeatedly; a concurrent call awaits the
-    /// in-flight one. Never throws.
+    /// in-flight one. Never throws. Returns once the library is done; the reading activity
+    /// exchange continues in `usageTask`.
     func syncNow() async {
         let generation = cancellationGeneration
         // A manual refresh must inspect state that arrived after an older background snapshot.
@@ -107,15 +109,17 @@ final class HttpSyncManager {
         }
         guard generation == cancellationGeneration else { return }
         await beginReconcile(preflight: nil).value
-        await usageTask?.value
     }
 
     func cancelSync() {
+        // The library is finished while only its activity exchange still runs, and keeps its result.
+        let libraryFinished = usageTask != nil && !isSyncing
         HttpSyncCloudBooks.shared.withdrawRequests()
         cancellationGeneration &+= 1
         reconcileTask?.cancel()
         usageTask?.cancel()
         mapExchangeTask?.cancel()
+        guard !libraryFinished else { progress = nil; return }
         fullRetryAfter = Date().addingTimeInterval(60)
         lastStatus = "Sync cancelled. Interrupted downloads can resume next time."
         lastError = nil
@@ -390,19 +394,27 @@ final class HttpSyncManager {
     /// per device and day of history, so this is a task of its own: neither the shelf nor the
     /// next sync waits for it.
     private func syncUsage(transport: HttpSyncWriteTrackingTransport, listing: [String: HttpSyncKvKeyMeta], config: HttpSyncConfig) {
-        guard !Task.isCancelled else { return }
-        let scope = statisticsScope(config)
+        // Each log is a request. Without a connection every one would wait for its own timeout.
+        guard !Task.isCancelled, settings.currentConfig() == config, !transport.isCutOff else { return }
+        let scope = statisticsScope(config), taskId = UUID()
+        usageTask?.cancel()
+        usageTaskId = taskId
         let task = Task { @MainActor in
             if !isSyncing {
                 progress = HttpSyncProgress(message: "Syncing reading activity", detail: "The first time on a device can take a minute.")
             }
+            let known = HttpUsageLane.shared.problem
             let errors = await HttpUsageLane.shared.run(
                 transport: transport, listing: listing, deviceID: ReadingDevice.current.id, scope: scope,
                 flush: true, retryFailed: true, stillCurrent: { self.settings.currentConfig() == config }
             )
-            guard !isSyncing else { return }
-            progress = nil
+            guard usageTaskId == taskId else { return }
+            usageTask = nil
+            if !isSyncing { progress = nil }
             guard !Task.isCancelled, settings.currentConfig() == config else { return }
+            // The statistics exchange set its notice before this one began.
+            if HttpStatisticsLane.shared.problem == known { HttpStatisticsLane.shared.problem = HttpUsageLane.shared.problem }
+            guard !isSyncing else { return }
             for message in errors where !lastErrors.contains(message) { lastErrors.append(message) }
             lastError = lastError ?? lastErrors.first
         }
