@@ -42,8 +42,28 @@ class AnkiManager {
         }
     }
     
-    /// A card needs a deck and a note type, which come from Anki.
-    var canAddNotes: Bool { selectedDeck != nil && selectedNoteType != nil }
+    static let runsOnMac = ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
+    static let localAddress = "http://127.0.0.1:8765/"
+    var offersLocalSetup: Bool {
+        Self.runsOnMac && Self.canOfferLocalAddress(ankiConnectConfig?.url)
+    }
+
+    static func canOfferLocalAddress(_ address: String?) -> Bool {
+        let address = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return address.isEmpty || address == localAddress || address + "/" == localAddress
+    }
+
+    var firstField: String? {
+        availableNoteTypes.first(where: { $0.name == selectedNoteType })?.fields.first
+    }
+
+    var canAddNotes: Bool {
+        guard selectedDeck != nil, selectedNoteType != nil else { return false }
+        // Old configurations may not have the model catalog yet.
+        guard !availableNoteTypes.isEmpty else { return true }
+        guard let firstField else { return false }
+        return !(fieldMappings[firstField]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     /// Switching models hides fields without discarding their templates. Only the chosen
     /// model's fields may trigger requests for media or be sent to Anki.
@@ -69,13 +89,23 @@ class AnkiManager {
     }
 
     var useAnkiConnect: Bool = false {
-        didSet { if !useAnkiConnect { isAnkiConnectReachable = false } }
+        didSet { if oldValue != useAnkiConnect { resetConnection() } }
     }
     var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false) {
-        didSet { if oldValue?.url != ankiConnectConfig?.url { isAnkiConnectReachable = false } }
+        didSet { if oldValue?.url != ankiConnectConfig?.url { resetConnection() } }
     }
     var isAnkiConnectReachable = false
-    
+    private(set) var isConnecting = false
+    private(set) var connectionMessage: String?
+    @ObservationIgnored private var endpointID = UUID()
+
+    private func resetConnection() {
+        endpointID = UUID()
+        isConnecting = false
+        isAnkiConnectReachable = false
+        connectionMessage = nil
+    }
+
     private static let scheme = "seiun://"
     private static let fetchCallback = scheme + "ankiFetch"
     private static let successCallback = scheme + "ankiSuccess"
@@ -115,18 +145,43 @@ class AnkiManager {
         }
     }
     
-    func pingAnkiConnect() async {
-        guard useAnkiConnect, let address = ankiConnectConfig?.url, !address.isEmpty else { return }
+    func connectOnThisMac() async {
+        guard offersLocalSetup else { return }
+        if ankiConnectConfig == nil {
+            ankiConnectConfig = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
+        }
+        ankiConnectConfig?.url = Self.localAddress
+        useAnkiConnect = true
+        await fetchAnkiConnect()
+    }
+
+    func pingAnkiConnect(fetchOptions: Bool = false) async {
+        guard useAnkiConnect, !isConnecting else { return }
+        isConnecting = true
+        connectionMessage = nil
+        let id = endpointID
+        defer { if endpointID == id { isConnecting = false } }
         do {
-            _ = try await ankiConnectRequest(action: "version")
-            guard useAnkiConnect, ankiConnectConfig?.url == address else { return }
+            let endpoint = try currentEndpoint()
+            let version = try await ankiConnectRequest(endpoint, action: "version")
+            try AnkiConnectResponse.requireVersionSix(version)
+            if fetchOptions { try await loadOptions(from: endpoint) }
             isAnkiConnectReachable = true
             save()
         } catch {
-            if ankiConnectConfig?.url == address { isAnkiConnectReachable = false }
+            guard id == endpointID else { return }
+            isAnkiConnectReachable = false
+            connectionMessage = Self.connectionError(error)
         }
     }
-    
+
+    private static func connectionError(_ error: Error) -> String {
+        if error is URLError {
+            return "Couldn’t reach Anki. Keep Anki open with your profile selected, check the AnkiConnect add-on and verify the address."
+        }
+        return error.localizedDescription
+    }
+
     func fetch(retryCount: Int = 0) {
         let delay = 0.8
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -159,35 +214,35 @@ class AnkiManager {
     }
     
     func fetchAnkiConnect() async {
-        do {
-            guard let decks = try await ankiConnectRequest(action: "deckNames") as? [String],
-                  let models = try await ankiConnectRequest(action: "modelNames") as? [String] else {
-                return
-            }
-            
-            var noteTypes: [AnkiNoteType] = []
-            for model in models {
-                if let fields = try await ankiConnectRequest(action: "modelFieldNames", params: ["modelName": model]) as? [String] {
-                    noteTypes.append(AnkiNoteType(name: model, fields: fields))
-                }
-            }
-            
-            applyFetchedOptions(decks: decks, noteTypes: noteTypes)
-
-            save()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        await pingAnkiConnect(fetchOptions: true)
     }
-    
+
+    private func loadOptions(from endpoint: Endpoint) async throws {
+        guard let decks = try await ankiConnectRequest(endpoint, action: "deckNames") as? [String],
+              let models = try await ankiConnectRequest(endpoint, action: "modelNames") as? [String],
+              !decks.isEmpty, !models.isEmpty else { throw AnkiConnectResponse.Failure.missingOptions }
+        var noteTypes: [AnkiNoteType] = []
+        for model in models {
+            guard let fields = try await ankiConnectRequest(endpoint, action: "modelFieldNames", params: ["modelName": model]) as? [String],
+                  !fields.isEmpty else { throw AnkiConnectResponse.Failure.missingOptions }
+            noteTypes.append(AnkiNoteType(name: model, fields: fields))
+        }
+        // Apply the catalog only after every request succeeds for the same connection.
+        applyFetchedOptions(decks: decks, noteTypes: noteTypes)
+    }
+
     /// Keep the current selection and only discard mappings to fields that disappeared.
     static func reconciledOptions(decks: [String], noteTypes: [AnkiNoteType], selectedDeck: String?,
                                   selectedNoteType: String?, mappings: [String: String])
         -> (deck: String?, model: String?, mappings: [String: String]) {
         let deck = selectedDeck.flatMap { decks.contains($0) ? $0 : nil }
             ?? decks.first(where: { $0.caseInsensitiveCompare("Default") != .orderedSame }) ?? decks.first
-        let model = noteTypes.first(where: { $0.name == selectedNoteType }) ?? noteTypes.first
-        let kept = model?.name == selectedNoteType ? mappings.filter { model?.fields.contains($0.key) == true } : [:]
+        let basic = noteTypes.first { $0.name == "Basic" && $0.fields == ["Front", "Back"] }
+        let model = noteTypes.first(where: { $0.name == selectedNoteType }) ?? basic ?? noteTypes.first
+        var kept = model?.name == selectedNoteType ? mappings.filter { model?.fields.contains($0.key) == true } : [:]
+        if selectedNoteType == nil, mappings.isEmpty, let basic, model == basic {
+            kept = ["Front": "{expression}", "Back": "{reading}<br>{glossary}"]
+        }
         return (deck, model?.name, kept)
     }
 
@@ -206,6 +261,7 @@ class AnkiManager {
         }
         
         if useAnkiConnect {
+            guard canAddNotes else { return MinedCard() }
             return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType)
         }
 
@@ -339,9 +395,9 @@ class AnkiManager {
 
     /// Puts a recording in Anki's media folder. Returns the text that plays it on a card, or nil when Anki
     /// refuses the file. Throws when Anki can't be reached, because then it won't take the card either.
-    private func storeSound(_ data: Data, filename: String) async throws -> String? {
+    private func storeSound(_ data: Data, at endpoint: Endpoint, filename: String) async throws -> String? {
         do {
-            let stored = try await ankiConnectRequest(action: "storeMediaFile", params: [
+            let stored = try await ankiConnectRequest(endpoint, action: "storeMediaFile", params: [
                 "filename": filename, "data": data.base64EncodedString()
             ]) as? String
             return stored.flatMap { $0.isEmpty ? nil : "[sound:\($0)]" }
@@ -362,17 +418,21 @@ class AnkiManager {
             singleGlossaries = [:]
         }
         
-        // Freeze the chosen model before the first suspension, including its audio requirements.
+        // Capture the destination and card configuration before audio or media requests suspend.
+        guard let endpoint = try? currentEndpoint() else { return MinedCard() }
+        let options = duplicateOptions(deck: deck, allowDuplicate: allowDupes)
+        let forceSync = ankiConnectConfig?.forceSync == true
+        let tagList = tags.split(separator: " ").map(String.init)
         let fieldsToExport = mappings(for: noteType)
         let needsAudio = self.needsAudio
         let needsSasayakiAudio = self.needsSasayakiAudio
         var wordSound: String?, sentenceSound: String?
         do {
             if needsAudio, let audio = await Self.downloadWordAudio(content["audio"]) {
-                wordSound = try await storeSound(audio.data, filename: "sui_audio_\(audio.data.sha1).\(audio.fileExtension)")
+                wordSound = try await storeSound(audio.data, at: endpoint, filename: "seiun_audio_\(audio.data.sha1).\(audio.fileExtension)")
             }
             if needsSasayakiAudio, let data = context.sasayakiAudioData {
-                sentenceSound = try await storeSound(data, filename: "sui_sasayaki_\(data.sha1).m4a")
+                sentenceSound = try await storeSound(data, at: endpoint, filename: "seiun_sasayaki_\(data.sha1).m4a")
             }
         } catch {
             return MinedCard()
@@ -396,24 +456,6 @@ class AnkiManager {
             }
         }
         
-        var options: [String: Any] = ["allowDuplicate": allowDupes]
-        if ankiConnectConfig?.duplicateScope == .collection {
-            options["duplicateScope"] = "collection"
-        } else {
-            options["duplicateScope"] = "deck"
-            if ankiConnectConfig?.duplicateScope == .deckroot {
-                let rootDeck = deck.split(separator: "::", maxSplits: 1).first.map(String.init) ?? deck
-                options["duplicateScopeOptions"] = [
-                    "deckName": rootDeck,
-                    "checkChildren": true
-                ]
-            }
-        }
-        if ankiConnectConfig?.checkAllModels == true {
-            var duplicateScopeOptions = options["duplicateScopeOptions"] as? [String: Any] ?? [:]
-            duplicateScopeOptions["checkAllModels"] = true
-            options["duplicateScopeOptions"] = duplicateScopeOptions
-        }
         var note: [String: Any] = [
             "deckName": deck,
             "modelName": noteType,
@@ -425,7 +467,7 @@ class AnkiManager {
            let coverData = try? Data(contentsOf: coverURL) {
             note["picture"] = [[
                 "data": coverData.base64EncodedString(),
-                "filename": "sui_cover_\(coverData.sha1).\(coverURL.pathExtension)",
+                "filename": "seiun_cover_\(coverData.sha1).\(coverURL.pathExtension)",
                 "fields": pictureFields
             ]]
         }
@@ -436,11 +478,11 @@ class AnkiManager {
                 guard !media.filename.isEmpty, fields.values.contains(where: { $0.contains(media.filename) }) else { continue }
                 let mediaData = LookupEngine.shared.getMediaFile(dictName: media.dictionary, mediaPath: media.path)
                 let ext = URL(fileURLWithPath: media.path).pathExtension
-                let filename = ext.isEmpty ? "sui_dict_\(mediaData.sha1)" : "sui_dict_\(mediaData.sha1).\(ext)"
+                let filename = ext.isEmpty ? "seiun_dict_\(mediaData.sha1)" : "seiun_dict_\(mediaData.sha1).\(ext)"
                 fields = fields.mapValues { $0.replacingOccurrences(of: media.filename, with: filename) }
                 guard !mediaData.isEmpty else { return MinedCard() }
                 do {
-                    let stored = try await ankiConnectRequest(action: "storeMediaFile", params: [
+                    let stored = try await ankiConnectRequest(endpoint, action: "storeMediaFile", params: [
                         "filename": filename,
                         "data": mediaData.base64EncodedString()
                     ])
@@ -450,26 +492,29 @@ class AnkiManager {
             note["fields"] = fields
         }
         
-        let tagList = tags.split(separator: " ").map(String.init)
         if !tagList.isEmpty {
             note["tags"] = tagList
         }
         
         do {
-            let result = try await ankiConnectRequest(action: "addNote", params: ["note": note])
+            let result = try await ankiConnectRequest(endpoint, action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
             addWord(content["expression"] ?? "")
             LocalFileServer.shared.clearMedia()
             
-            if ankiConnectConfig?.forceSync == true {
-                await syncAnkiConnect()
+            if forceSync {
+                _ = try? await ankiConnectRequest(endpoint, action: "sync")
             }
             return MinedCard(status: .added, lacksAudio: lacksAudio)
         } catch {
+            if endpoint.id == endpointID {
+                if error is URLError { isAnkiConnectReachable = false }
+                connectionMessage = Self.connectionError(error)
+            }
             return MinedCard()
         }
     }
-    
+
     func checkDuplicate(word: String) async -> Bool {
         guard useAnkiConnect else {
             return savedWords.contains(word)
@@ -482,6 +527,26 @@ class AnkiManager {
             return savedWords.contains(word)
         }
         
+        guard let endpoint = try? currentEndpoint(), canAddNotes else { return false }
+        let options = duplicateOptions(deck: deck)
+        let note: [String: Any] = [
+            "deckName": deck,
+            "modelName": noteTypeName,
+            "fields": [firstField: word],
+            "options": options
+        ]
+
+        do {
+            let result = try await ankiConnectRequest(endpoint, action: "canAddNotesWithErrorDetail", params: ["notes": [note]])
+            let duplicate = AnkiConnectResponse.isDuplicate(result)
+            if duplicate { savedWords.insert(word) }
+            return duplicate
+        } catch {
+            return false
+        }
+    }
+
+    private func duplicateOptions(deck: String, allowDuplicate: Bool? = nil) -> [String: Any] {
         var options: [String: Any] = [:]
         if ankiConnectConfig?.duplicateScope == .collection {
             options["duplicateScope"] = "collection"
@@ -500,32 +565,10 @@ class AnkiManager {
             duplicateScopeOptions["checkAllModels"] = true
             options["duplicateScopeOptions"] = duplicateScopeOptions
         }
-        let note: [String: Any] = [
-            "deckName": deck,
-            "modelName": noteTypeName,
-            "fields": [firstField: word],
-            "options": options
-        ]
-        
-        do {
-            let result = try await ankiConnectRequest(action: "canAddNotesWithErrorDetail", params: ["notes": [note]])
-            if let results = result as? [[String: Any]],
-               let first = results.first,
-               let canAdd = first["canAdd"] as? Bool {
-                if !canAdd { savedWords.insert(word) }
-                return !canAdd
-            }
-        } catch {}
-        
-        return savedWords.contains(word)
+        if let allowDuplicate { options["allowDuplicate"] = allowDuplicate }
+        return options
     }
-    
-    func syncAnkiConnect() async  {
-        do {
-            _ = try await ankiConnectRequest(action: "sync")
-        } catch {}
-    }
-    
+
     func updateHandlebar(old: String, new: String) {
         guard old != new else { return }
         fieldMappings = fieldMappings.mapValues {
@@ -768,25 +811,40 @@ class AnkiManager {
         return words
     }
     
-    private func ankiConnectRequest(action: String, params: [String: Any]? = nil) async throws -> Any? {
-        guard let urlString = ankiConnectConfig?.url,
-              let url = URL(string: urlString) else {
+    private struct Endpoint {
+        let id: UUID
+        let url: URL
+        let timeout: TimeInterval
+    }
+
+    private func currentEndpoint() throws -> Endpoint {
+        guard useAnkiConnect,
+              let address = ankiConnectConfig?.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.fragment == nil else {
             throw AnkiConnectError.invalidUrl
         }
-        
+        return Endpoint(id: endpointID, url: url, timeout: max(1, TimeInterval(ankiConnectConfig?.timeout ?? 10)))
+    }
+
+    private func ankiConnectRequest(_ endpoint: Endpoint, action: String, params: [String: Any]? = nil) async throws -> Any? {
+        guard endpoint.id == endpointID else { throw CancellationError() }
+        try Task.checkCancellation()
         var body: [String: Any] = ["action": action, "version": 6]
         if let params {
             body["params"] = params
         }
         
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: endpoint.url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let configuredTimeout = ankiConnectConfig?.timeout ?? 10
-        request.timeoutInterval = max(1, TimeInterval(configuredTimeout))
-        
+        request.timeoutInterval = endpoint.timeout
+
         let (data, response) = try await URLSession.shared.data(for: request)
+        // An acknowledged write already happened. Do not tell the user to retry it.
+        guard endpoint.id == endpointID || action == "addNote" else { throw CancellationError() }
         return try AnkiConnectResponse.result(data: data, response: response)
     }
     
@@ -809,7 +867,7 @@ class AnkiManager {
         
         var errorDescription: String? {
             switch self {
-            case .invalidUrl: "Invalid URL specified"
+            case .invalidUrl: "Enter the full AnkiConnect address, including http:// or https://."
             case .ankiconnectError(let error): error
             }
         }

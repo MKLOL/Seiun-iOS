@@ -26,27 +26,32 @@ struct AnkiView: View {
     
     var body: some View {
         List {
+            if AnkiManager.runsOnMac && (!ankiManager.useAnkiConnect || !ankiManager.isConnected) {
+                MacAnkiSetup(anki: ankiManager)
+            }
             Section {
                 if ankiManager.useAnkiConnect && !ankiManager.isConnected {
-                    Button("Connect") {
-                        Task { await ankiManager.pingAnkiConnect() }
+                    if !ankiManager.offersLocalSetup {
+                        Button("Connect and fetch decks") {
+                            Task { await ankiManager.fetchAnkiConnect() }
+                        }
+                        .disabled(ankiManager.isConnecting)
                     }
                 } else {
-                    Button("Fetch decks and models from Anki") {
+                    Button(ankiManager.useAnkiConnect ? "Fetch decks and models from Anki" : "Fetch decks and models from AnkiMobile") {
                         confirmFetch = true
                     }
+                    .disabled(ankiManager.isConnecting)
                 }
+                NavigationLink("AnkiConnect settings") { AnkiConnectView() }
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !ankiManager.isConnected {
-                        Text("AnkiMobile or an AnkiConnect instance is required to mine words.")
-                    }
-                    if ankiManager.useAnkiConnect {
-                        Text("AnkiConnect Status: \(ankiManager.isAnkiConnectReachable ? "Connected" : "Not Connected")")
-                    }
+                if ankiManager.useAnkiConnect {
+                    AnkiConnectionStatus(anki: ankiManager)
+                } else if !ankiManager.isConnected {
+                    Text("Use AnkiMobile or connect to Anki on a computer with AnkiConnect.")
                 }
             }
-            
+
             if ankiManager.isConnected {
                 Section {
                     Picker("Deck", selection: $ankiManager.selectedDeck) {
@@ -157,6 +162,10 @@ struct AnkiView: View {
                 } header: {
                     Text("Fields")
                 } footer: {
+                    if !ankiManager.canAddNotes, let first = ankiManager.firstField {
+                        Text("Set the first field (\(first)) to {expression} to enable the + button. Use {glossary} for the definition.")
+                            .foregroundStyle(.red)
+                    }
                     if ankiManager.needsAudio && userConfig.enabledAudioSources.isEmpty {
                         Text("Cards get no pronunciation yet. Add an audio source in Settings → Advanced → Audio.")
                             .foregroundStyle(.red)

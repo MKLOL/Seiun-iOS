@@ -9,6 +9,95 @@ import XCTest
 nonisolated final class AnkiAudioTests: XCTestCase {
     private static let recording = Data([0x49, 0x44, 0x33, 4]) + Data((0..<4_000).map { UInt8($0 % 251) })
 
+    @MainActor func testMacSetupOnlyOffersTheStandardLoopbackWithoutReplacingACustomServer() throws {
+        XCTAssertEqual(AnkiManager.localAddress, "http://127.0.0.1:8765/")
+        for url in [nil, "", " ", "http://127.0.0.1:8765", AnkiManager.localAddress] {
+            XCTAssertTrue(AnkiManager.canOfferLocalAddress(url))
+        }
+        XCTAssertFalse(AnkiManager.canOfferLocalAddress("https://example.test/anki"))
+        XCTAssertFalse(AnkiManager.canOfferLocalAddress("http://127.0.0.1:9100"))
+    }
+
+    @MainActor func testConnectionFetchesTheFirstBasicCardAndExportsAUsableNote() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki([:], server: server) {
+            let anki = AnkiManager.shared
+            anki.selectedNoteType = nil
+            anki.selectedDeck = nil
+            anki.availableDecks = []
+            anki.availableNoteTypes = []
+            await anki.fetchAnkiConnect()
+            XCTAssertTrue(anki.isConnected)
+            XCTAssertNil(anki.connectionMessage)
+            XCTAssertEqual(anki.selectedNoteType, "Basic")
+            XCTAssertEqual(anki.selectedDeck, "Japanese")
+            XCTAssertTrue(anki.canAddNotes)
+            let result = await anki.addNote(content: ["expression": "星空", "reading": "ほしぞら", "glossary": "starry sky"],
+                context: MiningContext(sentence: "星空がきれい。", documentTitle: nil, coverURL: nil))
+            XCTAssertTrue(result.added)
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            XCTAssertEqual(note["fields"] as? [String: String], ["Front": "星空", "Back": "ほしぞら<br>starry sky"])
+
+            anki.fieldMappings = ["Front": "{reading}", "Back": "{sentence}"]
+            await anki.fetchAnkiConnect()
+            XCTAssertEqual(anki.fieldMappings["Front"], "{reading}", "A refresh must never replace a custom template")
+            anki.fieldMappings.removeValue(forKey: "Front")
+            XCTAssertFalse(anki.canAddNotes)
+            let blocked = await self.add("犬", clip: nil)
+            XCTAssertFalse(blocked.added)
+            XCTAssertEqual(server.requests("addNote").count, 1)
+        }
+    }
+
+    @MainActor func testConnectionRefusesMalformedVersionsAndIncompleteFieldsWithoutReplacingExistingSetup() async throws {
+        for failure in [StandIn.Failure.oldVersion, .invalidVersion, .badModelFields, .ankiHangsUp] {
+            let server = try await StandIn.start(failure)
+            defer { server.stop() }
+            try await withAnki(["Expression": "{expression}"], server: server) {
+                let anki = AnkiManager.shared
+                await anki.fetchAnkiConnect()
+                XCTAssertFalse(anki.isConnected)
+                XCTAssertNotNil(anki.connectionMessage)
+                XCTAssertFalse(anki.isConnecting)
+                XCTAssertEqual(anki.selectedNoteType, "Lapis")
+                XCTAssertEqual(anki.fieldMappings, ["Expression": "{expression}"])
+                XCTAssertEqual(server.requests("deckNames").count, failure == .badModelFields ? 1 : 0)
+            }
+        }
+    }
+
+    @MainActor func testChangingTheDestinationDuringAnUploadCannotSendTheNoteToAnotherCollection() async throws {
+        let first = try await StandIn.start()
+        let second = try await StandIn.start()
+        defer { first.stop(); second.stop() }
+        try await withAnki(["Expression": "{expression}", "Sentence": "{sasayaki-audio}"], server: first) {
+            first.onAction = { name in
+                if name == "storeMediaFile" {
+                    AnkiManager.shared.ankiConnectConfig?.url = "\(second.base)/anki"
+                }
+            }
+            let result = await self.add("犬", clip: Data("sentence".utf8))
+            XCTAssertFalse(result.added)
+            XCTAssertEqual(first.requests("storeMediaFile").count, 1)
+            XCTAssertTrue(first.requests("addNote").isEmpty)
+            XCTAssertTrue(second.paths.isEmpty)
+        }
+    }
+
+    @MainActor func testAnkiValidationErrorsAreNotDuplicates() async throws {
+        for failure in [StandIn.Failure.duplicate, .invalidFields] {
+            let server = try await StandIn.start(failure)
+            defer { server.stop() }
+            try await withAnki(["Expression": "{expression}"], server: server) {
+                let anki = AnkiManager.shared
+                let duplicate = await anki.checkDuplicate(word: "雲")
+                XCTAssertEqual(duplicate, failure == .duplicate)
+                XCTAssertEqual(anki.savedWords.contains("雲"), failure == .duplicate)
+            }
+        }
+    }
+
     @MainActor func testAddingAWordStoresItsSoundAndPlaysItFromTheCard() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }
@@ -19,7 +108,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(server.requests("storeMediaFile").count, 1)
             XCTAssertEqual(stored["data"] as? String, Self.recording.base64EncodedString())
             let name = try XCTUnwrap(stored["filename"] as? String)
-            XCTAssertTrue(name.hasPrefix("sui_audio_") && name.hasSuffix(".mp3"), name)
+            XCTAssertTrue(name.hasPrefix("seiun_audio_") && name.hasSuffix(".mp3"), name)
 
             let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
             let fields = try XCTUnwrap(note["fields"] as? [String: String])
@@ -45,6 +134,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 XCTAssertEqual(card.lacksAudio, failure != nil)
                 let stored = try XCTUnwrap(server.requests("storeMediaFile").first)
                 XCTAssertEqual(stored["data"] as? String, clip.base64EncodedString())
+                XCTAssertTrue((stored["filename"] as? String)?.hasPrefix("seiun_sasayaki_") == true)
                 let sound = failure == nil ? "[sound:\(try XCTUnwrap(stored["filename"] as? String))]" : ""
                 let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
                 let fields = try XCTUnwrap(note["fields"] as? [String: String])
@@ -328,6 +418,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let reachable = AnkiManager.shared.isAnkiConnectReachable
         let config = AnkiManager.shared.ankiConnectConfig, types = AnkiManager.shared.availableNoteTypes
         let words = AnkiManager.shared.savedWords, dupes = AnkiManager.shared.allowDupes
+        let decks = AnkiManager.shared.availableDecks
+        let configFile = try? Data(contentsOf: BookStorage.getAppDirectory().appendingPathComponent("anki_config.json"))
         let wordsFile = try? Data(contentsOf: BookStorage.getAppDirectory().appendingPathComponent("anki_words.json"))
 
         func restore() {
@@ -335,6 +427,10 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             anki.selectedDeck = deck; anki.selectedNoteType = type; anki.fieldMappings = mappings; anki.useAnkiConnect = connect
             anki.ankiConnectConfig = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
             anki.isAnkiConnectReachable = reachable
+            anki.availableDecks = decks
+            if let settings = try? BookStorage.getAppDirectory().appendingPathComponent("anki_config.json") {
+                if let configFile { try? configFile.write(to: settings) } else { try? FileManager.default.removeItem(at: settings) }
+            }
             guard let file = try? BookStorage.getAppDirectory().appendingPathComponent("anki_words.json") else { return }
             if let wordsFile { try? wordsFile.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
         }
@@ -354,7 +450,11 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 
 /// One local server for the audio source, its recordings and AnkiConnect.
 @MainActor private final class StandIn {
-    enum Failure { case noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, recordingCalledText, ankiRefusesMedia, ankiHangsUp }
+    enum Failure {
+        case noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, recordingCalledText, ankiRefusesMedia, ankiHangsUp
+        case oldVersion, invalidVersion, badModelFields, duplicate, invalidFields
+    }
+    var onAction: ((String) -> Void)?
 
     private let listener: NWListener
     private let failure: Failure?
@@ -420,11 +520,25 @@ nonisolated final class AnkiAudioTests: XCTestCase {
               let action = request["action"] as? String else { return ("400 Bad Request", "text/plain", Data()) }
         let params = request["params"] as? [String: Any] ?? [:]
         actions.append((action, params))
+        onAction?(action)
         func answer(_ result: Any) -> (String, String, Data) { json(["result": result, "error": NSNull()]) }
         switch action {
+        case "version":
+            if failure == .invalidVersion { return answer(NSNull()) }
+            return answer(failure == .oldVersion ? 5 : 6)
+        case "deckNames": return answer(["Default", "Japanese"])
+        case "modelNames": return answer(["Cloze", "Basic"])
+        case "modelFieldNames":
+            if params["modelName"] as? String == "Cloze" { return answer(["Text"]) }
+            return answer(failure == .badModelFields ? [] : ["Front", "Back"])
         case "storeMediaFile":
             return failure == .ankiRefusesMedia ? json(["result": NSNull(), "error": "disk full"]) : answer(params["filename"] ?? "")
-        case "canAddNotesWithErrorDetail": return answer([["canAdd": requests("addNote").isEmpty]])
+        case "canAddNotesWithErrorDetail":
+            if failure == .invalidFields { return answer([["canAdd": false, "error": "model not found"]]) }
+            if failure == .duplicate || !requests("addNote").isEmpty {
+                return answer([["canAdd": false, "error": "cannot create note because it is a duplicate"]])
+            }
+            return answer([["canAdd": true]])
         case "addNote": return answer(1_700_000_000_000)
         default: return answer(6)
         }
