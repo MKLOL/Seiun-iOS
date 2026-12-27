@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 @testable import Sui_Manga
 
@@ -69,7 +70,17 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         let backup = try XCTUnwrap(exports.first { $0["UTTypeIdentifier"] as? String == "com.ristache.seiun.backup" })
         XCTAssertEqual(backup["UTTypeDescription"] as? String, "Seiun Backup")
         let tags = try XCTUnwrap(backup["UTTypeTagSpecification"] as? [String: Any])
-        XCTAssertEqual(tags["public.filename-extension"] as? String, "suimanga")
+        XCTAssertEqual(tags["public.filename-extension"] as? [String], ["seiun", "suimanga"])
+        for folder in ["Books", "Dictionaries"] {
+            let name = BackupArchive.fileName(folder: folder)
+            XCTAssertTrue(name.hasPrefix("\(folder)_"))
+            XCTAssertTrue(name.hasSuffix(".seiun"))
+        }
+        let restoreTypes = BackupArchive.restoreTypes
+        for ext in ["seiun", "suimanga", "hoshi"] {
+            let type = try XCTUnwrap(UTType(filenameExtension: ext))
+            XCTAssertTrue(restoreTypes.contains(type), ext)
+        }
     }
 
     @MainActor func testPronunciationStartsLocalAndMigratesOnlyTheBundledService() throws {
@@ -273,6 +284,10 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         XCTAssertTrue(StorageCleanup.isAppTemporary("recording-restore-123.mp3"))
         XCTAssertTrue(StorageCleanup.isAppTemporary("recording-backup-123.json"))
         XCTAssertTrue(StorageCleanup.isAppTemporary("hoshi-picture-123.png"))
+        for ext in ["seiun", "suimanga", "hoshi"] {
+            XCTAssertTrue(StorageCleanup.isAppTemporary("Books_2026-11-10_10-00-00.\(ext)"))
+        }
+        XCTAssertFalse(StorageCleanup.isAppTemporary("Books_2026-11-10_10-00-00.seiun.partial"))
         XCTAssertFalse(StorageCleanup.isAppTemporary("CFNetworkDownload_abc.tmp"))
     }
 

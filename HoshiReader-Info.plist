@@ -121,7 +121,13 @@
 			<key>UTTypeConformsTo</key>
 			<array><string>public.zip-archive</string></array>
 			<key>UTTypeTagSpecification</key>
-			<dict><key>public.filename-extension</key><string>suimanga</string></dict>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>seiun</string>
+					<string>suimanga</string>
+				</array>
+			</dict>
 		</dict>
 	</array>
 	<key>UTImportedTypeDeclarations</key>

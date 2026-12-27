@@ -11,6 +11,28 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ZipArchive
 
+/// The ZIP payload is unchanged. Only the suggested name of new exports changes.
+nonisolated enum BackupArchive {
+    static let fileExtension = "seiun"
+    static let supportedExtensions = [fileExtension, "suimanga", "hoshi"]
+
+    static func fileName(folder: String, now: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        return "\(folder)_\(formatter.string(from: now)).\(fileExtension)"
+    }
+
+    static let restoreTypes: [UTType] = {
+        var types: Set<UTType> = [UTType(exportedAs: "com.ristache.seiun.backup")]
+        for ext in supportedExtensions {
+            // Files can still have another reader’s type or a dynamic type supplied by iOS.
+            types.formUnion(UTType.types(tag: ext, tagClass: .filenameExtension, conformingTo: .data))
+            if let inferred = UTType(filenameExtension: ext) { types.insert(inferred) }
+        }
+        return Array(types)
+    }()
+}
+
 struct BackupView: View {
     @State private var isExporting = false
     @State private var isImporting = false
@@ -61,9 +83,7 @@ struct BackupView: View {
         }
         .fileImporter(
             isPresented: $isImporting,
-            allowedContentTypes: [UTType(exportedAs: "com.ristache.seiun.backup")]
-                + UTType.types(tag: "suimanga", tagClass: .filenameExtension, conformingTo: .data)
-                + [UTType(filenameExtension: "hoshi")].compactMap { $0 }
+            allowedContentTypes: BackupArchive.restoreTypes
         ) { result in
             if case .success(let url) = result {
                 pendingRestore = url
@@ -124,9 +144,7 @@ struct BackupView: View {
                 }
                 return
             }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            let archiveName = "\(folder)_\(formatter.string(from: Date())).suimanga"
+            let archiveName = BackupArchive.fileName(folder: folder)
             let tempURL = fm.temporaryDirectory.appendingPathComponent(archiveName)
             guard createBackup(of: directory, folder: folder, at: tempURL, fileManager: fm) else {
                 try? fm.removeItem(at: tempURL)

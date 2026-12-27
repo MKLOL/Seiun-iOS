@@ -267,9 +267,17 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         try write(kept.merging(left) { first, _ in first }, in: books)
         try fm.createDirectory(at: books.appendingPathComponent("Novel/empty"), withIntermediateDirectories: true)
         func roundTrip(_ folder: String, _ directory: URL) throws -> (URL, Set<String>) {
-            let archive = root.appendingPathComponent("\(folder).suimanga"), staging = root.appendingPathComponent("restored-\(folder)")
+            let archive = root.appendingPathComponent(BackupArchive.fileName(folder: folder))
+            let staging = root.appendingPathComponent("restored-\(folder)")
             XCTAssertTrue(createBackup(of: directory, folder: folder, at: archive))
             try ArchiveExtractor.unzip(archive, to: staging)
+            for ext in ["suimanga", "hoshi"] {
+                let legacy = archive.deletingPathExtension().appendingPathExtension(ext)
+                try fm.copyItem(at: archive, to: legacy)
+                let legacyStaging = root.appendingPathComponent("restored-\(folder)-\(ext)")
+                try ArchiveExtractor.unzip(legacy, to: legacyStaging)
+                XCTAssertTrue(backupMatches(folder, staging: legacyStaging, fileManager: fm))
+            }
             let paths = (fm.enumerator(atPath: staging.path)?.allObjects as? [String]) ?? []
             return (staging, Set(paths))
         }
@@ -291,7 +299,7 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         XCTAssertTrue(names.isSuperset(of: ["Term/JMdict/index.json", "Term/JMdict/.hoshidicts_1", "config.json"]), "\(names)")
         XCTAssertFalse(names.contains { $0.contains(DictionaryDownloads.stagingPrefix) }, "\(names)")
         XCTAssertTrue(backupMatches("Dictionaries", staging: restored, fileManager: fm))
-        XCTAssertFalse(createBackup(of: root.appendingPathComponent("missing"), folder: "Books", at: root.appendingPathComponent("none.suimanga")))
+        XCTAssertFalse(createBackup(of: root.appendingPathComponent("missing"), folder: "Books", at: root.appendingPathComponent("none.seiun")))
     }
 
     func testOneDamagedItemDoesNotKeepTheOthersFromBeingRestored() throws {

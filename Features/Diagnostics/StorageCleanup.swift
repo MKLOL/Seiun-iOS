@@ -85,7 +85,9 @@ nonisolated struct StorageCleanup: Sendable {
                         "hoshi-picture-", "recording-restore-", "recording-backup-",
                         "sui-dictionary-", "EPUB-", "anki-backup-",
                         "NewsImport-", "MokuroImport-", "sasayaki-", "podcast-"]
-        if prefixes.contains(where: name.hasPrefix) || name.hasSuffix(".hoshi") || name.hasSuffix(".suimanga") { return true }
+        if prefixes.contains(where: name.hasPrefix) || BackupArchive.supportedExtensions.contains((name as NSString).pathExtension) {
+            return true
+        }
         // Import copies and unpacked Anki packages are named by a bare UUID.
         return UUID(uuidString: (name as NSString).deletingPathExtension) != nil
     }
