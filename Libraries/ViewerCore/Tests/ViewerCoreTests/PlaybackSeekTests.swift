@@ -57,6 +57,16 @@ final class PlaybackSeekTests: XCTestCase {
         XCTAssertEqual(seek.sample(1_200.02, at: 13), .landed(1_200.02))
     }
 
+    func testShortPausedSubtitleStepsNeverRevertToThePreSeekClock() {
+        for target in [9.7, 10.4] {
+            var step = PlaybackSeek(target: target, startedAt: 0, sourceClock: 10)
+            XCTAssertEqual(step.sample(10, at: 0.1), .landed(target))
+            XCTAssertEqual(step.sample(target - 0.05, at: 0.2), .landed(target))
+            step.includePlaybackRate(1)
+            XCTAssertEqual(step.sample(target + 0.3, at: 0.5), .landed(target + 0.3))
+        }
+    }
+
     func testPausedSeekCanSettleWithoutClockAdvancing() {
         let seek = PlaybackSeek(target: 250, startedAt: 10)
         XCTAssertEqual(seek.sample(1_200, at: 10.1), .waiting)

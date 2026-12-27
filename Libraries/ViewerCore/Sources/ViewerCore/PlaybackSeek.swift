@@ -28,6 +28,11 @@ public struct PlaybackSeek: Sendable {
     public func sample(_ clock: Double, at now: TimeInterval) -> Result {
         // VLC seeks can land just before a cue's exact timestamp.
         if clock.isFinite, clock >= 0, abs(clock - target) <= 1 {
+            // During a paused step the previous subtitle can be inside the
+            // tolerance. Keep the chosen cue until playback actually resumes.
+            if maximumPlaybackRate == 0, let sourceClock, sourceClock.isFinite, sourceClock >= 0 {
+                return .landed(target)
+            }
             return .landed(clock)
         }
         // The first observed clock may already have played past the one-second landing window.
