@@ -1,6 +1,7 @@
 import AVFoundation
 import Network
 import SwiftUI
+import UIKit
 import WebKit
 import XCTest
 @testable import Sui_Manga
@@ -345,6 +346,9 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 
     @MainActor func testAnkiMobileCanReadBothClipsEvenAfterAnotherDraft() async throws {
         let saved = Settings(); defer { saved.restore() }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+        try Self.recording.write(to: source)
+        defer { LocalFileServer.shared.clearMedia(); try? FileManager.default.removeItem(at: source) }
         let anki = AnkiManager.shared
         anki.useAnkiConnect = false
         anki.selectedDeck = "Japanese"
@@ -352,9 +356,13 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         anki.selectedNoteType = AnkiManager.audioNote.name
         anki.fieldMappings = AnkiManager.audioFields
         var urls = [URL]()
-        for word in ["水色", "黄色"] {
+        var clips: [String: Data] = [:]
+        for (word, end) in [("水色", 0.12), ("黄色", 0.2)] {
+            let clip = try XCTUnwrap(SentenceAudioClip(start: 0, end: end))
+            let bytes = await clip.record(recording: source)
+            clips[word] = try XCTUnwrap(bytes)
             let result = await anki.addNote(content: ["expression": word], context: MiningContext(
-                sentence: word, documentTitle: nil, coverURL: nil, sasayakiAudioData: Data(word.utf8)),
+                sentence: word, documentTitle: nil, coverURL: nil, sasayakiAudioData: bytes),
                 openAnkiMobile: { urls.append($0); return true })
             XCTAssertEqual(result.status, .pending)
             XCTAssertFalse(result.lacksAudio)
@@ -369,14 +377,107 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 XCTAssertTrue(seen.insert(link).inserted)
                 XCTAssertEqual(link.host, "localhost")
                 XCTAssertEqual(link.pathExtension, "m4a")
-                let (data, _) = try await URLSession.shared.data(from: link)
-                if name == "Word Audio" {
-                    XCTAssertGreaterThan(try AVAudioPlayer(data: data).duration, 0.05)
-                } else {
-                    XCTAssertEqual(data, Data(try field("Word").utf8))
-                }
+                let (data, response) = try await URLSession.shared.data(from: link)
+                XCTAssertEqual(response.mimeType, "audio/mp4")
+                XCTAssertEqual(data.dropFirst(4).prefix(4), Data("ftyp".utf8))
+                XCTAssertGreaterThan(try AVAudioPlayer(data: data).duration, 0.05)
+                let sentence = try XCTUnwrap(clips[field("Word")])
+                if name == "Sentence Audio" { XCTAssertEqual(data, sentence) }
+                else { XCTAssertNotEqual(data, sentence) }
             }
         }
+    }
+
+    @MainActor func testAnkiMobileCoverOnlyWaitsForServerAndKeepsEachDraft() async throws {
+        let saved = Settings()
+        let server = LocalFileServer.shared
+        server.clearMedia()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { saved.restore(); server.clearMedia(); try? FileManager.default.removeItem(at: file) }
+        let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
+        anki.selectedDeck = "Japanese"
+        anki.availableNoteTypes = [AnkiNoteType(name: "Cover", fields: ["Front", "Back"])]
+        anki.selectedNoteType = "Cover"
+        anki.fieldMappings = ["Front": "{expression}", "Back": "{book-cover}"]
+        let missing = await anki.addNote(content: ["expression": "色"],
+            context: MiningContext(sentence: "", documentTitle: nil, coverURL: file),
+            openAnkiMobile: { url in
+                let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(fields?.first { $0.name == "fldFront" }?.value, "色")
+                XCTAssertNil(fields?.first { $0.name == "fldBack" })
+                return true
+            })
+        XCTAssertEqual(missing.status, .pending)
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        var covers: [URL: Data] = [:]
+        for color in [UIColor.red, UIColor.blue] {
+            let bytes = renderer.pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            }
+            try bytes.write(to: file)
+            var draft: URL?
+            let result = await anki.addNote(content: ["expression": "色"],
+                context: MiningContext(sentence: "", documentTitle: nil, coverURL: file),
+                openAnkiMobile: { url in
+                    XCTAssertTrue(server.isReady)
+                    draft = url
+                    return true
+                })
+            XCTAssertEqual(result.status, .pending)
+            let fields = URLComponents(url: try XCTUnwrap(draft), resolvingAgainstBaseURL: false)?.queryItems
+            let address = try XCTUnwrap(fields?.first { $0.name == "fldBack" }?.value)
+            let link = try XCTUnwrap(URL(string: address))
+            XCTAssertEqual(link.host, "localhost")
+            XCTAssertEqual(link.pathExtension, "png")
+            covers[link] = bytes
+        }
+        XCTAssertEqual(covers.count, 2)
+        for (link, expected) in covers {
+            let (bytes, response) = try await URLSession.shared.data(from: link)
+            XCTAssertEqual(response.mimeType, "image/png")
+            XCTAssertEqual(bytes, expected)
+        }
+    }
+
+    @MainActor func testAnkiMobileDownloadsThroughAFragmentedGET() async throws {
+        let server = LocalFileServer.shared
+        let link = try XCTUnwrap(URL(string: server.serveSound(Self.recording, extension: "wav")))
+        defer { server.clearMedia() }
+        let ready = await server.waitForMediaServer()
+        XCTAssertTrue(ready)
+        let port = try XCTUnwrap(NWEndpoint.Port(rawValue: LocalFileServer.port))
+        let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        connection.start(queue: .main)
+        let timeout = Task { try await Task.sleep(for: .seconds(5)); connection.cancel() }
+        defer { timeout.cancel(); connection.cancel() }
+        func send(_ text: String) async throws {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                connection.send(content: Data(text.utf8), completion: .contentProcessed { error in
+                    if let error { done.resume(throwing: error) } else { done.resume() }
+                })
+            }
+        }
+        try await send("GET \(link.path.prefix(10))")
+        try await Task.sleep(for: .milliseconds(80))
+        try await send("\(link.path.dropFirst(10)) HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        var response = Data()
+        while response.count < Self.recording.count + 16_384 {
+            let chunk: Data = try await withCheckedThrowingContinuation { done in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, _, error in
+                    if let error { done.resume(throwing: error) } else { done.resume(returning: data ?? Data()) }
+                }
+            }
+            if chunk.isEmpty { break }
+            response.append(chunk)
+            if let headers = response.range(of: Data("\r\n\r\n".utf8)),
+               response.count >= headers.upperBound + Self.recording.count { break }
+        }
+        XCTAssertTrue(response.starts(with: Data("HTTP/1.1 200 OK".utf8)))
+        let end = try XCTUnwrap(response.range(of: Data("\r\n\r\n".utf8)))
+        XCTAssertEqual(response[end.upperBound...], Self.recording)
     }
 
     @MainActor func testACardWithoutItsSoundIsAddedAndSaysSo() async throws {

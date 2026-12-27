@@ -27,15 +27,15 @@ class LocalFileServer {
     private var retryCount = 0
     private nonisolated let backgroundTaskLock = OSAllocatedUnfairLock(initialState: UIBackgroundTaskIdentifier.invalid)
     private nonisolated static let sqliteQueue = DispatchQueue(label: "com.ristache.seiun.local-audio-db", qos: .userInitiated)
-    private var coverData: Data?
-    // AnkiMobile can request both recordings after the app switch. Keep separate
-    // URLs across a few overlapping drafts and never substitute a newer recording.
-    private var cardSounds: [(path: String, bytes: Data, type: String)] = []
+    // AnkiMobile fetches files after the app switch. Each URL must keep pointing
+    // to the same bytes even when another draft is opened or confirmed first.
+    private var cardMedia: [(path: String, bytes: Data, type: String)] = []
+    var latestMediaPath: String? { cardMedia.last?.path }
     private var expiration: Task<Void, Never>?
     private var localAudioEnabled = false
     
     private var shouldServe: Bool {
-        localAudioEnabled || coverData != nil || !cardSounds.isEmpty
+        localAudioEnabled || !cardMedia.isEmpty
     }
     
     private nonisolated static let defaultSources = ["nhk16", "daijisen", "shinmeikai8", "jpod", "jpod_alternate", "taas", "ozk5", "forvo", "forvo_ext", "forvo_ext2"]
@@ -179,57 +179,74 @@ class LocalFileServer {
         }
     }
     
-    func setCover(file: URL) throws {
-        coverData = try Data(contentsOf: file)
-        retryCount = 0
-        startServer()
-    }
-    
     func serveSound(_ data: Data, extension ext: String) -> String {
-        let path = "/anki/\(UUID().uuidString).\(ext)"
         let types = ["m4a": "audio/mp4", "aac": "audio/aac", "wav": "audio/wav", "ogg": "audio/ogg",
                      "oga": "audio/ogg", "opus": "audio/opus", "flac": "audio/flac"]
-        cardSounds.append((path, data, types[ext] ?? "audio/mpeg"))
-        while cardSounds.count > 8 { cardSounds.removeFirst() }
+        return serveMedia(data, extension: ext, type: types[ext] ?? "audio/mpeg")
+    }
+
+    func serveMedia(_ data: Data, extension ext: String, type: String) -> String {
+        let path = "/anki/\(UUID().uuidString).\(ext)"
+        cardMedia.append((path, data, type))
+        // Four overlapping drafts, each with two recordings and a cover.
+        while cardMedia.count > 12 { cardMedia.removeFirst() }
         expiration?.cancel()
         expiration = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(120)) } catch { return }
-            self?.cardSounds.removeAll()
-            self?.stopServer()
+            self?.clearMedia()
         }
         retryCount = 0
         startServer()
         return "http://localhost:\(Self.port)\(path)"
     }
 
-    func waitForSoundServer() async -> Bool {
+    var isReady: Bool { listener?.state == .ready }
+
+    func waitForMediaServer() async -> Bool {
         for _ in 0..<60 {
-            if listener?.state == .ready { return true }
+            if isReady { return true }
             do { try await Task.sleep(for: .milliseconds(25)) } catch { return false }
         }
         return false
     }
     
     func clearMedia() {
-        coverData = nil
-        // A callback from one draft must not discard audio for another.
-        // The bounded sound cache expires independently.
+        expiration?.cancel()
+        expiration = nil
+        cardMedia.removeAll()
         stopServer()
     }
     
     private func handleConnection(_ connection: NWConnection) {
         connection.start(queue: .main)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, error in
-            if error != nil {
-                connection.cancel()
-                return
-            }
+        // One deadline for the whole header, even if bytes keep trickling in.
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            connection.cancel()
+        }
+        receiveRequest(connection, previous: Data(), timeout: timeout)
+    }
+
+    // TCP can split even a short localhost GET in the middle of its URL.
+    private func receiveRequest(_ connection: NWConnection, previous: Data, timeout: Task<Void, Never>) {
+        let limit = 8192
+        connection.receive(minimumIncompleteLength: 1, maximumLength: limit - previous.count) { [weak self] data, _, complete, error in
             Task { @MainActor in
-                guard let self, let data, !data.isEmpty else {
+                guard let self, error == nil, let data, !data.isEmpty else {
+                    timeout.cancel()
                     connection.cancel()
                     return
                 }
-                self.respond(to: connection, requestData: data)
+                let request = previous + data
+                if request.range(of: Data("\r\n\r\n".utf8)) != nil {
+                    timeout.cancel()
+                    self.respond(to: connection, requestData: request)
+                } else if !complete, request.count < limit {
+                    self.receiveRequest(connection, previous: request, timeout: timeout)
+                } else {
+                    timeout.cancel()
+                    connection.cancel()
+                }
             }
         }
     }
@@ -238,10 +255,8 @@ class LocalFileServer {
         let request = parseRequest(from: requestData)
         let path = request.path
         
-        if path.hasPrefix("/cover/cover.") {
-            getCover(to: connection)
-        } else if let sound = cardSounds.first(where: { $0.path == path }) {
-            send(sound.bytes, status: "200 OK", contentType: sound.type, to: connection)
+        if let media = cardMedia.first(where: { $0.path == path }) {
+            send(media.bytes, status: "200 OK", contentType: media.type, to: connection)
         } else if path == "/localaudio/get/" {
             getAudioSources(request, to: connection)
         } else if path.hasPrefix("/localaudio/") {
@@ -384,15 +399,6 @@ class LocalFileServer {
         }
         let count = Int(sqlite3_column_bytes(stmt, 0))
         return Data(bytes: bytes, count: count)
-    }
-    
-    private func getCover(to connection: NWConnection) {
-        guard let coverData else {
-            send(Data(), status: "404 Not Found", contentType: "text/plain; charset=utf-8", to: connection)
-            return
-        }
-        
-        send(coverData, status: "200 OK", contentType: "application/octet-stream", to: connection)
     }
     
     private func parseRequest(from requestData: Data) -> Request {

@@ -207,7 +207,6 @@ struct SeiunApp: App {
             if url.host == "ankiFetch" {
                 AnkiManager.shared.fetch()
             } else if url.host == "ankiSuccess" {
-                LocalFileServer.shared.clearMedia()
                 AnkiManager.shared.confirmAnkiMobileNote(url)
             } else if url.host == "search" {
                 let components = URLComponents(url: url, resolvingAgainstBaseURL: false)

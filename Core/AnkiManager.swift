@@ -315,9 +315,12 @@ class AnkiManager {
         let sentence = context.sasayakiAudioData != nil
         let lacksAudio = ankiMobileLacksAudio(wordLink: content["audio"], hasSentence: sentence)
             || !needsAudio || (sentence && !needsSasayakiAudio)
+        // Rendering the fields synchronously registers sentence and cover URLs.
+        // A missing cover creates no URL and must not block a text-only card.
+        let previousMedia = server.latestMediaPath
         guard let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType) else { return MinedCard() }
-        if serving || (sentence && hasStandaloneField(.sasayakiAudio)) {
-            guard await server.waitForSoundServer() else { return MinedCard() }
+        if serving || server.latestMediaPath != previousMedia {
+            guard await server.waitForMediaServer() else { return MinedCard() }
         }
         guard !Task.isCancelled, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
               fields == mappings(for: noteType),
@@ -575,7 +578,6 @@ class AnkiManager {
             _ = try AnkiConnectResponse.noteID(result)
             if endpoint.id == endpointID, latestNoteRequest == requestID { connectionMessage = nil }
             addWord(content["expression"] ?? "")
-            LocalFileServer.shared.clearMedia()
             
             if forceSync {
                 _ = try? await ankiConnectRequest(endpoint, action: "sync")
@@ -727,12 +729,8 @@ class AnkiManager {
             case .popupSelectionText:
                 return content["popupSelectionText"] ?? ""
             case .bookCover:
-                var coverPath: String?
-                if let coverURL = context.coverURL {
-                    try? LocalFileServer.shared.setCover(file: coverURL)
-                    coverPath = "http://localhost:\(LocalFileServer.port)/cover/cover.\(coverURL.pathExtension)"
-                }
-                return coverPath ?? ""
+                guard let file = context.coverURL, let bytes = try? Data(contentsOf: file), !bytes.isEmpty else { return "" }
+                return LocalFileServer.shared.serveMedia(bytes, extension: file.pathExtension, type: mimeType(for: file.path))
             case .audio:
                 return Self.ankiMobileAudioLink(content["audio"] ?? "")
             case .sasayakiAudio:
