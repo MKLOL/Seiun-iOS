@@ -190,6 +190,7 @@ struct PopupView: View {
     var bottomInset: CGFloat = 0
     let coverURL: URL?
     let documentTitle: String?
+    let sentenceAudio: (@MainActor () async -> Data?)?
     var clearSelection: Bool
     var onTextSelected: ((SelectionData) async -> Int?)?
     var onTapOutside: (() -> Void)?
@@ -217,6 +218,7 @@ struct PopupView: View {
         bottomInset: CGFloat = 0,
         coverURL: URL?,
         documentTitle: String?,
+        sentenceAudio: (@MainActor () async -> Data?)? = nil,
         clearSelection: Bool,
         onTextSelected: ((SelectionData) async -> Int?)? = nil,
         onTapOutside: (() -> Void)? = nil,
@@ -237,6 +239,7 @@ struct PopupView: View {
         self.bottomInset = bottomInset
         self.coverURL = coverURL
         self.documentTitle = documentTitle
+        self.sentenceAudio = sentenceAudio
         self.clearSelection = clearSelection
         self.onTextSelected = onTextSelected
         self.onTapOutside = onTapOutside
@@ -434,10 +437,14 @@ struct PopupView: View {
 
     private func mineEntry(content: [String: String], sentence: String) async -> MinedCard {
         var sasayakiAudioData: Data?, lacksSentence = false
-        if AnkiManager.shared.needsSasayakiAudio, let cue = sasayakiCue, let player = sasayakiPlayer, player.hasAudio {
+        if AnkiManager.shared.needsSasayakiAudio, let sentenceAudio {
+            sasayakiAudioData = await sentenceAudio()
+            lacksSentence = sasayakiAudioData == nil
+        } else if AnkiManager.shared.needsSasayakiAudio, let cue = sasayakiCue, let player = sasayakiPlayer, player.hasAudio {
             sasayakiAudioData = await player.cueSentenceAudio(cue, sentence: sentence)
             lacksSentence = sasayakiAudioData == nil
         }
+        guard !Task.isCancelled else { return MinedCard() }
         
         var card = await AnkiManager.shared.addNote(
             content: content,

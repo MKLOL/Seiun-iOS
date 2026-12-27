@@ -178,6 +178,7 @@
 				BookStorage.swift,
 				DictionaryManager.swift,
 				FontManager.swift,
+				JapanesePronunciation.swift,
 				LocalFileServer.swift,
 				LookupEngine.swift,
 				UserConfig.swift,
