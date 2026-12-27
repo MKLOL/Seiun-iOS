@@ -445,6 +445,8 @@ extension BookshelfNavigationUITests {
         XCTAssertFalse(app.buttons["manga-screenshot-button"].exists)
         let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "こんにちは")).firstMatch
         XCTAssertTrue(greeting.waitForExistence(timeout: 10), app.debugDescription)
+        let hint = app.staticTexts["manga-tutorial-swipe-hint"]
+        XCTAssertTrue(hint.waitForExistence(timeout: 5))
         capture(app, "sui-manga-tutorial-reader")
         let wordBubble = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "単語をタップ")).firstMatch
         XCTAssertTrue(wordBubble.waitForExistence(timeout: 5))
@@ -464,6 +466,7 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(translationBubble.waitForExistence(timeout: 10), app.debugDescription)
         let settingsBubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "ふりがなを")).firstMatch
         XCTAssertTrue(settingsBubble.waitForExistence(timeout: 5))
+        XCTAssertTrue(hint.waitForExistence(timeout: 5))
         settingsBubble.tap()
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         capture(app, "seiun-welcome-furigana")
@@ -481,9 +484,13 @@ extension BookshelfNavigationUITests {
         app.webViews.firstMatch.swipeRight()
         let goodbye = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "楽しんでね")).firstMatch
         XCTAssertTrue(goodbye.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(hint.waitForNonExistence(timeout: 5))
         capture(app, "seiun-welcome-finale")
         back.tap()
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
+        let tutorial = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'manga-book-' AND label CONTAINS 'Tutorial'"))
+        XCTAssertTrue(tutorial.firstMatch.waitForExistence(timeout: 10))
+        capture(app, "tutorial-cover")
         XCTAssertTrue(app.hoshiTabButton("Podcasts").exists, "The reader's own recordings need no library account.")
         XCTAssertFalse(app.buttons["Sync now"].exists)
     }

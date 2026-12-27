@@ -696,7 +696,7 @@ def export(out, *, svg_only=False, size=None):
     save_square(master, out / "Seiun.png", SIZE)
     catalog = out / "ios/Assets.xcassets"
     save_square(master, catalog / "AppIcon.appiconset/Seiun1024.png", 1024)
-    save_square(master, catalog / "SeiunMark.imageset/SeiunMark.png", 240)
+    save_square(master, catalog / "SeiunMark.imageset/SeiunMark.png", 640)
 
     # The existing Android adaptive launcher shows the central 72dp of 108dp.
     # Continue the sky into the outer area so shifting the icon reveals no seam.

@@ -867,8 +867,17 @@ struct MangaReaderView: View {
         return max(safeTop, topBarBottom - geometry.frame(in: .global).minY) + 8
     }
 
+    private var showTutorialSwipeHint: Bool {
+        guard model.isWelcomeManga, model.isReady, pageNavigationEnabled,
+              model.popups.isEmpty, !controller.isZoomedOrScrollable else { return false }
+        return MangaStatisticsView.visiblePage(index: model.pageIndex, count: model.pageCount,
+                                               twoPage: model.twoPageActive) < model.pageCount
+    }
+
     private var bottomBar: some View {
-        HStack {
+        // The tutorial controls can sit over white artwork or a completely black margin.
+        let material: Material = model.isWelcomeManga ? .thick : .ultraThin
+        return HStack {
             Spacer()
             if !focusMode, !pageIndicator.isEmpty {
                 Text(pageIndicator)
@@ -877,7 +886,7 @@ struct MangaReaderView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(material, in: Capsule())
                     // Focus mode is entered from the capsule only; the rest of the strip
                     // stays tap-transparent so bottom-of-page bubbles remain revealable.
                     // Exiting focus mode happens by tapping empty artwork (onTapOutside).
@@ -885,6 +894,16 @@ struct MangaReaderView: View {
                     .onTapGesture {
                         withAnimation(.default.speed(2)) { focusMode.toggle() }
                     }
+                if showTutorialSwipeHint {
+                    Text("Swipe right \(Image(systemName: "arrow.right"))")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(material, in: Capsule())
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Swipe right for the next page")
+                        .accessibilityIdentifier("manga-tutorial-swipe-hint")
+                }
             }
             Spacer()
         }

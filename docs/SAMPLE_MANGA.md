@@ -1,10 +1,10 @@
 # Seiun Welcome
 
-**Seiun Welcome** appears automatically in Books, just as **Welcome to Seiun** appears in Podcasts and Video. Each sample stays deleted if you remove it. Tap the manga cover to resume, or choose **Books → + → Seiun Welcome · 3 pages** to restore it or start again at page 1. You can also choose **Read sample manga** during setup.
+**Seiun Welcome** appears automatically in Books, just as **Welcome to Seiun** appears in Podcasts and Video. Each sample stays deleted if you remove it. Tap the Seiun logo marked **Tutorial** to resume, or choose **Books → + → Seiun Welcome · 3 pages** to restore it or start again at page 1. You can also choose **Read sample manga** during setup.
 
 The automatic installation leaves your current book first in Recent. The bundled manga stays on this device and has its own local bookmark. Importing the same archive through Files creates a separate book that can sync normally.
 
-The three 2880 × 4160 pages use vertical Japanese on white panels, with columns ordered from right to left inside each bubble. Read the middle row of page 2 from left to right, starting with Narwhy. The small glossary supplements lookups in this comic only. A complete match from an enabled general dictionary takes precedence. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
+The three 2880 × 4160 pages use vertical Japanese on white panels, with columns ordered from right to left inside each bubble. Read the middle row of page 2 from left to right, starting with Narwhy. The arrow beside the page count shows which way to swipe. It disappears on the last page and while you’re zoomed in. The small glossary supplements lookups in this comic only. A complete match from an enabled general dictionary takes precedence. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
 
 1. Tap Pandica’s speech bubble on page 1 and tap either character of 単語. The printed example is an iOS dictionary card. To use the real + button, first choose an Anki deck and note type.
 2. Swipe right. On page 2, reveal Narwhy’s settings bubble, then try the bottom bubble and tap **EN** for Manatoto’s English translation.
@@ -12,7 +12,7 @@ The three 2880 × 4160 pages use vertical Japanese on white panels, with columns
 
 ## Text and lesson controls
 
-Only Narwhy’s settings bubble has furigana, both in the artwork and when revealed. The other seven bubbles stay plain even if the reader normally shows furigana. Ordinary imports still follow the reader’s settings. Two blocks have special behavior in [FirstLaunchSetup.swift](../Features/Setup/FirstLaunchSetup.swift). Block IDs count from zero in the original Mokuro file, even in a spread.
+When you tap a bubble, its text switches to your usual manga reader font. Only Narwhy’s settings bubble has furigana, both in the artwork and when revealed. The other seven bubbles stay plain even if the reader normally shows furigana. Ordinary imports still follow the reader’s settings. Two blocks have special behavior in [FirstLaunchSetup.swift](../Features/Setup/FirstLaunchSetup.swift). Block IDs count from zero in the original Mokuro file, even in a spread.
 
 | Block | Behavior |
 | --- | --- |

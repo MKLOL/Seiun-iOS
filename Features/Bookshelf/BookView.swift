@@ -64,45 +64,70 @@ struct BookCover: View {
         }
     }
     
-    private var cover: some View {
-        VStack(spacing: progress == nil ? 0 : 3) {
+    // The installed sample has its own shelf art. A Files import keeps its original cover.
+    var showsTutorialCover: Bool {
+        book.resolvedContentType == .mokuro && book.title == "Seiun Welcome" && book.id == WelcomeManga.registeredID
+    }
+
+    @ViewBuilder private var artwork: some View {
+        if showsTutorialCover {
+            Color(red: 2 / 255, green: 9 / 255, blue: 30 / 255)
+                .aspectRatio(coverAspectRatio, contentMode: .fit)
+                .overlay {
+                    GeometryReader { frame in
+                        VStack(spacing: 0) {
+                            Image("SeiunMark")
+                                .resizable()
+                                .frame(width: frame.size.width, height: frame.size.width)
+                                .accessibilityHidden(true)
+                            Text("Tutorial")
+                                .font(.system(size: frame.size.width * 0.15, weight: .bold, design: .serif))
+                                .foregroundStyle(Color(red: 1, green: 0.96, blue: 0.89))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                }
+        } else {
             CoverImage(url: book.coverURL, maxPixelSize: 768) { image in
-                // Fill the book shape instead of stretching an image of another shape, centred
-                // as on Android; taps stay inside the shape, not on the cropped overflow.
                 Color.clear
                     .aspectRatio(coverAspectRatio, contentMode: .fit)
                     .overlay { image.resizable().scaledToFill() }
-                    .clipShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
             } placeholder: {
-                RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous)
-                    .fill(Color.gray.opacity(0.3))
+                Color.gray.opacity(0.3)
                     .aspectRatio(coverAspectRatio, contentMode: .fit)
             }
-            .overlay(alignment: .topTrailing) {
-                if isSelected {
-                    checkmark(color: .blue)
-                        .padding(6)
+        }
+    }
+
+    private var cover: some View {
+        VStack(spacing: progress == nil ? 0 : 3) {
+            artwork
+                .clipShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if isSelected {
+                        checkmark(color: .blue)
+                            .padding(6)
+                    }
                 }
-            }
-            .overlay(alignment: .topLeading) {
-                if hasPretranslations && AiChatSettingsStore.shared.canTranslate {
-                    Image(systemName: "translate")
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(5)
-                        .background(.regularMaterial, in: Circle())
-                        .padding(6)
-                        .accessibilityLabel("Offline translations available")
-                        .accessibilityIdentifier("book-pretranslation-badge")
+                .overlay(alignment: .topLeading) {
+                    if hasPretranslations && AiChatSettingsStore.shared.canTranslate {
+                        Image(systemName: "translate")
+                            .font(.system(size: 14, weight: .semibold))
+                            .padding(5)
+                            .background(.regularMaterial, in: Circle())
+                            .padding(6)
+                            .accessibilityLabel("Offline translations available")
+                            .accessibilityIdentifier("book-pretranslation-badge")
+                    }
                 }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !isSelected, let progress, progress >= 0.999 {
-                    checkmark(color: .gray)
-                        .padding(6)
+                .overlay(alignment: .bottomTrailing) {
+                    if !isSelected, let progress, progress >= 0.999 {
+                        checkmark(color: .gray)
+                            .padding(6)
+                    }
                 }
-            }
-            
+
             if let progress {
                 HStack(spacing: 8) {
                     ProgressView(value: progress.isFinite ? min(1, max(0, progress)) : 0)

@@ -355,14 +355,8 @@ nonisolated enum MangaPageHtml {
           background: #ffd400;
           mix-blend-mode: multiply;
         }
-        /* Match the printed tutorial. Its short columns are centered independently.
-           The single furigana lesson keeps the wider ruby spacing below. */
-        .welcome-page .ocr-box.vertical {
-          font-family: 'Hiragino Sans', sans-serif;
-          font-weight: 500;
-          text-align: center;
-        }
-        .welcome-page .ocr-box.revealed { color: #15172b; }
+        /* Align the short columns with the print, keeping the reader’s lookup typeface. */
+        .welcome-page .ocr-box.vertical { text-align: center; }
         /* WebKit includes the reading in the column width. A second right inset
            shifts the narrow lesson's base glyphs left of the printed lettering. */
         .welcome-page .ocr-box.vertical.has-furigana { padding: 0.15em; }

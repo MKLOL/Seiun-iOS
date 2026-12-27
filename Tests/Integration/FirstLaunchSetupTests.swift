@@ -104,12 +104,15 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         try manga.write(to: source)
         let other = try await MokuroImportWorker.shared.importBundle(from: source, booksDirectory: books)
         XCTAssertEqual(sample.title, other.title)
+        XCTAssertTrue(BookCover(book: stored).showsTutorialCover)
+        XCTAssertFalse(BookCover(book: other).showsTutorialCover)
         XCTAssertNotEqual(sample.id, other.id)
         XCTAssertEqual(syncId(for: other), deriveSyncId(other.title))
         var legacy = stored
         legacy.isBundledSample = nil
         legacy.syncId = deriveSyncId(legacy.title)
         XCTAssertNil(syncId(for: legacy))
+        XCTAssertTrue(BookCover(book: legacy).showsTutorialCover)
         let replay = try await install()
         XCTAssertEqual(replay.id, sample.id)
         try FileManager.default.removeItem(at: root)
@@ -119,6 +122,7 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         let restored = try await install()
         XCTAssertNotEqual(restored.id, sample.id)
         XCTAssertNotEqual(restored.id, other.id)
+        XCTAssertTrue(BookCover(book: restored).showsTutorialCover)
         XCTAssertNil(syncId(for: restored))
     }
 

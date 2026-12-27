@@ -668,6 +668,18 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         var settings = config(copy: true, furigana: false)
         settings.welcomeManga = true
         settings.showTranslationButton = false
+        // Compare actual revealed type, including inherited defaults, on the same page.
+        let revealedStyle = """
+        (() => {
+          const box = document.querySelector('[data-hoshi-block="p1b0"]');
+          box.classList.add('revealed');
+          const style = getComputedStyle(box.querySelector('p'));
+          const type = [style.fontFamily, style.fontWeight, style.color];
+          box.classList.remove('revealed');
+          return type;
+        })()
+        """
+        var tutorialType: [String]?
         for page in pages {
             let html = await cache.htmlFor(page: page, config: settings)
             XCTAssertFalse(html.contains("tutorial-heading"))
@@ -687,6 +699,9 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             shot.name = "Seiun Welcome page \(page.index + 1)"
             shot.lifetime = .keepAlways
             add(shot)
+            if page.index == 1 {
+                tutorialType = try await browser.web.evaluateJavaScript(revealedStyle) as? [String]
+            }
             try await checkWelcomePlacement(in: browser)
             let hiddenExamples = try await browser.web.evaluateJavaScript("""
             (() => {
@@ -730,6 +745,8 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         // The same cached source must inherit the reader’s choices on an ordinary import.
         settings.welcomeManga = false
         try await load(await cache.htmlFor(page: pages[1], config: settings), in: browser)
+        let readerType = try await browser.web.evaluateJavaScript(revealedStyle) as? [String]
+        XCTAssertEqual(try XCTUnwrap(tutorialType), try XCTUnwrap(readerType))
         let plain = try await browser.web.evaluateJavaScript("document.querySelectorAll('ruby, .ocr-lesson-btn').length")
         XCTAssertEqual(plain as? Int, 0)
         settings.showFurigana = true
