@@ -77,6 +77,25 @@ nonisolated final class PodcastParityTests: XCTestCase {
         XCTAssertTrue(edited.catalogue.episodes.isEmpty)
         XCTAssertEqual(files.validatedAccount, current, "An unvalidated edit must not remove the old account's marker or files.")
     }
+    @MainActor func testCatalogueFromBeforeReconnectingTheSameTokenIsIgnored() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = PodcastFiles(root: root)
+        var config = HttpSyncConfig(baseURL: "https://fixture.test", token: "fixture")
+        files.validatedAccount = config.account
+        let api = SuspendedPodcastAPI()
+        let store = PodcastStore(files: files, api: api, configuration: { config })
+        store.setVisible(true)
+        let refresh = Task { await store.refresh() }
+        await api.waitUntilRequested()
+        config = HttpSyncConfig(baseURL: config.baseURL, token: config.token, generation: 2)
+        await api.complete(PodcastCatalogue(episodes: [episode()]))
+        await refresh.value
+        XCTAssertTrue(store.catalogue.episodes.isEmpty)
+        XCTAssertTrue(files.load(config.account).episodes.isEmpty)
+        XCTAssertFalse(store.loading)
+    }
+
     @MainActor func testHiddenScreenRejectsLateCatalogueTelemetry() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -27,6 +27,7 @@ import Observation
     private let library: LocalPodcastLibrary
     private let selectedStore: @MainActor () -> Source
     private var cloudGeneration = 0
+    private var listingGeneration: UInt64 = 0
     @ObservationIgnored private var accountObserver: AnyCancellable?
     private static let iCloud = ICloudRecordingBackup()
     /// Whose backup `remote` describes. Connecting or leaving an account changes it.
@@ -39,7 +40,7 @@ import Observation
         selectedStore = source ?? {
             let config = HttpSyncSettingsStore.shared.currentConfig()
             if config.isConfigured {
-                return (BookSyncRecordingBackup(config: config), .library, PodcastRules.account(baseURL: config.baseURL, token: config.token))
+                return (BookSyncRecordingBackup(config: config), .library, config.account + ":" + String(config.generation))
             }
             return (Self.iCloud, .iCloud, "icloud")
         }
@@ -95,18 +96,24 @@ import Observation
     func refresh() async {
         let current = source()
         adopt(current)
+        // An older listing can finish after a pull-to-refresh, upload or removal.
+        listingGeneration &+= 1
+        let version = listingGeneration
+        func isCurrent() -> Bool {
+            !Task.isCancelled && listingGeneration == version && source().scope == current.scope
+        }
         do {
             let entries = try await current.store.list()
-            guard source().scope == current.scope else { return }
+            guard isCurrent() else { return }
             remote = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             listError = nil
         } catch is CancellationError {
         } catch RecordingBackupError.signedOut {
             // A reader who is not using iCloud simply has no backups; say so only when they ask for one.
-            guard source().scope == current.scope else { return }
+            guard isCurrent() else { return }
             remote = [:]; listError = nil
         } catch {
-            guard source().scope == current.scope else { return }
+            guard isCurrent() else { return }
             listError = Self.message(error, current.destination)
         }
     }
@@ -123,6 +130,7 @@ import Observation
                 Task { @MainActor in self.report(id, token: token, .uploading(fraction)) }
             }
             guard source().scope == current.scope, tasks[id]?.token == token else { return }
+            listingGeneration &+= 1
             remote[id] = RecordingBackupEntry(meta: meta, audioBytes: size, transcriptHash: transcript.map(RecordingBackupCoding.hash))
         }
     }
@@ -168,6 +176,7 @@ import Observation
         run(id, .removing, current) { [self] token in
             try await current.store.delete(id)
             guard source().scope == current.scope, tasks[id]?.token == token else { return }
+            listingGeneration &+= 1
             remote[id] = nil
         }
     }

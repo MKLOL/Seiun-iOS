@@ -52,7 +52,7 @@ import Foundation
 
     /// Owned by the shell's task, so editing credentials cancels the old validation loop.
     func monitorAccess() async {
-        let config = configuration(), id = configID
+        let id = configID
         if selectedConfigID != id {
             generation += 1
             cancelRefresh()
@@ -64,9 +64,11 @@ import Foundation
         guard !id.isEmpty else { invalidate(); return }
         var validatedInSession = false
         while !Task.isCancelled {
+            let config = configuration()
+            guard id == configID else { return }
             do {
                 let accepted = try await api.access(config: config)
-                guard !Task.isCancelled, id == configID else { return }
+                guard !Task.isCancelled, config == configuration() else { continue }
                 if accepted {
                     if !validatedInSession || account != id {
                         files.validatedAccount = id
@@ -77,7 +79,7 @@ import Foundation
                     if account != id { account = id; catalogue = files.load(id); savedListing = nil }
                 } else { validatedInSession = false; invalidate() }
             } catch {
-                guard !Task.isCancelled, id == configID else { return }
+                guard !Task.isCancelled, config == configuration() else { continue }
                 handle(error)
                 HttpSyncSettingsStore.shared.rejectIfUnauthorized((error as? PodcastHTTPError)?.status, for: config)
             }
@@ -98,7 +100,7 @@ import Foundation
         let task = Task { [self] in
             do {
                 let fresh = try await api.catalogue(config: config)
-                guard !Task.isCancelled, self.account == account, configID == account, generation == version,
+                guard !Task.isCancelled, self.account == account, configuration() == config, generation == version,
                       screenVisible, screenGeneration == screenVersion else { return }
                 // Save only a successful listing; a failed refresh never replaces the offline cache.
                 if let savedListing, savedListing.account == account, savedListing.listing.sameListing(as: fresh) {
@@ -110,7 +112,7 @@ import Foundation
                 receivedUptime = ProcessInfo.processInfo.systemUptime
                 error = nil; revision += 1
             } catch {
-                guard !Task.isCancelled, self.account == account, generation == version,
+                guard !Task.isCancelled, self.account == account, configuration() == config, generation == version,
                       screenVisible, screenGeneration == screenVersion else { return }
                 clearLiveStatus(); handle(error)
             }
@@ -121,17 +123,16 @@ import Foundation
     }
     func prepare(_ episode: PodcastEpisode) async {
         guard let account, enabled, PodcastRules.validID(episode.id), !preparing.contains(episode.id), !episode.needsAdministrator(maxFailures: catalogue.maxFailures) else { return }
-        let version = generation
+        let version = generation, config = configuration()
         preparing.insert(episode.id)
         defer { if generation == version { preparing.remove(episode.id) } }
         do {
-            let config = configuration()
             let updated = try await api.prepare(config: config, id: episode.id)
-            guard self.account == account, configID == account, generation == version else { return }
+            guard self.account == account, configuration() == config, generation == version else { return }
             if let index = catalogue.episodes.firstIndex(where: { $0.id == updated.id }) { catalogue.episodes[index] = updated }
             savedListing = nil
             await refresh()
-        } catch { if self.account == account, configID == account, generation == version { handle(error) } }
+        } catch { if self.account == account, configuration() == config, generation == version { handle(error) } }
     }
     func download(_ episode: PodcastEpisode) {
         guard let account, enabled, PodcastRules.validID(episode.id), downloads[episode.id] == nil, !isDownloaded(episode.id) else { return }

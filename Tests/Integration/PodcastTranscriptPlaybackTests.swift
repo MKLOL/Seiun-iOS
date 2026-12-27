@@ -787,6 +787,33 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertNil(remaining)
     }
 
+    func testRecordingRestoreRejectsAReplacedOrDeletedTranscriptUntilRefresh() async throws {
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let id = String(repeating: "a", count: 64)
+        let meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let key = BookSyncRecordingBackup.transcriptKey(id)
+        await kv.seed(BookSyncRecordingBackup.metaKey(id), try RecordingBackupCoding.encode(meta))
+        await kv.seed(BookSyncRecordingBackup.audioKey(id, "wav"), Self.silentWAV(seconds: 5))
+        await kv.seed(key, Data("first".utf8))
+        let listing = try await store.list()
+        let original = try XCTUnwrap(listing.first)
+        await kv.seed(key, Data("second".utf8))
+        do {
+            _ = try await store.transcript(original)
+            XCTFail("The reader selected an earlier copy.")
+        } catch let error as RecordingBackupError { XCTAssertEqual(error, .changed) }
+        let refreshed = try await store.list()
+        let replacement = try XCTUnwrap(refreshed.first)
+        let data = try await store.transcript(replacement)
+        XCTAssertEqual(data, Data("second".utf8))
+        try await kv.delete(key: key)
+        do {
+            _ = try await store.transcript(replacement)
+            XCTFail("A missing transcript cannot silently turn into a successful restore.")
+        } catch let error as RecordingBackupError { XCTAssertEqual(error, .changed) }
+    }
+
     @MainActor func testRecordingBackupListsOnlyCompleteRecordingsAndReportsFailures() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -968,6 +995,28 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         }
         meta.durationSeconds = 1e30
         XCTAssertFalse(meta.isUsable, "Reject durations too large for the playback timeline.")
+    }
+
+    @MainActor func testOldRecordingListingCannotHideANewBackup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let id = try await library.importAudio(from: source).id
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let backups = LocalPodcastBackups(library: library) { (store, .library, "one") }
+        await kv.pauseNextListing()
+        let stale = Task { await backups.refresh() }
+        while !(await kv.listingPaused) { await Task.yield() }
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.status(id), .backedUp)
+        await kv.resumeListing()
+        await stale.value
+        XCTAssertEqual(backups.status(id), .backedUp)
     }
 
     @MainActor func testBackupRejectsTruncatedAudioAndAccountChangesDuringDownload() async throws {
@@ -1164,10 +1213,20 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
         await downloadHandler?()
         return .init(contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash(body))
     }
+    private var shouldPauseListing = false
+    private var listing: CheckedContinuation<Void, Never>?
+    var listingPaused: Bool { listing != nil }
+    func pauseNextListing() { shouldPauseListing = true }
+    func resumeListing() { listing?.resume(); listing = nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
         try check(nil)
-        return .init(keys: bodies.filter { $0.key.hasPrefix(prefix ?? "") }
+        let snapshot = HttpSyncKvList(keys: bodies.filter { $0.key.hasPrefix(prefix ?? "") }
             .map { .init(key: $0.key, lastModified: "", etag: RecordingBackupCoding.hash($0.value), size: $0.value.count) })
+        if shouldPauseListing {
+            shouldPauseListing = false
+            await withCheckedContinuation { listing = $0 }
+        }
+        return snapshot
     }
     func delete(key: String) async throws {
         try check(key)

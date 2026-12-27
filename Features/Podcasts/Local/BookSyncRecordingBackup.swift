@@ -143,8 +143,14 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
     }
 
     private func transcript(_ entry: RecordingBackupEntry, _ transport: any HttpSyncKvTransport) async throws -> Data? {
-        guard entry.transcriptHash != nil else { return nil }
-        return try await transport.getBounded(key: Self.transcriptKey(entry.id), maxBytes: PodcastTranscript.maximumBytes)?.body
+        guard let expected = entry.transcriptHash else { return nil }
+        // The user chose the copy in the listing. A second device may have replaced
+        // it or removed it while the (much larger) recording was downloading.
+        guard let fetched = try await transport.getBounded(key: Self.transcriptKey(entry.id), maxBytes: PodcastTranscript.maximumBytes),
+              expected == "unknown" || expected == RecordingBackupCoding.hash(fetched.body) else {
+            throw RecordingBackupError.changed
+        }
+        return fetched.body
     }
 
     func delete(_ id: String) async throws {
