@@ -583,7 +583,7 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
                 let script = """
                 (() => {
                     const mine = document.querySelector('.mine-button'), audio = document.querySelector('.audio-button');
-                    return document.body.innerText.includes('cat') && (\(condition));
+                    return document.body.innerText.includes('cat') && Boolean(\(condition));
                 })()
                 """
                 for _ in 0..<100 {
