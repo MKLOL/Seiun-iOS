@@ -18,6 +18,72 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     － 学校(がっこう)へ行く
     """
 
+    func testDisplaySizeUsesPixelAspectBeforeApplyingRotationOrReflection() {
+        let encoded = CGSize(width: 1280, height: 720)
+        func display(_ orientation: VLCMediaOrientation, _ width: UInt32, _ height: UInt32) -> CGSize {
+            VideoDisplayGeometry(pixels: encoded, orientation: orientation, pixelWidth: width, pixelHeight: height).size
+        }
+        for orientation: VLCMediaOrientation in [.topLeft, .topRight, .bottomLeft, .bottomRight] {
+            XCTAssertEqual(display(orientation, 1, 1), encoded)
+            XCTAssertEqual(display(orientation, 3, 4), CGSize(width: 960, height: 720))
+        }
+        for orientation: VLCMediaOrientation in [.leftTop, .leftBottom, .rightTop, .rightBottom] {
+            XCTAssertEqual(display(orientation, 1, 1), CGSize(width: 720, height: 1280))
+            XCTAssertEqual(display(orientation, 3, 4), CGSize(width: 720, height: 960))
+        }
+        XCTAssertEqual(display(.topLeft, 0, 1), encoded)
+        XCTAssertEqual(display(.rightTop, 1, 0), CGSize(width: 720, height: 1280))
+        XCTAssertEqual(display(.topLeft, 4, 3).width, 1280.0 * 4 / 3, accuracy: 0.001)
+    }
+
+    func testOnlyRotatedAnamorphicVideoNeedsRendererCorrection() {
+        let pixels = CGSize(width: 1280, height: 720)
+        func scale(_ orientation: VLCMediaOrientation, _ width: UInt32, _ height: UInt32) -> CGSize {
+            VideoDisplayGeometry(pixels: pixels, orientation: orientation, pixelWidth: width, pixelHeight: height).rendererScale
+        }
+        let identity = CGSize(width: 1, height: 1)
+        XCTAssertEqual(scale(.bottomRight, 3, 4), identity)
+        XCTAssertEqual(scale(.rightBottom, 1, 1), identity)
+        XCTAssertEqual(scale(.leftTop, 1, 0), identity)
+        XCTAssertEqual(scale(.leftBottom, 3, 4), CGSize(width: 16.0 / 9, height: 1))
+        XCTAssertEqual(scale(.rightTop, 4, 3), CGSize(width: 1, height: 16.0 / 9))
+    }
+
+    func testBarDetectionMapsRawSnapshotIntoDisplayedVideo() {
+        let source = PictureCrop(x: 0.25, y: 0.125, width: 0.625, height: 0.5)
+        let cases: [(VLCMediaOrientation, Double, Double, Double, Double)] = [
+            (.topLeft, 0.25, 0.125, 0.625, 0.5),
+            (.topRight, 0.125, 0.125, 0.625, 0.5),
+            (.bottomLeft, 0.25, 0.375, 0.625, 0.5),
+            (.bottomRight, 0.125, 0.375, 0.625, 0.5),
+            (.leftTop, 0.125, 0.25, 0.5, 0.625),
+            (.leftBottom, 0.125, 0.125, 0.5, 0.625),
+            (.rightTop, 0.375, 0.25, 0.5, 0.625),
+            (.rightBottom, 0.375, 0.125, 0.5, 0.625)
+        ]
+        for (orientation, x, y, w, h) in cases {
+            let geometry = VideoDisplayGeometry(pixels: CGSize(width: 1280, height: 720),
+                                                orientation: orientation, pixelWidth: 3, pixelHeight: 4)
+            XCTAssertEqual(geometry.displayCrop(source), PictureCrop(x: x, y: y, width: w, height: h))
+            XCTAssertEqual(geometry.displayCrop(.full), .full)
+        }
+    }
+
+    func testRotatedVideoFitsWindowAndCropsInDisplayCoordinates() {
+        let frame = VideoDisplayGeometry(pixels: CGSize(width: 1280, height: 720),
+                                         orientation: .leftBottom, pixelWidth: 3, pixelHeight: 4).size
+        let portrait = CGSize(width: 600, height: 800)
+        let fitted = PictureLayout.fit(frame: frame, crop: .full, zoom: 1, in: portrait)
+        XCTAssertEqual(fitted.visible, CGRect(origin: .zero, size: portrait))
+        let window = CGSize(width: 1200, height: 600)
+        let wide = PictureLayout.fit(frame: frame, crop: .full, zoom: 1, in: window)
+        XCTAssertEqual(wide.visible, CGRect(x: 375, y: 0, width: 450, height: 600))
+        let crop = PictureCrop.aspect(4.0 / 3.0, frame: frame)
+        let cropped = PictureLayout.fit(frame: frame, crop: crop, zoom: 1, in: window)
+        XCTAssertEqual(cropped.visible, CGRect(x: 200, y: 0, width: 800, height: 600))
+        XCTAssertEqual(cropped.surface.midY, window.height / 2, accuracy: 0.001)
+    }
+
     func testTranslationButtonTracksWidestCueWithoutShrinkingShortLinesTwice() {
         let short = CGRect(x: 0, y: 0, width: 105, height: 66)
         for width: CGFloat in [264, 320, 375, 720, 1200] {

@@ -29,9 +29,11 @@ actor PictureSampler {
         let request = ThumbnailRequest()
         let thumbnailer = VLCMediaThumbnailer(media: media, delegate: request, andVLCLibrary: library.library)
         thumbnailer.snapshotPosition = Float(min(0.98, max(0.02, position)))
-        let width: CGFloat = 480
-        thumbnailer.thumbnailWidth = width
-        thumbnailer.thumbnailHeight = frame.width > 0 && frame.height > 0 ? (width * frame.height / frame.width).rounded() : 270
+        // Bound both dimensions, including portrait and extreme pixel-aspect metadata.
+        let size = frame.width > 0 && frame.height > 0 ? frame : CGSize(width: 16, height: 9)
+        let scale = 480 / max(size.width, size.height)
+        thumbnailer.thumbnailWidth = max(1, (scale * size.width).rounded())
+        thumbnailer.thumbnailHeight = max(1, (scale * size.height).rounded())
         let cancellation = ThumbnailCancellation(thumbnailer: thumbnailer)
         let watchdog = Task {
             try? await Task.sleep(for: timeout)

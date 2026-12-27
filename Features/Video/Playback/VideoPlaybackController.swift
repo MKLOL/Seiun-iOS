@@ -11,6 +11,48 @@ import VLCKit
 import AVFoundation
 import ViewerCore
 
+/// VLC reports encoded pixels. Keep layout, crops and subtitles in square display pixels.
+nonisolated struct VideoDisplayGeometry: Equatable {
+    let size: CGSize
+    let rendererScale: CGSize
+    private let orientation: VLCMediaOrientation
+
+    init(pixels: CGSize, orientation: VLCMediaOrientation = .topLeft,
+         pixelWidth: UInt32 = 1, pixelHeight: UInt32 = 1) {
+        self.orientation = orientation
+        let aspect = pixelWidth > 0 && pixelHeight > 0 ? CGFloat(pixelWidth) / CGFloat(pixelHeight) : 1
+        switch orientation {
+        case .leftTop, .leftBottom, .rightTop, .rightBottom:
+            size = CGSize(width: pixels.height, height: pixels.width * aspect)
+            // The pinned iOS VLC renderer applies pixel aspect to the rotated width.
+            // It belongs to the encoded width (now height). Correct the resulting
+            // bars inside the drawable by the ratio of those two aspect ratios.
+            let factor = aspect * aspect
+            rendererScale = CGSize(width: max(1, 1 / factor), height: max(1, factor))
+        default:
+            size = CGSize(width: pixels.width * aspect, height: pixels.height)
+            rendererScale = CGSize(width: 1, height: 1)
+        }
+    }
+
+    /// Both VLC snapshots and thumbnails use the unrotated source. Their normalized
+    /// bounds need rotation/reflection only. Pixel aspect is already in the layout size.
+    func displayCrop(_ source: PictureCrop) -> PictureCrop {
+        let x = source.x, y = source.y, w = source.width, h = source.height
+        let reflectedX = max(0, 1 - (x + w)), reflectedY = max(0, 1 - (y + h))
+        switch orientation {
+        case .topRight:    return PictureCrop(x: reflectedX, y: y, width: w, height: h)
+        case .bottomLeft:  return PictureCrop(x: x, y: reflectedY, width: w, height: h)
+        case .bottomRight: return PictureCrop(x: reflectedX, y: reflectedY, width: w, height: h)
+        case .leftTop:     return PictureCrop(x: y, y: x, width: h, height: w)
+        case .leftBottom:  return PictureCrop(x: y, y: reflectedX, width: h, height: w)
+        case .rightTop:    return PictureCrop(x: reflectedY, y: x, width: h, height: w)
+        case .rightBottom: return PictureCrop(x: reflectedY, y: reflectedX, width: h, height: w)
+        default:           return source
+        }
+    }
+}
+
 /// One audio track of the open video, as the player's menu lists it.
 nonisolated struct VideoAudioChoice: Identifiable, Equatable, Sendable {
     let id: Int
@@ -157,7 +199,9 @@ final class VideoPlaybackController: NSObject {
     private(set) var isPlaying = false
     private(set) var isOpening = false
     private(set) var hasVideo = false
-    private(set) var videoSize = CGSize.zero
+    private var geometry = VideoDisplayGeometry(pixels: .zero)
+    var videoSize: CGSize { geometry.size }
+    @ObservationIgnored private var measuredVideoPixels: CGSize?
     // VLC output submissions are distinct from compositor-visible frames. Keep both decode
     // and output counters so device logs can separate decoder stalls from rendering stalls.
     /// Decoder counters feed diagnostics and the DEBUG test status only; no view observes them.
@@ -598,9 +642,21 @@ final class VideoPlaybackController: NSObject {
     private func updateVideoSize() {
         // VLC returns zero when its output is temporarily unavailable. Never fit a
         // previously decoded movie to the full viewport just because a query failed.
-        let size = player.videoSize
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
-        if videoSize != size { videoSize = size }
+        let pixels = player.videoSize
+        guard pixels.width.isFinite, pixels.height.isFinite, pixels.width > 0, pixels.height > 0,
+              pixels != measuredVideoPixels else { return }
+        // Track creation can trail the first frame. Retry until selected, then avoid
+        // rebuilding VLC's track list on every playback tick for the same format.
+        let track = player.videoTracks.first(where: \.isSelected)?.video
+        measuredVideoPixels = track == nil ? nil : pixels
+        let next = track.map {
+            VideoDisplayGeometry(pixels: pixels, orientation: $0.orientation,
+                                 pixelWidth: $0.sourceAspectRatio, pixelHeight: $0.sourceAspectRatioDenominator)
+        } ?? VideoDisplayGeometry(pixels: pixels)
+        if geometry != next {
+            geometry = next
+            (player.drawable as? VLCVideoContainer)?.setRendererScale(next.rendererScale)
+        }
     }
 
     private func tick() {
@@ -705,7 +761,7 @@ final class VideoPlaybackController: NSObject {
             // capture depend on these, so they are still learned while quiet, then left alone.
             let videoOut = player.hasVideoOut
             if hasVideo != videoOut { hasVideo = videoOut }
-            if hasVideo, videoSize == .zero { updateVideoSize() }
+            if hasVideo, measuredVideoPixels == nil { updateVideoSize() }
             if duration == 0 {
                 let length = Double(player.media?.length.intValue ?? 0) / 1000
                 if length > 0 { duration = length }
@@ -1166,7 +1222,7 @@ final class VideoPlaybackController: NSObject {
         // The user may have switched movies while VLC was writing the frame.
         guard movie?.id == started else { return }
         guard let scan else { pictureStatus = "Could not read a frame from the video."; return }
-        guard case .picture(let lit) = scan, let detected = PictureCrop.bars(across: [lit]) else {
+        guard case .picture(let lit) = scan, let detected = PictureCrop.bars(across: [lit]).map(geometry.displayCrop) else {
             pictureStatus = "No black bars found in this frame. Try a brighter scene."; return
         }
         setCrop(detected)
@@ -1219,8 +1275,9 @@ final class VideoPlaybackController: NSObject {
             guard let self, let url else { return }
             // Above full HD, a second decoder competing for bandwidth and video buffers can
             // drop frames. Sample the active output instead, without jumping around the file.
-            let usePlayback = self.videoSize.width * self.videoSize.height > 1920 * 1088
-            let sampler = usePlayback ? nil : PictureSampler(url: url, library: SharedVLCLibrary(Self.activeLibrary), frame: self.videoSize)
+            let pixels = self.measuredVideoPixels ?? self.videoSize
+            let usePlayback = pixels.width * pixels.height > 1920 * 1088
+            let sampler = usePlayback ? nil : PictureSampler(url: url, library: SharedVLCLibrary(Self.activeLibrary), frame: pixels)
             var lit: [PictureCrop] = []
             var attempts = 0
             var lastTime: Double?
@@ -1246,7 +1303,7 @@ final class VideoPlaybackController: NSObject {
             guard self.sessionID == session, !Task.isCancelled, let movie = self.movie, let store = self.store,
                   store.state(for: movie).pictureNeverChosen else { return }
             guard !lit.isEmpty else { Diagnostics.record("picture.auto_detect_undecided", ["attempts": .count(attempts)]); return }
-            let bars = PictureCrop.bars(across: lit)
+            let bars = PictureCrop.bars(across: lit).map(self.geometry.displayCrop)
             // Never crop UHD from just one scene when the movie paused or ended early.
             if usePlayback, bars != nil, lit.count < 3 { return }
             self.setCrop(bars ?? .full, automatic: true)
@@ -1264,6 +1321,7 @@ final class VideoPlaybackController: NSObject {
         // Direct UIKit hosts also attach before open() replaces the decoder.
         attachedSurfaceID = videoSurfaceID
         hadAttachedSurface = true
+        if let view = view as? VLCVideoContainer { view.setRendererScale(geometry.rendererScale) }
         if player.drawable as? UIView !== view { player.drawable = view }
     }
     var audioChoices: [VideoAudioChoice] {
@@ -1326,7 +1384,7 @@ final class VideoPlaybackController: NSObject {
         externalAccess = nil
         scopedURL = nil; hasScope = false; isPlaying = false; hasVideo = false; isOpening = false
         externalUnavailable = false; lastExternalCheck = 0; sessionID = UUID()
-        videoSize = .zero
+        geometry = VideoDisplayGeometry(pixels: .zero); measuredVideoPixels = nil
         decodedPictures = 0; displayedPictures = 0; lostPictures = 0; latePictures = 0; decodedAudioBlocks = 0; playedAudioBuffers = 0
         resumeTime = nil; pendingSeek = nil; track = nil; movie = nil; time = 0; duration = 0; error = nil
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
@@ -1347,6 +1405,14 @@ final class VideoPlaybackController: NSObject {
 /// Normalize the direct window view; its nested renderer still owns video aspect and placement.
 final class VLCVideoContainer: UIView {
     private var loggedBounds = CGRect.null
+
+    func setRendererScale(_ scale: CGSize) {
+        let transform = CATransform3DMakeScale(scale.width, scale.height, 1)
+        guard !CATransform3DEqualToTransform(layer.sublayerTransform, transform) else { return }
+        layer.sublayerTransform = transform
+        clipsToBounds = !CATransform3DIsIdentity(transform)
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         Diagnostics.record("surface.window_changed", ["attached": .flag(window != nil), "width": .number(bounds.width), "height": .number(bounds.height)])
