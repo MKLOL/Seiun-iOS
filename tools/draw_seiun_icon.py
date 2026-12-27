@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Draw Seiun from an empty canvas. Python 3 and Pillow are the only requirements.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["numpy>=1.24", "Pillow>=10"]
+# ///
+"""Draw Seiun (星雲) entirely in Python. No image inputs, fonts or project files.
 
-    python3 -m pip install Pillow
-    python3 draw_seiun_icon.py build/seiun-icon --design orbit
-    python3 draw_seiun_icon.py build/book-icon --design book
+    python3 -m pip install numpy Pillow
+    python3 draw_seiun_icon.py
 
-Outputs are opaque and square. The operating system supplies the corner mask.
-No image inputs, fonts, external renderers, network calls or image models.
+Or with uv: uv run draw_seiun_icon.py
+Pass an optional output folder to change the default, Seiun-Icon.
 """
 
 import argparse
@@ -14,16 +17,77 @@ import math
 import random
 from pathlib import Path
 
-from PIL import Image, ImageColor, ImageDraw
+import numpy as np
+from PIL import Image, ImageDraw, ImageChops
 
-# Coordinates use a 1024-unit grid. The large master keeps the contours
-# smooth when exported to all of the smaller display sizes.
+# The pen uses a 1024-unit grid at triple resolution for smooth edges.
 S = 3
 SIZE = S * 1024
-INK = "#101944"
-PAPER = "#fff5db"
-GOLD = "#ffc04e"
-PEACH = "#d95a35"
+INK = "#050f2b"
+PAPER = "#fff4e2"
+BRONZE = "#94531d"
+SEED = 8231  # Change this for a different field of clouds and stars.
+
+
+def noise(rng, shape, cells, falloff, levels):
+    """Smooth value noise with finer and finer detail in successive octaves."""
+    out = np.zeros((shape, shape), dtype=np.float32)
+    for level in range(levels):
+        n = cells * 2**level
+        grid = rng.standard_normal((n, n), dtype=np.float32)
+        resized = Image.fromarray(grid).resize((shape, shape), Image.Resampling.BICUBIC)
+        out += np.asarray(resized) * falloff**level
+    return out
+
+
+def nebula():
+    """Twisted filaments of gas seen through patches of dark dust."""
+    rng = np.random.default_rng(SEED)
+    side = 1536
+    axis = (np.arange(side, dtype=np.float32) + 0.5) * (1024 / side) - 512
+    along = (axis - axis[:, None]) * 0.707107
+    across = (axis + axis[:, None]) * 0.707107
+
+    def bell(x, radius):
+        return np.exp(-0.5 * (x / radius) ** 2)
+
+    def cloud(scale, decay=0.63, octaves=7):
+        return noise(rng, side, scale, decay, octaves)
+
+    # Displace the fine structure with a broad current. A remapped noise
+    # field makes the small knots follow the flow of the larger clouds.
+    curls = cloud(9)
+    swirls = cloud(12)
+    grid = np.arange(side, dtype=np.float32)
+    u = np.int32(grid + curls * 34) % side
+    v = np.int32(grid[:, None] + swirls * 27) % side
+    folds = cloud(10, 0.6)[v, u]
+    dust = cloud(55, 0.69, 5)
+    mist = cloud(20, 0.71)
+    x = across - 0.042 * along + 2 + 16 * np.sin(0.022 * along)
+    w = x + 21 * curls + 10 * folds + 3 * dust
+    halo = bell(w, 126)
+    knots = bell(along - 496, 70) + bell(along + 475, 73)
+    dark = 1 - 0.72 * bell(w - 57 + 17 * swirls, 16)
+    density = np.maximum(0.08, 1 + 0.19 * folds + 0.22 * mist + 0.13 * dust)
+    blue = (
+        0.25 * halo
+        + 0.31 * bell(w, 51)
+        + 0.22 * bell(w + swirls * 14 + 106, 27)
+        + 0.21 * bell(w - 97 - 10 * folds, 29)
+    )
+    blue *= density * dark
+    purple = (0.19 + 1.01 * knots) * bell(w + 9 * folds, 36) * np.clip(0.83 + 0.18 * mist, 0, 1.5)
+    purple += 0.46 * bell(w - 69 + swirls * 11, 19) * density * knots
+    filament = bell(w + 12 * swirls + 6 * folds, 9)
+    light = knots * (0.49 * filament + 0.34 * bell(w, 19)) * density
+    light += 0.12 * halo * np.maximum(0, dust)
+    channels = []
+    for dark_sky, gas, violet, hot in [(2, 17, 113, 103), (9, 92, 32, 129), (30, 216, 124, 92)]:
+        color = dark_sky + gas * blue + violet * purple + hot * light
+        color += 0.58 * rng.standard_normal(color.shape, dtype=np.float32)
+        channels.append(np.clip(color, 0, 255).astype("uint8"))
+    return Image.fromarray(np.stack(channels, axis=2)).resize((SIZE, SIZE), Image.Resampling.BICUBIC)
 
 
 def curve(points):
@@ -45,17 +109,6 @@ def curve(points):
                     )
                 )
     return out
-
-
-def gradient(stops):
-    strip = Image.new("RGB", (1, SIZE))
-    for (a, low), (b, high) in zip(stops, stops[1:]):
-        c0, c1 = ImageColor.getrgb(low), ImageColor.getrgb(high)
-        for i in range(round(a * SIZE), round(b * SIZE)):
-            f = (i / SIZE - a) / (b - a)
-            color = tuple(round(u + (v - u) * f) for u, v in zip(c0, c1))
-            strip.putpixel((0, i), color)
-    return strip.resize((SIZE, SIZE))
 
 
 class Drawing:
@@ -93,45 +146,9 @@ class Drawing:
         )
 
 
-def kanji(image, char, x, y, width, height, color=INK, slant=0):
-    # Block lettering on a 100 unit em. Each gap stays open in a small icon.
+def kana(image, char, x, y, size, color=BRONZE):
     def warp(u, v):
-        return x + width * u / 100, y + height * v / 100 + slant * (u - 50) / 100
-
-    d = Drawing(image, warp)
-
-    def line(w, *p):
-        d.stroke(color, w * height / 100, *p)
-
-    if char == "星":
-        # 日
-        line(8.8, (17, 34), (17, 5), (83, 5), (83, 34), (17, 34))
-        line(10, (17, 6), (17, 33))
-        line(10, (83, 6), (83, 33))
-        line(7, (18, 19.5), (82, 19.5))
-        # 生
-        line(10.5, (24, 49), (21, 57, 16, 63, 8, 69))
-        line(9, (22, 56), (89, 56))
-        line(8.5, (25, 74), (84, 74))
-        line(11, (52, 49), (52, 92))
-        line(10, (7, 93), (94, 93))
-    elif char == "雲":
-        line(8, (15, 5), (85, 5))
-        line(9.3, (8, 38), (8, 20), (92, 20), (92, 38))
-        line(10, (50, 7), (50, 46))
-        for start in [22, 64]:
-            for row in [32, 44]:
-                line(6.8, (start, row), (start + 14, row))
-        line(8, (16, 58), (84, 58))
-        line(8.5, (6, 72), (94, 72))
-        line(9.6, (40, 73), (27, 93))
-        line(9.3, (13, 94), (38, 94, 66, 92, 84, 90))
-        line(9.6, (76, 84), (83, 87, 87, 91, 90, 96))
-
-
-def kana(image, char, x, y, size, color=PEACH, slant=0):
-    def warp(u, v):
-        return x + size * u / 100, y + size * v / 100 + slant * (u - 50) / 100
+        return x + size * u / 100, y + size * v / 100
 
     d = Drawing(image, warp)
 
@@ -160,180 +177,243 @@ def kana(image, char, x, y, size, color=PEACH, slant=0):
         )
 
 
-def title(image, x, y, w, h, ruby_size, gap, ink=INK, accent=PEACH, slant=0):
-    for i, (char, readings) in enumerate([("星", "せい"), ("雲", "うん")]):
-        u = x + i * (w + gap)
-        dy = slant if not i else -slant
-        kanji(image, char, u, y, w, h, ink, dy)
-        for j, reading in enumerate(readings):
-            offset = (j - 0.5) * 1.39 * ruby_size
-            kana(
-                image,
-                reading,
-                u + w / 2 + offset - ruby_size / 2,
-                y - ruby_size - 20 + dy * offset / w,
-                ruby_size,
-                accent,
-                dy * ruby_size / w,
+def lettering(img):
+    """Vertical Mincho lettering. Each of the two kanji has its own local grid."""
+
+    def bar(pen, left, y, right, height=14, tip=20):
+        # The triangular terminal is a little taller on a long pen stroke.
+        k = right - tip * 1.24
+        pen.fill(
+            INK,
+            (left, y - 2),
+            (left + 12, y, left + 26, y, left + 44, y),
+            (k - tip * 0.72, y),
+            (k - 4, y - tip + 3),
+            (k - 1, y - tip - 1, k + 3, y - tip - 1, k + 7, y - tip + 2),
+            (right - 1, y + height - 6),
+            (right + 4, y + height, right, y + height, right - 8, y + height),
+            (left + 43, y + height),
+            (left + 20, y + height, left + 17, y + height + 1, left + 8, y + height + 3),
+        )
+
+    # 星 = 日 over 生.
+    a = Drawing(img, lambda x, y: (338 + x, 213 + y * 0.979))
+    a.fill(
+        INK,
+        (50, 0),
+        (88, 12),
+        (209, 12),
+        (224, 0),
+        (231, -5, 234, -2, 242, 3),
+        (260, 17),
+        (267, 22, 265, 27, 252, 32),
+        (252, 98),
+        (252, 106, 219, 109, 215, 103),
+        (215, 26),
+        (85, 26),
+        (85, 97),
+        (85, 106, 53, 110, 51, 103),
+        (53, 36, 54, 23, 50, 0),
+    )
+    a.fill(INK, (75, 49), (230, 49), (230, 62), (75, 62))
+    a.fill(INK, (75, 85), (230, 85), (230, 98), (75, 98))
+    a.fill(
+        INK,
+        (65, 111),
+        (111, 125),
+        (117, 128, 114, 132, 99, 135),
+        (77, 169, 47, 193, 7, 209),
+        (5, 206),
+        (36, 175, 53, 148, 65, 111),
+    )
+    bar(a, 61, 145, 279, 14, 21)
+    bar(a, 62, 191, 261, 14, 20)
+    a.fill(
+        INK,
+        (130, 106),
+        (179, 113),
+        (190, 117, 181, 124, 172, 127),
+        (172, 245),
+        (134, 245),
+        (134, 158),
+        (134, 129, 134, 120, 130, 106),
+    )
+    bar(a, 4, 238, 298, 16, 25)
+
+    # 雲 = 雨 over 云. Four short strokes flank the downstroke of 雨.
+    b = Drawing(img, lambda x, y: (337 + x, 495 + y))
+    bar(b, 36, 9, 247, 14, 19)
+    b.fill(
+        INK,
+        (35, 31),
+        (41, 30),
+        (56, 75, 35, 111, 12, 98),
+        (-2, 92, -3, 74, 14, 65),
+        (27, 57, 33, 49, 35, 31),
+    )
+    b.fill(
+        INK,
+        (37, 47),
+        (239, 47),
+        (254, 34),
+        (259, 29, 263, 33, 268, 36),
+        (296, 57),
+        (303, 65, 298, 68, 286, 69),
+        (262, 80, 246, 91, 247, 96),
+        (242, 94),
+        (247, 60),
+        (37, 60),
+    )
+    b.fill(INK, (131, 20), (167, 20), (167, 119), (167, 129, 134, 131, 131, 126))
+    for row in (78, 107):
+        for x in (58, 178):
+            b.fill(
+                INK,
+                (x, row - 1),
+                (x + 22, row),
+                (x + 34, row - 10),
+                (x + 38, row - 13, x + 40, row - 12, x + 43, row - 9),
+                (x + 52, row + 4),
+                (x + 59, row + 11, x + 55, row + 12, x + 51, row + 12),
+                (x + 6, row + 12),
             )
+    bar(b, 35, 144, 257, 14, 17)
+    bar(b, 4, 184, 296, 15, 18)
+    b.fill(
+        INK,
+        (104, 193),
+        (160, 196),
+        (159, 203, 153, 205, 147, 206),
+        (127, 224, 115, 233, 96, 244),
+        (77, 243),
+    )
+    b.fill(
+        INK,
+        (15, 239),
+        (73, 243, 170, 237, 223, 233),
+        (229, 245),
+        (160, 261, 96, 268, 53, 275),
+        (47, 284, 42, 284, 38, 278),
+    )
+    b.fill(
+        INK,
+        (184, 210),
+        (188, 207),
+        (243, 218, 286, 244, 271, 270),
+        (263, 284, 239, 285, 233, 267),
+        (225, 246, 207, 227, 184, 210),
+    )
+
+    for ch, top in zip("せいうん", (267, 367, 536, 637)):
+        kana(img, ch, 655, top, 74)
 
 
-def sky(colors):
-    img = gradient(colors)
+def balloon(img):
+    """A single paper-coloured silhouette with a tapered lower-left tail."""
+
+    def mask(inset):
+        out = Image.new("L", img.size)
+        d = Drawing(out)
+        r = 369 - inset
+        d.circle(512, 505, r, 255)
+        t = inset
+        d.fill(
+            255,
+            (293 + t, 689),
+            (295 + t, 803, 265 + 1.5 * t, 878 - t, 202 + 2.35 * t, 935 - 1.47 * t),
+            (302 + 0.68 * t, 925 - 0.85 * t, 387, 869 - 1.69 * t, 451, 783 - 2.25 * t),
+        )
+        return out
+
+    gold = Image.new("RGB", (1, SIZE))
+    for y in range(SIZE):
+        t = y / SIZE
+        gold.putpixel((0, y), (255, int(237 - 53 * t), int(177 - 87 * t)))
+    img.paste(gold.resize(img.size), mask=mask(0))
+    img.paste(INK, (0, 0, SIZE, SIZE), mask(12))
+    img.paste(PAPER, (0, 0, SIZE, SIZE), mask(23))
+    lettering(img)
+
+
+def stars(img):
+    """Pinpricks in the gas and a few warm, four-point stars in the dark sky."""
+    rng = random.Random(SEED)
     d = Drawing(img)
-    rng = random.Random(728)
-    for _ in range(105):
-        x, y = rng.randint(25, 999), rng.randint(20, 1004)
-        if math.hypot(x - 512, y - 512) > 390:
-            d.circle(
-                x, y, rng.choice([1.3, 1.7, 2, 2.6]), rng.choice(["#697ed6", "#839fff", "#b9caff"])
+    for _ in range(2900):
+        x, y = rng.uniform(0, 1024), rng.uniform(0, 1024)
+        if abs(x + y - 1024) < rng.gauss(133, 65) and math.hypot(x - 512, y - 505) > 369:
+            c = rng.choice(("#8aacff", "#92aaf1", "#cacafa", "#efddff", "#90c8ff"))
+            d.circle(x, y, 0.14 + 0.95 * rng.random() ** 4, c)
+    for _ in range(114):
+        x, y = rng.uniform(19, 1005), rng.uniform(19, 1005)
+        radius = rng.uniform(0.47, 1.4)
+        color = rng.choice(("#608ada", "#5c87db", "#b5ceed"))
+        if math.hypot(x - 512, y - 505) > 380:
+            d.circle(x, y, radius, color)
+
+    # Each flare is a small RGB light map drawn with Python. Add the
+    # colours so that the blue gas still shows through the outer glow.
+    def flare(x, y, radius, color):
+        extent = math.ceil(radius * S)
+        pos = (np.arange(-extent, extent + 1, dtype=np.float32)) / (radius * S)
+        a, b = np.abs(pos[None, :]), np.abs(pos[:, None])
+        r = np.hypot(a, b)
+        glow = 0.4 * np.exp(-5 * r) + 1.35 * np.exp(-12 * r)
+        for axis, transverse in [(a, b), (b, a)]:
+            glow += (
+                1.4
+                * np.maximum(0, 1 - axis) ** 1.4
+                * np.exp(-transverse / (0.014 + 0.05 * np.exp(-12 * axis)))
             )
-    return img
+        glow += 0.52 * np.maximum(0, 1 - 1.8 * r) * np.exp(-np.abs(a - b) * 145)
+        light = np.clip(glow[..., None] * np.array(color, np.float32), 0, 255).astype("uint8")
+        box = (x * S - extent, y * S - extent, x * S + extent + 1, y * S + extent + 1)
+        img.paste(ImageChops.add(img.crop(box), Image.fromarray(light)), box)
+        d.star(x, y, radius * 0.29, "#fff8da", 0.93)
 
-
-def orbit():
-    img = sky([(0, "#10133e"), (0.48, "#253384"), (1, "#4b45b0")])
-    d = Drawing(img)
     for x, y, r in [
-        (103, 367, 24),
-        (335, 117, 22),
-        (151, 194, 48),
-        (719, 910, 27),
-        (924, 619, 31),
-        (858, 794, 49),
-        (88, 831, 19),
-        (583, 87, 11),
+        (187, 182, 77),
+        (295, 116, 24),
+        (71, 369, 32),
+        (477, 951, 24),
+        (830, 828, 65),
+        (952, 682, 23),
+        (709, 914, 16),
     ]:
-        d.star(x, y, r, GOLD if r > 25 else PAPER)
+        flare(x, y, r, (255, 186, 79))
+    for x, y, r in [(910, 150, 28), (815, 125, 12), (923, 248, 11), (136, 839, 25), (98, 728, 11)]:
+        flare(x, y, r, (154, 184, 255))
     for x, y, r in [
-        (209, 137, 7),
-        (82, 459, 8),
-        (925, 194, 8),
-        (737, 84, 6),
-        (922, 742, 8),
-        (806, 854, 7),
-        (484, 927, 9),
-        (377, 911, 5),
-        (117, 775, 5),
+        (77, 235, 3),
+        (95, 113, 4),
+        (220, 82, 2.8),
+        (212, 241, 2.4),
+        (66, 488, 3.2),
+        (386, 72, 3.1),
+        (502, 96, 4.2),
+        (568, 48, 2.6),
+        (645, 108, 4.6),
+        (698, 73, 2.3),
+        (906, 404, 3.4),
+        (949, 469, 4.2),
+        (966, 569, 3.2),
+        (919, 616, 2.2),
+        (919, 755, 4.2),
+        (754, 881, 4),
+        (642, 960, 3.2),
+        (561, 923, 2.5),
+        (377, 922, 3.4),
+        (326, 975, 2.6),
     ]:
-        d.circle(x, y, r, PAPER)
-
-    # A tilted orbital ribbon circles the speech balloon.
-    def ellipse(rx, ry, angle, start, stop):
-        c, s = math.cos(angle), math.sin(angle)
-
-        def pt(a):
-            x, y = rx * math.cos(a), ry * math.sin(a)
-            return 512 + x * c - y * s, 511 + x * s + y * c
-
-        return [pt(start + (stop - start) * i / 300) for i in range(301)]
-
-    # The full ellipse is painted first. Save just the near half to pass
-    # in front of the bubble. That keeps every band continuous at the ends.
-    sky_only = img.copy()
-    for rx, ry, col in [
-        (499, 252, INK),
-        (487, 240, "#f78c42"),
-        (487, 230, GOLD),
-        (464, 214, "#fff1b0"),
-        (448, 207, GOLD),
-        (422, 194, INK),
-    ]:
-        d.fill(col, *ellipse(rx, ry, -0.35, 0, 2 * math.pi))
-    inside = Image.new("L", img.size)
-    Drawing(inside).fill(255, *ellipse(409, 182, -0.35, 0, 2 * math.pi))
-    img.paste(sky_only, mask=inside)
-    ring = img.copy()
-    near = Image.new("L", img.size)
-    Drawing(near).fill(255, *ellipse(499, 252, -0.35, 0, math.pi))
-    near.paste(0, mask=inside)
-    # The rear of the ring disappears behind a cream speech bubble.
-    d.circle(512, 501, 345, INK)
-    d.fill(INK, (310, 737), (305, 815, 275, 867, 241, 902), (365, 896, 461, 848, 522, 790))
-    d.circle(512, 501, 330, "#f1ba6b")
-    d.circle(512, 491, 326, PAPER)
-    d.fill("#f1ba6b", (322, 742), (316, 810, 308, 837, 274, 883), (365, 873, 445, 840, 505, 777))
-    d.fill(PAPER, (331, 694), (343, 761, 324, 814, 290, 861), (371, 850, 452, 802, 502, 750))
-    title(img, 251, 364, 234, 208, 78, 43)
-    img.paste(ring, mask=near)
-    d.star(786, 221, 124, INK, 0.84)
-    d.star(786, 221, 98, GOLD, 0.84)
-    d.star(786, 221, 49, "#fff5ce", 0.84)
-    d.star(220, 730, 48, PAPER)
-    d.star(690, 157, 23, PAPER)
-    return img
+        d.circle(x, y, r, "#ffbe61")
+        d.circle(x, y, r * 0.70, "#fff3c1")
 
 
-def book():
-    img = sky([(0, "#121832"), (0.48, "#1f3576"), (1, "#3958be")])
-    d = Drawing(img)
-    for x, y, r in [
-        (100, 251, 17),
-        (267, 158, 36),
-        (363, 192, 15),
-        (827, 184, 20),
-        (890, 266, 39),
-        (135, 830, 34),
-        (874, 837, 26),
-        (723, 920, 17),
-    ]:
-        d.star(x, y, r, GOLD if r > 22 else PAPER)
-    for x, y, r in [
-        (172, 175, 7),
-        (205, 289, 8),
-        (554, 115, 9),
-        (792, 256, 7),
-        (929, 848, 7),
-        (241, 888, 9),
-        (376, 924, 5),
-        (801, 891, 7),
-        (76, 324, 5),
-    ]:
-        d.circle(x, y, r, PAPER)
-    # A shooting star from the gutter.
-    d.fill("#ff9344", (506, 441), (476, 278, 606, 189, 704, 181), (627, 211, 581, 289, 534, 441))
-    d.fill("#ffdc6d", (512, 421), (503, 323, 536, 210, 693, 182), (568, 246, 544, 328, 523, 427))
-    d.fill("#6fa4ff", (534, 441), (563, 332, 617, 303, 656, 305), (611, 319, 589, 345, 560, 433))
-    d.fill("#809eff", (485, 413), (474, 307, 424, 253, 306, 233), (399, 243, 495, 263, 509, 363))
-    d.star(678, 184, 113, GOLD, 0.9)
-    d.star(678, 184, 57, "#fff6ce", 0.9)
-    d.star(464, 191, 44, PAPER)
-    # Book in three paper layers with a coloured cover visible at the edges.
-    for side in [-1, 1]:
-        g = Drawing(img, lambda x, y: (512 + side * x, y))
-        g.fill(
-            INK, (-1, 430), (264, 371), (452, 393), (452, 803), (276, 755, 133, 788, 37, 854), (-1, 854)
-        )
-        g.fill(
-            "#f39947",
-            (-1, 440),
-            (264, 370),
-            (439, 397),
-            (439, 782),
-            (276, 747, 133, 773, 37, 840),
-            (-1, 840),
-        )
-        g.fill(INK, (0, 409), (167, 334, 291, 344, 423, 370), (423, 753), (293, 730, 151, 741, 0, 831))
-        g.fill(
-            "#ffd280",
-            (0, 417),
-            (167, 334, 291, 344, 413, 377),
-            (413, 740),
-            (293, 717, 151, 726, 0, 816),
-        )
-        g.fill(
-            INK, (-2, 395), (127, 307, 247, 286, 401, 329), (401, 721), (260, 700, 109, 722, -2, 816)
-        )
-        g.fill(
-            PAPER, (9, 402), (121, 325, 243, 300, 388, 339), (388, 706), (245, 685, 111, 711, 9, 793)
-        )
-    d.fill(INK, (506, 795), (518, 795), (518, 825), (512, 832), (506, 825))
-    d.fill("#ff7551", (738, 713), (796, 709), (796, 848), (766, 825), (738, 853))
-    title(img, 166, 456, 287, 238, 75, 118, slant=38)
-    return img
-
-
-DESIGNS = {"orbit": orbit, "book": book}
+def draw_icon():
+    image = nebula()
+    stars(image)
+    balloon(image)
+    return image
 
 
 def save_square(img, path, size):
@@ -343,8 +423,8 @@ def save_square(img, path, size):
     img.save(path, format="PNG")
 
 
-def export(design, out):
-    master = DESIGNS[design]()
+def export(out):
+    master = draw_icon()
     save_square(master, out / "Seiun.png", SIZE)
     catalog = out / "ios/Assets.xcassets"
     save_square(master, catalog / "AppIcon.appiconset/Seiun1024.png", 1024)
@@ -375,8 +455,14 @@ def export(design, out):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Draw the Seiun app icon with Python and Pillow.")
-    parser.add_argument("out", type=Path, help="Output directory for the master and both asset sets")
-    parser.add_argument("--design", choices=DESIGNS, default="orbit")
+    parser = argparse.ArgumentParser(description="Draw Seiun’s nebula icon from scratch.")
+    parser.add_argument(
+        "out",
+        nargs="?",
+        type=Path,
+        default=Path("Seiun-Icon"),
+        help="Directory for the master PNG and the iOS and Android assets",
+    )
     args = parser.parse_args()
-    export(args.design, args.out)
+    export(args.out)
+    print(f"Saved {args.out / 'Seiun.png'} and the iOS and Android sizes.")
