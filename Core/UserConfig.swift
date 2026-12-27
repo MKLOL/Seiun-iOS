@@ -453,9 +453,19 @@ class UserConfig {
            let sources = try? JSONDecoder().decode([AudioSource].self, from: data) {
             // Earlier builds added a developer-operated service automatically. Keep the
             // reader’s own providers and imported local audio.
-            let retained = sources.filter { !$0.isDefault }
+            let oldLocalURL = "http://localhost:8765/localaudio/get/?term={term}&reading={reading}"
+            let hasCurrent = sources.contains { !$0.isDefault && $0.url == LocalFileServer.localAudioURL }
+            var migratedLocal = false
+            let retained = sources.compactMap { source -> AudioSource? in
+                guard !source.isDefault else { return nil }
+                guard source.url == oldLocalURL else { return source }
+                // Only rewrite the built-in provider. A custom endpoint may legitimately use 8765.
+                guard !hasCurrent, !migratedLocal else { return nil }
+                migratedLocal = true
+                return AudioSource(name: source.name, url: LocalFileServer.localAudioURL, isEnabled: source.isEnabled)
+            }
             self.audioSources = retained
-            if retained.count != sources.count,
+            if (migratedLocal || retained.count != sources.count),
                let migrated = try? JSONEncoder().encode(retained) {
                 defaults.set(migrated, forKey: "audioSources")
             }

@@ -17,7 +17,8 @@ import UIKit
 class LocalFileServer {
     static let shared = LocalFileServer()
     
-    nonisolated static let port: UInt16 = 8765
+    // AnkiConnect needs 8765 on the same loopback interface when the iPad app runs on a Mac.
+    nonisolated static let port: UInt16 = 18765
     nonisolated static let localAudioPath = "Audio/android.db"
     static let localAudioURL = "http://localhost:\(port)/localaudio/get/?term={term}&reading={reading}"
     

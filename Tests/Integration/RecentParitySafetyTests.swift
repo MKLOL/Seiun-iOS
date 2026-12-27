@@ -52,6 +52,28 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         XCTAssertEqual(BookshelfViewModel.epubs(in: [root.appendingPathComponent("NoBooks")]), [])
     }
 
+    @MainActor func testLocalAudioMigratesWithoutTakingAnkiConnectPortOrChangingUserProviders() throws {
+        XCTAssertNotEqual(LocalFileServer.port, 8765)
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: "audioSources")
+        defer {
+            if let saved { defaults.set(saved, forKey: "audioSources") }
+            else { defaults.removeObject(forKey: "audioSources") }
+        }
+        let external = AudioSource(name: "Custom", url: "http://localhost:8765/my-service?term={term}")
+        let original = AudioSource(name: "Offline", url: "http://localhost:8765/localaudio/get/?term={term}&reading={reading}", isEnabled: false)
+        defaults.set(try JSONEncoder().encode([external, original]), forKey: "audioSources")
+        let config = UserConfig()
+        XCTAssertEqual(config.audioSources.map(\.url), [external.url, LocalFileServer.localAudioURL])
+        XCTAssertEqual(config.audioSources.map(\.name), ["Custom", "Offline"])
+        XCTAssertEqual(config.enabledAudioSources, [external.url])
+        let stored = try XCTUnwrap(defaults.data(forKey: "audioSources"))
+        XCTAssertEqual(try JSONDecoder().decode([AudioSource].self, from: stored).map(\.url), config.audioSources.map(\.url))
+        defaults.set(try JSONEncoder().encode([UserConfig.localAudioSource, original, external]), forKey: "audioSources")
+        XCTAssertEqual(UserConfig().enabledAudioSources, [LocalFileServer.localAudioURL, external.url])
+        XCTAssertEqual(UserConfig().audioSources.count, 2)
+    }
+
     func testAnkiRequiresAnExplicitSuccessfulEnvelopeAndHTTPStatus() throws {
         let url = URL(string: "http://127.0.0.1:8765")!
         let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
