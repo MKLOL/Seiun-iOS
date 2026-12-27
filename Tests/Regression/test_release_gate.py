@@ -43,6 +43,7 @@ class ArchiveAssetTests(unittest.TestCase):
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         self.family = patch.dict(gate.os.environ, {"HOSHI_IOS_DEVICE_FAMILY": "iPhone",
+                                                  "HOSHI_IOS_RUNTIME": "",
                                                   "TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA": "0"})
         self.family.start()
         self.addCleanup(self.family.stop)
@@ -103,12 +104,22 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             gate.simulator_type([unavailable])
 
+    def test_exact_runtime_is_optional_and_never_silently_substituted(self):
+        old = self.runtime()
+        new = dict(old, identifier=old["identifier"][:-1] + "3", version="27.3")
+        self.assertEqual(gate.simulator_type([old, new])[1], new["identifier"])
+        self.assertEqual(gate.simulator_type([old, new], version="27.0")[1], old["identifier"])
+        with self.assertRaisesRegex(RuntimeError, "27.1"):
+            gate.simulator_type([old, new], version="27.1")
+
     def test_test_failure_is_returned_and_only_owned_device_is_deleted(self):
         import json
         with patch.object(gate.subprocess, "check_output", side_effect=[json.dumps({"runtimes": [self.runtime()]}), "owned-device\n"]), \
              patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)) as run:
             self.assertEqual(gate.main(), 7)
         self.assertIn("Hoshi regression iPhone", run.call_args_list[0].kwargs["env"]["HOSHI_IOS_SIMULATOR"])
+        self.assertIn("-onlyUsePackageVersionsFromResolvedFile",
+                      run.call_args_list[0].kwargs["env"]["HOSHI_XCODEBUILD_ARGS"].split())
         self.assertEqual(run.call_args_list[1].args[0], ["xcrun", "simctl", "shutdown", "owned-device"])
         self.assertEqual(run.call_args_list[2].args[0], ["xcrun", "simctl", "delete", "owned-device"])
 

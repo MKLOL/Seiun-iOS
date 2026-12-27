@@ -51,7 +51,7 @@ def require_dependencies():
         raise RuntimeError("The full regression gate requires these commands on PATH: " + ", ".join(missing))
 
 
-def simulator_type(runtimes, family="iPhone"):
+def simulator_type(runtimes, family="iPhone", version=None):
     if family not in ("iPhone", "iPhone Duo", "iPad mini"):
         raise RuntimeError("HOSHI_IOS_DEVICE_FAMILY must be iPhone, iPhone Duo or iPad mini")
     available = sorted(
@@ -59,13 +59,16 @@ def simulator_type(runtimes, family="iPhone"):
         key=lambda r: tuple(int(p) for p in r["version"].split(".")), reverse=True,
     )
     for runtime in available:
+        if version and runtime["version"] != version:
+            continue
         for device in runtime.get("supportedDeviceTypes", []):
             duo = device["identifier"].endswith(".iPhone-Duo")
             if ((family == "iPhone" and device.get("productFamily") == "iPhone" and not duo)
                     or (family == "iPhone Duo" and duo)
                     or (family == "iPad mini" and "iPad-mini" in device["identifier"])):
                 return device["identifier"], runtime["identifier"]
-    raise RuntimeError("Install an iOS simulator runtime supporting " + family + " before running the regression gate.")
+    target = f"iOS {version}" if version else "iOS"
+    raise RuntimeError(f"Install an {target} simulator runtime supporting {family} before running the regression gate.")
 
 
 def boot_simulator(device):
@@ -93,7 +96,7 @@ def main():
     require_dependencies()
     listing = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True))
     family = os.environ.get("HOSHI_IOS_DEVICE_FAMILY", "iPhone")
-    device_type, runtime = simulator_type(listing["runtimes"], family)
+    device_type, runtime = simulator_type(listing["runtimes"], family, os.environ.get("HOSHI_IOS_RUNTIME"))
     name = "Hoshi regression " + family + " " + uuid.uuid4().hex[:8]
     device = subprocess.check_output(["xcrun", "simctl", "create", name, device_type, runtime], text=True).strip()
     if not device:
@@ -101,7 +104,7 @@ def main():
     env = dict(os.environ, HOSHI_IOS_SIMULATOR=name)
     # The release gate always runs the complete hosted suite, regardless of shell test filters.
     env["HOSHI_XCODEBUILD_ARGS"] = (
-        "-IDEPackageEnablePrebuilts=NO CODE_SIGN_IDENTITY=- "
+        "-IDEPackageEnablePrebuilts=NO -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- "
         "-parallel-testing-enabled NO -collect-test-diagnostics never"
     )
     try:

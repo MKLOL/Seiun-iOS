@@ -117,7 +117,7 @@ You can [build it yourself](#development) with Xcode.
 
 Two more features are optional in Settings.
 
-- Under **About → Private access → Translation provider**, enter your own API key for OpenAI, Anthropic, Google, DeepSeek, Qwen or Kimi
+- Under **About → Private access → Translation provider**, enter your own API key for OpenAI, Anthropic, DeepSeek, Qwen or Kimi
   to translate manga text and images. Seiun asks for your permission before it sends anything.
 - **Book Sync** links to [account creation and deletion](https://dragos.games/book-sync?tab=sync).
   Accounts you create include 500 MB. Sign in on the site, copy your library token and paste it
@@ -199,7 +199,9 @@ The iPhone and iPad target compiles Book Sync directly from
 resumable transfers, split archives and statistics exchange. The app connects Core to the Keychain
 and background session lifecycle, and installs the verified files. Run `swift test` inside the
 submodule for the shared Swift checks. The app's `tools/test_ios_parity.py` exercises the real HTTP
-client with a local test server and a disposable simulator.
+client with a local test server and a disposable simulator. It uses the versions in
+`Package.resolved` and the latest installed compatible iOS runtime by default. To reproduce
+a result on a specific runtime, set `HOSHI_IOS_RUNTIME` to its exact version, such as `27.0`.
 
 The welcome recording and video are [not part of the repository](docs/SAMPLE_MEDIA.md). The app builds
 and runs without them.
