@@ -290,11 +290,19 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
 
         browser.following = false; browser.update()
         try await browser.waitFor("!window.hoshiTranscript.state.following")
+        // WebKit can expose the new scrollY to JS before UIKit has committed
+        // the offset. Resize after both sides agree on the manual position.
         _ = try await web.evaluateJavaScript("window.scrollTo(0, 100)")
         try await browser.waitFor("Math.abs(window.scrollY - 100) < 2")
+        try await browser.waitUntil { abs(web.scrollView.contentOffset.y - 100) < 2 }
         browser.height = 400; browser.update()
-        try await browser.waitFor("innerHeight === 400")
-        try await assertJavaScript(web, "Math.abs(window.scrollY - 100) < 2", "A taller window must not resume following.")
+        try await browser.waitFor("innerHeight === 400 && window.hoshiTranscript._lastHeight === 400")
+        _ = try await web.callAsyncJavaScript("""
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await assertJavaScript(web, "!window.hoshiTranscript.state.following && Math.abs(window.scrollY - 100) < 2",
+                                   "A taller window must not resume following.")
+        XCTAssertEqual(web.scrollView.contentOffset.y, 100, accuracy: 2)
     }
 
     @MainActor func testFollowingKeepsMarkerVisibleAcrossTranslationAndFontReflow() async throws {
