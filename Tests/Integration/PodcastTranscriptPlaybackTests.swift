@@ -787,6 +787,41 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertNil(remaining)
     }
 
+    func testRecordingUpdatePreservesConcurrentTranscriptAndTitleWrites() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let id = String(repeating: "a", count: 64)
+        let meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let transcriptKey = BookSyncRecordingBackup.transcriptKey(id)
+        let metaKey = BookSyncRecordingBackup.metaKey(id)
+        let local = Data("local".utf8)
+        let upload = RecordingBackupUpload(meta: meta, audio: source, transcript: local)
+        var renamed = meta
+        renamed.title = "別の名前"
+        // A concurrent writer can create a previously absent key or update an existing one.
+        let races: [(String, Data?, Data)] = [
+            (transcriptKey, nil, Data("new".utf8)),
+            (transcriptKey, Data("prior".utf8), Data("replacement".utf8)),
+            (metaKey, local, try RecordingBackupCoding.encode(renamed))
+        ]
+        for (key, prior, other) in races {
+            let kv = RecordingMemoryKV()
+            let store = BookSyncRecordingBackup(transport: kv)
+            await kv.seed(metaKey, try RecordingBackupCoding.encode(meta))
+            await kv.seed(BookSyncRecordingBackup.audioKey(id, "wav"), Self.silentWAV(seconds: 5))
+            if let prior { await kv.seed(transcriptKey, prior) }
+            let listed = try await store.list().first
+            await kv.replaceAfterListing(key, with: other)
+            do {
+                try await store.upload(upload, replacing: listed) { _ in }
+                XCTFail("The concurrent edit must win until the reader refreshes.")
+            } catch let error as RecordingBackupError { XCTAssertEqual(error, .changed) }
+            let preserved = await kv.bodies[key]
+            XCTAssertEqual(preserved, other)
+        }
+    }
+
     func testRecordingRestoreRejectsAReplacedOrDeletedTranscriptUntilRefresh() async throws {
         let kv = RecordingMemoryKV()
         let store = BookSyncRecordingBackup(transport: kv)
@@ -1077,6 +1112,30 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(backups.remoteOnly.isEmpty, "A failed refresh must not reveal the previous account’s titles.")
     }
 
+    func testICloudRestoreRequiresTheSelectedTranscriptAsset() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bytes = Data("selected".utf8)
+        let hash = RecordingBackupCoding.hash(bytes)
+        try bytes.write(to: file)
+        let asset = CKAsset(fileURL: file)
+        XCTAssertNil(try ICloudRecordingBackup.checkedTranscript(nil, expected: nil))
+        XCTAssertEqual(try ICloudRecordingBackup.checkedTranscript(asset, expected: hash), bytes)
+        XCTAssertThrowsError(try ICloudRecordingBackup.checkedTranscript(nil, expected: hash)) {
+            XCTAssertEqual($0 as? RecordingBackupError, .changed)
+        }
+        XCTAssertThrowsError(try ICloudRecordingBackup.checkedTranscript(asset, expected: nil)) {
+            XCTAssertEqual($0 as? RecordingBackupError, .changed)
+        }
+        XCTAssertThrowsError(try ICloudRecordingBackup.checkedTranscript(asset, expected: "old")) {
+            XCTAssertEqual($0 as? RecordingBackupError, .changed)
+        }
+        try FileManager.default.removeItem(at: file)
+        XCTAssertThrowsError(try ICloudRecordingBackup.checkedTranscript(asset, expected: hash)) {
+            XCTAssertEqual($0 as? RecordingBackupError, .unreadableTranscript)
+        }
+    }
+
     func testICloudRecordingBackupTranslatesPartialFailures() {
         func partial(_ inner: CKError.Code) -> CKError {
             let recordID = CKRecord.ID(recordName: "rec")
@@ -1198,6 +1257,12 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
         bodies[key] = body; writes.append(key)
         return .init(key: key, lastModified: "2026-12-18T00:00:00Z", etag: RecordingBackupCoding.hash(body), size: body.count)
     }
+    func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
+        guard bodies[key].map(RecordingBackupCoding.hash) == condition.etag else {
+            throw HttpSyncError("Changed", statusCode: 412)
+        }
+        return try await put(key: key, contentType: contentType, body: body)
+    }
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse {
         try await put(key: key, contentType: contentType, body: Data(contentsOf: fileURL))
     }
@@ -1214,6 +1279,8 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
         return .init(contentType: "application/octet-stream", lastModified: "", etag: RecordingBackupCoding.hash(body))
     }
     private var shouldPauseListing = false
+    private var replacement: (key: String, data: Data)?
+    func replaceAfterListing(_ key: String, with data: Data) { replacement = (key, data) }
     private var listing: CheckedContinuation<Void, Never>?
     var listingPaused: Bool { listing != nil }
     func pauseNextListing() { shouldPauseListing = true }
@@ -1222,6 +1289,7 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
         try check(nil)
         let snapshot = HttpSyncKvList(keys: bodies.filter { $0.key.hasPrefix(prefix ?? "") }
             .map { .init(key: $0.key, lastModified: "", etag: RecordingBackupCoding.hash($0.value), size: $0.value.count) })
+        if let replacement { bodies[replacement.key] = replacement.data; self.replacement = nil }
         if shouldPauseListing {
             shouldPauseListing = false
             await withCheckedContinuation { listing = $0 }

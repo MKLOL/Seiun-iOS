@@ -164,12 +164,26 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             let record = try await fetchRecord(CKRecord.ID(recordName: entry.id, zoneID: Self.zoneID), progress: progress)
             try Task.checkCancellation()
             guard let audio = (record["audio"] as? CKAsset)?.fileURL else { throw RecordingBackupError.invalid }
+            let transcript = try Self.checkedTranscript(record["transcript"] as? CKAsset, expected: entry.transcriptHash)
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.copyItem(at: audio, to: destination)
             progress(1)
-            guard let transcript = (record["transcript"] as? CKAsset)?.fileURL else { return nil }
-            return try? Data(contentsOf: transcript)
+            return transcript
         } catch { throw Self.translated(error) }
+    }
+
+    /// The reader selected the listed copy. Another device can change it before the asset arrives.
+    static func checkedTranscript(_ asset: CKAsset?, expected: String?) throws -> Data? {
+        guard let asset else {
+            guard expected == nil else { throw RecordingBackupError.changed }
+            return nil
+        }
+        guard let expected else { throw RecordingBackupError.changed }
+        guard let file = asset.fileURL, let data = try? Data(contentsOf: file) else {
+            throw RecordingBackupError.unreadableTranscript
+        }
+        guard RecordingBackupCoding.hash(data) == expected else { throw RecordingBackupError.changed }
+        return data
     }
 
     private func saveRecord(_ record: CKRecord, progress: @escaping @Sendable (Double) -> Void) async throws {
@@ -239,8 +253,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             let id = CKRecord.ID(recordName: entry.id, zoneID: Self.zoneID)
             // Asking for one field keeps the audio asset from being downloaded with it.
             guard let result = try await database.records(for: [id], desiredKeys: ["transcript"])[id] else { throw RecordingBackupError.missing }
-            guard let file = (try result.get()["transcript"] as? CKAsset)?.fileURL else { return nil }
-            return try? Data(contentsOf: file)
+            return try Self.checkedTranscript(result.get()["transcript"] as? CKAsset, expected: entry.transcriptHash)
         } catch { throw Self.translated(error) }
     }
 

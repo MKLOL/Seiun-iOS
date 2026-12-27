@@ -105,16 +105,32 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         }
         progress(1)
         try Task.checkCancellation()
+        // A long audio transfer gives another device time to publish a different copy.
+        // Compare the listed version at the server when writing each JSON file.
+        func publish(_ key: String, _ body: Data) async throws -> HttpSyncKvWriteResponse {
+            let condition: HttpSyncKvWriteCondition
+            if let file = files[key] {
+                guard let etag = file.etag else { throw RecordingBackupError.changed }
+                condition = try .matching(etag)
+            } else {
+                condition = .absent
+            }
+            do {
+                return try await transport.put(key: key, contentType: Self.json, body: body, condition: condition)
+            } catch let error as HttpSyncError where error.statusCode == 412 {
+                throw RecordingBackupError.changed
+            }
+        }
         if let transcript = upload.transcript {
             if files[transcriptKey]?.etag != nextHash {
-                _ = try await transport.put(key: transcriptKey, contentType: Self.json, body: transcript)
+                _ = try await publish(transcriptKey, transcript)
             }
         } else if files[transcriptKey] != nil {
             try await transport.delete(key: transcriptKey)
         }
         try Task.checkCancellation()
         let metaKey = Self.metaKey(id)
-        let response = try await transport.put(key: metaKey, contentType: Self.json, body: RecordingBackupCoding.encode(upload.meta))
+        let response = try await publish(metaKey, RecordingBackupCoding.encode(upload.meta))
         let cacheKey = cacheScope + "/" + metaKey
         if let etag = response.etag, !etag.isEmpty {
             metaCache.store(upload.meta, for: cacheKey, etag: etag)
