@@ -277,7 +277,8 @@ final class MangaReaderViewModel {
         let characters = completed.reduce(0) { sum, index in
             sum + (pageCharacters?[index] ?? book.pages[index].ocrCharacterCount)
         }
-        let device = ReadingDevice.current
+        // Keep OCR and time on the same writer for the whole reading session.
+        let device = statistics?.device ?? ReadingDevice.current
         let day = MangaStatisticsTracker.dateKey(for: .now)
         let current = textStatistics.firstIndex { $0.dateKey == day && $0.deviceId == device.id }
         var row = current.map { textStatistics[$0] }

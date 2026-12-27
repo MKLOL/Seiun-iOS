@@ -503,6 +503,34 @@ nonisolated final class MangaReadingPaceTests: XCTestCase {
         XCTAssertEqual(tracker.allTime.mangaPageSeconds, [:])
         XCTAssertEqual(tracker.allTime.readingTime, 30)
     }
+    func testTakingPageSnapshotsAcrossMidnightKeepsLocalAndSyncedHistory() throws {
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let evening = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-01T23:59:40Z"))
+        var live = MangaStatisticsTracker(title: "Manga", initialStatistics: [], enabled: true,
+                                          now: evening, device: phone, timeZone: utc)
+        live.start(currentPage: 0, now: evening, timeZone: utc)
+        live.update(currentPage: 1, now: evening.addingTimeInterval(10), timeZone: utc)
+        let first = live
+        let before = try XCTUnwrap(first.statisticsForPersistence())
+        XCTAssertEqual(before.count, 1)
+        XCTAssertEqual(before.first?.readingTime, 10)
+        XCTAssertEqual(live.statisticsForPersistence(), before)
+
+        var remote = Statistics.empty(title: "Manga", day: "2026-11-01", device: tablet)
+        remote.readingTime = 35
+        remote.lastStatisticModified = 1
+        live.mergeHistory([remote])
+        live.update(currentPage: 2, now: evening.addingTimeInterval(30), timeZone: utc)
+        let after = try XCTUnwrap(live.statisticsForPersistence())
+        XCTAssertEqual(after.count, 3)
+        XCTAssertEqual(after.filter { $0.deviceId == phone.id }.map(\.readingTime).sorted(), [10, 20])
+        XCTAssertEqual(after.first { $0.deviceId == tablet.id }?.readingTime, 35)
+        XCTAssertEqual(live.allTime.readingTime, 65)
+        XCTAssertEqual(first.statisticsForPersistence(), before)
+        live.mergeHistory(after)
+        XCTAssertEqual(live.statisticsForPersistence(), after)
+    }
+
     func testTodayIncludesPreviousDayHoursFromTwoDatesAheadAfterSync() throws {
         let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let calendar = StatisticsZone.calendar(zone: utc)

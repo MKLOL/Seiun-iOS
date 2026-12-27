@@ -141,11 +141,11 @@ nonisolated struct MangaStatisticsTracker {
         lastTimestamp = now
         lastTimeZone = timeZone
     }
-    mutating func statisticsForPersistence() -> [Statistics]? {
+    func statisticsForPersistence() -> [Statistics]? {
         guard enabled, hasUpdated else { return nil }
-        let persisted = rows
-        statisticsByDate = Dictionary(grouping: persisted, by: \.dateKey)
-        return persisted
+        // Both row queries already overlay localToday. Only a day change or a
+        // remote merge needs to update the index, not every durable page turn.
+        return rows
     }
     mutating func mergeHistory(_ incoming: [Statistics]) {
         statisticsByDate = Dictionary(grouping: Statistics.merged(rows + incoming), by: \.dateKey)
