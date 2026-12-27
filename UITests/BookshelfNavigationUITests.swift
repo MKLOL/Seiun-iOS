@@ -325,8 +325,17 @@ extension BookshelfNavigationUITests {
         let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "こんにちは")).firstMatch
         XCTAssertTrue(greeting.waitForExistence(timeout: 10), app.debugDescription)
         capture(app, "sui-manga-tutorial-reader")
-        greeting.tap()
+        let wordBubble = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "単語をタップ")).firstMatch
+        XCTAssertTrue(wordBubble.waitForExistence(timeout: 5))
+        wordBubble.tap()
         let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        // The first character is at the top of the rightmost vertical column.
+        wordBubble.coordinate(withNormalizedOffset: CGVector(dx: 0.79, dy: 0.085)).tap()
+        XCTAssertTrue(app.staticTexts["単語"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["word; vocabulary item"].firstMatch.waitForExistence(timeout: 5))
+        capture(app, "seiun-welcome-lookup")
+        greeting.tap()
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         copy.tap()
         app.webViews.firstMatch.swipeRight()

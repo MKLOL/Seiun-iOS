@@ -219,7 +219,7 @@ nonisolated enum MangaPageHtml {
         return """
           <div class="frame" style="width: \(frameWidthCss)px; height: \(frameHeightCss)px;" data-page-index="\(page.index)" data-image-width="\(imageWidth)" data-image-height="\(imageHeight)">
             <img class="page-image" src="\(imageSrc)" alt="">
-            <div class="ocr-layer">
+            <div class="ocr-layer\(welcomeManga ? " welcome-page" : "")">
         \(boxes)
         \(uiTestBoxes)
             </div>
@@ -279,6 +279,21 @@ nonisolated enum MangaPageHtml {
         .ocr-layer {
           position: absolute;
           inset: 0;
+        }
+        /* Leave white space for a live lookup while its example word is selected.
+           Both regions are inside the blank margins around the printed card. */
+        .welcome-page:has([data-hoshi-block="p0b2"].revealed .manga-word-highlight)::before,
+        .welcome-page:has([data-hoshi-block="p1b0"].revealed .manga-word-highlight)::before {
+          content: "";
+          position: absolute;
+          pointer-events: none;
+          background: white;
+        }
+        .welcome-page:has([data-hoshi-block="p0b2"].revealed .manga-word-highlight)::before {
+          left: 60%; top: 70%; width: 35%; height: 22%;
+        }
+        .welcome-page:has([data-hoshi-block="p1b0"].revealed .manga-word-highlight)::before {
+          left: 59.5%; top: 2.5%; width: 36%; height: 27.5%;
         }
         .ocr-box {
           position: absolute;

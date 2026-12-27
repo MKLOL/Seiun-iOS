@@ -655,6 +655,27 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             shot.name = "Seiun Welcome page \(page.index + 1)"
             shot.lifetime = .keepAlways
             add(shot)
+            let hiddenExamples = try await browser.web.evaluateJavaScript("""
+            (() => {
+              const layer = document.querySelector('.ocr-layer');
+              const hidden = () => getComputedStyle(layer, '::before').content !== 'none';
+              const blocks = [];
+              for (const box of layer.querySelectorAll('.ocr-box[data-hoshi-block]')) {
+                if (hidden()) return ['stuck'];
+                box.classList.add('revealed');
+                if (hidden()) return ['hidden before lookup'];
+                const mark = document.createElement('span');
+                mark.className = 'manga-word-highlight';
+                box.querySelector('p').append(mark);
+                if (hidden()) blocks.push(box.dataset.hoshiBlock);
+                mark.remove();
+                if (hidden()) return ['stuck after lookup'];
+                box.classList.remove('revealed');
+              }
+              return blocks;
+            })()
+            """) as? [String]
+            XCTAssertEqual(hiddenExamples, [["p0b2"], ["p1b0"], []][page.index])
             let result = try await browser.web.evaluateJavaScript("""
             (() => {
               const manga = window.hoshiManga, ruby = [], lesson = [];

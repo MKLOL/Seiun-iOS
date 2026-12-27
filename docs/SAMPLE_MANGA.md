@@ -1,6 +1,6 @@
 # Seiun Welcome
 
-Choose **Read sample manga** in the tutorial. The three pages use horizontal Japanese on plain white panels. Read the middle row of page 2 from left to right, starting with Narwhy. The small glossary installs locally. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
+Choose **Read sample manga** in the tutorial. The three pages use vertical Japanese on white panels, with columns ordered from right to left inside each bubble. Read the middle row of page 2 from left to right, starting with Narwhy. The small glossary installs locally. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
 
 1. Tap Pandica’s speech bubble on page 1 and tap either character of 単語. The printed example is an iOS dictionary card. To use the real + button, first choose an Anki deck and note type.
 2. Swipe right. On page 2, reveal Narwhy’s settings bubble, then try the bottom bubble and tap **EN** for Manatoto’s English translation.
@@ -19,6 +19,6 @@ Only the tutorial installer registers a book. The reader verifies the local ID, 
 
 ## Updating the book
 
-Keep the SeiunWelcome archive, SeiunWelcomeGlossary dictionary and SeiunWelcomePreview crop in Assets.xcassets together. The welcome art uses Narwhy, Pandica and Manatoto from the artist’s Procreate drawings. Python and Pillow compose the pages and write the tappable text layer directly. The screenshot in the first two pages comes from the iOS popup with a test deck.
+Keep the SeiunWelcome archive, SeiunWelcomeGlossary dictionary and SeiunWelcomePreview crop in Assets.xcassets together. The welcome art uses Narwhy, Pandica and Manatoto from the artist’s Procreate drawings. Python and Pillow compose the pages and write the tappable text layer directly. The first two pages use direct crops from two iOS reader screenshots of 単語. Page 1 shows the normal lookup. Page 2 shows the same entry with a local test deck and note type configured. The screenshots include the JMdict entry and Jiten frequency, credited in [Dictionaries](../Pictures/readme/CREDITS.md#dictionaries).
 
 Check the printed examples against the glossary and the lesson text against the final block of page 2. Run FirstLaunchSetupTests, the two testWelcomeManga cases in MangaReadabilityParityTests, the interior tap test in DictionaryRankingParityTests and the first-launch tutorial in BookshelfNavigationUITests.

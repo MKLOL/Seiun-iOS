@@ -103,7 +103,7 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         var query = DictionaryQuery()
         query.add_term_dict(std.string(glossaryFolder.path(percentEncoded: false)))
         XCTAssertEqual(raw.pages.map(\.blocks.count), [3, 4, 1])
-        XCTAssertTrue(raw.pages.allSatisfy { $0.blocks.allSatisfy { !$0.vertical } })
+        XCTAssertTrue(raw.pages.allSatisfy { $0.blocks.allSatisfy { $0.vertical } })
         let settings = raw.pages[1].blocks[1]
         let video = raw.pages[1].blocks[2]
         XCTAssertTrue(settings.lines.joined().contains("ふりがな"))
