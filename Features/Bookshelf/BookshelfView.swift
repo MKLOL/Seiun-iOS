@@ -43,7 +43,8 @@ struct BookshelfView: View {
     // welcome and any sample reader to finish dismissing before starting an Open In request.
     private var readyImportURL: URL? {
         guard let first = pendingImportURLs.first,
-              !FirstLaunchSetup.shared.isBlockingPresentation, pendingTutorialBook == nil,
+              !FirstLaunchSetup.shared.isBlockingPresentation, !FirstLaunchSetup.shared.isOpening,
+              pendingTutorialBook == nil,
               !readerWindow.isPresenting, viewModel.importBooksProgress == nil,
               !viewModel.shouldShowError, !viewModel.shouldShowSuccess else { return nil }
         return first
@@ -72,6 +73,8 @@ struct BookshelfView: View {
                                 Label("No Books", systemImage: "books.vertical")
                             } description: {
                                 Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a link to a ZIP or CBZ.")
+                            } actions: {
+                                welcomeMangaButton.buttonStyle(.borderedProminent)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 160)
@@ -388,6 +391,33 @@ struct BookshelfView: View {
         }
     }
 
+    private var welcomeMangaButton: some View {
+        let setup = FirstLaunchSetup.shared
+        return Button("Seiun Welcome · 3 pages", systemImage: "book.pages") {
+            Task {
+                guard !setup.isOpening else { return }
+                guard let book = await setup.openSample() else {
+                    if let error = setup.errorMessage {
+                        viewModel.errorMessage = error
+                        viewModel.shouldShowError = true
+                    }
+                    return
+                }
+                // Reuse the onboarding reader. Stay out of the way if the reader
+                // switched tabs or opened another book while the sample installed.
+                guard selectedTab == 0, navigationPath.isEmpty, !readerWindow.isPresenting,
+                      !isSelecting, !setup.isBlockingPresentation, !viewModel.isImporting,
+                      !viewModel.isImportingEpub, !showMangaURL, !showShelfManagement else {
+                    viewModel.loadBooks()
+                    return
+                }
+                pendingTutorialBook = book
+            }
+        }
+        .accessibilityIdentifier("bookshelf-welcome-manga")
+        .disabled(setup.isOpening || viewModel.importBooksProgress != nil)
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -472,6 +502,7 @@ struct BookshelfView: View {
                         .accessibilityIdentifier("bookshelf-manga-files")
                     Button("From URL…", systemImage: "link") { showMangaURL = true }
                         .accessibilityIdentifier("bookshelf-manga-url")
+                    Section { welcomeMangaButton }
                 } label: {
                     Label("Add manga", systemImage: "plus")
                         .labelStyle(.iconOnly)

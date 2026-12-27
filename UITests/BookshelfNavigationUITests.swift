@@ -300,6 +300,45 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
     }
 
+    @MainActor func testBooksOpensThreePageWelcomeWithoutSetup() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-suiManga.tutorial.completed", "YES", "-audioEnableAutoplay", "NO"]
+        app.launch()
+        let add = app.buttons["bookshelf-add-manga"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        let sample = app.buttons["bookshelf-welcome-manga"].firstMatch
+        let back = app.buttons["manga-back"]
+        let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "こんにちは")).firstMatch
+        if app.staticTexts["No Books"].exists {
+            XCTAssertTrue(sample.isHittable)
+            capture(app, "welcome-empty-books")
+            sample.tap()
+            XCTAssertTrue(greeting.waitForExistence(timeout: 15))
+            back.tap()
+            XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        }
+        add.tap()
+        let menuSample = app.buttons["Seiun Welcome · 3 pages"]
+        XCTAssertTrue(menuSample.waitForExistence(timeout: 5))
+        capture(app, "welcome-books-menu")
+        menuSample.tap()
+        XCTAssertTrue(greeting.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["dictionary-setup-continue"].exists)
+        app.webViews.firstMatch.swipeRight()
+        let pageTwo = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "お忘れなく")).firstMatch
+        XCTAssertTrue(pageTwo.waitForExistence(timeout: 8))
+        app.webViews.firstMatch.swipeRight()
+        let finale = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "楽しんでね")).firstMatch
+        XCTAssertTrue(finale.waitForExistence(timeout: 8))
+        capture(app, "welcome-third-page")
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No Books"].exists)
+        capture(app, "welcome-books")
+    }
+
     @MainActor func testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden() {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
