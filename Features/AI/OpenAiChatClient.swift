@@ -25,7 +25,7 @@ struct OpenAiError: LocalizedError {
 /// networking and pure helpers never hop the main actor under the project's default-MainActor mode.
 nonisolated struct OpenAiChatClient {
     private let endpoint: URL
-    /// User-facing provider name. Google/DeepSeek/Qwen share this wire client, but their failures
+    /// User-facing provider name. DeepSeek, Qwen and Kimi share this wire client, but their failures
     /// must never be mislabeled as OpenAI failures.
     private let serviceName: String
     private let connectTimeout: TimeInterval = 30

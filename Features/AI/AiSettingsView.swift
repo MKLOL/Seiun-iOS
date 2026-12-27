@@ -20,6 +20,7 @@ struct AiSettingsView: View {
     @State private var apiKey = ""
     @State private var loadedKeyProvider: ChatProvider?
     @State private var saveFailed = false
+    @State private var removalFailed = false
     /// The picker selection — a known model id, or `customTag` when entering a custom id.
     @State private var selectedModelId = ""
     @State private var customModel = ""
@@ -37,7 +38,8 @@ struct AiSettingsView: View {
     static func keyProvider(for selection: String, savedModel: String) -> ChatProvider? {
         let model = selection.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty, model == savedModel else { return nil }
-        return ChatModelCatalog.provider(forModelId: model)
+        let provider = ChatModelCatalog.provider(forModelId: model)
+        return provider.isAvailable ? provider : nil
     }
 
     // While a custom ID is being cleared or synced, the key still belongs to the previous provider.
@@ -49,7 +51,6 @@ struct AiSettingsView: View {
     private var keyPlaceholder: String {
         switch provider.id {
         case "anthropic": return "sk-ant-…"
-        case "google": return "AIza…"
         default: return "sk-…"
         }
     }
@@ -76,37 +77,52 @@ struct AiSettingsView: View {
             } header: {
                 Text("Translation model")
             } footer: {
-                Text("Gemini, DeepSeek, Qwen, Kimi, and Anthropic are included alongside OpenAI. "
+                Text("DeepSeek, Qwen, Kimi, and Anthropic are included alongside OpenAI. "
                     + "Known provider prefixes are routed to that provider.")
             }
 
-            Section {
-                SecureField(keyPlaceholder, text: $apiKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Enable \(provider.displayName) translations") {
-                    guard canEditKey else { return }
-                    if store.setApiKey(apiKey, for: provider) {
-                        store.setSharingAllowed(true, for: provider)
-                        saveFailed = false
-                    } else { saveFailed = true }
-                }
-                .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          || (store.permitsRequests(to: provider) && apiKey == store.apiKey(for: provider)))
-                if !store.apiKey(for: provider).isEmpty {
-                    Button("Remove key", role: .destructive) {
+            if provider.isAvailable {
+                Section {
+                    SecureField(keyPlaceholder, text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Enable \(provider.displayName) translations") {
                         guard canEditKey else { return }
-                        if store.setApiKey("", for: provider) { apiKey = ""; saveFailed = false }
-                        else { saveFailed = true }
+                        if store.setApiKey(apiKey, for: provider) {
+                            store.setSharingAllowed(true, for: provider)
+                            saveFailed = false
+                        } else { saveFailed = true }
                     }
+                    .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (store.permitsRequests(to: provider) && apiKey == store.apiKey(for: provider)))
+                    if !store.apiKey(for: provider).isEmpty {
+                        Button("Remove key", role: .destructive) {
+                            guard canEditKey else { return }
+                            if store.setApiKey("", for: provider) { apiKey = ""; saveFailed = false }
+                            else { saveFailed = true }
+                        }
+                    }
+                    if saveFailed { Text("Could not update the key on this device. Try again.").foregroundStyle(.red) }
+                } header: {
+                    Text("\(provider.displayName) API key")
+                } footer: {
+                    Text("Enabling translations allows Seiun to send the text or panel image you select and your prompt to \(provider.displayName) when you request a translation. The provider may charge your account. Your key stays in this device’s Keychain. Remove it to turn off sharing.")
                 }
-                if saveFailed { Text("Could not update the key on this device. Try again.").foregroundStyle(.red) }
-            } header: {
-                Text("\(provider.displayName) API key")
-            } footer: {
-                Text("Enabling translations allows Seiun to send the text or panel image you select and your prompt to \(provider.displayName) when you request a translation. The provider may charge your account. Your key stays in this device’s Keychain. Remove it to turn off sharing.")
+                .disabled(!canEditKey)
+            } else {
+                Section { Text(CloudChat.unavailableMessage) }
             }
-            .disabled(!canEditKey)
+
+            if !store.apiKey(for: ChatModelCatalog.google).isEmpty {
+                Section {
+                    Button("Remove saved Gemini key", role: .destructive) {
+                        removalFailed = !store.setApiKey("", for: ChatModelCatalog.google)
+                    }
+                    if removalFailed { Text("Could not remove the key. Try again.").foregroundStyle(.red) }
+                } footer: {
+                    Text("Gemini is unavailable. Seiun no longer uses this key.")
+                }
+            }
 
             Section {
                 TextEditor(text: Binding(
@@ -187,8 +203,8 @@ struct AiSettingsView: View {
 
     /// Reloads the key field to the currently-selected provider's stored key.
     private func reloadKey() {
-        loadedKeyProvider = provider
-        apiKey = store.apiKey(for: provider)
+        loadedKeyProvider = provider.isAvailable ? provider : nil
+        apiKey = provider.isAvailable ? store.apiKey(for: provider) : ""
         saveFailed = false
     }
 

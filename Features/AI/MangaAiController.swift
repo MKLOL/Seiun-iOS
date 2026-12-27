@@ -50,9 +50,7 @@ final class MangaAiController {
     private let followerId = UUID()
     /// True while the popup should be presented (any non-idle state).
     var isPresented: Bool { state != .idle }
-    /// Backend for the current/most-recent request. The popup used to hard-code "ChatGPT" even
-    /// while a Gemini request was correctly going to Google, making routing failures impossible
-    /// to understand.
+    /// Display the provider used for the current or most recent request.
     private(set) var activeBackendName: String
 
     /// Called after an exchange is appended to disk — the orchestrator wires this to the HTTP KV

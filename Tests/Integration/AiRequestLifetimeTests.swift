@@ -64,8 +64,70 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         XCTAssertNil(AiSettingsView.keyProvider(for: "", savedModel: google))
         XCTAssertNil(AiSettingsView.keyProvider(for: "   ", savedModel: google))
         XCTAssertNil(AiSettingsView.keyProvider(for: "gpt-5", savedModel: google))
-        XCTAssertEqual(AiSettingsView.keyProvider(for: " \(google) ", savedModel: google), ChatModelCatalog.google)
+        XCTAssertNil(AiSettingsView.keyProvider(for: " \(google) ", savedModel: google))
+        XCTAssertEqual(AiSettingsView.keyProvider(for: " claude-example ", savedModel: "claude-example"), ChatModelCatalog.anthropic)
         XCTAssertEqual(AiSettingsView.keyProvider(for: "gpt-5", savedModel: "gpt-5"), ChatModelCatalog.openAI)
+    }
+
+    @MainActor func testSavedSyncedAndCustomGeminiModelsStayDisabledWithoutFallback() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("gemini-2.5-flash", forKey: "aiChat.model")
+        defaults.set(["google", "openai"], forKey: "aiChat.consentedProviders.v1")
+        let settings = AiChatSettingsStore(defaults: defaults)
+        XCTAssertFalse(ChatModelCatalog.providers.contains(ChatModelCatalog.google))
+        XCTAssertFalse(ChatModelCatalog.models.contains { $0.provider == ChatModelCatalog.google })
+        XCTAssertEqual(settings.model, "gemini-2.5-flash")
+        XCTAssertNil(settings.lastEditedAt)
+        XCTAssertEqual(settings.currentProvider, ChatModelCatalog.google)
+        XCTAssertFalse(settings.isConfigured)
+        XCTAssertFalse(settings.canTranslate)
+        XCTAssertTrue(settings.applyFromSync(model: "gemini-3.6-flash", promptText: "Text", imagePromptText: "Panel",
+                                             remoteLastEditedAt: "2026-10-01T00:00:00Z"))
+        XCTAssertEqual(settings.currentBlob()?.model, "gemini-3.6-flash")
+        XCTAssertFalse(settings.canTranslate)
+        for id in ["gemini", " GEMINI-custom ", "models/gemini-3.1-pro-preview", "google/gemini-other", "google:gemini-test"] {
+            settings.setModel(id)
+            XCTAssertEqual(settings.currentProvider, ChatModelCatalog.google, id)
+            XCTAssertNil(settings.authorizedKey(for: settings.currentProvider), id)
+            XCTAssertFalse(settings.canTranslate, id)
+        }
+        for model in ChatModelCatalog.models {
+            XCTAssertTrue(model.provider.isAvailable)
+            XCTAssertEqual(ChatModelCatalog.provider(forModelId: model.id), model.provider)
+        }
+        XCTAssertEqual(ChatModelCatalog.provider(forModelId: "other-custom-id"), ChatModelCatalog.openAI)
+    }
+
+    @MainActor func testRetiredProviderOnlyAllowsRemovingAnExistingKey() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let provider = ChatProvider(id: "google", displayName: "Fixture", baseURL: "", wireFormat: .unavailable, keychainKey: suite)
+        defer { Keychain.set(nil, for: suite); defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(Keychain.set("fixture", for: suite))
+        defaults.set(["google"], forKey: "aiChat.consentedProviders.v1")
+        let settings = AiChatSettingsStore(defaults: defaults)
+        XCTAssertNil(settings.authorizedKey(for: provider))
+        XCTAssertFalse(settings.setApiKey("replacement", for: provider))
+        XCTAssertEqual(settings.apiKey(for: provider), "fixture")
+        XCTAssertTrue(settings.setApiKey("", for: provider))
+        XCTAssertNil(Keychain.get(suite))
+    }
+
+    func testGeminiIsBlockedAtBothTransportsEvenWithADifferentProvider() async {
+        // Empty key keeps this test offline even if routing regresses.
+        let image = AiChatImage(mimeType: "image/png", base64Data: "")
+        for (provider, model) in [(ChatModelCatalog.google, "gpt-5"), (ChatModelCatalog.openAI, "models/Gemini-test")] {
+            do {
+                _ = try await CloudChat.complete(provider: provider, apiKey: "", model: model, prompt: "", bubbleText: "猫")
+                XCTFail("Text translation should be unavailable")
+            } catch { XCTAssertEqual(error.localizedDescription, CloudChat.unavailableMessage) }
+            do {
+                _ = try await CloudChat.completeImage(provider: provider, apiKey: "", model: model, prompt: "", image: image)
+                XCTFail("Image translation should be unavailable")
+            } catch { XCTAssertEqual(error.localizedDescription, CloudChat.unavailableMessage) }
+        }
     }
 
     @MainActor func testConsentIsLocalToProviderAndClearedWhenRemovingKey() throws {
@@ -121,14 +183,9 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
             try OpenAiChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
                 "choices": [["message": ["content": text], "finish_reason": reason]]]))
         }
-        func gemini(_ text: String, _ reason: String) throws -> String {
-            try GeminiChatClient.parseResponse(JSONSerialization.data(withJSONObject: [
-                "candidates": [["content": text.isEmpty ? ["role": "model"] : ["parts": [["text": text]]], "finishReason": reason]]]))
-        }
         let clients: [(name: String, parse: (String, String) throws -> String, complete: String, limits: [String], filters: [String], failures: [String])] = [
             ("Anthropic", anthropic, "end_turn", ["max_tokens", "model_context_window_exceeded"], ["refusal"], []),
             ("OpenAI", openAi, "stop", ["length"], ["content_filter"], ["insufficient_system_resource", "aborted"]),
-            ("Gemini", gemini, "STOP", ["MAX_TOKENS", "CONTINUATION"], ["SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "ESCALATION"], ["OTHER", "MALFORMED_RESPONSE"]),
         ]
         for client in clients {
             XCTAssertEqual(try client.parse("The cat sleeps.", client.complete), "The cat sleeps.", client.name)
@@ -172,10 +229,6 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         // A compatible service's own name for a complete reply, and OpenAI's words for a refusal.
         XCTAssertEqual(try openAi("The cat sleeps.", "eos"), "The cat sleeps.")
         XCTAssertThrowsError(try OpenAiChatClient.parseResponse(Data(#"{"choices": [{"message": {"content": null, "refusal": "I can't help with that."}, "finish_reason": "stop"}]}"#.utf8))) { error in
-            XCTAssertTrue(error.localizedDescription.contains("declined to answer"), error.localizedDescription)
-        }
-        // Gemini answers a blocked request without any candidate.
-        XCTAssertThrowsError(try GeminiChatClient.parseResponse(Data(#"{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}"#.utf8))) { error in
             XCTAssertTrue(error.localizedDescription.contains("declined to answer"), error.localizedDescription)
         }
 

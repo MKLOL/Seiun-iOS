@@ -251,19 +251,17 @@ class LastTenRegressionTests(unittest.TestCase):
         self.assertNotIn("autoPushReady", settings_push)
         self.assertNotIn("notePushOutcome", settings_push)
 
-    def test_gemini_uses_google_and_never_displays_openai_fallback_labels(self):
+    def test_gemini_is_unavailable_and_never_uses_an_openai_fallback(self):
         catalog = read("Features/AI/ChatModelCatalog.swift")
         client = read("Features/AI/OpenAiChatClient.swift")
-        gemini = read("Features/AI/GeminiChatClient.swift")
         popup = read("Features/AI/MangaAiPopupView.swift")
 
-        self.assertIn('id: "gemini-3.6-flash"', catalog)
-        self.assertIn('baseURL: "https://generativelanguage.googleapis.com/v1beta"', catalog)
-        self.assertIn("wireFormat: .gemini", catalog)
-        self.assertIn("case .gemini:", catalog)
-        self.assertIn("GeminiChatClient()", catalog)
-        self.assertIn("models/\\(encodedModel):generateContent", gemini)
-        self.assertIn('forHTTPHeaderField: "x-goog-api-key"', gemini)
+        ai = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "Features/AI").glob("*.swift"))
+        self.assertNotIn("generativelanguage.googleapis.com", ai)
+        self.assertNotIn("x-goog-api-key", ai)
+        self.assertNotIn("GeminiChatClient()", ai)
+        self.assertNotRegex(catalog, r'id:\s*"gemini-')
+        self.assertNotRegex(catalog, r"static let providers[^\n]*\bgoogle\b")
         self.assertIn("serviceName: provider.displayName", catalog)
         self.assertIn(r'"\(serviceName) request failed', client)
         self.assertIn("controller.activeBackendName", popup)

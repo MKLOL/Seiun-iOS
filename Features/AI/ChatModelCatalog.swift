@@ -25,8 +25,8 @@ nonisolated enum ChatWireFormat {
     case openAICompatible
     /// Anthropic Messages API (`/v1/messages`, `x-api-key` + `anthropic-version`).
     case anthropic
-    /// Native Google Gemini `models/{model}:generateContent` API.
-    case gemini
+    /// Retired providers must never fall through to an active transport.
+    case unavailable
 }
 
 /// A cloud LLM provider: where to send requests, how to authenticate, and which on-device Keychain
@@ -38,6 +38,7 @@ nonisolated struct ChatProvider: Identifiable, Hashable {
     /// for `anthropic`, `/v1/messages`.
     let baseURL: String
     let wireFormat: ChatWireFormat
+    var isAvailable: Bool { wireFormat != .unavailable }
     /// Keychain account under which this provider's API key is stored (per-device, never synced).
     let keychainKey: String
 
@@ -120,16 +121,16 @@ nonisolated enum ChatModelCatalog {
         keychainKey: "moe.antimony.hoshi.apikey.moonshot"
     )
 
-    // Google Gemini uses its native API, never the OpenAI-compatible transport.
+    // Keep the old identity for synced model IDs and local key removal only.
     static let google = ChatProvider(
         id: "google",
         displayName: "Google (Gemini)",
-        baseURL: "https://generativelanguage.googleapis.com/v1beta",
-        wireFormat: .gemini,
+        baseURL: "",
+        wireFormat: .unavailable,
         keychainKey: "moe.antimony.hoshi.apikey.google"
     )
 
-    static let providers: [ChatProvider] = [openAI, anthropic, google, deepSeek, qwen, moonshot]
+    static let providers: [ChatProvider] = [openAI, anthropic, deepSeek, qwen, moonshot]
 
     // MARK: Models
     //
@@ -150,11 +151,6 @@ nonisolated enum ChatModelCatalog {
         .init(id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6", provider: anthropic, note: nil),
         .init(id: "claude-haiku-4-5", displayName: "Claude Haiku 4.5", provider: anthropic, note: "cheap"),
 
-        // Google Gemini (Flash models are fast + cheap, strong at JP→EN)
-        .init(id: "gemini-3.6-flash", displayName: "Gemini 3.6 Flash", provider: google, note: "recommended"),
-        .init(id: "gemini-3.1-pro-preview", displayName: "Gemini 3.1 Pro", provider: google, note: "best"),
-        .init(id: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash-Lite", provider: google, note: "cheap"),
-
         // DeepSeek (very cheap, strong JP→EN)
         .init(id: "deepseek-chat", displayName: "DeepSeek V3", provider: deepSeek, note: "cheapest"),
         .init(id: "deepseek-reasoner", displayName: "DeepSeek R1", provider: deepSeek, note: "reasoning"),
@@ -173,22 +169,14 @@ nonisolated enum ChatModelCatalog {
     /// the original free-text behaviour (any unrecognised id is treated as an OpenAI model).
     static func provider(forModelId modelId: String) -> ChatProvider {
         let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("gemini-") { return google }
+        // Also recognize custom resource names such as models/gemini-… and google/gemini-….
+        if trimmed.lowercased().split(whereSeparator: { $0 == "/" || $0 == ":" })
+            .contains(where: { $0.hasPrefix("gemini") }) { return google }
         if trimmed.hasPrefix("claude-") { return anthropic }
         if trimmed.hasPrefix("deepseek-") { return deepSeek }
         if trimmed.hasPrefix("qwen-") { return qwen }
         if trimmed.hasPrefix("moonshot-") { return moonshot }
         return models.first { $0.id == trimmed }?.provider ?? openAI
-    }
-
-    /// Replace Google model ids that now return 404 for some API keys.
-    static func replacementModelId(for modelId: String) -> String {
-        switch modelId.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "gemini-2.5-pro": return "gemini-3.1-pro-preview"
-        case "gemini-2.5-flash", "gemini-2.0-flash": return "gemini-3.6-flash"
-        case "gemini-2.5-flash-lite": return "gemini-3.1-flash-lite"
-        default: return modelId
-        }
     }
 
     /// The catalog entry for `modelId`, or `nil` if it's a custom id not in the list.
@@ -205,6 +193,13 @@ nonisolated enum ChatModelCatalog {
 /// Routes a translation request to the right client for a provider's wire format. `nonisolated` so
 /// it can run off the main actor from the controller's background task.
 nonisolated enum CloudChat {
+    static let unavailableMessage = "This translation model is unavailable. Choose another model in Translation provider settings."
+
+    // Check both the caller's provider and the model ID before constructing a client.
+    private static func transport(_ provider: ChatProvider, model: String) -> ChatWireFormat {
+        ChatModelCatalog.provider(forModelId: model).isAvailable ? provider.wireFormat : .unavailable
+    }
+
     /// Shown when a length limit ended a reply before any of the answer was written.
     static let cutOffBeforeAnswer = "The reply reached the model's length limit before it gave an answer."
 
@@ -224,13 +219,12 @@ nonisolated enum CloudChat {
 
     static func complete(provider: ChatProvider, apiKey: String, model: String,
                          prompt: String, bubbleText: String) async throws -> String {
-        switch provider.wireFormat {
+        switch transport(provider, model: model) {
         case .anthropic:
             return try await AnthropicChatClient()
                 .complete(apiKey: apiKey, model: model, prompt: prompt, bubbleText: bubbleText)
-        case .gemini:
-            return try await GeminiChatClient()
-                .complete(apiKey: apiKey, model: model, prompt: prompt, bubbleText: bubbleText)
+        case .unavailable:
+            throw OpenAiError(message: unavailableMessage)
         case .openAICompatible:
             return try await OpenAiChatClient(baseURL: provider.baseURL, serviceName: provider.displayName)
                 .complete(apiKey: apiKey, model: model, prompt: prompt, bubbleText: bubbleText)
@@ -239,13 +233,12 @@ nonisolated enum CloudChat {
 
     static func completeImage(provider: ChatProvider, apiKey: String, model: String,
                              prompt: String, image: AiChatImage) async throws -> String {
-        switch provider.wireFormat {
+        switch transport(provider, model: model) {
         case .anthropic:
             return try await AnthropicChatClient()
                 .completeImage(apiKey: apiKey, model: model, prompt: prompt, image: image)
-        case .gemini:
-            return try await GeminiChatClient()
-                .completeImage(apiKey: apiKey, model: model, prompt: prompt, image: image)
+        case .unavailable:
+            throw OpenAiError(message: unavailableMessage)
         case .openAICompatible:
             return try await OpenAiChatClient(baseURL: provider.baseURL, serviceName: provider.displayName)
                 .completeImage(apiKey: apiKey, model: model, prompt: prompt, image: image)

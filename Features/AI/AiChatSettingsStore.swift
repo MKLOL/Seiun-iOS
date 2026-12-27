@@ -43,6 +43,7 @@ final class AiChatSettingsStore {
     @discardableResult
     func setApiKey(_ value: String, for provider: ChatProvider) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty || provider.isAvailable else { return false }
         let saved = Keychain.set(trimmed.isEmpty ? nil : trimmed, for: provider.keychainKey)
         if saved {
             apiKeyCache[provider.keychainKey] = trimmed
@@ -70,14 +71,14 @@ final class AiChatSettingsStore {
 
     /// True once an API key has been entered for the currently-selected model's provider.
     var isConfigured: Bool {
-        !apiKey(for: currentProvider).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        currentProvider.isAvailable && !apiKey(for: currentProvider).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // Permission belongs to one provider on this device. Sync can select a model but cannot
     // grant its provider access to selected text or images.
     private var allowedProviderIDs: Set<String>
     func authorizedKey(for provider: ChatProvider) -> String? {
-        guard allowedProviderIDs.contains(provider.id) else { return nil }
+        guard provider.isAvailable, allowedProviderIDs.contains(provider.id) else { return nil }
         let key = apiKey(for: provider)
         return key.isEmpty ? nil : key
     }
@@ -94,7 +95,7 @@ final class AiChatSettingsStore {
     }
 
     func setSharingAllowed(_ allowed: Bool, for provider: ChatProvider) {
-        if allowed { allowedProviderIDs.insert(provider.id) }
+        if allowed && provider.isAvailable { allowedProviderIDs.insert(provider.id) }
         else { allowedProviderIDs.remove(provider.id) }
         defaults.set(Array(allowedProviderIDs), forKey: Keys.allowedProviders)
     }
@@ -103,18 +104,12 @@ final class AiChatSettingsStore {
         self.defaults = defaults
         allowedProviderIDs = Set(defaults.stringArray(forKey: Keys.allowedProviders) ?? [])
         let storedModel = defaults.string(forKey: Keys.model)
-        let originalModel = (storedModel?.isEmpty == false) ? storedModel! : AiChatDefaults.model
-        model = ChatModelCatalog.replacementModelId(for: originalModel)
+        // Keep an unavailable model selected until the user explicitly chooses another.
+        model = (storedModel?.isEmpty == false) ? storedModel! : AiChatDefaults.model
         promptText = defaults.string(forKey: Keys.promptText) ?? AiChatDefaults.prompt
         imagePromptText = defaults.string(forKey: Keys.imagePromptText) ?? AiChatDefaults.imagePrompt
         useUniformMarkdownTextSize = defaults.bool(forKey: Keys.useUniformMarkdownTextSize)
         lastEditedAt = defaults.string(forKey: Keys.lastEditedAt)
-        if model != originalModel {
-            defaults.set(model, forKey: Keys.model)
-            let stamp = Self.stampStrictlyNewerThan(lastEditedAt)
-            lastEditedAt = stamp
-            defaults.set(stamp, forKey: Keys.lastEditedAt)
-        }
     }
 
     // MARK: - User-driven edits
@@ -189,12 +184,11 @@ final class AiChatSettingsStore {
                        imagePromptText newImagePrompt: String, remoteLastEditedAt: String) -> Bool {
         let remoteIsNewer = lastEditedAt == nil || compareRfc3339(remoteLastEditedAt, lastEditedAt) > 0
         guard remoteIsNewer else { return false }
-        let resolvedModel = ChatModelCatalog.replacementModelId(for: newModel)
-        model = resolvedModel
+        model = newModel
         promptText = newPrompt
         imagePromptText = newImagePrompt
         lastEditedAt = remoteLastEditedAt
-        defaults.set(resolvedModel, forKey: Keys.model)
+        defaults.set(newModel, forKey: Keys.model)
         defaults.set(newPrompt, forKey: Keys.promptText)
         defaults.set(newImagePrompt, forKey: Keys.imagePromptText)
         defaults.set(remoteLastEditedAt, forKey: Keys.lastEditedAt)
