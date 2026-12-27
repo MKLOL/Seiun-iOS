@@ -905,6 +905,36 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertNotNil(afterRetry?.transcriptHash)
     }
 
+    func testRemovingTranscriptDoesNotDeleteAnUnseenReplacement() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: source) }
+        let audio = Self.silentWAV(seconds: 5)
+        try audio.write(to: source)
+        let id = String(repeating: "c", count: 64)
+        let meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let key = BookSyncRecordingBackup.transcriptKey(id)
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        await kv.seed(BookSyncRecordingBackup.metaKey(id), try RecordingBackupCoding.encode(meta))
+        await kv.seed(BookSyncRecordingBackup.audioKey(id, "wav"), audio)
+        await kv.seed(key, Data("listed".utf8))
+        let listed = try await store.list().first
+        let newer = Data("published by the other device".utf8)
+        await kv.replaceAfterListing(key, with: newer)
+        let update = RecordingBackupUpload(meta: meta, audio: source, transcript: nil)
+        do {
+            try await store.upload(update, replacing: listed) { _ in }
+            XCTFail("The other device replaced the listed transcript before removal.")
+        } catch let error as RecordingBackupError { XCTAssertEqual(error, .changed) }
+        let afterConflict = await kv.bodies[key]
+        XCTAssertEqual(afterConflict, newer)
+        let refreshed = try await store.list().first
+        XCTAssertEqual(refreshed?.transcriptHash, RecordingBackupCoding.hash(newer))
+        try await store.upload(update, replacing: refreshed) { _ in }
+        let removed = await kv.bodies[key]
+        XCTAssertNil(removed, "Explicit replacement of the reviewed version still works.")
+    }
+
     func testRecordingUpdatePreservesConcurrentTranscriptAndTitleWrites() async throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: source) }
@@ -1416,6 +1446,13 @@ private actor RecordingMemoryKV: HttpSyncKvTransport {
     }
     func delete(key: String) async throws {
         try check(key)
+        bodies[key] = nil; writes.append("delete " + key)
+    }
+    func delete(key: String, ifMatch etag: String) async throws {
+        try check(key)
+        guard bodies[key].map(RecordingBackupCoding.hash) == etag else {
+            throw HttpSyncError("Changed", statusCode: 412)
+        }
         bodies[key] = nil; writes.append("delete " + key)
     }
 }

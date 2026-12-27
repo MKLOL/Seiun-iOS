@@ -98,6 +98,11 @@ nonisolated final class HttpSyncWriteTrackingTransport: HttpSyncKvTransport, @un
         record(.delete(key: key))
     }
 
+    func delete(key: String, ifMatch etag: String) async throws {
+        try await noting { try await base.delete(key: key, ifMatch: etag) }
+        record(.delete(key: key))
+    }
+
     /// Nil means a successful PUT omitted its ETag, so an exact safety comparison is impossible.
     func expectedLegacyEtags(after baseline: [String: String]) -> [String: String]? {
         lock.withLock {

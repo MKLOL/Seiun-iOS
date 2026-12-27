@@ -225,6 +225,69 @@ class SyncTestServerContract(unittest.TestCase):
         self.assertIsNone(headers.get("Content-Type"), "a 204 carries no body and no Content-Type")
         self.assertEqual(404, call(self.base, "GET", "/v1/kv/books/some/bookmark")[0])
 
+    def test_conditional_delete_removes_only_the_reviewed_transcript(self):
+        path = "/v1/kv/recordings/" + "a" * 64 + "/transcript.json"
+        sibling = path.replace("transcript.json", "meta.json")
+        capability = "X-Book-Sync-Conditional-Delete"
+        self.assertNotIn(capability, call(self.base, "HEAD", path)[1])
+        _, original = call_json(self.base, "PUT", path, {"text": "before"})
+        for method, headers, status in (("HEAD", {}, 200), ("GET", {}, 200), ("GET", {"Range": "bytes=1-"}, 206)):
+            code, response, _ = call(self.base, method, path, headers=headers)
+            self.assertEqual(status, code)
+            with self.subTest(method=method, status=status):
+                self.assertEqual("1", response.get(capability))
+            self.assertEqual(original["etag"], response["ETag"])
+        _, latest = call_json(self.base, "PUT", path, {"text": "after"})
+        call_json(self.base, "PUT", sibling, {"text": "after"})
+        stale = {"If-Match": '"' + original["etag"] + '"'}
+        current = {"If-Match": '"' + latest["etag"] + '"'}
+        self.assertEqual(412, call(self.base, "DELETE", path, headers=stale)[0])
+        self.assertEqual((200, {"text": "after"}), call_json(self.base, "GET", path))
+        self.assertIn(latest, call_json(self.base, "GET", "/v1/kv")[1]["keys"])
+        status, _, body = call(self.base, "DELETE", path, headers=current)
+        self.assertEqual((204, b""), (status, body))
+        self.assertEqual(412, call(self.base, "DELETE", path, headers=current)[0])
+        self.assertEqual(404, call(self.base, "GET", path)[0])
+        self.assertEqual((200, {"text": "after"}), call_json(self.base, "GET", sibling))
+
+    def test_conditional_delete_never_downgrades_invalid_headers(self):
+        path = "/v1/kv/recordings/" + "a" * 64 + "/transcript.json"
+        _, meta = call_json(self.base, "PUT", path, {"keep": True})
+        tag = '"' + meta["etag"] + '"'
+        invalid = ["", "*", meta["etag"], "W/" + tag, '"sha256:bad"', tag + ", " + tag,
+                   '"sha256:' + "A" * 64 + '"']
+        conditions = [{"If-Match": value} for value in invalid]
+        conditions.extend([{"If-None-Match": "*"}, {"If-None-Match": "*", "If-Match": tag}])
+        for headers in conditions:
+            with self.subTest(headers=headers):
+                self.assertEqual(400, call(self.base, "DELETE", path, headers=headers)[0])
+        # Two actual headers must not be silently interpreted as the first one.
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)
+        try:
+            connection.putrequest("DELETE", path)
+            connection.putheader("Authorization", f"Bearer {TOKEN}")
+            connection.putheader("If-Match", tag)
+            connection.putheader("If-Match", tag)
+            connection.endheaders()
+            response = connection.getresponse()
+            response.read()
+            self.assertEqual(400, response.status)
+        finally:
+            connection.close()
+        self.assertEqual((200, {"keep": True}), call_json(self.base, "GET", path))
+
+    def test_conditional_delete_is_unavailable_for_video_assets(self):
+        prefix = "/v1/kv/videos/v1/files/" + "a" * 64 + "/" + "b" * 64 + "/"
+        for name in ("0.part", "12.part", "source.ja.srt", "translation.translated.srt"):
+            path = prefix + name
+            _, _, metadata = call(self.base, "PUT", path, b"asset")
+            tag = '"' + json.loads(metadata)["etag"] + '"'
+            for method in ("HEAD", "GET"):
+                self.assertNotIn("X-Book-Sync-Conditional-Delete", call(self.base, method, path)[1])
+            self.assertEqual(400, call(self.base, "DELETE", path, headers={"If-Match": tag})[0])
+            self.assertEqual(b"asset", call(self.base, "GET", path)[2])
+            self.assertEqual(204, call(self.base, "DELETE", path)[0])
+
     def test_body_cap_returns_413(self):
         server = ServerProcess(["--max-body", "16"])
         try:

@@ -144,8 +144,15 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
             if files[transcriptKey]?.etag != nextHash {
                 _ = try await publish(transcriptKey, transcript)
             }
-        } else if files[transcriptKey] != nil {
-            try await transport.delete(key: transcriptKey)
+        } else if let transcript = files[transcriptKey] {
+            // A different device can transcribe the same recording after listAll.
+            // Its title (and therefore the metadata ETag) can stay unchanged.
+            guard let etag = transcript.etag else { throw RecordingBackupError.changed }
+            do {
+                try await transport.delete(key: transcriptKey, ifMatch: etag)
+            } catch let error as HttpSyncError where error.statusCode == 412 {
+                throw RecordingBackupError.changed
+            }
         }
         try Task.checkCancellation()
         let response = try await publish(metaKey, RecordingBackupCoding.encode(upload.meta))

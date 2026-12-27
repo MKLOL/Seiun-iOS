@@ -45,6 +45,44 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
     // MARK: - Scenarios
 
     @MainActor
+    func testConditionalTranscriptDeleteRejectsStaleRevisionAndDeletesReviewedVersion() async throws {
+        try await prepare()
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let key = "recordings/" + String(repeating: "a", count: 64) + "/transcript.json"
+        let first = Data(#"{"text":"before"}"#.utf8)
+        let replacement = Data(#"{"text":"after"}"#.utf8)
+        _ = try await client.put(key: key, contentType: "application/json", body: first)
+        let read = try await client.get(key: key)
+        let reviewed = try XCTUnwrap(read)
+        XCTAssertEqual(reviewed.body, first)
+
+        // Another device changed the transcript after the reader reviewed it.
+        _ = try await client.put(key: key, contentType: "application/json", body: replacement)
+        do {
+            try await client.delete(key: key, ifMatch: reviewed.etag)
+            XCTFail("Stale deletion must leave the newer transcript intact")
+        } catch let error as HttpSyncError {
+            XCTAssertEqual(error.statusCode, 412)
+        }
+        let refreshed = try await client.get(key: key)
+        let current = try XCTUnwrap(refreshed)
+        XCTAssertEqual(current.body, replacement)
+        XCTAssertNotEqual(current.etag, reviewed.etag)
+        try await client.delete(key: key, ifMatch: current.etag)
+        do {
+            try await client.delete(key: key, ifMatch: current.etag)
+            XCTFail("The missing transcript is a conflict, even with the last reviewed ETag")
+        } catch let error as HttpSyncError {
+            XCTAssertEqual(error.statusCode, 412)
+        }
+        let removed = try await client.get(key: key)
+        XCTAssertNil(removed)
+        let requests = try await serverRequests().filter { $0.path == "/v1/kv/" + key }
+        XCTAssertEqual(requests.filter { $0.method == "HEAD" }.map(\.status), [200, 200, 404])
+        XCTAssertEqual(requests.filter { $0.method == "DELETE" }.map(\.status), [412, 204])
+    }
+
+    @MainActor
     func testBookSyncVideoRequiresThreeFilesAndRestoresAcrossDevices() async throws {
         try await prepare()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("video-roundtrip-" + UUID().uuidString)

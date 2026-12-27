@@ -7,7 +7,8 @@ and the REAL HTTP clients against a REAL server instead of an in-memory fake:
 
     PUT    /v1/kv/{key}                       upsert opaque bytes (Content-Type preserved)
     GET    /v1/kv/{key}                       bytes + Content-Type / Last-Modified / ETag
-    DELETE /v1/kv/{key}                       204 (404 when absent — a no-op for clients)
+    DELETE /v1/kv/{key}                       204 (404 when absent without a condition)
+                                               quoted If-Match for inline values, 412 on conflict
     GET    /v1/kv?prefix&since&cursor&limit   key metadata, lastModified > since, key > cursor
     POST   /v1/kv-multipart/start             {key, contentType} -> {uploadId}
     PUT    /v1/kv-multipart/{uploadId}/{n}    one raw part, 1-based
@@ -59,6 +60,12 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 KEY_SEGMENT = r"[A-Za-z0-9_\-.]{1,64}"
 KEY_RE = re.compile(rf"^{KEY_SEGMENT}(/{KEY_SEGMENT})*$")
+# Keep the same asset namespace as Book Sync's video_store.is_asset. Other KV
+# values, including recordings/<digest>/transcript.json, support conditional deletion.
+VIDEO_ASSET_RE = re.compile(
+    r"videos/v1/files/[0-9a-f]{64}/[0-9a-f]{64}/"
+    r"(?:(?:0|[1-9][0-9]*)\.part|source\.ja\.srt|translation\.translated\.srt)"
+)
 MAX_KEY_BYTES = 512
 DEFAULT_MAX_BODY = 200 * 1024 * 1024
 DEFAULT_LIST_LIMIT = 500
@@ -131,9 +138,14 @@ class Store:
         with self.lock:
             return self.entries.get(key)
 
-    def delete(self, key: str) -> bool:
+    def delete(self, key: str, *, if_match: str | None = None) -> bool:
+        # A concurrent PUT must never slip between the comparison and removal.
         with self.lock:
-            return self.entries.pop(key, None) is not None
+            current = self.entries.get(key)
+            if current is None or (if_match is not None and current["etag"] != if_match):
+                return False
+            del self.entries[key]
+            return True
 
     def list(self, prefix: str, since: str | None, cursor: str | None, limit: int) -> dict:
         with self.lock:
@@ -546,8 +558,19 @@ class Handler(BaseHTTPRequestHandler):
             key = path[len("/v1/kv/"):]
             if not self._valid_key(key):
                 return self._error(HTTPStatus.BAD_REQUEST, "invalid key")
-            if self.store.delete(key):
+            conditions = self.headers.get_all("If-Match", [])
+            if "If-None-Match" in self.headers or len(conditions) > 1:
+                return self._error(HTTPStatus.BAD_REQUEST, "DELETE only supports a single If-Match")
+            expected = None
+            if conditions:
+                tag = re.fullmatch(r'"(sha256:[0-9a-f]{64})"', conditions[0].strip())
+                if not tag or VIDEO_ASSET_RE.fullmatch(key):
+                    return self._error(HTTPStatus.BAD_REQUEST, "expected one quoted strong ETag for an inline value")
+                expected = tag[1]
+            if self.store.delete(key, if_match=expected):
                 return self._send(HTTPStatus.NO_CONTENT)
+            if expected is not None:
+                return self._error(HTTPStatus.PRECONDITION_FAILED, "value missing or changed")
             return self._error(HTTPStatus.NOT_FOUND, "no such key")
         match = re.fullmatch(r"/v1/kv-multipart/([A-Za-z0-9_\-]+)", path)
         if match:
@@ -576,7 +599,8 @@ class Handler(BaseHTTPRequestHandler):
         body = entry["body"]
         total = len(body)
         headers = {"Last-Modified": entry["lastModified"], "ETag": entry["etag"], "Accept-Ranges": "bytes"}
-        fault = self.store.take_fault(self.command, self._route()[0], kind="download") or {}
+        path, _ = self._route()
+        fault = self.store.take_fault(self.command, path, kind="download") or {}
         status = HTTPStatus.OK
         range_header = self.headers.get("Range")
         if_range = self.headers.get("If-Range")
@@ -597,6 +621,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = body[start:end + 1]
                 status = HTTPStatus.PARTIAL_CONTENT
                 headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        if path.startswith("/v1/kv/") and not VIDEO_ASSET_RE.fullmatch(key):
+            headers["X-Book-Sync-Conditional-Delete"] = "1"
         if "etag" in fault:
             headers["ETag"] = fault["etag"]
         if "contentRange" in fault:
