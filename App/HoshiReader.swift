@@ -85,12 +85,21 @@ struct SeiunApp: App {
         WindowGroup {
             #if DEBUG
             if HoshiAutomation.isDeviceAcceptance {
-                if ProcessInfo.processInfo.environment["HOSHI_UI_TESTING"] == "1" {
-                    LocalPodcastsView()
-                        .environment(userConfig)
-                        .environment(\.openURL, OpenURLAction { _ in .discarded })
-                } else {
-                    Color.clear
+                Group {
+                    if ProcessInfo.processInfo.environment["HOSHI_UI_TESTING"] == "1" {
+                        LocalPodcastsView()
+                            .environment(userConfig)
+                            .environment(\.openURL, OpenURLAction { _ in .discarded })
+                    } else {
+                        Text("Seiun device tests")
+                    }
+                }
+                .task {
+                    // Hold across transcription, playback and short rebuilds while this
+                    // test host is foregrounded. Bound the hold if a run is interrupted.
+                    ScreenAwake.set(.diagnostics, true)
+                    defer { ScreenAwake.set(.diagnostics, false) }
+                    try? await Task.sleep(for: .seconds(15 * 60))
                 }
             } else { reader }
             #else

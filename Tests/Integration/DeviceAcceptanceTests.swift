@@ -1,4 +1,5 @@
 import CloudKit
+import UIKit
 import XCTest
 @testable import Sui_Manga
 
@@ -22,6 +23,16 @@ nonisolated final class DeviceAcceptanceTests: XCTestCase {
         while !done(), ProcessInfo.processInfo.systemUptime < end { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertTrue(done(), "\(what) took longer than \(Int(seconds)) seconds")
     }
+
+    #if targetEnvironment(simulator)
+    @MainActor func testAcceptanceHostKeepsTheScreenAwakeBetweenTasks() async throws {
+        try XCTSkipUnless(HoshiAutomation.isDeviceAcceptance)
+        try await wait("Starting the test host", seconds: 5) { UIApplication.shared.isIdleTimerDisabled }
+        ScreenAwake.set(.transcription, true)
+        ScreenAwake.set(.transcription, false)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+    }
+    #endif
 
     @MainActor func testTheSampleRecordingIsTranscribedOnThisDevice() async throws {
         let root = try folder()

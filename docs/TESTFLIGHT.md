@@ -44,6 +44,13 @@ Build with the welcome media. Target only the selected device. Set
 
 The opt-in Debug test host bypasses normal shelf startup and sync. The UI test checks for
 a separate **Seiun device test** screen with a single local sample and no remote library rows.
+The foreground test host keeps the screen awake for up to 15 minutes per launch. It leaves
+the reader's Keep Screen On preference and system Auto-Lock settings unchanged. Build both
+test bundles before starting. If a rebuild is needed after XCTest exits, bring the installed
+Debug test host back to the foreground while compiling with
+`xcrun devicectl device process launch --device "$UDID" --environment-variables '{"HOSHI_DEVICE_ACCEPTANCE":"1"}' com.ristache.seiun`.
+Only use this on the selected test device with the Debug host installed. The hold ends
+when the app exits and cannot unlock an already locked iPad.
 Each launch creates a new temporary library and a new recording ID. A failed or interrupted run
 may leave that test backup in development iCloud. Do not remove an existing personal recording.
 The automated player is muted. Verify audible playback separately. Use TestFlight on two devices
