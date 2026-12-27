@@ -58,6 +58,7 @@ class AnkiManager {
     }
 
     var canAddNotes: Bool {
+        guard !useAnkiConnect || isAnkiConnectReachable else { return false }
         guard selectedDeck != nil, selectedNoteType != nil else { return false }
         // Old configurations may not have the model catalog yet.
         guard !availableNoteTypes.isEmpty else { return true }
@@ -98,6 +99,7 @@ class AnkiManager {
     private(set) var isConnecting = false
     private(set) var connectionMessage: String?
     @ObservationIgnored private var endpointID = UUID()
+    @ObservationIgnored private var confirmedAddress: String?
 
     private func resetConnection() {
         endpointID = UUID()
@@ -147,32 +149,13 @@ class AnkiManager {
     
     func connectOnThisMac() async {
         guard offersLocalSetup else { return }
-        if ankiConnectConfig == nil {
-            ankiConnectConfig = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
-        }
-        ankiConnectConfig?.url = Self.localAddress
         useAnkiConnect = true
-        await fetchAnkiConnect()
+        await fetchAnkiConnect(address: Self.localAddress)
     }
 
-    func pingAnkiConnect(fetchOptions: Bool = false) async {
-        guard useAnkiConnect, !isConnecting else { return }
-        isConnecting = true
-        connectionMessage = nil
-        let id = endpointID
-        defer { if endpointID == id { isConnecting = false } }
-        do {
-            let endpoint = try currentEndpoint()
-            let version = try await ankiConnectRequest(endpoint, action: "version")
-            try AnkiConnectResponse.requireVersionSix(version)
-            if fetchOptions { try await loadOptions(from: endpoint) }
-            isAnkiConnectReachable = true
-            save()
-        } catch {
-            guard id == endpointID else { return }
-            isAnkiConnectReachable = false
-            connectionMessage = Self.connectionError(error)
-        }
+    func pingAnkiConnect() async {
+        // A saved endpoint may now point to a different open Anki profile.
+        await fetchAnkiConnect()
     }
 
     private static func connectionError(_ error: Error) -> String {
@@ -214,10 +197,36 @@ class AnkiManager {
     }
     
     func fetchAnkiConnect() async {
-        await pingAnkiConnect(fetchOptions: true)
+        await fetchAnkiConnect(address: nil)
     }
 
-    private func loadOptions(from endpoint: Endpoint) async throws {
+    /// The proposed address is local to this operation. No card, duplicate check
+    /// or unrelated settings save can use it until the full catalog succeeds.
+    func fetchAnkiConnect(address: String?) async {
+        guard useAnkiConnect, !isConnecting else { return }
+        resetConnection()
+        isConnecting = true
+        let id = endpointID
+        defer { if id == endpointID { isConnecting = false } }
+        do {
+            let endpoint = try currentEndpoint(address: address)
+            let version = try await ankiConnectRequest(endpoint, action: "version")
+            try AnkiConnectResponse.requireVersionSix(version)
+            let catalog = try await loadOptions(from: endpoint)
+            guard id == endpointID, !Task.isCancelled else { return }
+            var config = ankiConnectConfig ?? AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
+            config.url = endpoint.url.absoluteString
+            configForPersistence = config
+            applyFetchedOptions(decks: catalog.decks, noteTypes: catalog.noteTypes)
+            isAnkiConnectReachable = true
+            save()
+        } catch {
+            guard id == endpointID else { return }
+            connectionMessage = Self.connectionError(error)
+        }
+    }
+
+    private func loadOptions(from endpoint: Endpoint) async throws -> (decks: [String], noteTypes: [AnkiNoteType]) {
         guard let decks = try await ankiConnectRequest(endpoint, action: "deckNames") as? [String],
               let models = try await ankiConnectRequest(endpoint, action: "modelNames") as? [String],
               !decks.isEmpty, !models.isEmpty else { throw AnkiConnectResponse.Failure.missingOptions }
@@ -227,8 +236,7 @@ class AnkiManager {
                   !fields.isEmpty else { throw AnkiConnectResponse.Failure.missingOptions }
             noteTypes.append(AnkiNoteType(name: model, fields: fields))
         }
-        // Apply the catalog only after every request succeeds for the same connection.
-        applyFetchedOptions(decks: decks, noteTypes: noteTypes)
+        return (decks, noteTypes)
     }
 
     /// Keep the current selection and only discard mappings to fields that disappeared.
@@ -520,6 +528,7 @@ class AnkiManager {
             return savedWords.contains(word)
         }
         
+        guard canAddNotes else { return false }
         guard let noteTypeName = selectedNoteType,
               let noteType = availableNoteTypes.first(where: { $0.name == selectedNoteType }),
               let firstField = noteType.fields.first,
@@ -527,7 +536,7 @@ class AnkiManager {
             return savedWords.contains(word)
         }
         
-        guard let endpoint = try? currentEndpoint(), canAddNotes else { return false }
+        guard let endpoint = try? currentEndpoint() else { return false }
         let options = duplicateOptions(deck: deck)
         let note: [String: Any] = [
             "deckName": deck,
@@ -578,6 +587,18 @@ class AnkiManager {
         save()
     }
     
+    var configForPersistence: AnkiConnectConfig? {
+        get {
+            var config = ankiConnectConfig
+            config?.url = confirmedAddress
+            return config
+        }
+        set {
+            ankiConnectConfig = newValue
+            confirmedAddress = newValue?.url
+        }
+    }
+
     func save() {
         let data = AnkiConfig(
             selectedDeck: selectedDeck,
@@ -590,7 +611,7 @@ class AnkiManager {
             availableDecks: availableDecks,
             availableNoteTypes: availableNoteTypes,
             useAnkiConnect: useAnkiConnect,
-            ankiConnectConfig: ankiConnectConfig
+            ankiConnectConfig: configForPersistence
         )
         
         guard let directory = try? BookStorage.getAppDirectory() else {
@@ -672,7 +693,7 @@ class AnkiManager {
         availableDecks = config.availableDecks
         availableNoteTypes = config.availableNoteTypes
         useAnkiConnect = config.useAnkiConnect ?? false
-        ankiConnectConfig = config.ankiConnectConfig ?? AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
+        configForPersistence = config.ankiConnectConfig ?? AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
     }
     
     func importAnkiBackup(from url: URL) throws {
@@ -817,9 +838,9 @@ class AnkiManager {
         let timeout: TimeInterval
     }
 
-    private func currentEndpoint() throws -> Endpoint {
+    private func currentEndpoint(address proposed: String? = nil) throws -> Endpoint {
         guard useAnkiConnect,
-              let address = ankiConnectConfig?.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let address = (proposed ?? ankiConnectConfig?.url)?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: address), let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme), url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.fragment == nil else {

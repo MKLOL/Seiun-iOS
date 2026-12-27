@@ -47,6 +47,9 @@ struct AnkiView: View {
             } footer: {
                 if ankiManager.useAnkiConnect {
                     AnkiConnectionStatus(anki: ankiManager)
+                    if AnkiManager.runsOnMac && ankiManager.isConnected {
+                        Text("Cards go to the profile currently open in Anki. Fetch decks and models again after switching profiles.")
+                    }
                 } else if !ankiManager.isConnected {
                     Text("Use AnkiMobile or connect to Anki on a computer with AnkiConnect.")
                 }

@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 
 struct AnkiConnectView: View {
     @State private var ankiManager = AnkiManager.shared
+    @State private var draftAddress = ""
     
     var body: some View {
         List {
@@ -25,23 +26,22 @@ struct AnkiConnectView: View {
             }
             if ankiManager.useAnkiConnect {
                 Section {
-                    VStack(alignment: .leading, spacing: 3) {
-                        TextField("Address", text: Binding(
-                            get: { ankiManager.ankiConnectConfig?.url ?? "" },
-                            set: { ankiManager.ankiConnectConfig?.url = $0 }
-                        ))
+                    TextField("Address", text: $draftAddress)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
-                        .onSubmit { ankiManager.save() }
-                    }
+                        .disabled(ankiManager.isConnecting)
                     Button(ankiManager.isConnecting ? "Connecting…" : "Connect and fetch decks") {
-                        Task { await ankiManager.fetchAnkiConnect() }
+                        let address = draftAddress
+                        Task { await ankiManager.fetchAnkiConnect(address: address) }
                     }
-                    .disabled(ankiManager.isConnecting)
+                    .disabled(ankiManager.isConnecting || draftAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } header: {
                     Text("Connection")
                 } footer: {
+                    if draftAddress != (ankiManager.ankiConnectConfig?.url ?? ""), !ankiManager.isConnecting {
+                        Text("Connect to verify and save this address. Leaving without connecting discards your edit.")
+                    }
                     AnkiConnectionStatus(anki: ankiManager)
                 }
             }
@@ -79,7 +79,9 @@ struct AnkiConnectView: View {
             }
         }
         .navigationTitle("AnkiConnect")
-        .onDisappear { ankiManager.save() }
+        .onChange(of: ankiManager.ankiConnectConfig?.url, initial: true) { _, address in
+            draftAddress = address ?? ""
+        }
     }
 }
 
@@ -97,7 +99,7 @@ struct MacAnkiSetup: View {
                 }
                 .disabled(anki.isConnecting)
                 .accessibilityIdentifier("anki-connect-this-mac")
-                Text("Fetches decks and note types from AnkiConnect on this Mac. Choose a deck and note type before saving a word.")
+                Text("Choose a deck and note type. Cards go to the profile currently open in Anki on this Mac.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {

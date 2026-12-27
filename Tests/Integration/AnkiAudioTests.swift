@@ -18,6 +18,53 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         XCTAssertFalse(AnkiManager.canOfferLocalAddress("http://127.0.0.1:9100"))
     }
 
+    @MainActor func testNewAddressCannotReceiveWordsUntilItsWholeCatalogIsVerified() async throws {
+        let original = try await StandIn.start()
+        let rejected = try await StandIn.start(.badModelFields)
+        let replacement = try await StandIn.start()
+        defer { original.stop(); rejected.stop(); replacement.stop() }
+        try await withAnki([:], server: original) {
+            let anki = AnkiManager.shared
+            anki.selectedNoteType = nil
+            await anki.fetchAnkiConnect()
+            let oldURL = "\(original.base)/anki"
+            XCTAssertEqual(anki.configForPersistence?.url, oldURL)
+            XCTAssertTrue(anki.canAddNotes)
+            anki.fieldMappings["Back"] = "{sentence}"
+            var verifiedDuringFetch = false
+            rejected.onAction = { action in
+                guard action == "modelFieldNames" else { return }
+                verifiedDuringFetch = true
+                XCTAssertFalse(anki.canAddNotes)
+                XCTAssertEqual(anki.ankiConnectConfig?.url, oldURL)
+                XCTAssertEqual(anki.configForPersistence?.url, oldURL)
+            }
+            await anki.fetchAnkiConnect(address: "\(rejected.base)/anki")
+            XCTAssertTrue(verifiedDuringFetch)
+            XCTAssertFalse(anki.isConnected)
+            XCTAssertFalse(anki.canAddNotes)
+            XCTAssertEqual(anki.configForPersistence?.url, oldURL)
+            XCTAssertEqual(anki.selectedNoteType, "Basic")
+            XCTAssertEqual(anki.fieldMappings["Back"], "{sentence}")
+            let duplicate = await anki.checkDuplicate(word: "空")
+            let blocked = await self.add("空", clip: nil)
+            XCTAssertFalse(duplicate)
+            XCTAssertFalse(blocked.added)
+            for server in [original, rejected] {
+                XCTAssertTrue(server.requests("addNote").isEmpty)
+                XCTAssertTrue(server.requests("canAddNotesWithErrorDetail").isEmpty)
+            }
+            let newURL = "\(replacement.base)/anki"
+            await anki.fetchAnkiConnect(address: newURL)
+            XCTAssertTrue(anki.canAddNotes)
+            XCTAssertEqual(anki.configForPersistence?.url, newURL)
+            XCTAssertEqual(anki.fieldMappings["Back"], "{sentence}")
+            let saved = await self.add("空", clip: nil)
+            XCTAssertTrue(saved.added)
+            XCTAssertEqual(replacement.requests("addNote").count, 1)
+        }
+    }
+
     @MainActor func testConnectionFetchesTheFirstBasicCardAndExportsAUsableNote() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }
@@ -425,7 +472,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         func restore() {
             let anki = AnkiManager.shared
             anki.selectedDeck = deck; anki.selectedNoteType = type; anki.fieldMappings = mappings; anki.useAnkiConnect = connect
-            anki.ankiConnectConfig = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
+            anki.configForPersistence = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
             anki.isAnkiConnectReachable = reachable
             anki.availableDecks = decks
             if let settings = try? BookStorage.getAppDirectory().appendingPathComponent("anki_config.json") {
@@ -444,6 +491,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: fields)]
         anki.useAnkiConnect = true; anki.savedWords = []; anki.allowDupes = false
         anki.ankiConnectConfig = AnkiConnectConfig(url: "\(server.base)/anki", timeout: 5, duplicateScope: .collection, forceSync: false)
+        // Most cases start with a configured model. Connection cases explicitly fetch a new catalog.
+        anki.isAnkiConnectReachable = true
         try await body()
     }
 }
