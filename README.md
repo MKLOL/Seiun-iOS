@@ -100,8 +100,8 @@ with a small offline glossary and an English translation to try on page 2.
 
 ## Get the app
 
-Seiun needs an iPhone or iPad with iOS 18 or later. It is not on the App Store. For now, you can
-[build it yourself](#development) with Xcode.
+Seiun requires iOS or iPadOS 18 or later. The iPad app also targets Macs with Apple silicon.
+You can [build it yourself](#development) with Xcode.
 
 ## First steps
 
@@ -110,8 +110,9 @@ Seiun needs an iPhone or iPad with iOS 18 or later. It is not on the App Store. 
 2. In **Books**, tap **+** to add manga. EPUB import is in the **⋯** menu. **Podcasts** and **Video**
    have their own **+**.
 3. Tap a word.
-4. To save words, open **Settings → Anki** and connect AnkiMobile. For the word's sound, add an audio
-   source in **Settings → Advanced → Audio** and put `{audio}` in a field of its own.
+4. On iPhone or iPad, open **Settings → Anki** and connect AnkiMobile. On an Apple silicon Mac,
+   follow the [desktop Anki setup](#desktop-anki-on-mac). For word audio, add an audio source
+   in **Settings → Advanced → Audio** and put `{audio}` in a field of its own.
 
 Two more features are optional in Settings.
 
@@ -125,6 +126,19 @@ Two more features are optional in Settings.
   With an access token for a Book Sync library, your books, reading positions,
   statistics and settings stay the same on all your devices, including Android. You can also upload
   videos, back up recordings and, if the library offers them, listen to podcast lessons.
+
+## Desktop Anki on Mac
+
+1. In desktop Anki, open **Tools → Add-ons → Get Add-ons** and install
+   [AnkiConnect](https://ankiweb.net/shared/info/2055492159) with code `2055492159`.
+2. Restart Anki. Keep the profile that should receive your cards open.
+3. In Seiun, choose **Settings → Anki → Connect to Anki on this Mac**. Check the deck,
+   note type and field mappings. A fresh Basic setup uses the expression on the front
+   and the reading and definition on the back.
+4. Look up a word, tap **+**, then check the new note in Anki’s **Browse** window.
+
+The shortcut uses [AnkiConnect’s local endpoint](https://github.com/FooSoft/anki-connect#make-your-first-request)
+at `http://127.0.0.1:8765/`. If you already use a different address, check it in **AnkiConnect settings**.
 
 ## Problems and ideas
 
@@ -200,9 +214,6 @@ The screenshots show works by other people that may be shared. See
 | [mokuro](https://github.com/kha-white/mokuro) | The manga text format | GPLv3 |
 | [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project) © Electronic Dictionary Research and Development Group | English definitions in [Yomitan format](https://github.com/yomidevs/jmdict-yomitan) | [CC BY-SA 4.0 and EDRDG attribution](https://www.edrdg.org/edrdg/licence.html) |
 | [Jiten frequency lists](https://jiten.moe/frequency-dictionaries) | Recommended frequency dictionary | CC BY-SA 4.0 |
-
-The original Hoshi Reader also thanks [TheMoeWay](https://learnjapanese.moe/), and
-星街すいせい (Hoshimachi Suisei), who inspired its name (星読み).
 
 ## License
 

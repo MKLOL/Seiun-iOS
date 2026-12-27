@@ -2,7 +2,7 @@
 
 ## Apple account setup
 
-Seiun installs separately from Sui. A new install has its own sandbox, Keychain and private CloudKit data. Keep the previous app installed until you have verified your content in Seiun. The reader accepts the previous library backup extension and URL scheme. Recordings and videos need separate copies. If a build was uploaded under the previous ID, [Apple requires a new app record](https://developer.apple.com/documentation/xcode/changing-the-bundle-identifier).
+A fresh install of Seiun has its own sandbox, Keychain and private CloudKit data. Keep the previous app installed until you have verified your content in Seiun. The reader accepts the previous library backup extension and URL scheme. Recordings and videos need separate copies. If a build was uploaded under the previous ID, [Apple requires a new app record](https://developer.apple.com/documentation/xcode/changing-the-bundle-identifier).
 
 Xcode automatic signing has linked `com.ristache.seiun` to `iCloud.com.ristache.seiun`. Use the same paid team for the **Seiun – Japanese Immersion** record in App Store Connect. Deploy the container schema for TestFlight. The [App Store checklist](APP_STORE_CHECKLIST.md) covers rights, listing materials and device acceptance. See Apple’s [app record instructions](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/) and [CloudKit deployment guide](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema).
 
@@ -30,6 +30,15 @@ To recheck the compiled catalog, run
 To exercise the same
 examples directly, run `TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA=1 python3 tools/test_ios_parity.py`
 from the configured Python environment. A local build-only run can still omit the samples.
+
+### Apple silicon Mac
+
+Test the signed iPad build on a Mac using a [TestFlight group with Mac testing enabled](https://developer.apple.com/help/app-store-connect/test-a-beta-version/test-iphone-and-ipad-apps-on-macs-with-apple-silicon/).
+Resize the window, import a file, turn pages with the trackpad, zoom and look up a word.
+Play an unrelated local movie, pause and resume, then check both sound and picture after a seek.
+Follow the [desktop Anki setup](../README.md#desktop-anki-on-mac) with a disposable profile.
+Check Japanese text, the definition and a sound attachment in the saved note. Retry the word with
+duplicates disabled, then quit Anki and confirm Seiun reports that the connection is unavailable.
 
 ### Hardware acceptance
 
