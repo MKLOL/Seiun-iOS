@@ -35,6 +35,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         var sample = BookMetadata(title: title, cover: nil, folder: "Seiun Welcome (Sample)",
                                   lastAccess: .now, contentType: .mokuro)
         sample.isBundledSample = true
+        sample.syncId = deriveSyncId(title)
         let own = BookMetadata(title: title, cover: nil, folder: title, lastAccess: .now, contentType: .mokuro)
         for book in [sample, own] {
             let root = directory.appendingPathComponent(try XCTUnwrap(book.folder))
@@ -48,6 +49,42 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         let uploaded = try await kv.uploadedEntries()
         XCTAssertEqual(uploaded.count, 1)
         XCTAssertEqual(uploaded[try XCTUnwrap(deriveSyncId(title))]?.value?.chapterIndex, 1)
+    }
+
+    @MainActor func testUpgradeRetiresPendingTutorialPagesWithoutErasingPublishedHistory() async throws {
+        let (directory, other) = try fixture(), kv = BookmarkRaceKV()
+        let store = ReadingPositionRepository(directory: directory.appendingPathComponent(".journals"),
+                                              device: ReadingDevice(id: "fixture", name: "Fixture"))
+        let exchange = HttpSyncBatchState(booksDirectory: directory, positions: store)
+        var legacy = try legacyVolume("Seiun Welcome", page: 1, in: directory)
+        let root = directory.appendingPathComponent(try XCTUnwrap(legacy.folder))
+        _ = try await exchange.publishMaps(transport: kv, scope: "account")
+        let session = store.open(bookId: "1", root: root)
+        let event = try XCTUnwrap(session.navigate(bookmark: Bookmark(chapterIndex: 2, progress: 0.1,
+            characterCount: 2, lastModified: Date(timeIntervalSince1970: 1_800_000_002))))
+        XCTAssertNotNil(store.record(root: root, event: event))
+        try save(2, book: legacy, directory: directory)
+        exchange.queueBookmark(book: legacy)
+        try save(5, book: other, directory: directory)
+        exchange.queueBookmark(book: other)
+        let old = legacy
+        legacy.isBundledSample = true
+        try BookStorage.save(legacy, inside: root, as: FileNames.metadata)
+        _ = try await exchange.syncMaps(transport: kv, scope: "account")
+        let incremental = try await kv.uploadedEntries()
+        XCTAssertEqual(incremental["1"]?.value?.chapterIndex, 1)
+        XCTAssertEqual(incremental["race"]?.value?.chapterIndex, 5)
+        XCTAssertFalse(exchange.hasPending)
+        exchange.queueBookmark(book: old)
+        _ = try await exchange.publishMaps(transport: kv, scope: "account")
+        let full = try await kv.uploadedEntries()
+        XCTAssertEqual(full["1"]?.value?.chapterIndex, 1)
+        XCTAssertFalse(exchange.hasPending)
+        let lane = HttpReadingPositionLane(store: store, booksDirectory: directory)
+        let result = await lane.run(transport: kv, listing: [:], scope: "account")
+        XCTAssertTrue(result.errors.isEmpty)
+        XCTAssertFalse(result.published.contains("1"))
+        XCTAssertNotNil(store.export(bookId: "1"))
     }
 
     @MainActor func testLegacyCollisionFiltersPendingAndCachedShardsBeforeShelfLoadAndAfterRestart() async throws {

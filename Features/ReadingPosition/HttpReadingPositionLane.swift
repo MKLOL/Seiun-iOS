@@ -42,10 +42,12 @@ final class HttpReadingPositionLane {
         defer { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
         guard stillCurrent(), !Task.isCancelled else { return Outcome() }
         var roots: [String: URL] = [:], stamps: [String: Date] = [:]
+        var samples = Set<String>()
         if let directory = booksDirectory ?? (try? BookStorage.getBooksDirectory()) {
             // Read off the main thread: this runs on every five-second foreground poll.
             let library = await HttpSyncLocalLibrary.scan(booksDirectory: directory, positions: store)
             guard stillCurrent(), !Task.isCancelled else { return Outcome() }
+            samples = library.retiredSampleIDs
             do { try store.quarantineCollisions(library.retired) }
             catch { return Outcome(errors: ["Could not set aside a shared reading history."]) }
             for book in library.books {
@@ -57,7 +59,7 @@ final class HttpReadingPositionLane {
         }
         let journals = await Self.journalStamps(ids: Array(roots.keys), directory: store.directory)
         guard stillCurrent(), !Task.isCancelled else { return Outcome() }
-        return await exchange(transport: transport, listing: listing, roots: roots, bookmarkStamps: stamps, journalStamps: journals, scope: scope, stillCurrent: stillCurrent)
+        return await exchange(transport: transport, listing: listing, roots: roots, bookmarkStamps: stamps, journalStamps: journals, retiredSamples: samples, scope: scope, stillCurrent: stillCurrent)
     }
 
     /// Each book's journal modification time, read off the main thread with the library scan.
@@ -74,7 +76,8 @@ final class HttpReadingPositionLane {
     /// `bookmarkStamps` are the bookmark modification times read with the roots; without them
     /// each root's bookmark file is checked here.
     func exchange(transport: HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], roots: [String: URL],
-                  bookmarkStamps: [String: Date]? = nil, journalStamps: [String: Date]? = nil, scope: String,
+                  bookmarkStamps: [String: Date]? = nil, journalStamps: [String: Date]? = nil,
+                  retiredSamples: Set<String> = [], scope: String,
                   stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> Outcome {
         do { try await store.prepareForSync(stillCurrent: stillCurrent) }
         catch { return Outcome() }
@@ -176,7 +179,7 @@ final class HttpReadingPositionLane {
             ReadingPositionProtocol.parseKey(meta.key).map { (meta, $0.book, $0.device) }
         }.sorted(by: activeFirst)
         let ownBefore = store.ownHistories()
-        var blocked = store.ambiguousKeys(excluding: roots.keys)
+        var blocked = store.ambiguousKeys(excluding: roots.keys).union(retiredSamples)
         // Restore this device's published journal before overwriting it, including after a
         // local journal has been set aside. Unknown other writers cannot block local events.
         for (meta, book, writer) in entries where writer == device && !blocked.contains(book) {

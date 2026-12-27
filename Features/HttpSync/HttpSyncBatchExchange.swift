@@ -28,6 +28,14 @@ nonisolated struct HttpSyncLocalLibrary: Sendable {
     var retired: Set<String> = []
     var metadata: [BookMetadata] { books.map(\.metadata) }
 
+    /// Early tutorials could have queued a page under a normal sync ID. A reader's
+    /// own copy with that ID takes precedence, including imports with the same title.
+    var retiredSampleIDs: Set<String> {
+        let ids = Set(books.compactMap { $0.metadata.isLocalSample ? $0.metadata.syncId : nil })
+        guard !ids.isEmpty else { return [] }
+        return ids.subtracting(books.compactMap { syncId(for: $0.metadata) })
+    }
+
     @concurrent static func scan(booksDirectory: URL, positions: ReadingPositionRepository? = nil) async -> HttpSyncLocalLibrary {
         let decoder = JSONDecoder(), codec = HttpSyncPayloadCodec()
         let folders = (try? FileManager.default.contentsOfDirectory(
@@ -369,13 +377,15 @@ final class HttpSyncBatchState {
         let library = await scanLibrary(booksDirectory)
         try ensureCurrent(stillCurrent)
         let localBooks = library.metadata
+        let samples = library.retiredSampleIDs
         try positions.quarantineCollisions(library.retired)
         let ambiguous = positions.ambiguousKeys(excluding: localBooks.lazy.compactMap { syncId(for: $0) })
-        let local = merge(remote: localBookmarkEntries(library.books.map { ($0.metadata, $0.bookmark) }), local: pendingEntries(captured))
+        let pending = pendingEntries(captured).filter { !samples.contains($0.key) }
+        let local = merge(remote: localBookmarkEntries(library.books.map { ($0.metadata, $0.bookmark) }), local: pending)
         let downloaded = try applyRemoteWinners(remote: remote, local: local, books: localBooks)
         let deviceKey = bookmarkMapKey(deviceId())
         let serverOwned = shards[deviceKey] ?? [:]
-        var owned = merge(remote: serverOwned, local: before.ownedBookmarks)
+        var owned = merge(remote: serverOwned, local: before.ownedBookmarks.filter { !samples.contains($0.key) })
         for (id, entry) in local {
             let newerThanRemote = remote[id].map { compareEntries(entry, $0) > 0 } ?? true
             let newerThanOwned = owned[id].map { compareEntries(entry, $0) > 0 } ?? true
@@ -395,12 +405,12 @@ final class HttpSyncBatchState {
             try ensureCurrent(stillCurrent)
             ownEtag = response.etag
             shards[deviceKey] = owned
-            uploaded = captured.count
+            uploaded = pending.count
         }
         let completed = Dictionary(uniqueKeysWithValues: captured.map { ($0.key, $0.mutationId) })
         savePending(loadPending().filter { completed[$0.key] != $0.mutationId })
         var latest = loadState(scope: scope)
-        for key in ambiguous { latest.ownedBookmarks[key] = nil }
+        for key in ambiguous.union(samples) { latest.ownedBookmarks[key] = nil }
         let acknowledgedLegacy = legacyChangedBeforeWrites
             ? before.legacyEtags
             : legacyKeyEtags
@@ -466,6 +476,7 @@ final class HttpSyncBatchState {
         let library = await scanLibrary(directory)
         try ensureCurrent(stillCurrent)
         let localBooks = library.metadata
+        let samples = library.retiredSampleIDs
         try positions.quarantineCollisions(library.retired)
         let ambiguous = positions.ambiguousKeys(excluding: localBooks.lazy.compactMap { syncId(for: $0) })
         // The preflight fetched every shard before the reconcile imported remote-only books, so
@@ -479,6 +490,9 @@ final class HttpSyncBatchState {
         )
         let local = readLocalBookmarks(books: localBooks)
         var owned = merge(remote: merge(remote: before.ownedBookmarks, local: local), local: pendingEntries(captured))
+        // Retire only local writes. Preserve any previously published position.
+        let deviceKey = bookmarkMapKey(deviceId())
+        for key in samples { owned[key] = before.bookmarkShards[deviceKey]?[key] }
         for key in ambiguous { owned[key] = nil }
         var books: [String: String] = [:]
         for book in library.books {
@@ -496,7 +510,6 @@ final class HttpSyncBatchState {
             body: try encoder.encode(books)
         )
         try ensureCurrent(stillCurrent)
-        let deviceKey = bookmarkMapKey(deviceId())
         let bookmarksResponse = try await transport.put(
             key: deviceKey,
             contentType: "application/json; charset=utf-8",

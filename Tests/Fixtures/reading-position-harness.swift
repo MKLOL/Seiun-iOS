@@ -24,6 +24,7 @@ protocol HttpSyncKvTransport: Sendable {
 }
 enum HttpSyncActiveBooks { static func contains(_ id: String) -> Bool { false } }
 struct HttpSyncLocalLibrary {
+ let retiredSampleIDs: Set<String> = []
  struct Book { let metadata: BookMetadata; let root: URL?; let bookmarkModified: Date? }
  let books: [Book]
  var retired: Set<String> = []
