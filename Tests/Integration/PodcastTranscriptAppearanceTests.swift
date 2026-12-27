@@ -139,6 +139,78 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         }
     }
 
+    @MainActor func testPlaybackIndicatorIsVisibleInBothThemesWithoutReflow() async throws {
+        let browser = try TranscriptTestBrowser(width: 900, height: 600)
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true'")
+        _ = try await web.callAsyncJavaScript("await document.fonts.ready", arguments: [:], in: nil, contentWorld: .page)
+        let layout = """
+            JSON.stringify(Array.from(document.querySelectorAll('article, button, p.japanese'),
+                node => [node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]))
+            """
+        let originalLayout = try await web.evaluateJavaScript(layout) as? String
+        XCTAssertNotNil(originalLayout)
+
+        // Inspect the real WebKit boxes and colors. A class alone used to pass with an almost
+        // invisible tint. The rail contrasts with the card by at least 5.7:1 in both palettes.
+        @MainActor func checkIndicator(_ index: Int, fill: String, accent: String, ink: String) async throws {
+            try await browser.waitFor("""
+                document.querySelector('#podcast-line-\(index)[aria-current="time"]') &&
+                getComputedStyle(document.querySelector('#podcast-line-\(index)')).backgroundColor === '\(fill)'
+                """)
+            try await assertJavaScript(web, """
+                (() => {
+                    const active = document.querySelector('#podcast-line-\(index)');
+                    const stamp = active.querySelector('button span');
+                    const card = getComputedStyle(active), pill = getComputedStyle(stamp);
+                    const r = active.getBoundingClientRect(), s = stamp.getBoundingClientRect();
+                    return document.querySelectorAll('article[aria-current], article.current').length === 1 &&
+                        active.classList.contains('current') &&
+                        card.borderLeftStyle === 'solid' && parseFloat(card.borderLeftWidth) >= 6 &&
+                        card.borderLeftColor === '\(accent)' && card.opacity === '1' &&
+                        document.elementFromPoint(r.left + 3, r.top + r.height / 2) === active &&
+                        pill.backgroundColor === '\(accent)' && pill.color === '\(ink)' &&
+                        parseFloat(pill.borderRadius) >= 12 && s.width > 30 && s.height >= 24 &&
+                        document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2)?.closest('button') === stamp.parentNode &&
+                        Array.from(document.querySelectorAll('article:not(.current)')).every(row =>
+                            getComputedStyle(row).borderLeftColor !== card.borderLeftColor &&
+                            getComputedStyle(row.querySelector('button span')).backgroundColor !== pill.backgroundColor);
+                })()
+                """, "Only the active line should show a visible rail and a contrasting timestamp pill.")
+            let updatedLayout = try await web.evaluateJavaScript(layout) as? String
+            XCTAssertEqual(updatedLayout, originalLayout, "Moving the indicator must not move any transcript text.")
+        }
+
+        browser.current = 0; browser.update()
+        try await checkIndicator(0, fill: "rgb(207, 228, 255)", accent: "rgb(0, 82, 173)", ink: "rgb(255, 255, 255)")
+        browser.colorScheme = .dark; browser.update()
+        try await checkIndicator(0, fill: "rgb(18, 59, 105)", accent: "rgb(129, 196, 255)", ink: "rgb(0, 29, 62)")
+        browser.current = 1; browser.update()
+        try await checkIndicator(1, fill: "rgb(18, 59, 105)", accent: "rgb(129, 196, 255)", ink: "rgb(0, 29, 62)")
+        browser.current = nil; browser.update()
+        try await browser.waitFor("!document.querySelector('article[aria-current], article.current')")
+    }
+
+    @MainActor func testPlaybackIndicatorRetriesAnInterruptedUpdateOnTheSameLine() async throws {
+        let browser = try TranscriptTestBrowser()
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true'")
+        _ = try await web.evaluateJavaScript("""
+            (() => {
+                const page = window.hoshiTranscript, update = page.update;
+                page.update = function(state, force) {
+                    if (state.current !== 1) return update.call(this, state, force);
+                    this.update = update;
+                    throw new Error('Interrupted playback update');
+                };
+            })()
+            """)
+        browser.current = 1; browser.update()
+        try await browser.waitFor("document.querySelector('#podcast-line-1.current[aria-current=\"time\"]') != null")
+    }
+
     @MainActor func testFollowingRevealsCurrentLineWithoutMovingIndependentReading() async throws {
         let browser = try TranscriptTestBrowser(width: 220, height: 400)
         defer { browser.close() }
@@ -159,6 +231,51 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
                 return r.top >= 0 && r.top < innerHeight / 2; })()
             """, "Following must bring the current line back into view.")
         XCTAssertTrue(browser.plays.isEmpty, "Following the text must never initiate playback.")
+    }
+
+    @MainActor func testIndependentReadingPositionSurvivesTranscriptProcessLoss() async throws {
+        let browser = try TranscriptTestBrowser(width: 240, height: 340,
+            translation: String(repeating: "A translated line. ", count: 40))
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? PodcastTranscriptWebView.Coordinator)
+        browser.current = 0
+        browser.showEnglish = true
+        browser.update()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true' && document.body.classList.contains('show-english')")
+        web.scrollView.delegate?.scrollViewWillBeginDragging?(web.scrollView)
+        _ = try await web.evaluateJavaScript("""
+            window.beforeReload = true;
+            window.scrollBy(0, document.getElementById('podcast-line-1').getBoundingClientRect().top + 50)
+            """)
+        try await browser.waitUntil {
+            coordinator.readingAnchor?["id"] as? String == "podcast-line-1" &&
+                abs((coordinator.readingAnchor?["top"] as? Double ?? 0) + 50) < 2
+        }
+        coordinator.webViewWebContentProcessDidTerminate(web)
+        try await browser.waitFor("""
+            !window.beforeReload && document.documentElement.dataset.readingsReady === 'true' &&
+            document.body.classList.contains('show-english') &&
+            document.getElementById('podcast-line-0').classList.contains('current') &&
+            Math.abs(document.getElementById('podcast-line-1').getBoundingClientRect().top + 50) < 2
+            """)
+        XCTAssertTrue(browser.plays.isEmpty)
+    }
+
+    @MainActor func testFollowingKeepsMarkerVisibleAcrossTranslationAndFontReflow() async throws {
+        let browser = try TranscriptTestBrowser(width: 240, height: 340,
+            translation: String(repeating: "A long line of translated text. ", count: 50))
+        defer { browser.close() }
+        _ = try await browser.loadedWebView()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true'")
+        browser.current = 2; browser.following = true; browser.update()
+        let visible = "document.querySelector('#podcast-line-2.current')?.getBoundingClientRect().top < innerHeight * 0.5 && document.querySelector('#podcast-line-2.current').getBoundingClientRect().top >= 0"
+        try await browser.waitFor(visible)
+        browser.showEnglish = true; browser.update()
+        try await browser.waitFor("document.body.classList.contains('show-english') && " + visible)
+        browser.config.fontSize = 32; browser.update()
+        try await browser.waitFor("document.getElementById('reader-style').textContent.includes('32') && " + visible)
+        XCTAssertTrue(browser.plays.isEmpty)
     }
 
     @MainActor func testDelayedFontLoadCannotRestoreAnAnchorAfterTheReaderScrolls() async throws {
@@ -244,11 +361,13 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
     var plays: [Int] = []
     var selections: [(Int, SelectionData)] = []
     var current: Int?
+    var colorScheme = ColorScheme.light
     var following = false
+    var showEnglish = false
     var scrollEvents = 0
     private(set) var webView: WKWebView?
 
-    init(width: CGFloat = 300, height: CGFloat = 700) throws {
+    init(width: CGFloat = 300, height: CGFloat = 700, translation: String? = nil) throws {
         self.width = width
         self.height = height
         savedDefaults = ["selectedFont", "fontSize", "readerHideFurigana", "layoutAdvanced", "lineHeight", "characterSpacing"]
@@ -259,7 +378,7 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         transcript = PodcastTranscript(episode: String(repeating: "a", count: 64), duration: 30,
             lines: [Self.firstLine, Self.unicodeLine, Self.longLine].enumerated().map { (index, text) -> PodcastTranscriptLine in
                 let start = Double(index * 10)
-                return PodcastTranscriptLine(start: start, end: start + 8, text: text, english: nil)
+                return PodcastTranscriptLine(start: start, end: start + 8, text: text, english: index == 1 ? translation : nil)
             })
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         previous = scene.windows.first(where: \.isKeyWindow)
@@ -269,10 +388,12 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
     }
 
     private func content() -> AnyView {
-        AnyView(PodcastTranscriptWebView(transcript: transcript, config: config, current: current, showEnglish: false,
+        AnyView(PodcastTranscriptWebView(transcript: transcript, config: config, current: current, showEnglish: showEnglish,
             following: following, selectionRevision: 0, onPlay: { [weak self] in self?.plays.append($0) },
             onSelect: { [weak self] index, selection in self?.selections.append((index, selection)); return 1 },
-            onScroll: { [weak self] in self?.scrollEvents += 1 }, onTapOutside: {}).frame(width: width, height: height))
+            onScroll: { [weak self] in self?.scrollEvents += 1 }, onTapOutside: {})
+            .environment(\.colorScheme, colorScheme)
+            .frame(width: width, height: height))
     }
 
     func update() { host.rootView = content(); host.view.layoutIfNeeded() }

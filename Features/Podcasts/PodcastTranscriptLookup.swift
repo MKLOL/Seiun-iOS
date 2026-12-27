@@ -28,7 +28,9 @@ import Observation
         self.line = line
         let request = generation
         let matched = await show(selection, config: config)
-        guard !Task.isCancelled, generation == request else { return nil }
+        guard generation == request else { return nil }
+        guard !Task.isCancelled else { dismiss(); return nil }
+        if matched == nil { self.line = nil }
         missingWord = matched == nil
         return matched
     }

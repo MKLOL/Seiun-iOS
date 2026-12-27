@@ -91,7 +91,7 @@ struct PodcastTranscriptView: View {
 
     private func lines(_ transcript: PodcastTranscript) -> some View {
         PodcastTranscriptWebView(transcript: transcript, config: config, current: current,
-            showEnglish: showEnglish, following: following && lookup.popups.isEmpty,
+            showEnglish: showEnglish, following: following && lookup.line == nil,
             selectionRevision: selectionRevision,
             onPlay: { index in
                 dismissLookup(); following = true

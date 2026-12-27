@@ -26,6 +26,8 @@ import Observation
     private(set) var listError: String?
     private let library: LocalPodcastLibrary
     private let selectedStore: @MainActor () -> Source
+    // Refresh resolves a stale-backup conflict, but cannot fix e.g. an unreadable local transcript.
+    private var conflicts: [String: UUID] = [:]
     private var cloudGeneration = 0
     private var listingGeneration: UInt64 = 0
     @ObservationIgnored private var accountObserver: AnyCancellable?
@@ -67,6 +69,9 @@ import Observation
     var scopeKey: String { source().scope }
     var isIdle: Bool { tasks.isEmpty }
 
+    /// Cancelling a removal cannot bring back an already deleted backup.
+    func canDeleteLocal(_ id: String) -> Bool { activity[id] != .removing }
+
     /// Recordings that are in the backup and not on this device, newest first.
     var remoteOnly: [RecordingBackupEntry] {
         let local = Set(library.episodes.map(\.id))
@@ -90,7 +95,7 @@ import Observation
         for entry in tasks.values { entry.task.cancel() }
         tasks = [:]; activity = [:]
         BookSyncRecordingBackup.clearCachedMetadata()
-        scope = current.scope; remote = [:]; errors = [:]; listError = nil
+        scope = current.scope; remote = [:]; errors = [:]; conflicts = [:]; listError = nil
     }
 
     func refresh() async {
@@ -99,6 +104,7 @@ import Observation
         // An older listing can finish after a pull-to-refresh, upload or removal.
         listingGeneration &+= 1
         let version = listingGeneration
+        let existingConflicts = conflicts
         func isCurrent() -> Bool {
             !Task.isCancelled && listingGeneration == version && source().scope == current.scope
         }
@@ -107,6 +113,11 @@ import Observation
             guard isCurrent() else { return }
             remote = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             listError = nil
+            // Do not dismiss a new failure that arrived after this listing started.
+            for (id, token) in existingConflicts where tasks[id] == nil && conflicts[id] == token {
+                errors[id] = nil
+                conflicts[id] = nil
+            }
         } catch is CancellationError {
         } catch RecordingBackupError.signedOut {
             // A reader who is not using iCloud simply has no backups; say so only when they ask for one.
@@ -190,6 +201,7 @@ import Observation
     private func run(_ id: String, _ start: Activity, _ current: Source, _ work: @escaping @MainActor (UUID) async throws -> Void) {
         let token = UUID()
         errors[id] = nil
+        conflicts[id] = nil
         activity[id] = start
         let task = Task {
             do {
@@ -200,6 +212,7 @@ import Observation
             catch {
                 if !Task.isCancelled, scope == current.scope, tasks[id]?.token == token {
                     errors[id] = Self.message(error, current.destination)
+                    if error as? RecordingBackupError == .changed { conflicts[id] = token }
                 }
             }
             if tasks[id]?.token == token {

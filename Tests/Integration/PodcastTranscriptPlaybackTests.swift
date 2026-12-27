@@ -33,6 +33,35 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(lookup.popups.isEmpty)
     }
 
+    @MainActor func testReplacingWordKeepsItsLineWhileWaitingAndReleasesItOnAMissOrCancellation() async {
+        var response: CheckedContinuation<LookupSnapshot, Never>?
+        let lookup = PodcastTranscriptLookup { text, _, _ in
+            if text == "本" {
+                var result = LookupResult()
+                result.matched = std.string("本")
+                return LookupSnapshot(results: [result], styles: [:])
+            }
+            return await withCheckedContinuation { response = $0 }
+        }
+        let config = UserConfig()
+        let hit = SelectionData(text: "本", sentence: "本", rect: .zero)
+        let miss = SelectionData(text: "？", sentence: "？", rect: .zero)
+        for cancel in [false, true] {
+            _ = await lookup.select(hit, line: 0, config: config, pause: {})
+            XCTAssertEqual(lookup.popups.count, 1)
+            let task = Task { await lookup.select(miss, line: 1, config: config, pause: {}) }
+            while response == nil { await Task.yield() }
+            XCTAssertTrue(lookup.popups.isEmpty)
+            XCTAssertEqual(lookup.line, 1, "Follow must stay suspended while the next card loads.")
+            if cancel { task.cancel() }
+            response?.resume(returning: LookupSnapshot(results: [], styles: [:]))
+            response = nil
+            _ = await task.value
+            XCTAssertNil(lookup.line)
+            XCTAssertEqual(lookup.missingWord, !cancel)
+        }
+    }
+
     @MainActor func testDismissedLookupCannotReopenAfterItsAsyncResultArrives() async {
         var response: CheckedContinuation<LookupSnapshot, Never>?
         let lookup = PodcastTranscriptLookup { _, _, _ in await withCheckedContinuation { response = $0 } }
@@ -196,6 +225,34 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         playback.retitle("Another title")
         XCTAssertEqual(playback.episode?.title, "Another title")
         XCTAssertTrue(playback.playing, "a new title does not interrupt the recording")
+    }
+
+    @MainActor func testFinishedRecordingKeepsTheLastLineAndBackSkipButResumesFromZero() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        try Self.silentWAV(seconds: 30).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let added = try await library.importAudio(from: source)
+        let transcript = PodcastTranscript(episode: added.id, duration: 30, lines: [
+            .init(start: 0, end: 5, text: "最初", english: nil),
+            .init(start: 27, end: 30, text: "最後", english: nil)
+        ])
+        try library.saveTranscript(transcript, id: added.id)
+        let playback = PodcastPlayback(store: library)
+        defer { playback.stop() }
+        playback.playOriginal(added.episode, from: 29.5)
+        for _ in 0..<500 where playback.playing { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(playback.playing)
+        XCTAssertNil(playback.error)
+        XCTAssertEqual(playback.position, 30, accuracy: 0.1)
+        XCTAssertEqual(transcript.line(at: playback.position), 1)
+        playback.pause()
+        XCTAssertEqual(library.position(account: LocalPodcastLibrary.deviceAccount, id: added.id, original: true), 0)
+        playback.seek(to: playback.position - 15)
+        XCTAssertEqual(playback.position, 15, accuracy: 0.1)
+        XCTAssertEqual(library.position(account: LocalPodcastLibrary.deviceAccount, id: added.id, original: true), 15, accuracy: 0.1)
     }
 
     @MainActor func testImportedRecordingPersistsPlaysResumesAndDeletes() async throws {
@@ -689,8 +746,14 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         try await settle(tabletBackups)
         XCTAssertEqual(tablet.transcript(added.id), phone.transcript(added.id), "A transcript made on one device reaches the other.")
 
+        XCTAssertTrue(phoneBackups.canDeleteLocal(added.id))
         phoneBackups.removeBackup(added.id)
+        XCTAssertFalse(phoneBackups.canDeleteLocal(added.id), "Do not let one device delete both copies in parallel.")
         try await settle(phoneBackups)
+        XCTAssertTrue(phoneBackups.canDeleteLocal(added.id))
+        XCTAssertEqual(tabletBackups.status(added.id), .backedUp, "A cached list alone cannot guarantee a second copy.")
+        await tabletBackups.refresh()
+        XCTAssertEqual(tabletBackups.status(added.id), .notBackedUp)
         let remaining = await kv.bodies.count
         XCTAssertEqual(remaining, 0)
         let removals = await kv.writes.filter { $0.hasPrefix("delete ") }
@@ -779,12 +842,67 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(backups.errors[id], RecordingBackupError.changed.errorDescription)
         let writes = await kv.writes
         XCTAssertTrue(writes.isEmpty)
+        await kv.fail(HttpSyncError("offline"))
         await backups.refresh()
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.changed.errorDescription)
+        await kv.fail(nil)
+        await backups.refresh()
+        XCTAssertNil(backups.errors[id], "A successful refresh resolves the stale warning before the next transfer.")
+        XCTAssertEqual(backups.status(id), .differs)
         backups.upload(id)
         try await settle(backups)
         XCTAssertNil(backups.errors[id], "After a refresh the reader can explicitly replace the current copy.")
         let remaining = await kv.bodies[key]
         XCTAssertNil(remaining)
+    }
+
+    func testRecordingCanRepairHiddenBackupAfterItsAudioWasRemoved() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let id = String(repeating: "b", count: 64)
+        var meta = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        await kv.seed(BookSyncRecordingBackup.metaKey(id), try RecordingBackupCoding.encode(meta))
+        let listing = try await store.list()
+        XCTAssertTrue(listing.isEmpty)
+        meta.title = "朝の散歩"
+        try await store.upload(.init(meta: meta, audio: source, transcript: nil), replacing: nil) { _ in }
+        let repaired = try await store.list()
+        XCTAssertEqual(repaired.first?.meta.title, meta.title)
+    }
+
+    func testRecordingStaleRenameCannotOverwriteAnotherDevicesEdits() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: source) }
+        let audio = Self.silentWAV(seconds: 5)
+        try audio.write(to: source)
+        let id = String(repeating: "c", count: 64)
+        let original = RecordingBackupMeta(id: id, title: "散歩", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        var renamed = original
+        renamed.title = "朝の散歩"
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: kv)
+        let key = BookSyncRecordingBackup.metaKey(id)
+        await kv.seed(key, try RecordingBackupCoding.encode(original))
+        await kv.seed(BookSyncRecordingBackup.audioKey(id, "wav"), audio)
+        let listed = try await store.list().first
+        let update = RecordingBackupUpload(meta: original, audio: source, transcript: Data("new transcript".utf8))
+        await kv.seed(key, try RecordingBackupCoding.encode(renamed))
+        let snapshot = await kv.bodies
+        do {
+            try await store.upload(update, replacing: listed) { _ in }
+            XCTFail("A rename on another device must be reviewed before updating this recording.")
+        } catch let error as RecordingBackupError { XCTAssertEqual(error, .changed) }
+        let contents = await kv.bodies
+        XCTAssertTrue(contents == snapshot, "No metadata, transcript or audio should change before the conflict is resolved.")
+        let refreshed = try await store.list().first
+        XCTAssertEqual(refreshed?.meta.title, renamed.title)
+        try await store.upload(update, replacing: refreshed) { _ in }
+        let afterRetry = try await store.list().first
+        XCTAssertEqual(afterRetry?.meta.title, original.title)
+        XCTAssertNotNil(afterRetry?.transcriptHash)
     }
 
     func testRecordingUpdatePreservesConcurrentTranscriptAndTitleWrites() async throws {

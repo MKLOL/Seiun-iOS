@@ -118,7 +118,10 @@ import Observation
                 guard let self, self.player?.currentItem === item else { return }
                 self.playing = false; self.ended = true
                 LongFormAudioCoordinator.deactivateAudioIfInactive()
-                self.position = 0 // A completed lesson starts at the beginning next time.
+                // Keep the final sentence and skip controls at the end until the next play.
+                let end = item.duration.seconds
+                if end.isFinite, end > 0 { self.duration = end }
+                if self.duration > 0 { self.position = self.duration }
                 self.savePosition(); self.updateNowPlaying()
             }
         }
@@ -230,10 +233,12 @@ import Observation
     /// Returns whether the position was written.
     @discardableResult private func savePosition(periodic: Bool = false) -> Bool {
         guard let account, let episode else { return false }
+        // A completed episode starts at the beginning next time, including after a pause or stop.
+        let saved = ended ? 0 : position
         // Highlight at word cadence without rewriting positions.json five times per second.
-        if periodic, let lastSavedPosition, abs(position - lastSavedPosition) < 5 { return false }
-        store.savePosition(position, account: account, id: episode.id, original: original)
-        lastSavedPosition = position
+        if periodic, let lastSavedPosition, abs(saved - lastSavedPosition) < 5 { return false }
+        store.savePosition(saved, account: account, id: episode.id, original: original)
+        lastSavedPosition = saved
         return true
     }
     /// The recording that is playing was given another title.

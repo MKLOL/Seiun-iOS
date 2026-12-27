@@ -10,6 +10,7 @@ extension PodcastPlayback {
 /// The reader's own Japanese audio: add a file, have it transcribed on the device, then
 /// listen while reading along and looking words up.
 struct LocalPodcastsView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var library: LocalPodcastLibrary
     @State private var transcriptions: LocalPodcastTranscriptions
     @State private var playback: PodcastPlayback
@@ -127,7 +128,9 @@ struct LocalPodcastsView: View {
                 if let title { playback.retitle(title) }
             }
             .task { await library.addWelcomeIfNeeded(BundledMedia.samples.audio) }
-            .task(id: backups.scopeKey) { await backups.refresh() }
+            .task(id: scenePhase == .active ? backups.scopeKey : nil) {
+                if scenePhase == .active { await backups.refresh() }
+            }
             .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
                    isPresented: Binding(get: { importing == 0 && playbackOffer == nil && !transcriptionOffer.isEmpty },
                                         set: { if !$0 { transcriptionOffer = [] } }), presenting: transcriptionOffer) { ids in
@@ -156,9 +159,8 @@ struct LocalPodcastsView: View {
                 Button("Delete", role: .destructive) { if let deleting { delete(deleting) }; deleting = nil }
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: {
-                Text(deleting.map { backups.remote[$0.id] != nil } == true
-                     ? "The file you imported it from is not affected, and its backup stays in \(backups.destination.name)."
-                     : "The file you imported it from is not affected.")
+                // A second device can remove a backup even while this alert is open.
+                Text("This removes the recording and transcript from this device. Make sure you have another copy if you want to keep them.")
             }
             .alert("Remove this backup?", isPresented: Binding(get: { removingBackup != nil }, set: { if !$0 { removingBackup = nil } })) {
                 Button("Remove backup", role: .destructive) { if let removingBackup { backups.removeBackup(removingBackup.id) }; removingBackup = nil }
@@ -226,6 +228,7 @@ struct LocalPodcastsView: View {
                 Button { transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
             }
             Button(role: .destructive) { deleting = episode } label: { Label("Delete", systemImage: "trash") }
+                .disabled(!backups.canDeleteLocal(episode.id))
         } label: {
             Label("More", systemImage: "ellipsis.circle")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -323,6 +326,7 @@ struct LocalPodcastsView: View {
     }
 
     private func delete(_ episode: LocalPodcastEpisode) {
+        guard backups.canDeleteLocal(episode.id) else { return }
         offeredAtImport.remove(episode.id)
         transcriptionOffer.removeAll { $0 == episode.id }
         transcriptions.cancel(episode.id)

@@ -91,6 +91,25 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         var files: [String: HttpSyncKvKeyMeta] = [:]
         try await transport.listAll(prefix: Self.prefix + id + "/", since: nil) { files[$0.key] = $0 }
         try Task.checkCancellation()
+        // Check the last published title before touching any of the component files.
+        let metaKey = Self.metaKey(id)
+        let cacheKey = cacheScope + "/" + metaKey
+        if let remote = files[metaKey] {
+            let current: RecordingBackupMeta
+            if let cached = metaCache.meta(for: cacheKey, etag: remote.etag) {
+                current = cached
+            } else {
+                guard let fetched = try await transport.getBounded(key: metaKey, maxBytes: Self.maximumMetaBytes),
+                      let decoded = RecordingBackupCoding.decode(fetched.body), decoded.id == id,
+                      fetched.etag.isEmpty || fetched.etag == remote.etag else { throw RecordingBackupError.changed }
+                current = decoded
+            }
+            // Match list(): a description with no audio is invisible even after refreshing.
+            // Let the reader repair it, still using the conditional write below.
+            if (files[Self.audioKey(id, current.fileExtension)]?.size ?? 0) > 0 {
+                try upload.checkRemoteTitle(current.title, replacing: existing)
+            }
+        }
         // A stale device must not overwrite or delete a transcript it never saw.
         // Unpublished files may be remnants of our own interrupted first upload.
         let transcriptKey = Self.transcriptKey(id)
@@ -129,9 +148,7 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
             try await transport.delete(key: transcriptKey)
         }
         try Task.checkCancellation()
-        let metaKey = Self.metaKey(id)
         let response = try await publish(metaKey, RecordingBackupCoding.encode(upload.meta))
-        let cacheKey = cacheScope + "/" + metaKey
         if let etag = response.etag, !etag.isEmpty {
             metaCache.store(upload.meta, for: cacheKey, etag: etag)
         } else {

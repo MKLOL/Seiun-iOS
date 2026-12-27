@@ -30,6 +30,13 @@ nonisolated struct RecordingBackupUpload: Sendable {
     var meta: RecordingBackupMeta
     var audio: URL
     var transcript: Data?
+
+    /// An explicit update may replace the title the reader saw, never an unseen rename.
+    func checkRemoteTitle(_ title: String?, replacing existing: RecordingBackupEntry?) throws {
+        guard let title, title == meta.title || title == existing?.meta.title else {
+            throw RecordingBackupError.changed
+        }
+    }
 }
 
 nonisolated enum RecordingBackupError: LocalizedError, Equatable {

@@ -70,11 +70,14 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIScrollViewDelegate, UIGestureRecognizerDelegate {
-        static let messages = ["textSelected", "podcastPlay", "podcastOutside"]
+        static let messages = ["textSelected", "podcastPlay", "podcastOutside", "podcastAnchor"]
         var parent: PodcastTranscriptWebView
         weak var webView: WKWebView?
         private var ready = false
         private var document: PodcastTranscript?
+        // Only a line ID and its viewport offset survive loss of the WebContent process.
+        private(set) var readingAnchor: [String: Any]?
+        private var needsDocument = false
         private var style = ""
         private var revision = 0
         private var selectionTask: Task<Void, Never>?
@@ -101,7 +104,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
         /// skeleton again and let `update()` resend the document, style and playback state.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             cancel()
-            ready = false; document = nil; style = ""; styleInputs = nil; stateSignature = ""
+            ready = false; needsDocument = true; style = ""; styleInputs = nil; stateSignature = ""
             let visible = LostPageRecovery.isVisible(webView), reload = recovery.shouldReload(visible: visible)
             DiagnosticsCollector.shared.pageProcessEnded("Podcast transcript", visible: visible, reloaded: reload)
             guard reload else { return }
@@ -119,8 +122,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
             // new page that took the margins for a place and opened it scrolled down.
             // Playback redraws this view five times a second. Build the stylesheet, which checks
             // the font file on disk, only when one of its inputs changed.
-            let traits = UITraitCollection(userInterfaceStyle: parent.colorScheme == .dark ? .dark : .light)
-            let inputs = StyleInputs(config: parent.config, color: UIColor.label.resolvedColor(with: traits).hexString)
+            let inputs = StyleInputs(config: parent.config, colorScheme: parent.colorScheme)
             let css = inputs == styleInputs && !awaitingFontFile ? style : stylesheet(inputs)
             styleInputs = inputs
             if style != css {
@@ -131,11 +133,17 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                     const anchor = window.hoshiTranscript.visibleAnchor();
                     document.getElementById('reader-style').textContent = css;
                     await document.fonts.ready;
-                    if (revision === window.hoshiTranscript.layoutRevision) window.hoshiTranscript.restoreAnchor(anchor);
+                    const transcript = window.hoshiTranscript;
+                    if (revision === transcript.layoutRevision) {
+                        if (transcript.state.following && transcript.state.current != null) transcript.revealCurrent();
+                        else transcript.restoreAnchor(anchor);
+                    }
                     """, arguments: ["css": css], in: nil, in: .page) { _ in }
             }
-            if document != parent.transcript {
+            if parent.following || document != parent.transcript { readingAnchor = nil }
+            if needsDocument || document != parent.transcript {
                 cancel()
+                needsDocument = false
                 document = parent.transcript
                 stateSignature = ""
                 let lines: [[String: Any]] = parent.transcript.lines.map { line in
@@ -143,7 +151,9 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                     return ["text": line.text, "english": line.english ?? "", "time": time,
                             "playLabel": String(localized: "Play from \(time)")]
                 }
-                webView.callAsyncJavaScript("window.hoshiTranscript.setDocument(lines)", arguments: ["lines": lines], in: nil, in: .page) { _ in }
+                webView.callAsyncJavaScript("window.hoshiTranscript.setDocument(lines, anchor)",
+                    arguments: ["lines": lines, "anchor": readingAnchor.map { $0 as Any } ?? NSNull()],
+                    in: nil, in: .page) { _ in }
                 let transcriptLines = parent.transcript.lines
                 let documentEpoch = epoch
                 readingTask = Task { [weak self] in
@@ -168,9 +178,22 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
             let signature = "\(parent.current ?? -1)|\(parent.following)|\(parent.showEnglish)"
             if stateSignature != signature {
                 stateSignature = signature
-                let state: [String: Any] = ["current": parent.current.map { $0 as Any } ?? NSNull(),
-                    "following": parent.following, "showEnglish": parent.showEnglish]
-                webView.callAsyncJavaScript("window.hoshiTranscript.update(state)", arguments: ["state": state], in: nil, in: .page) { _ in }
+                sendState(signature)
+            }
+        }
+
+        private func sendState(_ signature: String, retrying: Bool = false) {
+            let documentEpoch = epoch
+            let state: [String: Any] = ["current": parent.current.map { $0 as Any } ?? NSNull(),
+                "following": parent.following, "showEnglish": parent.showEnglish]
+            webView?.callAsyncJavaScript("window.hoshiTranscript.update(state, force); return true",
+                arguments: ["state": state, "force": retrying], in: nil, in: .page) { [weak self] result in
+                // A transient failure must not leave a paused or long line unmarked. Retry once
+                // while the same page and playback state are current, then allow a later refresh.
+                guard case .failure = result, let self, self.epoch == documentEpoch,
+                      self.stateSignature == signature else { return }
+                if retrying { self.stateSignature = "" }
+                else { self.sendState(signature, retrying: true) }
             }
         }
 
@@ -182,13 +205,16 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
             let characterSpacing: Double?
             let hideFurigana: Bool
             let color: String
+            let dark: Bool
 
-            init(config: UserConfig, color: String) {
+            @MainActor init(config: UserConfig, colorScheme: ColorScheme) {
                 font = config.selectedFont; size = config.fontSize
                 lineHeight = config.layoutAdvanced ? config.lineHeight : nil
                 characterSpacing = config.layoutAdvanced ? config.characterSpacing : nil
                 hideFurigana = config.readerHideFurigana
-                self.color = color
+                dark = colorScheme == .dark
+                let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+                color = UIColor.label.resolvedColor(with: traits).hexString
             }
         }
         private var styleInputs: StyleInputs?
@@ -198,21 +224,36 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
         private func stylesheet(_ inputs: StyleInputs) -> String {
             let fontFace = ReaderTextStyle.fontFaceCSS(font: inputs.font, verticalWriting: false)
             awaitingFontFile = fontFace.isEmpty && !FontManager.defaultFonts.contains(inputs.font)
-            // The negative margin gives the timestamp a comfortable touch height without
-            // moving the sentence below it.
+            // Reserve the rail, outline and pill in every row so changing lines never moves text.
+            // The WebView is transparent, so use the host's appearance for both opaque palettes.
             return """
                 \(fontFace)
                 \(ReaderTextStyle.lineBoxCSS)
+                html {
+                    color-scheme: \(inputs.dark ? "dark" : "light");
+                    --current-fill: \(inputs.dark ? "#123b69" : "#cfe4ff");
+                    --accent: \(inputs.dark ? "#81c4ff" : "#0052ad");
+                    --pill-ink: \(inputs.dark ? "#001d3e" : "#fff");
+                }
                 body {
                     \(ReaderTextStyle.typographyDeclarations(font: inputs.font, size: inputs.size,
                         lineHeight: inputs.lineHeight, characterSpacing: inputs.characterSpacing, color: inputs.color))
                     margin: 0; padding: 16px; writing-mode: horizontal-tb; overflow-wrap: break-word;
                 }
                 #transcript { max-width: 720px; margin: 0 auto; }
-                article { padding: 12px; margin-bottom: 12px; border-radius: 12px; background: rgba(128,128,128,.06); }
-                article.current { background: rgba(0,122,255,.12); }
+                article {
+                    padding: 10px 10px 10px 6px; margin-bottom: 12px; border-radius: 12px;
+                    border: 2px solid transparent; border-left-width: 6px; background: rgba(128,128,128,.06);
+                }
+                article.current { background: var(--current-fill); border-color: var(--accent); }
                 p.japanese { margin: 8px 0 0; }
-                button { border: 0; background: none; padding: 12px 12px 12px 0; margin: -12px 0; color: #007aff; font: 13px -apple-system; }
+                button {
+                    appearance: none; display: block; background: none; border: 0; padding: 0;
+                    width: fit-content; min-height: 44px; min-width: 44px; margin: -10px 0 -4px; color: var(--accent);
+                    font: 600 14px/18px -apple-system; font-variant-numeric: tabular-nums;
+                }
+                button span { display: inline-block; padding: 4px 10px; border-radius: 14px; }
+                article.current button span { background: var(--accent); color: var(--pill-ink); }
                 .english { display: none; margin-top: 8px; font: 17px -apple-system; opacity: .65; }
                 .show-english .english { display: block; }
                 ::highlight(hoshi-selection) { background-color: rgba(160,160,160,.4); color: inherit; }
@@ -235,7 +276,13 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
-            if message.name == "podcastPlay", let index = message.body as? Int,
+            if message.name == "podcastAnchor" {
+                guard ready, !parent.following, let anchor = message.body as? [String: Any],
+                      let id = anchor["id"] as? String, id.hasPrefix("podcast-line-"),
+                      let index = Int(id.dropFirst("podcast-line-".count)), parent.transcript.lines.indices.contains(index),
+                      let top = anchor["top"] as? Double, top.isFinite else { return }
+                readingAnchor = ["id": id, "top": top]
+            } else if message.name == "podcastPlay", let index = message.body as? Int,
                parent.transcript.lines.indices.contains(index) {
                 clearSelection()
                 parent.onPlay(index)

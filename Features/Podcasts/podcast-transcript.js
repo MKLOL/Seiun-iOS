@@ -5,8 +5,9 @@ window.hoshiTranscript = {
     layoutRevision: 0,
     state: { current: null, following: true, showEnglish: false },
 
-    setDocument(lines) {
+    setDocument(lines, anchor = null) {
         this.layoutRevision++;
+        this._lastAnchor = this._reloadAnchor = anchor;
         this.clearSelection();
         this.lines = lines;
         delete document.documentElement.dataset.readingsReady;
@@ -18,7 +19,9 @@ window.hoshiTranscript = {
             article.dataset.index = index;
             const button = document.createElement('button');
             button.id = 'podcast-time-' + index;
-            button.textContent = line.time;
+            const stamp = document.createElement('span');
+            stamp.textContent = line.time;
+            button.append(stamp);
             button.setAttribute('aria-label', line.playLabel);
             button.addEventListener('click', () => {
                 this.clearSelection();
@@ -44,7 +47,9 @@ window.hoshiTranscript = {
     setReadings(readingsByLine) {
         // Reflow must not jump a reader who has scrolled away from the playing line.
         this.layoutRevision++;
-        const anchor = this.visibleAnchor();
+        // A plain-text page may be too short for the original offset until ruby is laid out.
+        const anchor = this._reloadAnchor ?? this.visibleAnchor();
+        this._reloadAnchor = null;
         this.clearSelection();
         readingsByLine.forEach((annotations, index) => {
             const paragraph = document.getElementById('podcast-text-' + index);
@@ -85,24 +90,32 @@ window.hoshiTranscript = {
 
     update(state, force = false) {
         const previous = this.state;
-        const anchor = this.visibleAnchor();
+        const anchor = previous.showEnglish !== state.showEnglish ? this.visibleAnchor() : null;
         this.state = state;
         if (previous.showEnglish !== state.showEnglish) this.layoutRevision++;
         document.body.classList.toggle('show-english', state.showEnglish);
         if (previous.current !== state.current || force) {
-            document.querySelector('.current')?.classList.remove('current');
-            document.getElementById('podcast-line-' + state.current)?.classList.add('current');
+            const old = document.querySelector('article.current');
+            old?.classList.remove('current');
+            old?.removeAttribute('aria-current');
+            const current = document.getElementById('podcast-line-' + state.current);
+            current?.classList.add('current');
+            current?.setAttribute('aria-current', 'time');
         }
-        if (state.following && (force || !previous.following || previous.current !== state.current)) {
+        if (state.following && state.current != null &&
+            (force || !previous.following || previous.current !== state.current || previous.showEnglish !== state.showEnglish)) {
             this.revealCurrent();
+        } else if (!state.following && this._reloadAnchor) {
+            this.restoreAnchor(this._reloadAnchor);
         } else if (previous.showEnglish !== state.showEnglish) {
             this.restoreAnchor(anchor);
         }
     },
 
     visibleAnchor() {
-        const text = document.elementFromPoint(24, 24)?.closest('article') ||
-            Array.from(document.querySelectorAll('article')).find(line => line.getBoundingClientRect().bottom > 0);
+        // The centered transcript has wide margins on iPad. Probe past the 12px gap if needed.
+        const at = y => document.elementFromPoint(window.innerWidth / 2, y)?.closest('article');
+        const text = at(24) || at(40);
         return text ? {id: text.id, top: text.getBoundingClientRect().top} : null;
     },
     restoreAnchor(anchor) {
@@ -110,11 +123,13 @@ window.hoshiTranscript = {
         if (line) window.scrollBy(0, line.getBoundingClientRect().top - anchor.top);
     },
     userScrolled() {
+        this._reloadAnchor = null;
         this.layoutRevision++;
         this.state = {...this.state, following: false};
         this.clearSelection();
     },
     revealCurrent() {
+        this._reloadAnchor = null;
         this.layoutRevision++;
         const line = document.getElementById('podcast-line-' + this.state.current);
         if (line) window.scrollBy(0, line.getBoundingClientRect().top - window.innerHeight * 0.2);
@@ -141,7 +156,11 @@ window.hoshiTranscript = {
     _lastAnchor: null,
     _recordAnchor() {
         const anchor = this.visibleAnchor();
-        if (anchor) this._lastAnchor = anchor;
+        if (!anchor) return;
+        this._lastAnchor = anchor;
+        if (!this.state.following && !this._reloadAnchor) {
+            webkit.messageHandlers.podcastAnchor.postMessage(anchor);
+        }
     },
     handleResize() {
         const width = window.innerWidth;

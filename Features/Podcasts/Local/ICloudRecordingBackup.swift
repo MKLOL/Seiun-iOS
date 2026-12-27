@@ -117,7 +117,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             // Fetch only metadata fields so updating a title or transcript never downloads the audio asset.
             var isNewRecord = false
             let record: CKRecord
-            if let fetched = try await database.records(for: [id], desiredKeys: ["audioBytes", "fileExtension", "transcriptHash"])[id] {
+            if let fetched = try await database.records(for: [id], desiredKeys: ["title", "audioBytes", "fileExtension", "transcriptHash"])[id] {
                 do { record = try fetched.get() }
                 catch let error as CKError where error.code == .unknownItem {
                     record = CKRecord(recordType: Self.type, recordID: id)
@@ -126,6 +126,9 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
             } else {
                 record = CKRecord(recordType: Self.type, recordID: id)
                 isNewRecord = true
+            }
+            if !isNewRecord {
+                try upload.checkRemoteTitle(record["title"] as? String, replacing: existing)
             }
             let existingExtension = record["fileExtension"] as? String
             record["title"] = upload.meta.title
