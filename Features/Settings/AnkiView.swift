@@ -10,7 +10,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AnkiView: View {
-    @Environment(UserConfig.self) private var userConfig
     @State private var ankiManager = AnkiManager.shared
     @State private var dictionaryManager = DictionaryManager.shared
     @State private var isImporting = false
@@ -107,6 +106,23 @@ struct AnkiView: View {
             if ankiManager.isConnected,
                let typeName = ankiManager.selectedNoteType,
                let noteType = ankiManager.availableNoteTypes.first(where: { $0.name == typeName }) {
+                Section("Card audio") {
+                    if ankiManager.hasAudioNote && noteType != AnkiManager.audioNote {
+                        Button("Use Seiun Audio fields") { ankiManager.useAudioNote() }
+                    }
+                    if ankiManager.hasUnsupportedMobileAudioMapping || !ankiManager.needsAudio || !ankiManager.needsSasayakiAudio {
+                        if ankiManager.useAnkiConnect {
+                            Text("Add {audio} for pronunciation and {sasayaki-audio} for the spoken line to a field on your card back.")
+                        } else {
+                            Text("For both recordings, choose a note type with two extra fields on the card back. Put {audio} in one field and {sasayaki-audio} in the other. AnkiMobile needs each sound in its own field.")
+                        }
+                    } else {
+                        Label("Word pronunciation", systemImage: "speaker.wave.2")
+                        Label("Spoken line when available", systemImage: "waveform")
+                    }
+                    Text("Seiun uses a Japanese system voice when a pronunciation is missing. Spoken lines come from the selected video, podcast or audiobook.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section {
                     ForEach(noteType.fields, id: \.self) { field in
                         VStack(alignment: .leading, spacing: 3) {
@@ -167,14 +183,6 @@ struct AnkiView: View {
                 } footer: {
                     if !ankiManager.canAddNotes, let first = ankiManager.firstField {
                         Text("Set the first field (\(first)) to {expression} to enable the + button. Use {glossary} for the definition.")
-                            .foregroundStyle(.red)
-                    }
-                    if ankiManager.needsAudio && userConfig.enabledAudioSources.isEmpty {
-                        Text("Cards get no pronunciation yet. Add an audio source in Settings → Advanced → Audio.")
-                            .foregroundStyle(.red)
-                    }
-                    if ankiManager.hasUnsupportedMobileAudioMapping {
-                        Text("AnkiMobile skips sounds mixed with text. Put {audio} and {sasayaki-audio} in separate fields, each on its own.")
                             .foregroundStyle(.red)
                     }
                 }

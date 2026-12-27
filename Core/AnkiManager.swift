@@ -6,6 +6,7 @@
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
 
+import AVFAudio
 import Foundation
 import SQLite3
 import libzstd
@@ -71,7 +72,29 @@ class AnkiManager {
     private func mappings(for noteType: String?) -> [String: String] {
         guard !availableNoteTypes.isEmpty else { return fieldMappings }
         guard let model = availableNoteTypes.first(where: { $0.name == noteType }) else { return [:] }
-        return fieldMappings.filter { model.fields.contains($0.key) }
+        var active = fieldMappings.filter { model.fields.contains($0.key) }
+        // Older installations already have this exact Basic template. Use the
+        // audio-enabled default without rewriting anyone's customized fields.
+        if useAnkiConnect, model.name == "Basic", model.fields == ["Front", "Back"],
+           active == Self.textBasic {
+            active = Self.audioBasic
+        }
+        return active
+    }
+
+    private static let textBasic = ["Front": "{expression}", "Back": "{reading}<br>{glossary}"]
+    private static let audioBasic = ["Front": "{expression}", "Back": "{reading}<br>{glossary}{audio}{sasayaki-audio}"]
+    static let audioNote = AnkiNoteType(name: "Seiun Audio", fields: ["Word", "Reading", "Meaning", "Sentence", "Word Audio", "Sentence Audio"])
+    static let audioFields = ["Word": "{expression}", "Reading": "{reading}", "Meaning": "{glossary}",
+                              "Sentence": "{sentence}", "Word Audio": "{audio}", "Sentence Audio": "{sasayaki-audio}"]
+
+    var hasAudioNote: Bool { availableNoteTypes.contains(Self.audioNote) }
+
+    func useAudioNote() {
+        guard hasAudioNote else { return }
+        selectedNoteType = Self.audioNote.name
+        fieldMappings.merge(Self.audioFields) { _, new in new }
+        save()
     }
 
     var needsAudio: Bool {
@@ -247,10 +270,12 @@ class AnkiManager {
         let deck = selectedDeck.flatMap { decks.contains($0) ? $0 : nil }
             ?? decks.first(where: { $0.caseInsensitiveCompare("Default") != .orderedSame }) ?? decks.first
         let basic = noteTypes.first { $0.name == "Basic" && $0.fields == ["Front", "Back"] }
-        let model = noteTypes.first(where: { $0.name == selectedNoteType }) ?? basic ?? noteTypes.first
+        let audio = noteTypes.first(where: { $0 == Self.audioNote })
+        let model = noteTypes.first(where: { $0.name == selectedNoteType }) ?? audio ?? basic ?? noteTypes.first
         var kept = model?.name == selectedNoteType ? mappings.filter { model?.fields.contains($0.key) == true } : [:]
-        if selectedNoteType == nil, mappings.isEmpty, let basic, model == basic {
-            kept = ["Front": "{expression}", "Back": "{reading}<br>{glossary}"]
+        if selectedNoteType == nil, mappings.isEmpty {
+            if let audio, model == audio { kept = Self.audioFields }
+            else if let basic, model == basic { kept = Self.textBasic }
         }
         return (deck, model?.name, kept)
     }
@@ -274,8 +299,28 @@ class AnkiManager {
             return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType)
         }
 
-        let lacksAudio = ankiMobileLacksAudio(wordLink: content["audio"], hasSentence: context.sasayakiAudioData != nil)
-        guard let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType),
+        let fields = mappings(for: noteType)
+        var content = content
+        let server = LocalFileServer.shared
+        var serving = false
+        if hasStandaloneField(.audio) {
+            // Fetch before the handoff. A stale provider URL would otherwise
+            // be passed on as a successful recording with no chance to retry.
+            let audio = await Self.wordRecording(content)
+            content["audio"] = audio.map { server.serveSound($0.data, extension: $0.fileExtension) }
+            serving = audio != nil
+        }
+        guard !Task.isCancelled, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
+              fields == mappings(for: noteType) else { return MinedCard() }
+        let sentence = context.sasayakiAudioData != nil
+        let lacksAudio = ankiMobileLacksAudio(wordLink: content["audio"], hasSentence: sentence)
+            || !needsAudio || (sentence && !needsSasayakiAudio)
+        guard let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType) else { return MinedCard() }
+        if serving || (sentence && hasStandaloneField(.sasayakiAudio)) {
+            guard await server.waitForSoundServer() else { return MinedCard() }
+        }
+        guard !Task.isCancelled, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
+              fields == mappings(for: noteType),
               await openAnkiMobile(url) else { return MinedCard() }
         return MinedCard(status: .pending, lacksAudio: lacksAudio)
     }
@@ -390,11 +435,27 @@ class AnkiManager {
         return urlComponents?.url
     }
 
+    /// Keep a real recording when available. Render missing words on-device,
+    /// using exactly the dictionary sense the reader chose.
+    static func wordRecording(_ content: [String: String]) async -> (data: Data, fileExtension: String)? {
+        if let recording = await downloadWordAudio(content["audio"]), await playable(recording.data) { return recording }
+        guard !Task.isCancelled, let word = content["expression"],
+              let bytes = await JapanesePronunciation.recording(expression: word, reading: content["reading"]) else { return nil }
+        return (bytes, "m4a")
+    }
+
+    /// HTTP success and an audio MIME type alone do not guarantee a playable file.
+    @concurrent private static func playable(_ data: Data) async -> Bool {
+        guard !Task.isCancelled, let audio = try? AVAudioPlayer(data: data) else { return false }
+        return audio.duration.isFinite && audio.duration > 0
+    }
+
     /// The recording at a link from an audio source, or nil when there is none.
     private static func downloadWordAudio(_ link: String?) async -> (data: Data, fileExtension: String)? {
-        guard let link, let url = URL(string: link),
-              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15)),
-              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else { return nil }
+        guard let link, let url = URL(string: link), ["http", "https"].contains(url.scheme?.lowercased()),
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              (32...8_388_608).contains(data.count) else { return nil }
         // Some servers answer a missing word with a page instead of an error, and some call a recording text.
         let type = http.mimeType?.lowercased() ?? ""
         guard type != "text/html", type != "application/json",
@@ -440,7 +501,8 @@ class AnkiManager {
         let needsSasayakiAudio = self.needsSasayakiAudio
         var wordSound: String?, sentenceSound: String?
         do {
-            if needsAudio, let audio = await Self.downloadWordAudio(content["audio"]) {
+            if needsAudio, let audio = await Self.wordRecording(content) {
+                try Task.checkCancellation()
                 wordSound = try await storeSound(audio.data, at: endpoint, filename: "seiun_audio_\(audio.data.sha1).\(audio.fileExtension)")
             }
             if needsSasayakiAudio, let data = context.sasayakiAudioData {
@@ -529,34 +591,40 @@ class AnkiManager {
     }
 
     func checkDuplicate(word: String) async -> Bool {
+        await duplicateWords([word]).contains(word)
+    }
+
+    func duplicateWords(_ words: [String]) async -> Set<String> {
+        guard !words.isEmpty else { return [] }
         guard useAnkiConnect else {
-            return savedWords.contains(word)
+            return savedWords.intersection(words)
         }
         
-        guard canAddNotes else { return false }
+        guard canAddNotes else { return [] }
         guard let noteTypeName = selectedNoteType,
               let noteType = availableNoteTypes.first(where: { $0.name == selectedNoteType }),
               let firstField = noteType.fields.first,
               let deck = selectedDeck else {
-            return savedWords.contains(word)
+            return savedWords.intersection(words)
         }
         
-        guard let endpoint = try? currentEndpoint() else { return false }
+        guard let endpoint = try? currentEndpoint() else { return [] }
         let options = duplicateOptions(deck: deck)
-        let note: [String: Any] = [
-            "deckName": deck,
-            "modelName": noteTypeName,
-            "fields": [firstField: word],
-            "options": options
-        ]
+        let notes: [[String: Any]] = words.map { word in
+            ["deckName": deck, "modelName": noteTypeName, "fields": [firstField: word], "options": options]
+        }
 
         do {
-            let result = try await ankiConnectRequest(endpoint, action: "canAddNotesWithErrorDetail", params: ["notes": [note]])
-            let duplicate = AnkiConnectResponse.isDuplicate(result)
-            if duplicate { savedWords.insert(word) }
-            return duplicate
+            let result = try await ankiConnectRequest(endpoint, action: "canAddNotesWithErrorDetail", params: ["notes": notes])
+            guard let replies = result as? [[String: Any]], replies.count == words.count,
+                  selectedDeck == deck, selectedNoteType == noteTypeName else { return [] }
+            let duplicates = Set(zip(words, replies).compactMap { word, reply in
+                AnkiConnectResponse.isDuplicate([reply]) ? word : nil
+            })
+            savedWords.formUnion(duplicates)
+            return duplicates
         } catch {
-            return false
+            return []
         }
     }
 
@@ -669,8 +737,7 @@ class AnkiManager {
                 return Self.ankiMobileAudioLink(content["audio"] ?? "")
             case .sasayakiAudio:
                 guard let data = context.sasayakiAudioData else { return "" }
-                LocalFileServer.shared.setSasayakiAudio(data)
-                return "http://localhost:\(LocalFileServer.port)/sasayaki/audio.m4a"
+                return LocalFileServer.shared.serveSound(data, extension: "m4a")
             }
         }
         return ""

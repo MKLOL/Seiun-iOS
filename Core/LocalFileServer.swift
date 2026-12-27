@@ -28,11 +28,14 @@ class LocalFileServer {
     private nonisolated let backgroundTaskLock = OSAllocatedUnfairLock(initialState: UIBackgroundTaskIdentifier.invalid)
     private nonisolated static let sqliteQueue = DispatchQueue(label: "com.ristache.seiun.local-audio-db", qos: .userInitiated)
     private var coverData: Data?
-    private var sasayakiAudioData: Data?
+    // AnkiMobile can request both recordings after the app switch. Keep separate
+    // URLs across a few overlapping drafts and never substitute a newer recording.
+    private var cardSounds: [(path: String, bytes: Data, type: String)] = []
+    private var expiration: Task<Void, Never>?
     private var localAudioEnabled = false
     
     private var shouldServe: Bool {
-        localAudioEnabled || coverData != nil || sasayakiAudioData != nil
+        localAudioEnabled || coverData != nil || !cardSounds.isEmpty
     }
     
     private nonisolated static let defaultSources = ["nhk16", "daijisen", "shinmeikai8", "jpod", "jpod_alternate", "taas", "ozk5", "forvo", "forvo_ext", "forvo_ext2"]
@@ -182,15 +185,35 @@ class LocalFileServer {
         startServer()
     }
     
-    func setSasayakiAudio(_ data: Data) {
-        sasayakiAudioData = data
+    func serveSound(_ data: Data, extension ext: String) -> String {
+        let path = "/anki/\(UUID().uuidString).\(ext)"
+        let types = ["m4a": "audio/mp4", "aac": "audio/aac", "wav": "audio/wav", "ogg": "audio/ogg",
+                     "oga": "audio/ogg", "opus": "audio/opus", "flac": "audio/flac"]
+        cardSounds.append((path, data, types[ext] ?? "audio/mpeg"))
+        while cardSounds.count > 8 { cardSounds.removeFirst() }
+        expiration?.cancel()
+        expiration = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            self?.cardSounds.removeAll()
+            self?.stopServer()
+        }
         retryCount = 0
         startServer()
+        return "http://localhost:\(Self.port)\(path)"
+    }
+
+    func waitForSoundServer() async -> Bool {
+        for _ in 0..<60 {
+            if listener?.state == .ready { return true }
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return false }
+        }
+        return false
     }
     
     func clearMedia() {
         coverData = nil
-        sasayakiAudioData = nil
+        // A callback from one draft must not discard audio for another.
+        // The bounded sound cache expires independently.
         stopServer()
     }
     
@@ -217,8 +240,8 @@ class LocalFileServer {
         
         if path.hasPrefix("/cover/cover.") {
             getCover(to: connection)
-        } else if path == "/sasayaki/audio.m4a" {
-            getSasayakiAudio(to: connection)
+        } else if let sound = cardSounds.first(where: { $0.path == path }) {
+            send(sound.bytes, status: "200 OK", contentType: sound.type, to: connection)
         } else if path == "/localaudio/get/" {
             getAudioSources(request, to: connection)
         } else if path.hasPrefix("/localaudio/") {
@@ -370,15 +393,6 @@ class LocalFileServer {
         }
         
         send(coverData, status: "200 OK", contentType: "application/octet-stream", to: connection)
-    }
-    
-    private func getSasayakiAudio(to connection: NWConnection) {
-        guard let sasayakiAudioData else {
-            send(Data(), status: "404 Not Found", contentType: "text/plain; charset=utf-8", to: connection)
-            return
-        }
-        
-        send(sasayakiAudioData, status: "200 OK", contentType: "audio/x-m4a", to: connection)
     }
     
     private func parseRequest(from requestData: Data) -> Request {

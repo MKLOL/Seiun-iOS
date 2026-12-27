@@ -592,7 +592,7 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
                 }
                 XCTFail("Existing dictionary result did not reflect settings: \(condition)", line: line)
             }
-            try await expect("!mine && !audio")
+            try await expect("!mine && audio?.getAttribute('aria-label') === 'Play pronunciation for 猫' && !window.audioSources?.length")
             anki.selectedDeck = "Default"
             try await expect("mine?.disabled && mine.classList.contains('duplicate')")
             anki.useAnkiConnect = true
@@ -600,9 +600,9 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
             anki.isAnkiConnectReachable = true
             try await expect("window.useAnkiConnect && mine?.disabled === false && !window.needsAudio")
             anki.fieldMappings["Back"] = "{audio}"
-            try await expect("window.needsAudio && !audio")
+            try await expect("window.needsAudio && audio && !window.audioSources?.length")
             settings.audioSources = [UserConfig.localAudioSource]
-            try await expect("audio && mine?.disabled === false")
+            try await expect("audio && window.audioSources?.length === 1 && mine?.disabled === false")
             anki.selectedDeck = nil
             try await expect("!mine && audio")
         }

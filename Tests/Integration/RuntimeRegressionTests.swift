@@ -295,9 +295,12 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
     /// server listens on the loopback interface only and must still answer there.
     @MainActor func testLocalFileServerAnswersOnLocalhost() async throws {
         let clip = Data("sasayaki-clip".utf8)
-        LocalFileServer.shared.setSasayakiAudio(clip)
+        let link = LocalFileServer.shared.serveSound(clip, extension: "m4a")
         defer { LocalFileServer.shared.clearMedia() }
-        let url = try XCTUnwrap(URL(string: "http://localhost:\(LocalFileServer.port)/sasayaki/audio.m4a"))
+        let url = try XCTUnwrap(URL(string: link))
+        XCTAssertEqual(url.host, "localhost")
+        XCTAssertEqual(url.port, Int(LocalFileServer.port))
+        XCTAssertEqual(url.pathExtension, "m4a")
         var received: Data?, status = 0
         // The listener may need a moment, or a retry when its port was just released.
         for _ in 0..<40 where received == nil {

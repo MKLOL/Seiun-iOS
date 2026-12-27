@@ -146,15 +146,25 @@ function createAudioButton(expression, reading, entryIndex) {
                 recordings[entryIndex] = await fetchAudioUrl(expression, reading);
             }
             if (recordings !== audioUrls) return;
-            if (!recordings[entryIndex] || !playWordAudio(recordings[entryIndex])) {
+            const speaker = window.webkit?.messageHandlers?.pronounce;
+            if (speaker) {
+                try {
+                    const played = await speaker.postMessage({
+                        expression, reading: reading || '', audio: recordings[entryIndex] || '',
+                        mode: window.audioPlaybackMode || 'interrupt'
+                    });
+                    if (!played && recordings === audioUrls) showAudioError(button);
+                } catch { showAudioError(button); }
+            } else if (!recordings[entryIndex] || !playWordAudio(recordings[entryIndex])) {
                 showAudioError(button);
             }
         }
     });
+    button.setAttribute('aria-label', 'Play pronunciation for ' + expression);
     return button;
 }
 
-function createEntryHeader(entry, idx) {
+function createEntryHeader(entry, idx, duplicates = null) {
     const { expression, reading, matched, frequencies, pitches, rules } = entry;
     const header = el('div', { className: 'entry-header' });
     
@@ -175,7 +185,7 @@ function createEntryHeader(entry, idx) {
     
     const buttonsContainer = el('div', { className: 'header-buttons' });
     
-    if (window.audioSources?.length) {
+    if (window.audioSources?.length || window.webkit?.messageHandlers?.pronounce) {
         buttonsContainer.appendChild(createAudioButton(expression, reading, idx));
     }
     
@@ -194,7 +204,8 @@ function createEntryHeader(entry, idx) {
     const checkDuplicate = async () => {
         let found = false;
         try {
-            found = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
+            found = duplicates ? (await duplicates).has(expression)
+                : await webkit.messageHandlers.duplicateCheck.postMessage(expression);
         } catch {} // A failed probe must not permanently disable the button.
         markAdded(Boolean(found));
     };
@@ -211,6 +222,8 @@ function createEntryHeader(entry, idx) {
         onclick: async () => {
             if (mineButton.disabled) return;
             mineButton.disabled = true;
+            mineButton.textContent = '…';
+            mineButton.setAttribute('aria-label', 'Saving to Anki');
             saveWarning.remove();
             mobileDrafts.delete(currentDraft);
             const draft = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
@@ -434,6 +447,18 @@ window.renderPopup = function() {
     const generation = ++renderGeneration;
     // Redrawing a typed result after Settings should be silent. Redirects are new lookups.
     const autoplay = window.audioEnableAutoplay && !(generation === 1 && window.refreshingResult);
+    // One request per lookup, including entries painted on later animation frames.
+    // Keep the single-result and offline paths local to their existing handler.
+    let duplicates = null;
+    if (window.canMine && window.useAnkiConnect && entries.length > 1) {
+        const words = [...new Set(entries.map(entry => entry.expression))];
+        duplicates = (async () => {
+            try {
+                const response = await webkit.messageHandlers.duplicateCheck.postMessage(words);
+                return new Set(Array.isArray(response) ? response : []);
+            } catch { return new Set(); }
+        })();
+    }
 
     pendingSections = (function* () {
         for (const [idx, entry] of entries.entries()) {
@@ -442,9 +467,9 @@ window.renderPopup = function() {
             }
 
             const entryDiv = el('div', { className: 'entry' });
-            entryDiv.appendChild(createEntryHeader(entry, idx));
+            entryDiv.appendChild(createEntryHeader(entry, idx, duplicates));
 
-            if (autoplay && window.audioSources?.length && idx === 0) {
+            if (autoplay && idx === 0) {
                 setTimeout(() => {
                     const audioButton = entryDiv.querySelector('.audio-button');
                     if (generation === renderGeneration && audioButton?.isConnected) {

@@ -27,7 +27,7 @@ import Synchronization
               !voice.voiceTraits.contains(.isPersonalVoice), !Task.isCancelled else { return nil }
 
         let speech = AVSpeechSynthesizer()
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = AVSpeechUtterance(string: readingForVoice(text))
         utterance.voice = voice
         let output = SpeechFile()
         // A missing voice asset may leave the synthesizer without a final buffer.
@@ -48,6 +48,18 @@ import Synchronization
         }
         speech.stopSpeaking(at: .immediate)
         return nil
+    }
+
+    /// Use the same local Japanese tokenizer as the reader when there was
+    /// no kana reading. Leave unknown spellings for the system voice.
+    nonisolated static func readingForVoice(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { $0.properties.isIdeographic }),
+              let annotations = try? JapaneseFurigana.annotations(for: text), !annotations.isEmpty else { return text }
+        let result = NSMutableString(string: text)
+        for ruby in annotations.reversed() {
+            result.replaceCharacters(in: NSRange(location: ruby.start, length: ruby.length), with: ruby.reading)
+        }
+        return result as String
     }
 
     /// AVFoundation owns and reuses each buffer. Write it synchronously on

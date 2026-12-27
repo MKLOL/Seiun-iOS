@@ -81,7 +81,8 @@ with a small offline glossary and an English translation to try on page 2.
   definition to look that one up too, or search in the **Dictionary** tab.
 - Import any Yomitan term, frequency or pitch accent dictionary. On first start, Seiun offers to
   download JMdict (Japanese to English) and Jiten (how common a word is).
-- Hear words from online audio sources or from a local audio database.
+- Play a recorded pronunciation from your enabled sources. If none is available, Seiun uses
+  the Japanese system voice with the dictionary reading or an offline reading of the word.
 - Add a word with its reading, meaning and sentence to
   [AnkiMobile](https://apps.apple.com/app/ankimobile-flashcards/id373493387) or through AnkiConnect.
   Cards can also hold pronunciation audio, pitch accent, word frequency and the cover of the book.
@@ -111,8 +112,8 @@ You can [build it yourself](#development) with Xcode.
    have their own **+**.
 3. Tap a word.
 4. On iPhone or iPad, open **Settings → Anki** and connect AnkiMobile. On an Apple silicon Mac,
-   follow the [desktop Anki setup](#desktop-anki-on-mac). For word audio, add an audio source
-   in **Settings → Advanced → Audio** and put `{audio}` in a field of its own.
+   follow the [desktop Anki setup](#desktop-anki-on-mac). Check the [audio fields](#card-audio)
+   before saving a card.
 
 Two more features are optional in Settings.
 
@@ -127,6 +128,25 @@ Two more features are optional in Settings.
   statistics and settings stay the same on all your devices, including Android. You can also upload
   videos, back up recordings and, if the library offers them, listen to podcast lessons.
 
+## Card audio
+
+Tap **♪** to hear a word. Seiun uses recordings from **Settings → Advanced → Audio** first.
+If the recording is missing or unreadable, Seiun makes a sound file with a Japanese voice
+on the device. The voice needs to be installed. An automatic reading can be wrong for
+names and words with multiple readings.
+
+The pronunciation field uses `{audio}`. The spoken line uses `{sasayaki-audio}`. This second
+field contains the original audio for the tapped video subtitle, podcast line or aligned
+audiobook passage. Video and podcast clips are limited to 30 seconds. A book or manga
+without a recording gets word audio alone. Seiun does not use the microphone.
+
+With AnkiConnect, the default Basic card puts both sounds on the back. Custom templates
+can place the two markers in any displayed fields. With AnkiMobile, give each sound
+its own field on the card back. A two-field Basic note has no room for both recordings
+alongside the word and definition. If you imported the **Seiun Audio** note type, fetch
+your note types again and choose **Use Seiun Audio fields** in **Settings → Anki**.
+This applies to new cards. Anki controls automatic playback during review.
+
 ## Desktop Anki on Mac
 
 1. In desktop Anki, open **Tools → Add-ons → Get Add-ons** and install
@@ -134,7 +154,7 @@ Two more features are optional in Settings.
 2. Restart Anki. Keep the profile that should receive your cards open.
 3. In Seiun, choose **Settings → Anki → Connect to Anki on this Mac**. Check the deck,
    note type and field mappings. A fresh Basic setup uses the expression on the front
-   and the reading and definition on the back.
+   and the reading, definition and available audio on the back.
 4. Look up a word, tap **+**, then check the new note in Anki’s **Browse** window.
 
 The shortcut uses [AnkiConnect’s local endpoint](https://github.com/FooSoft/anki-connect#make-your-first-request)

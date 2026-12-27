@@ -1,3 +1,4 @@
+import AVFoundation
 import Network
 import SwiftUI
 import WebKit
@@ -7,7 +8,19 @@ import XCTest
 /// A word added from the popup takes its pronunciation along. Stands in for the audio source and for Anki
 /// on a computer; nothing here plays a sound or reaches a real Anki.
 nonisolated final class AnkiAudioTests: XCTestCase {
-    private static let recording = Data([0x49, 0x44, 0x33, 4]) + Data((0..<4_000).map { UInt8($0 % 251) })
+    private static let recording: Data = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let samples = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 3_200)!
+        samples.frameLength = samples.frameCapacity
+        for i in 0..<Int(samples.frameLength) { samples.floatChannelData![0][i] = 0.2 * sin(Float(i) * 0.1) }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: samples)
+        } catch { return Data() }
+        return (try? Data(contentsOf: url)) ?? Data()
+    }()
 
     @MainActor func testMacSetupOnlyOffersTheStandardLoopbackWithoutReplacingACustomServer() throws {
         XCTAssertEqual(AnkiManager.localAddress, "http://127.0.0.1:8765/")
@@ -84,7 +97,11 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 context: MiningContext(sentence: "星空がきれい。", documentTitle: nil, coverURL: nil))
             XCTAssertTrue(result.added)
             let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
-            XCTAssertEqual(note["fields"] as? [String: String], ["Front": "星空", "Back": "ほしぞら<br>starry sky"])
+            let fields = try XCTUnwrap(note["fields"] as? [String: String])
+            XCTAssertEqual(fields["Front"], "星空")
+            XCTAssertTrue(fields["Back"]?.hasPrefix("ほしぞら<br>starry sky[sound:seiun_audio_") == true)
+            XCTAssertTrue(fields["Back"]?.hasSuffix(".m4a]") == true)
+            XCTAssertTrue(anki.needsSasayakiAudio)
 
             anki.fieldMappings = ["Front": "{reading}", "Back": "{sentence}"]
             await anki.fetchAnkiConnect()
@@ -129,6 +146,17 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(first.requests("storeMediaFile").count, 1)
             XCTAssertTrue(first.requests("addNote").isEmpty)
             XCTAssertTrue(second.paths.isEmpty)
+        }
+    }
+
+    @MainActor func testOneBatchSeparatesDuplicatesFromValidAndInvalidWords() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let hits = await AnkiManager.shared.duplicateWords(["空", "雨", "風"])
+            XCTAssertEqual(hits, ["雨"])
+            XCTAssertEqual(server.requests("canAddNotesWithErrorDetail").count, 1)
+            XCTAssertEqual(AnkiManager.shared.savedWords, ["雨"])
         }
     }
 
@@ -207,7 +235,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(server.requests("storeMediaFile").count, 1)
             XCTAssertEqual(stored["data"] as? String, Self.recording.base64EncodedString())
             let name = try XCTUnwrap(stored["filename"] as? String)
-            XCTAssertTrue(name.hasPrefix("seiun_audio_") && name.hasSuffix(".mp3"), name)
+            XCTAssertTrue(name.hasPrefix("seiun_audio_") && name.hasSuffix(".wav"), name)
 
             let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
             let fields = try XCTUnwrap(note["fields"] as? [String: String])
@@ -276,8 +304,83 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             sentence: word, documentTitle: nil, coverURL: nil, sasayakiAudioData: clip))
     }
 
+    @MainActor func testMissingProviderFallsBackToAppleAndKeepsTheOriginalSentence() async throws {
+        for failure in [StandIn.Failure.noRecording, .missingFile, .pageInsteadOfSound, .messageInsteadOfSound, .corruptAudio] {
+            let server = try await StandIn.start(failure)
+            defer { server.stop() }
+            try await withAnki(["Expression": "{expression}", "Audio": "{audio}"], server: server) {
+                let page = try await addFromPopup("猫", reading: "ねこ", server: server)
+                let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+                let field = try XCTUnwrap((note["fields"] as? [String: String])?["Audio"])
+                XCTAssertTrue(field.hasPrefix("[sound:seiun_audio_") && field.hasSuffix(".m4a]"), "\(failure)")
+                let stored = try XCTUnwrap(server.requests("storeMediaFile").first?["data"] as? String)
+                let bytes = try XCTUnwrap(Data(base64Encoded: stored))
+                XCTAssertGreaterThan(try AVAudioPlayer(data: bytes).duration, 0.05)
+                XCTAssertEqual(page.audio, "♪")
+                XCTAssertEqual(page.mine, "✓")
+            }
+        }
+    }
+
+    @MainActor func testAnkiConnectBasicKeepsBothSoundsOnTheBack() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki([:], server: server) {
+            let anki = AnkiManager.shared
+            anki.availableNoteTypes = [AnkiNoteType(name: "Basic", fields: ["Front", "Back"])]
+            anki.selectedNoteType = "Basic"
+            anki.fieldMappings = ["Front": "{expression}", "Back": "{reading}<br>{glossary}"]
+            let clip = Data("selected-sentence".utf8)
+            let card = await add("猫", clip: clip, audio: "\(server.base)/word?id=1")
+            XCTAssertTrue(card.added && !card.lacksAudio)
+            let audio = server.requests("storeMediaFile")
+            XCTAssertEqual(audio.count, 2)
+            XCTAssertEqual(audio.last?["data"] as? String, clip.base64EncodedString())
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            let back = try XCTUnwrap((note["fields"] as? [String: String])?["Back"])
+            XCTAssertEqual(back.components(separatedBy: "[sound:").count, 3)
+            XCTAssertTrue(back.contains("][sound:seiun_sasayaki_"))
+        }
+    }
+
+    @MainActor func testAnkiMobileCanReadBothClipsEvenAfterAnotherDraft() async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
+        anki.selectedDeck = "Japanese"
+        anki.availableNoteTypes = [AnkiManager.audioNote]
+        anki.selectedNoteType = AnkiManager.audioNote.name
+        anki.fieldMappings = AnkiManager.audioFields
+        var urls = [URL]()
+        for word in ["水色", "黄色"] {
+            let result = await anki.addNote(content: ["expression": word], context: MiningContext(
+                sentence: word, documentTitle: nil, coverURL: nil, sasayakiAudioData: Data(word.utf8)),
+                openAnkiMobile: { urls.append($0); return true })
+            XCTAssertEqual(result.status, .pending)
+            XCTAssertFalse(result.lacksAudio)
+        }
+        XCTAssertEqual(urls.count, 2)
+        var seen = Set<URL>()
+        for url in urls {
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            func field(_ name: String) throws -> String { try XCTUnwrap(items.first { $0.name == "fld" + name }?.value) }
+            for name in ["Word Audio", "Sentence Audio"] {
+                let link = try XCTUnwrap(URL(string: field(name)))
+                XCTAssertTrue(seen.insert(link).inserted)
+                XCTAssertEqual(link.host, "localhost")
+                XCTAssertEqual(link.pathExtension, "m4a")
+                let (data, _) = try await URLSession.shared.data(from: link)
+                if name == "Word Audio" {
+                    XCTAssertGreaterThan(try AVAudioPlayer(data: data).duration, 0.05)
+                } else {
+                    XCTAssertEqual(data, Data(try field("Word").utf8))
+                }
+            }
+        }
+    }
+
     @MainActor func testACardWithoutItsSoundIsAddedAndSaysSo() async throws {
-        for failure in [StandIn.Failure.noRecording, .missingFile, .pageInsteadOfSound, .messageInsteadOfSound, .ankiRefusesMedia] {
+        for failure in [StandIn.Failure.ankiRefusesMedia] {
             let server = try await StandIn.start(failure)
             defer { server.stop() }
             try await withAnki(["Expression": "{expression}", "Audio": "{audio}"], server: server) {
@@ -552,7 +655,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 /// One local server for the audio source, its recordings and AnkiConnect.
 @MainActor private final class StandIn {
     enum Failure {
-        case noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, recordingCalledText, ankiRefusesMedia, ankiHangsUp
+        case noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, corruptAudio, recordingCalledText, ankiRefusesMedia, ankiHangsUp
         case oldVersion, invalidVersion, badModelFields, duplicate, invalidFields
     }
     var onAction: ((String) -> Void)?
@@ -621,7 +724,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             if failure == .missingFile { return ("404 Not Found", "audio/mpeg", Data()) }
             if failure == .pageInsteadOfSound { return ("200 OK", "text/html; charset=utf-8", Data("<p>Not found</p>".utf8)) }
             if failure == .messageInsteadOfSound { return ("200 OK", "text/plain", Data("見つかりません".utf8)) }
-            return ("200 OK", failure == .recordingCalledText ? "text/plain" : "audio/mpeg", AnkiAudioTests.sample)
+            if failure == .corruptAudio { return ("200 OK", "audio/mpeg", Data(repeating: 71, count: 1024)) }
+            return ("200 OK", failure == .recordingCalledText ? "text/plain" : "audio/wav", AnkiAudioTests.sample)
         }
         guard let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let action = request["action"] as? String else { return ("400 Bad Request", "text/plain", Data()) }
@@ -641,6 +745,9 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         case "storeMediaFile":
             return failure == .ankiRefusesMedia ? json(["result": NSNull(), "error": "disk full"]) : answer(params["filename"] ?? "")
         case "canAddNotesWithErrorDetail":
+            if let notes = params["notes"] as? [[String: Any]], notes.count == 3 {
+                return answer([["canAdd": true], ["canAdd": false, "error": "duplicate"], ["canAdd": false, "error": "invalid field"]])
+            }
             if failure == .invalidFields { return answer([["canAdd": false, "error": "model not found"]]) }
             if failure == .duplicate || !requests("addNote").isEmpty {
                 return answer([["canAdd": false, "error": "cannot create note because it is a duplicate"]])

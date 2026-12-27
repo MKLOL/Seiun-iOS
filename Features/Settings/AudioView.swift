@@ -68,7 +68,7 @@ struct AudioView: View {
             } header: {
                 Text("Add Source")
             } footer: {
-                Text("Add a Yomitan audio source to hear online pronunciations, or import local audio below.")
+                Text("Seiun uses a Japanese system voice when no recording is available. Add a Yomitan source or import local audio to hear recorded pronunciations first.")
             }
             
             Section {

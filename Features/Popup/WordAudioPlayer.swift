@@ -139,6 +139,7 @@ actor WordAudioPlayer {
     private var failedToEndObserver: NSObjectProtocol?
     private var id: UUID?
     private var playToken: UInt64 = 0
+    private var temporaryAudio: URL?
     
     private init() {}
     
@@ -149,9 +150,20 @@ actor WordAudioPlayer {
         cleanupPlayback(token: playToken)
     }
     
-    func play(urlString: String, requestedMode: AudioPlaybackMode, id: UUID) async {
+    func playRecording(_ data: Data, extension ext: String, requestedMode: AudioPlaybackMode, id: UUID) async -> Bool {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("seiun-preview-\(UUID()).\(ext)")
+        guard !Task.isCancelled, (try? data.write(to: url)) != nil else { return false }
+        guard await play(urlString: url.absoluteString, requestedMode: requestedMode, id: id, temporary: true) else {
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func play(urlString: String, requestedMode: AudioPlaybackMode, id: UUID, temporary: Bool = false) async -> Bool {
         guard let url = URL(string: urlString) else {
-            return
+            return false
         }
         
         stopPlayer()
@@ -166,9 +178,14 @@ actor WordAudioPlayer {
                 forLongForm: false
             )
         } catch {
-            return
+            return false
         }
-        guard playToken == token else { return }
+        guard playToken == token else { return false }
+        guard !Task.isCancelled else {
+            LongFormAudioCoordinator.deactivateAudioIfInactive()
+            return false
+        }
+        if temporary { temporaryAudio = url }
         
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
@@ -199,6 +216,7 @@ actor WordAudioPlayer {
         }
         
         player.play()
+        return true
     }
     
     private func cleanupPlayback(token: UInt64) {
@@ -211,6 +229,10 @@ actor WordAudioPlayer {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+        if let temporaryAudio {
+            try? FileManager.default.removeItem(at: temporaryAudio)
+            self.temporaryAudio = nil
+        }
         id = nil
         
         if let playToEndObserver {

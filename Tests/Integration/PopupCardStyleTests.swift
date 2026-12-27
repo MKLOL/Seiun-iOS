@@ -245,7 +245,8 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         await button.onclick();
         if (!drafts[0] || !drafts[1] || drafts[0] === drafts[1]) throw new Error('Missing unique callback IDs');
         window.confirmAnkiDraft(drafts[0]);
-        if (!button.disabled || button.textContent !== '+') throw new Error('Old callback confirmed a retry');
+        if (!button.disabled || button.textContent !== '…' || button.getAttribute('aria-label') !== 'Saving to Anki')
+            throw new Error('Old callback confirmed a retry');
         timeout();
         window.confirmAnkiDraft(drafts[1]);
         if (button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
@@ -256,6 +257,47 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         timeout();
         if (!button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
             throw new Error('A timeout cannot undo a confirmed save');
+        """)
+    }
+
+    @MainActor func testLookupBatchesDuplicateChecksAcrossPaintsAndRepeatedWords() async throws {
+        try await checkPopup("""
+        document.body.innerHTML = '<div id="entries-container"></div>';
+        window.lookupEntries = ['空', '雨', '空'].map(expression => ({
+            expression, reading: '', matched: expression, rules: [], pitches: [], frequencies: [], glossaries: []
+        }));
+        window.canMine = window.useAnkiConnect = true;
+        const frames = [];
+        window.requestAnimationFrame = callback => frames.push(callback);
+        let requests = [];
+        window.webkit = {messageHandlers: {duplicateCheck: {postMessage: async words => {
+            requests.push(words); return ['空'];
+        }}}};
+        window.renderPopup();
+        // The offscreen test view doesn't receive display-link callbacks.
+        for (let i = 0; i < 8; i++) {
+            frames.splice(0).forEach(callback => callback(0));
+            await Promise.resolve();
+        }
+        if (JSON.stringify(requests) !== '[["空","雨"]]') throw new Error(JSON.stringify(requests));
+        const states = Array.from(document.querySelectorAll('.mine-button'), button => button.textContent);
+        if (states.join('') !== '✓+✓') throw new Error('Duplicate mapped to the wrong result ' + states);
+        """)
+    }
+
+    @MainActor func testPronunciationButtonCanSpeakWithoutAnyAudioSources() async throws {
+        try await checkPopup("""
+        const entry = {expression: '生物', reading: 'なまもの', matched: '生物', rules: [], frequencies: [], pitches: [], glossaries: []};
+        window.audioSources = [];
+        let sent;
+        window.webkit = {messageHandlers: {
+            duplicateCheck: {postMessage: async () => false},
+            pronounce: {postMessage: async body => { sent = body; return true; }},
+        }};
+        const button = createEntryHeader(entry, 0).querySelector('.audio-button');
+        if (button.getAttribute('aria-label') !== 'Play pronunciation for 生物') throw new Error('Missing accessible name');
+        await button.onclick();
+        if (sent?.expression !== '生物' || sent.reading !== 'なまもの' || sent.audio) throw new Error('Wrong dictionary reading');
         """)
     }
 

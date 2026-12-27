@@ -220,6 +220,7 @@ struct PopupWebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "swipeDismiss")
         config.userContentController.add(context.coordinator, name: "playWordAudio")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "mineEntry")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "pronounce")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "duplicateCheck")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "lookupRedirect")
         return webView
@@ -249,6 +250,7 @@ struct PopupWebView: UIViewRepresentable {
     
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.selectionTask?.cancel()
+        coordinator.pronunciationTask?.cancel()
         coordinator.active = false
         coordinator.redirectGeneration += 1
         webView.navigationDelegate = nil
@@ -261,6 +263,7 @@ struct PopupWebView: UIViewRepresentable {
     
     class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
         var selectionTask: Task<Void, Never>?
+        var pronunciationTask: Task<Bool, Never>?
         var redirectGeneration = 0
         var active = true
         var hasContent = false
@@ -313,9 +316,27 @@ struct PopupWebView: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
             guard active, message.frameInfo.isMainFrame, !parent.isPreview else { return (false, nil) }
             if !hasContent && message.name != "duplicateCheck" { return (nil, nil) }
+            if message.name == "pronounce", let content = message.body as? [String: String] {
+                pronunciationTask?.cancel()
+                let generation = redirectGeneration
+                let task = Task { [weak self] in
+                    guard let sound = await AnkiManager.wordRecording(content), !Task.isCancelled,
+                          let self, self.active, self.redirectGeneration == generation else { return false }
+                    let mode = content["mode"].flatMap(AudioPlaybackMode.init) ?? .interrupt
+                    return await WordAudioPlayer.shared.playRecording(sound.data, extension: sound.fileExtension,
+                                                                      requestedMode: mode, id: self.id)
+                }
+                pronunciationTask = task
+                return (await task.value, nil)
+            }
             if message.name == "mineEntry", let content = message.body as? [String: String] {
                 let card = await parent.onMine?(content) ?? MinedCard()
                 return (["added": card.added, "pending": card.status == .pending, "lacksAudio": card.lacksAudio], nil)
+            }
+            if message.name == "duplicateCheck", let words = message.body as? [String] {
+                // Never send typed search results or their alternatives to a desktop.
+                guard !localAnkiDuplicateChecks, AnkiManager.shared.useAnkiConnect else { return ([String](), nil) }
+                return (Array(await AnkiManager.shared.duplicateWords(words)), nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
                 if localAnkiDuplicateChecks {
