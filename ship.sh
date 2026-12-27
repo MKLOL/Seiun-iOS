@@ -120,10 +120,12 @@ BUILD_NUM=$((CURRENT_BUILD + BUMP))
 
 # The welcome recording and video are not in git. A build without them succeeds, but new
 # readers would find Podcasts and Video empty.
+SAMPLE_DIR="Features/Setup/Samples"
+SAMPLES=("Seiun Sample.mp3" "Seiun Sample.mp4" "Seiun Sample.ja.srt" "Seiun Sample.translated.srt")
 MISSING=0
-for sample in "Seiun Sample.mp3" "Seiun Sample.mp4" "Seiun Sample.ja.srt" "Seiun Sample.translated.srt"; do
-    [[ -s "Features/Setup/Samples/$sample" ]] || {
-        echo "missing: Features/Setup/Samples/$sample (see docs/SAMPLE_MEDIA.md)" >&2
+for sample in "${SAMPLES[@]}"; do
+    [[ -f "$SAMPLE_DIR/$sample" && -s "$SAMPLE_DIR/$sample" ]] || {
+        echo "missing: $SAMPLE_DIR/$sample (see docs/SAMPLE_MEDIA.md)" >&2
         MISSING=1
     }
 done
@@ -139,7 +141,8 @@ if [[ -z "${VIRTUAL_ENV:-}" && -x build/parity-python/bin/python ]]; then
     GATE_PYTHON=build/parity-python/bin/python
 fi
 bash tools/prepare-hoshi-core.sh
-"$GATE_PYTHON" tools/test_ios_parity.py
+# Exercise the welcome media on the gate's disposable simulator whenever available.
+TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA=$((1 - MISSING)) "$GATE_PYTHON" tools/test_ios_parity.py
 echo "==> Seiun ${MARKETING} (${BUILD_NUM})  team ${TEAM_ID}"
 
 # --- archive -----------------------------------------------------------------
@@ -171,6 +174,19 @@ for field in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion; do
         exit 1
     }
 done
+
+# The simulator and Release build copy resources independently. Verify the app
+# that will actually be exported, including both subtitle tracks.
+if (( ! MISSING )); then
+    app_path=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:ApplicationPath" "$ARCHIVE_INFO")
+    for sample in "${SAMPLES[@]}"; do
+        archived="$ARCHIVE/Products/$app_path/$sample"
+        if [[ ! -f "$archived" || ! -s "$archived" ]] || ! cmp -s "$SAMPLE_DIR/$sample" "$archived"; then
+            echo "error: archived sample missing or different: $sample" >&2
+            exit 1
+        fi
+    done
+fi
 
 # --- export ------------------------------------------------------------------
 EXPORT_OPTS="$BUILD_DIR/ExportOptions.generated.plist"

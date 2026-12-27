@@ -120,6 +120,7 @@ def main():
             ("VideoPlayerUITests", "testVideoTranslationAndLookupFollowTheCurrentSubtitle"),
             ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),
             ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),
+            ("BookshelfNavigationUITests", "testCreditsAndBookSyncAccountLinks"),
         )
         if family == "iPhone Duo":
             required += tuple(("IPhoneDuoUITests", name) for name in (

@@ -18,8 +18,23 @@ Configure automatic signing for the team's Xcode account or a team API key with 
 Install the project’s build prerequisites from the [README](../README.md#development). The release gate uses a Python environment with the `regex` package. The script uses the active environment or `build/parity-python/bin/python` when present. It runs the server and iOS regression suites before archiving.
 
 Set `HOSHI_IOS_DEVICE_FAMILY="iPhone Duo"` when running `tools/test_ios_parity.py` for the fold,
-rotation and playback checks. The default phone run uses a conventional iPhone. On builds with
-the optional [sample media](SAMPLE_MEDIA.md), test both examples on a fresh install.
+rotation and playback checks. The default phone run uses a conventional iPhone. The simulator
+gate allows up to 30 minutes for the cold build and hosted tests together. UI tests have
+their own 30-minute limit. Individual performance assertions retain their shorter limits.
+
+For uploads, `ship.sh` requires all four [sample files](SAMPLE_MEDIA.md), turns on the welcome
+media UI checks and verifies the actual archive against the originals. To exercise the same
+examples directly, run `TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA=1 python3 tools/test_ios_parity.py`
+from the configured Python environment. A local build-only run can still omit the samples.
+
+### Hardware acceptance
+
+The simulator gate excludes `DeviceAcceptanceTests`. On a development device signed in to iCloud,
+set `TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE=1` for xcodebuild and select
+`-only-testing:HoshiReaderTests/DeviceAcceptanceTests` in the Hoshi Reader scheme. The two tests
+use Apple’s Japanese speech model and a temporary recording in the development container.
+They exercise transcription and a backup, restore and removal. Repeat the cross-device checks
+on TestFlight to verify the production container.
 
 ## Verify iCloud before distribution
 

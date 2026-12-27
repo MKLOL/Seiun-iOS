@@ -119,7 +119,9 @@ class ReleaseGateTests(unittest.TestCase):
         success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTranslationAndLookupFollowTheCurrentSubtitle]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testMangaLinkImportRejectsUntrustedURLBeforeDownloading]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden]' passed"
-        for log, status, expected in [(without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
+        without_credits = success
+        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testCreditsAndBookSyncAccountLinks]' passed"
+        for log, status, expected in [(without_credits, 0, 1), (without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
             with self.subTest(status=status, log=log), tempfile.TemporaryDirectory() as directory:
                 calls = []
                 def run(command, **kwargs):

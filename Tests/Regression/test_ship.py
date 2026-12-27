@@ -25,11 +25,14 @@ class ShippingTests(unittest.TestCase):
         self.version.write_text(self.original)
         (self.root / "tools").mkdir()
         (self.root / "tools/prepare-hoshi-core.sh").write_text("exit 0\n")
-        (self.root / "tools/test_ios_parity.py").write_text("print('local gate')\n")
+        (self.root / "tools/test_ios_parity.py").write_text(
+            "import os\nfrom pathlib import Path\n"
+            "Path('test-media').write_text(os.environ.get('TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA', ''))\n"
+        )
         self.samples = self.root / "Features/Setup/Samples"
         self.samples.mkdir(parents=True)
         for name in ("mp3", "mp4", "ja.srt", "translated.srt"):
-            (self.samples / f"Seiun Sample.{name}").write_text("sample")
+            (self.samples / f"Seiun Sample.{name}").write_text(f"sample {name}")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.executable("xcodebuild", """#!/bin/bash
@@ -42,7 +45,16 @@ if [[ "$1" == archive ]]; then
         esac
         shift
     done
-    mkdir -p "$archive"
+    app="$archive/Products/Applications/Seiun.app"
+    mkdir -p "$app"
+    for file in Features/Setup/Samples/*; do
+        [[ -f "$file" ]] || continue
+        case "${FAIL_STAGE:-}" in
+            "omit:$file") continue ;;
+            "replace:$file") echo stale > "$app/${file##*/}" ;;
+            *) cp "$file" "$app" ;;
+        esac
+    done
     cp fixture.plist "$archive/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :ApplicationProperties:CFBundleVersion $build" "$archive/Info.plist"
     echo "archive $build" >> calls
@@ -67,7 +79,7 @@ echo "$2" >> calls
 
     def fixture(self, bundle):
         properties = {"CFBundleIdentifier": bundle, "CFBundleShortVersionString": "2.3.0",
-                      "CFBundleVersion": "12"}
+                      "CFBundleVersion": "12", "ApplicationPath": "Applications/Seiun.app"}
         (self.root / "fixture.plist").write_bytes(plistlib.dumps({"ApplicationProperties": properties}))
 
     def executable(self, name, script):
@@ -126,6 +138,7 @@ echo "$2" >> calls
         result = self.run_ship("--build-only")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls(), ["archive 12", "export"])
+        self.assertEqual((self.root / "test-media").read_text(), "1")
         self.assertEqual(self.version.read_text(), self.original)
 
     def test_a_build_without_its_samples_is_not_uploaded(self):
@@ -138,11 +151,24 @@ echo "$2" >> calls
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.version.read_text(), self.original)
         self.assertEqual(self.run_ship("--build-only").returncode, 0)
+        self.assertNotEqual((self.root / "test-media").read_text(), "1")
+
+    def test_missing_or_replaced_archived_sample_stops_before_export(self):
+        for sample in sorted(self.samples.iterdir()):
+            for failure in ("omit", "replace"):
+                with self.subTest(sample=sample.name, failure=failure):
+                    (self.root / "calls").write_text("")
+                    result = self.run_ship(fail=f"{failure}:{sample.relative_to(self.root)}")
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(sample.name, result.stdout)
+                    self.assertEqual(self.calls(), ["archive 13"])
+                    self.assertEqual(self.version.read_text(), self.original)
 
     def test_validated_upload_records_only_the_submitted_number(self):
         result = self.run_ship("--validate")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls(), ["archive 13", "export", "--validate-app", "--upload-app"])
+        self.assertEqual((self.root / "test-media").read_text(), "1")
         self.assertEqual(self.version.read_text(), self.original.replace("12", "13"))
 
     def test_no_bump_uploads_current_number(self):

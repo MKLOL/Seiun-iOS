@@ -156,6 +156,9 @@ class IosSyncIntegration(unittest.TestCase):
                 env["TEST_RUNNER_HOSHI_TEST_LIVE_DICTIONARIES"] = "1"
             else:
                 command.append(f"-skip-testing:{TEST_BUNDLE}/DefaultDictionaryLiveTests")
+            # This gate always owns a simulator. The explicit device acceptance suite
+            # needs a real iCloud account and speech model and is run separately on hardware.
+            command.append(f"-skip-testing:{TEST_BUNDLE}/DeviceAcceptanceTests")
             # Apple's Japanese speech model does not run on a simulator. Its test is for a device
             # with a recording supplied; left in, it would skip here.
             if os.environ.get("HOSHI_SPEECH_FIXTURE"):
@@ -165,8 +168,11 @@ class IosSyncIntegration(unittest.TestCase):
             started = time.time()
             log = ROOT / "build" / "ios-sync-integration.log"
             log.parent.mkdir(parents=True, exist_ok=True)
+            # This includes the entire cold Xcode build plus the hosted suite and its
+            # large-library setup. Keep the same overall budget as the UI gate. Individual
+            # operations and the main-thread stall checks retain their own short limits.
             with log.open("w") as output:
-                result = subprocess.run(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=900)
+                result = subprocess.run(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=1800)
             stdout = log.read_text()
             interesting = [
                 line for line in stdout.splitlines()

@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Settings → About → Credits** thanks the original Hoshi Reader author and the sample creators.
+- **Settings → Book Sync** links to the service where you can create an account, get your library token or delete your account and library.
+
 - **Video**: a new tab plays your own video files with Japanese subtitles you can tap. Tap **+** to add a video and its subtitle file from Files (SRT, ASS, SSA or WebVTT), copied into the app or left on a drive and played from there. Tap a word in a subtitle to pause and look it up; closing the card carries on. Subtitle timing, size and position, playback speed, crop, zoom and your place are remembered for each video. MKV, MP4 and most other formats play. On an iPhone, turn the phone sideways for a full-screen picture. A video opened from Files goes straight to the player. Videos and subtitles stay on the device.
 - **Back up recordings**: a recording’s **More** menu can back it up with its transcript — to your library account when one is connected, otherwise to your own iCloud. Recordings backed up from another device are listed under the ones on this device and can be downloaded. Nothing is sent until you choose it for a recording.
 - **Japanese Podcasts**: the Podcasts tab is now there for everyone. Tap **+** to add a podcast episode or any Japanese recording from Files (MP3, M4A, M4B, WAV and others). It is transcribed on the device, then **Read along** highlights the line being spoken, starts playback from any line you tap, and looks up any word you tap. Transcription needs iOS 26 or later; older systems can still play the recordings. Lessons from a library account appear as a second source in the same tab.
@@ -59,6 +62,11 @@
 - `install.sh` installs the optimised Release build by default; `CONFIG=Debug` selects the unoptimised one.
 
 ### Fixed
+
+- Tapping inside a Japanese word in a manga bubble can now find and highlight the whole word when the dictionary confirms it.
+- A previous lookup can no longer change the audio for the current Anki card. Audio setup problems are shown before saving.
+- Recording restores refresh changed transcripts. Reconnecting keeps late results from a previous library out of the new one.
+- Sync retains older reading totals and reports interrupted transfers more accurately.
 
 - **Sync now** is available again as soon as your library is up to date, while the reading activity of your other devices continues in the background with its progress in Settings. Cancelling that part no longer reports the whole sync as cancelled or delays the next automatic sync.
 - A sync that loses its connection stops at once instead of trying every activity log, and a manga you tapped shows its error right away.
