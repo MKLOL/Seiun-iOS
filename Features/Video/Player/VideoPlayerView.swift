@@ -16,6 +16,30 @@ private enum VideoPlayerOptions: String, Identifiable {
     var id: String { rawValue }
 }
 
+/// The dictionary, translation and subtitle list share the same resume behavior.
+@MainActor struct VideoPopupResume {
+    private let session: UUID
+    private let surface: UUID
+    private let pauseRevision: Int
+
+    init?(pausing playback: VideoPlaybackController) {
+        // Capture intent before pausing, even when the decoder is still opening.
+        let wasPlaying = playback.intendsToPlay
+        playback.pauseForStudy()
+        guard wasPlaying else { return nil }
+        session = playback.playbackSessionID
+        surface = playback.videoSurfaceID
+        pauseRevision = playback.pauseRevision
+    }
+
+    func resume(_ playback: VideoPlaybackController) {
+        // A background recovery intentionally starts a new, paused session.
+        guard session == playback.playbackSessionID, surface == playback.videoSurfaceID,
+              pauseRevision == playback.pauseRevision, !playback.intendsToPlay else { return }
+        playback.play()
+    }
+}
+
 struct VideoPlayerView: View {
     let movie: LocalMovie
     let library: VideoLibraryStore
@@ -29,9 +53,7 @@ struct VideoPlayerView: View {
     @State private var lookupTask: Task<Void, Never>?
     /// The cue whose word is being looked up. Set at the tap, before the dictionary answers.
     @State private var selectedCueID: String?
-    @State private var resumeAfterPopup = false
-    @State private var popupResumeSession: UUID?
-    @State private var popupResumeSurface: UUID?
+    @State private var popupResume: VideoPopupResume?
     @State private var importingSubtitle = false
     @State private var pendingSubtitleImport = false
     @State private var showingOptions: VideoPlayerOptions?
@@ -167,6 +189,9 @@ struct VideoPlayerView: View {
         // Everything around the picture, including the safe areas, is black: on OLED a lit grey
         // strip under the video costs power and shows as a bar.
         .background(Color.black).preferredColorScheme(.dark)
+        // A lookup shifts first responder from keyboard shortcuts to the card. Keep
+        // the video viewport fixed when the iPad shortcut bar appears or disappears.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .overlay {
             if !controlsVisible {
                 VideoBottomProgressBar(playback: playback)
@@ -299,10 +324,7 @@ struct VideoPlayerView: View {
         guard playback.displayedCues.contains(where: { $0.id == cue.id }) else { return }
         // Pause before dispatching the lookup task so the clock cannot advance to another
         // cue while waiting for it to start. Switching words keeps the original intent.
-        if !lookupActive {
-            rememberPlaybackIntent()
-            playback.pause()
-        }
+        if !lookupActive { popupResume = VideoPopupResume(pausing: playback) }
         Diagnostics.record("study.lookup_pressed", ["movie": .id(movie.id)])
         selectedCueID = cue.id
         let anchor = VideoCaptionLayout.lookupAnchor(word: selected.rect, line: selected.line, viewport: captionFrame)
@@ -329,7 +351,7 @@ struct VideoPlayerView: View {
     private func discardDictionarySelection() {
         lookupTask?.cancel(); lookup.dismiss()
         selectedCueID = nil
-        resumeAfterPopup = false; popupResumeSession = nil; popupResumeSurface = nil
+        popupResume = nil
     }
 
     /// A transport action supersedes the card's resume intent even when the seek stays in
@@ -338,25 +360,18 @@ struct VideoPlayerView: View {
         if lookupActive { discardDictionarySelection() }
     }
 
-    private func rememberPlaybackIntent() {
-        // Intent, not the decoder's momentary state: a video still opening counts as playing.
-        resumeAfterPopup = playback.intendsToPlay
-        popupResumeSession = playback.playbackSessionID
-        popupResumeSurface = playback.videoSurfaceID
-    }
-
     private func pauseForPanel() {
-        if lookupActive { lookupTask?.cancel(); lookup.dismiss(); selectedCueID = nil }
-        else { rememberPlaybackIntent() }
-        playback.pause()
+        if lookupActive {
+            // The dictionary already paused playback. Carry that pause over to the panel.
+            lookupTask?.cancel(); lookup.dismiss(); selectedCueID = nil
+        } else {
+            popupResume = VideoPopupResume(pausing: playback)
+        }
     }
 
     private func resumeFromPopup() {
-        // A background recovery intentionally starts a new, paused session. An older
-        // popup must not revive its pre-background intent when it eventually closes.
-        if resumeAfterPopup && popupResumeSession == playback.playbackSessionID
-            && popupResumeSurface == playback.videoSurfaceID && !playback.intendsToPlay { playback.play() }
-        resumeAfterPopup = false; popupResumeSession = nil; popupResumeSurface = nil
+        popupResume?.resume(playback)
+        popupResume = nil
     }
 
     // MARK: Picture
@@ -577,8 +592,8 @@ struct VideoPlayerView: View {
                 Button {
                     prepareForTransportAction()
                     playback.toggle()
-                } label: { Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").font(.title).frame(width: 46, height: 42).videoTouchTarget() }
-                    .accessibilityLabel(playback.isPlaying ? "Pause" : "Play").accessibilityIdentifier("video-play-pause")
+                } label: { Image(systemName: playback.intendsToPlay ? "pause.fill" : "play.fill").font(.title).frame(width: 46, height: 42).videoTouchTarget() }
+                    .accessibilityLabel(playback.intendsToPlay ? "Pause" : "Play").accessibilityIdentifier("video-play-pause")
                     .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
                 Button { prepareForTransportAction(); playback.seek(playback.time + 10) } label: { Image(systemName: "goforward.10").videoTouchTarget() }.accessibilityLabel("Forward 10 seconds")
                 Button { prepareForTransportAction(); playback.adjacentCue(1) } label: { Image(systemName: "forward.end").videoTouchTarget() }.accessibilityLabel("Next subtitle")
@@ -714,7 +729,7 @@ struct VideoPlayerView: View {
                 List(playback.track?.cues ?? []) { cue in
                     Button {
                         // Choosing a line replaces the intent captured when the list opened.
-                        resumeAfterPopup = false
+                        popupResume = nil
                         playback.seek(cue.start + playback.delay + 0.02); showingTranscript = false
                     } label: {
                         HStack(alignment: .top, spacing: 18) {

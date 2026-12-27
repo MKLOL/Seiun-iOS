@@ -27,19 +27,18 @@ final class VideoPlayerUITests: XCTestCase {
 
         let subtitle = app.webViews["current-subtitle"]
         XCTAssertTrue(subtitle.waitForExistence(timeout: 15), app.debugDescription)
-        let word = subtitle.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
-        XCTAssertTrue(word.waitForExistence(timeout: 10), app.debugDescription)
         capture(app, "video-playing")
-        // WebKit exposes the ruby and its base as one text element; the lower part is the base glyph.
-        word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
-        XCTAssertTrue(wait { play.label == "Play" }, "A word tap pauses the video.")
-        XCTAssertTrue(wait(10) { app.webViews.count > 1 }, "The dictionary card is a second web view: \(app.debugDescription)")
-        capture(app, "video-dictionary")
-
+        let original = surface.frame
         let dismiss = app.otherElements["video-dismiss-popup"]
-        dismiss.tap()
-        XCTAssertTrue(wait { play.label == "Pause" }, "Closing the card resumes a video that was playing.")
-        XCTAssertTrue(wait { !dismiss.exists }, "The lookup is over: the picture takes taps for play and pause again.")
+        for attempt in 1...3 {
+            let baseline = openClipDictionary(in: app)
+            if attempt == 1 { capture(app, "video-dictionary") }
+            // Directly pressing Play while the card is open also clears the lookup.
+            if attempt == 3 { play.tap() } else { dismiss.tap() }
+            assertDictionaryClosed(in: app, baseline: baseline, playing: true,
+                                   "Closing dictionary \(attempt) must resume a playing video and remove the card")
+            assertClipAdvances(surface, in: app, frame: original, "after dictionary \(attempt)")
+        }
         capture(app, "video-resumed")
 
         play.tap()
@@ -53,6 +52,149 @@ final class VideoPlayerUITests: XCTestCase {
         app.buttons["video-back"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Leaving the player returns to the list.")
     }
+
+    #if targetEnvironment(simulator)
+    /// The movie is initially left of center, crosses the ice to the right,
+    /// then returns. Check its visible position, independently of VLC's clock.
+    @MainActor func testBundledVideoShowsTheRightFrameOnSuccessivePausedSeeks() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60))
+        row.tap()
+        let surface = app.otherElements["video-surface"]
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(app.buttons["video-translation"].waitForExistence(timeout: 30))
+        XCTAssertTrue(wait { play.label == "Pause" })
+        app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        let slider = app.sliders["Video position"]
+        let original = surface.frame
+        for fraction in [0.06, 0.46, 0.06, 0.46, 0.06] {
+            slider.adjust(toNormalizedSliderPosition: CGFloat(fraction))
+            var x: Double?
+            let correct = wait(6) {
+                x = self.penguinPosition(surface)
+                guard let x else { return false }
+                return fraction < 0.2 ? x < 0.40 : x > 0.60
+            }
+            let clock = app.staticTexts["video-time"].label
+            print("Welcome paused at", clock, "penguin x", x as Any)
+            if !correct { capture(app, "welcome-stale-paused-picture") }
+            XCTAssertTrue(correct, "Seek to \(fraction) at \(clock) left penguin at \(String(describing: x))")
+            XCTAssertEqual(play.label, "Play")
+            assertSamePictureFrame(surface, original, "after pausing and seeking")
+        }
+        play.tap()
+        XCTAssertTrue(wait(10) {
+            guard let x = self.penguinPosition(surface) else { return false }
+            return play.label == "Pause" && x > 0.48
+        }, "The penguin must visibly cross the ice after resuming")
+    }
+
+    @MainActor private func penguinPosition(_ surface: XCUIElement) -> Double? {
+        guard surface.exists, let image = surface.screenshot().image.cgImage else { return nil }
+        // The middle band contains the penguin’s dark grey outline. Ignore
+        // the red gate, black letterboxing, white ice and controls.
+        let width = 96, height = 54
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        return rgba.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) -> Double? in
+            guard let context = CGContext(data: target.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            var sum = 0, count = 0
+            for y in 21..<36 {
+                for x in 5..<91 {
+                    let i = 4 * (width * y + x)
+                    let r = Int(target[i]), g = Int(target[i+1]), b = Int(target[i+2])
+                    let peak = max(r, g, b)
+                    guard (36...161).contains(peak), peak - min(r, g, b) < 38 else { continue }
+                    count += 1
+                    sum += x
+                }
+            }
+            return count >= 18 ? Double(sum) / Double(width * count) : nil
+        }
+    }
+
+    /// Reproduce a manual pause followed by several lookups on the shipped H.264/AAC movie.
+    /// Only the dictionary entries are synthetic. VLC sends audio to its silent test output.
+    @MainActor func testBundledVideoResumesAfterMultipleWordLookupsWhileManuallyPaused() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1",
+                          "Enable the optional welcome media in this build.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
+        XCTAssertTrue(row.label.contains("Welcome to Seiun"), row.label)
+        row.tap()
+        let play = app.buttons["video-play-pause"]
+        let surface = app.otherElements["video-surface"]
+        let clock = app.staticTexts["video-time"]
+        XCTAssertTrue(app.buttons["video-translation"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(wait { play.label == "Pause" })
+        // On launch, iPadOS can cover the bottom controls with its hidden-window banner.
+        app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+
+        // On a slow runner the transport tap may land after the short opening cue.
+        let first = app.webViews["current-subtitle"].staticTexts.matching(NSPredicate(format: "label BEGINSWITH '日'")).firstMatch
+        if !first.waitForExistence(timeout: 2) {
+            app.buttons["video-subtitle-list"].tap()
+            let intro = app.buttons.matching(NSPredicate(format: "label CONTAINS '日本語にどっぷり'")).firstMatch
+            XCTAssertTrue(intro.waitForExistence(timeout: 10), app.debugDescription)
+            intro.tap()
+            XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        XCTAssertTrue(wait { play.isHittable && play.label == "Play" })
+        let pausedAt = clock.label
+        let original = surface.frame
+        let dismiss = app.otherElements["video-dismiss-popup"]
+        for initial in ["日", "浸", "星"] {
+            let baseline = openClipDictionary(in: app, startingWith: initial)
+            dismiss.tap()
+            assertDictionaryClosed(in: app, baseline: baseline, playing: false,
+                                   "Closing the lookup for \(initial) must preserve the manual pause")
+            XCTAssertEqual(clock.label, pausedAt)
+            assertSamePictureFrame(surface, original, "after looking up \(initial)")
+        }
+
+        func output() -> (frames: Int, buffers: Int, session: UUID)? {
+            guard let status = surface.value as? String else { return nil }
+            let fields = status.split(separator: " ")
+            func value(_ prefix: String) -> String? {
+                fields.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+            }
+            guard let frames = value("displayed:").flatMap(Int.init),
+                  let buffers = value("played:").flatMap(Int.init),
+                  let session = value("session:").flatMap(UUID.init(uuidString:)) else { return nil }
+            return (frames, buffers, session)
+        }
+        let before = try XCTUnwrap(output(), "Missing output counters in \(String(describing: surface.value))")
+        play.tap()
+        XCTAssertTrue(wait(12) {
+            guard let now = output() else { return false }
+            return now.session == before.session && now.frames >= before.frames + 8 && now.buffers >= before.buffers + 8
+                && play.label == "Pause" && clock.label != pausedAt
+        }, "The same player must resume picture and audio. Before \(before), now \(String(describing: surface.value))")
+        assertSamePictureFrame(surface, original, "after pressing Play following manual lookups")
+        capture(app, "welcome-video-resumed-after-manual-lookups")
+    }
+    #endif
 
     /// Imported translations follow the Japanese cue. Opening one preserves the viewer’s
     /// playback intent, and changing lines while a dictionary card is open clears the card.
@@ -94,6 +236,8 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(wait { play.isHittable && play.label == "Pause" }, "Closing a translation resumes playback")
 
         XCTAssertTrue(wait { !english.exists }, "Closing the panel must hide the translation")
+        let surface = app.otherElements["video-surface"]
+        assertClipAdvances(surface, in: app, frame: surface.frame, "after translating a portrait video")
         play.tap()
         XCTAssertTrue(wait { play.label == "Play" })
         XCTAssertFalse(english.exists, "Pausing the player must not reveal the translation")
@@ -198,25 +342,55 @@ final class VideoPlayerUITests: XCTestCase {
         app.launch()
         let play = app.buttons["video-play-pause"]
         let translate = app.buttons["video-translation"]
-        let word = app.webViews["current-subtitle"].staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
-        let dismiss = app.otherElements["video-dismiss-popup"]
+        let forward = app.buttons["Forward 10 seconds"]
         XCTAssertTrue(translate.waitForExistence(timeout: 60))
-        app.buttons["Forward 10 seconds"].tap()
-        XCTAssertTrue(wait { play.label == "Pause" && translate.isHittable }, "Seeking normally preserves play")
-        let seeks: [() -> Void] = [
-            { app.buttons["Forward 10 seconds"].tap() },
-            { app.buttons["Back 10 seconds"].tap() },
-            { app.sliders["Video position"].adjust(toNormalizedSliderPosition: 0.4) },
-            { app.buttons["Previous subtitle"].tap() }
+        let surface = app.otherElements["video-surface"]
+        let original = surface.frame
+        // Check playback before touching the bottom row. On iPad the window switcher banner
+        // can intercept the first tap even while XCTest reports the underlying button as hittable.
+        assertClipAdvances(surface, in: app, frame: original, "before the first seek")
+        XCTAssertTrue(wait(10) { play.label == "Pause" && translate.isHittable && forward.isHittable })
+        let start = try XCTUnwrap(clipBrightness(surface))
+        forward.tap()
+        XCTAssertTrue(wait(8) {
+            guard let level = clipBrightness(surface), level >= start + 12 else { return false }
+            return play.label == "Pause" && translate.isHittable
+        }, "Forward must advance the picture and preserve play and Translate")
+        assertClipAdvances(surface, in: app, frame: original, "after seeking while playing")
+        let seeks: [(direction: Int, seek: () -> Void)] = [
+            (1, { forward.tap() }),
+            (-1, { app.buttons["Back 10 seconds"].tap() }),
+            (0, { app.sliders["Video position"].adjust(toNormalizedSliderPosition: 0.4) }),
+            (-1, { app.buttons["Previous subtitle"].tap() })
         ]
-        for seek in seeks {
-            XCTAssertTrue(word.waitForExistence(timeout: 5))
-            word.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
-            XCTAssertTrue(wait { dismiss.exists && play.label == "Play" })
+        for (direction, seek) in seeks {
+            var priorLevel: Int?
+            XCTAssertTrue(wait(10) {
+                priorLevel = clipBrightness(surface)
+                return priorLevel != nil
+            }, "A picture must be visible before seeking")
+            let before = try XCTUnwrap(priorLevel)
+            let baseline = openClipDictionary(in: app)
             seek()
-            XCTAssertTrue(wait { !dismiss.exists && play.label == "Play" && translate.isHittable },
-                          "A seek within the same subtitle clears the lookup without resuming")
+            assertDictionaryClosed(in: app, baseline: baseline, playing: false,
+                                   "A seek within the same subtitle clears the lookup without resuming")
+            XCTAssertTrue(wait { translate.isHittable }, "Translate must remain available on the same cue")
+            let clock = app.staticTexts["video-time"].label
+            let seconds = try XCTUnwrap(Int(clock.split(separator: ":").last ?? ""))
+            // The 60-second clip has a known linear ramp. A stale intermediate
+            // frame can move in the right direction without reaching its target.
+            let expected = 110 + Int(130 * (Double(seconds) + 0.5) / 60)
+            var levels: [Int] = []
+            let moved = wait(8) {
+                guard let after = clipBrightness(surface) else { return false }
+                if levels.last != after { levels.append(after) }
+                return abs(after - expected) <= 6 && (direction == 0 || (after - before) * direction >= 8)
+            }
+            XCTAssertTrue(moved, "A seek to \(clock) must display \(expected). Before \(before), after \(levels)")
         }
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Pause" })
+        assertClipAdvances(surface, in: app, frame: original, "after repeated paused dictionary seeks")
     }
 
     @MainActor func testOneTranslationButtonForOverlappingCuesInLandscape() throws {
@@ -266,11 +440,19 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(surface.waitForExistence(timeout: 20), app.debugDescription)
         assertPictureFillsItsPlace(surface, in: app, "upright")
         let upright = surface.frame, phone = app.frame.width < 600
+        openClipDictionary(in: app)
 
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(wait { app.frame.width > app.frame.height }, "The player turns with the device.")
         XCTAssertTrue(wait { surface.frame.width > upright.width + 1 }, "A wider screen gives a larger picture: \(surface.frame)")
+        let toggle = app.buttons["video-tap-toggle"]
+        XCTAssertTrue(wait { !app.otherElements["video-dismiss-popup"].exists && toggle.exists && toggle.label == "Play video" },
+                      "Rotation clears the dictionary selection without resuming it")
         assertPictureFillsItsPlace(surface, in: app, "on its side")
+        let landscape = surface.frame
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.35)).tap()
+        XCTAssertTrue(wait { toggle.label == "Pause video" }, "Tapping the picture resumes in landscape")
+        assertClipAdvances(surface, in: app, frame: landscape, "after rotating during a lookup")
         XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10), "Subtitles stay on screen: \(app.debugDescription)")
         capture(app, "video-landscape")
         let play = app.buttons["video-play-pause"]
@@ -293,6 +475,7 @@ final class VideoPlayerUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(wait { app.frame.height > app.frame.width })
         assertPictureFillsItsPlace(surface, in: app, "upright again")
+        assertClipAdvances(surface, in: app, frame: upright, "after returning to portrait")
 
         // Only the player turns on an iPhone. Left sideways, the rest of the app comes back upright.
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -414,6 +597,90 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Add a folder…"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Play from a drive…"].exists)
         capture(app, "video-add-menu")
+    }
+
+    /// WebKit can expose several nested accessibility nodes for a single subtitle.
+    /// Measure the loaded caption first, then require a separate card containing the tapped word.
+    @discardableResult
+    @MainActor private func openClipDictionary(in app: XCUIApplication, startingWith initial: String = "本",
+                                               file: StaticString = #filePath, line: UInt = #line) -> Int {
+        let caption = app.webViews["current-subtitle"]
+        let prefix = NSPredicate(format: "label BEGINSWITH %@", initial)
+        let word = caption.staticTexts.matching(prefix).firstMatch
+        XCTAssertTrue(word.waitForExistence(timeout: 10), app.debugDescription, file: file, line: line)
+        let baseline = app.webViews.count
+        let captionFrame = caption.frame
+        // Ruby and following kana can share an accessibility element. Tap the first base glyph.
+        let frame = word.frame
+        let x = min(0.25, frame.height * 0.25 / max(1, frame.width))
+        word.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.75)).tap()
+        XCTAssertTrue(wait(10) {
+            guard app.otherElements["video-dismiss-popup"].exists, app.buttons["video-play-pause"].label == "Play",
+                  app.webViews.count > baseline else { return false }
+            return app.webViews.allElementsBoundByIndex.contains { web in
+                let frame = web.frame
+                return !frame.isEmpty && frame.maxY <= captionFrame.minY + 1
+                    && web.staticTexts.matching(prefix).firstMatch.exists
+            }
+        }, "Tapping \(initial) must pause the video and show its dictionary entry above the subtitle",
+            file: file, line: line)
+        return baseline
+    }
+
+    @MainActor private func assertDictionaryClosed(in app: XCUIApplication, baseline: Int, playing: Bool,
+                                                   _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        let play = app.buttons["video-play-pause"]
+        let dismiss = app.otherElements["video-dismiss-popup"]
+        let caption = app.webViews["current-subtitle"]
+        XCTAssertTrue(wait(10) {
+            !dismiss.exists && caption.exists && app.webViews.count == baseline
+                && play.label == (playing ? "Pause" : "Play")
+        }, "\(message). Expected \(baseline) web views, found \(app.webViews.count). Transport \(play.label).",
+            file: file, line: line)
+    }
+
+    /// VideoTestClip brightens from 110 to 239 over a minute. Sample only the middle half of
+    /// the picture in both axes so rotation, subtitles and transport animations cannot fake motion.
+    @MainActor private func clipBrightness(_ surface: XCUIElement) -> Int? {
+        guard surface.exists, (surface.value as? String)?.hasPrefix("Video rendered") == true,
+              let image = surface.screenshot().image.cgImage else { return nil }
+        var samples = [UInt8](repeating: 0, count: 25)
+        let drawn = samples.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 5, height: 5, bitsPerComponent: 8,
+                                          bytesPerRow: 5, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: -2.5, y: -2.5, width: 10, height: 10))
+            return true
+        }
+        guard drawn else { return nil }
+        let median = Int(samples.sorted()[12])
+        return median > 60 ? median : nil
+    }
+
+    /// A moving scrubber and a VLC "playing" state can both accompany a frozen picture.
+    /// Require two separate increases, so a single delayed frame cannot pass the check.
+    @MainActor private func assertClipAdvances(_ surface: XCUIElement, in app: XCUIApplication, frame: CGRect,
+                                              _ when: String, file: StaticString = #filePath, line: UInt = #line) {
+        let clock = app.staticTexts["video-time"]
+        let start = clock.exists ? clock.label : nil
+        var levels: [Int] = []
+        let advanced = wait(10) {
+            guard let level = clipBrightness(surface) else { return false }
+            if levels.isEmpty || level >= (levels.last ?? 0) + 2 { levels.append(level) }
+            return levels.count >= 3 && (start == nil || clock.label != start)
+        }
+        if !advanced { capture(app, "video-stalled-\(when)") }
+        XCTAssertTrue(advanced, "Picture did not advance \(when). Grey levels \(levels), \(String(describing: surface.value))",
+                      file: file, line: line)
+        assertSamePictureFrame(surface, frame, when, file: file, line: line)
+    }
+
+    @MainActor private func assertSamePictureFrame(_ surface: XCUIElement, _ frame: CGRect, _ when: String,
+                                                  file: StaticString = #filePath, line: UInt = #line) {
+        let current = surface.frame
+        XCTAssertTrue(frame.insetBy(dx: -2, dy: -2).contains(current) && current.insetBy(dx: -2, dy: -2).contains(frame),
+                      "Picture moved \(when) from \(frame) to \(current)", file: file, line: line)
     }
 
     @MainActor private func capture(_ app: XCUIApplication, _ name: String) {

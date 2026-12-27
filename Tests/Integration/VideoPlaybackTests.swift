@@ -218,6 +218,104 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.error)
     }
 
+    func testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall() {
+        var output = VideoOutputProgress()
+        XCTAssertEqual(output.sample(frames: 0, buffers: 0, at: 0), .advance)
+        XCTAssertEqual(output.sample(frames: 1, buffers: 0, at: 5), .advance)
+        XCTAssertEqual(output.sample(frames: 80, buffers: 40, at: 10), .advance)
+        XCTAssertEqual(output.sample(frames: 80, buffers: 40, at: 10.1), .advance)
+        XCTAssertEqual(output.sample(frames: 80, buffers: 40, at: 10.45), .hold)
+        XCTAssertEqual(output.sample(frames: 80, buffers: 50, at: 12), .advance)
+        XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 14), .advance)
+        XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 16.4), .hold)
+        XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 16.6), .recover)
+        output = VideoOutputProgress()
+        XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 90), .advance)
+    }
+
+    /// Exercise the shipped H.264/AAC stream. A changing clock and play button do not prove
+    /// that a frame reached the renderer or that an audio buffer reached the output.
+    @MainActor func testSamplePauseAndPlayKeepsOutputAndPosition() async throws {
+        try await exerciseSample(lookup: false)
+    }
+
+    @MainActor func testSampleOutputsPictureAndSoundAfterRepeatedWordLookups() async throws {
+        try await exerciseSample(lookup: true)
+    }
+
+    @MainActor private func exerciseSample(lookup opensDictionary: Bool) async throws {
+        guard let files = BundledMedia.samples.video else { throw XCTSkip("No sample video in this build.") }
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        await library.addWelcomeIfNeeded(files)
+        let movie = try XCTUnwrap(library.movies.first)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        func audio() -> UInt64 { playback.player.media?.statistics.playedAudioBuffers ?? 0 }
+        func report(_ phase: String) {
+            print("Sample \(phase) clock=\(playback.time) frames=\(playback.displayedPictures) audio=\(audio()) decoded=\(playback.decodedAudioBlocks) state=\(playback.player.state.rawValue) size=\(playback.videoSize)")
+        }
+        defer { report("final") }
+        try await Self.wait(15, "sample to start") {
+            playback.isPlaying && playback.time > 0.8 && playback.displayedPictures > 2 && playback.decodedAudioBlocks > 0
+        }
+        let session = playback.playbackSessionID
+        let geometry = playback.videoSize
+        let initialAudio = audio(), initialTime = playback.time
+        for delay in [800, 2000, 80, 500, 1200, 150, 1800, 350] {
+            report(opensDictionary ? "tap" : "pause")
+            let lookup: VideoPopupResume?
+            if opensDictionary {
+                lookup = try XCTUnwrap(VideoPopupResume(pausing: playback))
+            } else {
+                playback.toggle()
+                lookup = nil
+            }
+            let stopped = playback.time
+            try await Task.sleep(for: .milliseconds(delay))
+            XCTAssertEqual(playback.time, stopped, accuracy: 0.1)
+            XCTAssertEqual(playback.videoSize, geometry)
+            let frames = playback.displayedPictures
+            let buffers = audio()
+            let blocks = playback.decodedAudioBlocks
+            if let lookup { lookup.resume(playback) } else { playback.toggle() }
+            var showedOpening = false
+            try await Self.wait(5, "both video and audio after a \(delay) ms pause") {
+                showedOpening = showedOpening || playback.isOpening
+                return playback.isPlaying && playback.time > stopped + 0.65
+                    && playback.displayedPictures >= frames + 8
+                    && playback.decodedAudioBlocks > blocks
+                    && audio() > buffers
+            }
+            XCTAssertFalse(showedOpening, "Resume must not reopen a playing file")
+            XCTAssertLessThan(playback.time, stopped + 2.5)
+            XCTAssertEqual(playback.playbackSessionID, session)
+            XCTAssertTrue(playback.player.drawable as? UIView === surface)
+            XCTAssertEqual(playback.videoSize, geometry)
+            XCTAssertNil(playback.error)
+        }
+        // The intro contains 48 kHz AAC with 1024 samples per access unit. Checking
+        // for a single new buffer missed the output falling seconds behind on iPad.
+        let elapsed = playback.time - initialTime
+        let delivered = Double(audio()) - Double(initialAudio)
+        XCTAssertGreaterThan(delivered, elapsed * 48_000 / 1024 * 0.75)
+        let start = playback.time
+        let displayed = playback.displayedPictures
+        try await Self.wait(7, "continuous picture and sound after repeated pauses") {
+            playback.time >= start + 3 && playback.displayedPictures >= displayed + 55
+                && Double(audio()) > Double(initialAudio) + delivered + 90
+        }
+        XCTAssertEqual(playback.playbackSessionID, session)
+    }
+
     @MainActor func testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -538,6 +636,54 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
     }
 
+    @MainActor func testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying() async throws {
+        let (playback, _, _) = try await playing(seconds: 45)
+        let session = playback.playbackSessionID
+        let before = playback.displayedPictures
+        for _ in 0..<10 {
+            playback.toggle()
+            playback.toggle()
+        }
+        try await Self.wait(5, "immediate pause/play toggles to resume the same movie") {
+            playback.isPlaying && playback.displayedPictures > before + 5
+        }
+        XCTAssertEqual(playback.playbackSessionID, session)
+        let center = NotificationCenter.default
+        center.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        XCTAssertFalse(playback.intendsToPlay)
+        let revision = playback.pauseRevision
+        XCTAssertNil(VideoPopupResume(pausing: playback))
+        XCTAssertEqual(playback.pauseRevision, revision)
+        center.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                       AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        XCTAssertFalse(playback.intendsToPlay)
+    }
+
+    @MainActor func testVideoPopupDismissalRespectsHeadphoneRemovalAndInterruptions() async throws {
+        let (playback, _, _) = try await playing(seconds: 30)
+        let normal = try XCTUnwrap(VideoPopupResume(pausing: playback))
+        XCTAssertFalse(playback.intendsToPlay)
+        normal.resume(playback)
+        XCTAssertTrue(playback.intendsToPlay, "Closing a popup normally resumes the video.")
+
+        let unplugged = try XCTUnwrap(VideoPopupResume(pausing: playback))
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        unplugged.resume(playback)
+        XCTAssertFalse(playback.intendsToPlay, "Closing a popup must not resume through the speaker after headphones disconnect.")
+
+        playback.play()
+        let interrupted = try XCTUnwrap(VideoPopupResume(pausing: playback))
+        for type in [AVAudioSession.InterruptionType.began, .ended] {
+            NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+        }
+        interrupted.resume(playback)
+        XCTAssertFalse(playback.intendsToPlay, "A popup must not override a call that interrupted playback.")
+    }
+
     @MainActor func testVideoPausesWhenHeadphonesAreRemovedAndResumesOnlyAfterAnInterruptionThatStoppedIt() async throws {
         let (playback, _, _) = try await playing(seconds: 60)
         func interrupt(_ type: AVAudioSession.InterruptionType, _ options: AVAudioSession.InterruptionOptions = []) async throws {
@@ -656,6 +802,24 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         playback.play()
         try await Self.wait(10, "playback to start") { playback.isPlaying && playback.time > 0.3 }
         XCTAssertFalse(playback.player === old)
+    }
+
+    @MainActor func testStuckTeardownRestartsAtTheRequestedPausedFrame() async throws {
+        let (playback, _, _) = try await playing(seconds: 60)
+        let old = playback.player
+        object_setClass(old, StuckPlayer.self)
+        defer { object_setClass(old, VLCMediaPlayer.self) }
+        playback.seek(22)
+        try await Self.wait(8, "replace stalled teardown") { playback.player !== old }
+        // Let the retired object finish so the decoder can start.
+        object_setClass(old, VLCMediaPlayer.self)
+        try await Self.wait(12, "paused preview at the selected position") {
+            playback.player.state == .paused && !playback.isOpening && abs(playback.time - 22) < 0.3
+        }
+        XCTAssertFalse(playback.intendsToPlay)
+        playback.play()
+        try await Self.wait(10, "resume from the selected frame") { playback.isPlaying && playback.time > 22.2 }
+        XCTAssertNil(playback.error)
     }
 
     /// Nor may another app that wants to move or delete a movie on a drive.

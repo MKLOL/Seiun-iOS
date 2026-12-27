@@ -10,8 +10,8 @@ import SwiftUI
 import CHoshiDicts
 import CxxStdlib
 
-/// Opt-in synthetic content for UI automation. A throwaway library holding one generated clip
-/// with two subtitle lines, and a dictionary that knows one word.
+/// A throwaway video library with a small deterministic dictionary. The default clip is
+/// generated. The opt-in sample uses the same installation path as the reader's Video tab.
 struct VideoUITestFixture: View {
     @State private var library: VideoLibraryStore?
     @State private var playback = VideoPlaybackController()
@@ -49,6 +49,16 @@ struct VideoUITestFixture: View {
             let store = root.appendingPathComponent("Library", isDirectory: true)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" {
+                let prepared = VideoLibraryStore(directory: store)
+                await prepared.addWelcomeIfNeeded(BundledMedia.samples.video)
+                guard prepared.movies.count == 1 else {
+                    failure = "The bundled sample video and its two subtitle files could not be installed."
+                    return
+                }
+                library = prepared
+                return
+            }
             if let selection = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] {
                 let paths = try JSONDecoder().decode([String].self, from: Data(selection.utf8))
                 let prepared = VideoLibraryStore(directory: store)
@@ -114,10 +124,15 @@ struct VideoUITestFixture: View {
     }
 
     private static func lookup() -> PodcastTranscriptLookup {
-        PodcastTranscriptLookup { query, _, _ in
-            guard query.hasPrefix("本") else { return LookupSnapshot(results: [], styles: [:]) }
+        let words = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1"
+            ? [("日本語", "にほんご"), ("浸かれる", "つかれる"), ("星雲", "せいうん")]
+            : [("本", "ほん")]
+        return PodcastTranscriptLookup { query, _, _ in
+            guard let (word, reading) = words.first(where: { query.hasPrefix($0.0) }) else {
+                return LookupSnapshot(results: [], styles: [:])
+            }
             var result = LookupResult()
-            result.matched = std.string("本"); result.term.expression = std.string("本"); result.term.reading = std.string("ほん")
+            result.matched = std.string(word); result.term.expression = std.string(word); result.term.reading = std.string(reading)
             return LookupSnapshot(results: [result], styles: [:])
         }
     }

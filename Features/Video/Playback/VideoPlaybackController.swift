@@ -32,15 +32,44 @@ nonisolated struct VideoAudioChoice: Identifiable, Equatable, Sendable {
     }
 }
 
+/// VLC can keep interpolating time when neither output queue is advancing.
+/// Only monitor streams that demonstrated both kinds of output. A slideshow,
+/// silent movie or audio-only file must not be restarted for missing counters.
+nonisolated struct VideoOutputProgress {
+    enum Action { case advance, hold, recover }
+    private var frames = 0
+    private var buffers = 0
+    private var lastOutput: TimeInterval?
+
+    mutating func sample(frames: Int, buffers: Int, at now: TimeInterval) -> Action {
+        guard frames > 0, buffers > 0 else {
+            lastOutput = nil
+            return .advance
+        }
+        guard let previous = lastOutput, frames == self.frames, buffers == self.buffers else {
+            self.frames = frames
+            self.buffers = buffers
+            lastOutput = now
+            return .advance
+        }
+        // VLC publishes counters in batches. Keep the scrubber smooth between normal updates.
+        if now - previous < 0.35 { return .advance }
+        return now - previous >= 2.5 ? .recover : .hold
+    }
+}
+
 @MainActor @Observable
 final class VideoPlaybackController: NSObject {
     static let shared = VideoPlaybackController()
     #if DEBUG
-    private static let silentTestAudio = VideoDefaults.isTestRun
+    // Only an explicit, isolated device run may use the system audio output in a test.
+    private static let testSystemAudio = HoshiAutomation.isDeviceAcceptance
+        && ProcessInfo.processInfo.environment["HOSHI_TEST_VIDEO_AUDIO"] == "1"
+    private static let silentTestAudio = VideoDefaults.isTestRun && !testSystemAudio
     private static let silentTestLibrary: VLCLibrary = {
         // Discard decoded audio before it reaches a device. A mute flag alone did not
         // reliably silence test playback. `none` prevents fallback to a real output.
-        VLCLibrary(options: ["--quiet", "--aout=adummy,none"])
+        VLCLibrary(options: ["--quiet", "--aout=adummy,none", "--codec=videotoolbox,avcodec,any"])
     }()
     #endif
     private static let videoLibrary: VLCLibrary = {
@@ -74,17 +103,30 @@ final class VideoPlaybackController: NSObject {
     }
     private func beginAudioSession() {
         LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
-        if !Self.isSilentTest { player.audio?.isMuted = false }
+        #if DEBUG
+        // Exercise the real audio session and output queue without requesting audible test speech.
+        player.audio?.isMuted = VideoDefaults.isTestRun
+        #else
+        player.audio?.isMuted = false
+        #endif
     }
-    private func activateAudioSessionAsync() async {
+    private func activateAudioSessionAsync() async throws {
         beginAudioSession()
         guard !Self.isSilentTest else { return }
-        try? await LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback)
+        try await LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback)
     }
     private func activateAudioSessionInBackground(then onReady: (@MainActor @Sendable () -> Void)? = nil) {
         beginAudioSession()
         guard !Self.isSilentTest else { onReady?(); return }
-        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { _ in
+        let session = sessionID, revision = pauseRevision
+        LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { [weak self] failure in
+            guard let self, self.sessionID == session, self.pauseRevision == revision else { return }
+            if let failure {
+                Diagnostics.failure("playback.audio_activation_failed", failure)
+                self.pause()
+                self.error = "Audio is unavailable. Press Play to try again."
+                return
+            }
             onReady?()
         }
     }
@@ -115,10 +157,13 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private(set) var lostPictures = 0
     @ObservationIgnored private(set) var latePictures = 0
     @ObservationIgnored private(set) var decodedAudioBlocks = 0
+    @ObservationIgnored private(set) var playedAudioBuffers = 0
     var videoTestStatus: String {
         #if DEBUG
-        if Self.silentTestAudio {
-            return ", decoded:\(decodedPictures) displayed:\(displayedPictures) lost:\(lostPictures) late:\(latePictures) audio:\(decodedAudioBlocks) session:\(sessionID.uuidString)"
+        if VideoDefaults.isTestRun {
+            // Counters are deliberately unobserved in production. Refresh this test probe with the clock.
+            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" { _ = time }
+            return ", decoded:\(decodedPictures) displayed:\(displayedPictures) lost:\(lostPictures) late:\(latePictures) audio:\(decodedAudioBlocks) played:\(playedAudioBuffers) session:\(sessionID.uuidString)"
         }
         #endif
         return ""
@@ -187,11 +232,15 @@ final class VideoPlaybackController: NSObject {
     private var hasStarted = false
     @ObservationIgnored private var stoppedWhileStartingAt: TimeInterval?
     private var restartAfterStop = false
+    @ObservationIgnored private var stopDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var awaitingReplayAudio = false
     private var resumeQueuedAt = 0.0
     @ObservationIgnored private var lastDiagnosticState = ""
     @ObservationIgnored private var lastDiagnosticTick = 0.0
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var resumeAfterInterruption = false
+    /// A pause after a popup opened supersedes that popup’s permission to resume.
+    @ObservationIgnored private(set) var pauseRevision = 0
     private var suspendedForBackground = false
     var isBackgroundSuspended: Bool { suspendedForBackground }
     /// The foreground decoder provides a paused preview only. Starting playback uses the
@@ -264,7 +313,6 @@ final class VideoPlaybackController: NSObject {
         zoom = min(1.5, max(1, (state.zoom?.value ?? 1).isFinite ? state.zoom?.value ?? 1 : 1))
         subtitleOpacity = min(1, max(0, (state.subtitleOpacity?.value ?? 0.58).isFinite ? state.subtitleOpacity?.value ?? 0.58 : 0.58))
         lastSavedTime = time
-        detectPictureAutomatically(state: state, session: openedSession)
         reloadSubtitles()
         wantsPlayback = autoplay; awaitingPlaybackStart = true; isOpening = true
         if autoplay {
@@ -319,13 +367,6 @@ final class VideoPlaybackController: NSObject {
                     time = Self.openTime(latest, recovering: position)
                     lastSavedTime = time
                 }
-                if wantsPlayback {
-                    await activateAudioSessionAsync()
-                    guard sessionID == openedSession, !Task.isCancelled else { return }
-                } else {
-                    // Paused recovery primes a single preview frame without disturbing active audio elsewhere.
-                    player.audio?.isMuted = true
-                }
                 // After foreground recovery rotates videoSurfaceID, wait briefly for SwiftUI to mount
                 // the replacement VLCVideoContainer before starting VLC so output never binds to a dying view.
                 if hadAttachedSurface && attachedSurfaceID != videoSurfaceID {
@@ -338,10 +379,30 @@ final class VideoPlaybackController: NSObject {
                 guard sessionID == openedSession, !Task.isCancelled else { return }
                 guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
                 if reader != .standard { media.addOption(":demux=avformat") }
+                if softwareDecodeForMovie == movie.id {
+                    media.addOption(":no-hw-dec")
+                    media.addOption(":codec=avcodec,any")
+                }
                 if reader == .trimmed { media.addOption(":avformat-options={advanced_editlist=0}") }
                 media.addOption(VideoAudioChoice.mediaOption(saved: store.state(for: movie).audioTrack.value))
                 media.addOption(":sub-track=-1")
                 media.addOption(":no-sub-autodetect-file")
+                // The reader and replacement surface can take time to prepare. Activate
+                // only once those awaits are over, using the most recent Play intent.
+                while wantsPlayback {
+                    let revision = pauseRevision
+                    do { try await activateAudioSessionAsync() }
+                    catch {
+                        guard sessionID == openedSession, !Task.isCancelled else { return }
+                        if revision != pauseRevision { continue }
+                        Diagnostics.failure("playback.audio_activation_failed", error)
+                        finishPlayback(failed: false)
+                        self.error = "Audio is unavailable. Press Play to try again."
+                        return
+                    }
+                    guard sessionID == openedSession, !Task.isCancelled else { return }
+                    if revision == pauseRevision { break }
+                }
                 player.media = media
                 isOpening = true; audioSelectionApplied = false
                 // A fresh decoder is already at zero. Seeking there flushes its first frames,
@@ -351,6 +412,9 @@ final class VideoPlaybackController: NSObject {
                 resumeQueuedAt = ProcessInfo.processInfo.systemUptime
                 if !wantsPlayback { player.audio?.isMuted = true }
                 player.play()
+                // The supplied intro fills all four edges. Never start a second
+                // decoder for its first-play black-bar scan.
+                if reader != .welcome { detectPictureAutomatically(state: state, session: openedSession) }
                 logStatus("playback.decoder_start")
                 startPolling()
                 if wantsPlayback { VideoPlayerChrome.idleDisabled(true) }
@@ -478,12 +542,36 @@ final class VideoPlaybackController: NSObject {
             }
         ]
     }
+    // Pausing the movie for study is not an audio handoff. VLC queues pause on its
+    // own thread. Deactivating AVAudioSession in parallel can stop its output unit
+    // while the media clock continues. System pauses still relinquish it immediately.
+    @ObservationIgnored private var retainedAudioForResume = false
+    @ObservationIgnored private var outputProgress = VideoOutputProgress()
+    @ObservationIgnored private var retriedStall = false
+    @ObservationIgnored private var waitingForResumeSince: TimeInterval?
+    @ObservationIgnored private var firstAudioWithoutPicture: TimeInterval?
+    @ObservationIgnored private var softwareDecodeForMovie: String?
+
     private func releaseAudioSession() {
+        retainedAudioForResume = false
         LongFormAudioCoordinator.shared.end(owner: audioOwner)
         LongFormAudioCoordinator.deactivateAudioIfInactive()
     }
 
+    private func finishStoppedPlayback() {
+        let ended = hasStarted && (duration > 0 || videoSize != .zero)
+        // The paused preview shown after leaving the app can stop at any place, not only at the end.
+        if !needsFreshPlaybackAfterRecovery {
+            reachedEnd = ended
+            // VLC's last sample can precede the final frame. Preserve completion in
+            // Book Sync and only restart at zero when the viewer chooses to replay.
+            if ended, wantsPlayback, duration > 0, time >= duration - 2 { time = duration }
+        }
+        finishPlayback(failed: !ended)
+    }
+
     private func finishPlayback(failed: Bool) {
+        stopDeadline = nil; awaitingReplayAudio = false
         previousSubtitleTarget = nil
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
         hasStarted = false; hasVideo = false; audioSelectionApplied = false
@@ -496,6 +584,14 @@ final class VideoPlaybackController: NSObject {
             error = "This video could not be played. Check that the file is complete and try opening it again."
         }
         saveProgress(force: true)
+    }
+
+    private func updateVideoSize() {
+        // VLC returns zero when its output is temporarily unavailable. Never fit a
+        // previously decoded movie to the full viewport just because a query failed.
+        let size = player.videoSize
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        if videoSize != size { videoSize = size }
     }
 
     private func tick() {
@@ -514,16 +610,28 @@ final class VideoPlaybackController: NSObject {
                 externalVideoBecameUnavailable(); return
             }
         }
+        // During teardown a stale length/clock must never consume a queued seek.
+        // Some VLC players stay in .stopping even after the last frame.
+        if state == .stopping {
+            if stopDeadline == nil { stopDeadline = .now + Self.stopLimit }
+            guard let stopDeadline, ContinuousClock.now >= stopDeadline else { return }
+            self.stopDeadline = nil
+            if restartAfterStop, let movie, let store {
+                let target = resumeTime ?? 0
+                videoSurfaceID = UUID()
+                open(movie, store: store, autoplay: wantsPlayback, position: target)
+            } else {
+                finishStoppedPlayback()
+            }
+            return
+        }
+        stopDeadline = nil
         // A seek issued while VLC was still stopping restarts the player once it has stopped.
         if restartAfterStop, state == .stopped {
             restartAfterStop = false; error = nil
             hasStarted = false; audioSelectionApplied = false
             if wantsPlayback {
-                let currentSession = sessionID
-                activateAudioSessionInBackground { [weak self] in
-                    guard let self, self.sessionID == currentSession, self.wantsPlayback, !self.suspendedForBackground else { return }
-                    self.player.play()
-                }
+                playAfterAudioActivation()
             } else {
                 player.audio?.isMuted = true
                 player.play()
@@ -535,6 +643,7 @@ final class VideoPlaybackController: NSObject {
             return
         }
         if state == .stopped {
+            if awaitingReplayAudio { return }
             if awaitingPlaybackStart {
                 // VLC can race straight through an error and return to stopped between ticks.
                 // Allow a transient stopped state while an asynchronous play request starts.
@@ -543,15 +652,7 @@ final class VideoPlaybackController: NSObject {
                     if now - since >= 2 { finishPlayback(failed: true) }
                 } else { stoppedWhileStartingAt = now }
             } else {
-                let ended = hasStarted && (duration > 0 || videoSize != .zero)
-                // The paused preview shown after leaving the app can stop at any place, not only at the end.
-                if !needsFreshPlaybackAfterRecovery {
-                    reachedEnd = ended
-                    // VLC's last sample can precede the final frame. Preserve completion in
-                    // Book Sync and only restart at zero when the viewer chooses to replay.
-                    if ended, wantsPlayback, duration > 0, time >= duration - 2 { time = duration }
-                }
-                finishPlayback(failed: !ended)
+                finishStoppedPlayback()
             }
             return
         }
@@ -561,9 +662,17 @@ final class VideoPlaybackController: NSObject {
             if player.rate != Float(speed) { player.rate = Float(speed) }
             player.deselectAllTextTracks()
         }
+        if let requested = waitingForResumeSince {
+            if !wantsPlayback || (state == .playing && player.isPlaying) {
+                waitingForResumeSince = nil
+            } else if ProcessInfo.processInfo.systemUptime - requested >= 3 {
+                recoverStalledOutput()
+                return
+            }
+        }
         // Observation notifies on every assignment, so only actual changes are written back.
         if state == .playing {
-            if awaitingPlaybackStart { awaitingPlaybackStart = false }
+            if awaitingPlaybackStart, waitingForResumeSince == nil { awaitingPlaybackStart = false }
         } else if state == .paused {
             // Respect pauses initiated by the system (for example an audio interruption),
             // while allowing an explicit play request to finish asynchronously.
@@ -587,7 +696,7 @@ final class VideoPlaybackController: NSObject {
             // capture depend on these, so they are still learned while quiet, then left alone.
             let videoOut = player.hasVideoOut
             if hasVideo != videoOut { hasVideo = videoOut }
-            if hasVideo, videoSize == .zero { videoSize = player.videoSize }
+            if hasVideo, videoSize == .zero { updateVideoSize() }
             if duration == 0 {
                 let length = Double(player.media?.length.intValue ?? 0) / 1000
                 if length > 0 { duration = length }
@@ -597,23 +706,24 @@ final class VideoPlaybackController: NSObject {
             if !wantsPlayback && player.isPlaying { player.pause() }
             let playing = wantsPlayback && player.isPlaying
             if isPlaying != playing { isPlaying = playing }
-            let opening = state == .opening || (awaitingPlaybackStart && wantsPlayback)
+            let opening = !hasStarted && (state == .opening || (awaitingPlaybackStart && wantsPlayback))
             if isOpening != opening { isOpening = opening }
             let videoOut = player.hasVideoOut
             if hasVideo != videoOut { hasVideo = videoOut }
-            if hasVideo { let size = player.videoSize; if videoSize != size { videoSize = size } }
+            if hasVideo { updateVideoSize() }
             if let counters = player.media?.statistics {
                 decodedPictures = Int(clamping: counters.decodedVideo)
                 displayedPictures = Int(clamping: counters.displayedPictures)
                 lostPictures = Int(clamping: counters.lostPictures)
                 latePictures = Int(clamping: counters.latePictures)
                 decodedAudioBlocks = Int(clamping: counters.decodedAudio)
+                playedAudioBuffers = Int(clamping: counters.playedAudioBuffers)
             }
             let length = Double(player.media?.length.intValue ?? 0) / 1000
             if length > 0, duration != length { duration = length }
         }
         // A file whose length VLC never reports still gets its queued seek after a grace period.
-        if let resume = resumeTime, hasStarted {
+        if let resume = resumeTime, hasStarted, !restartAfterStop {
             let graceElapsed = ProcessInfo.processInfo.systemUptime - resumeQueuedAt > 3
             if player.isSeekable, duration > 0 || graceElapsed {
                 resumeTime = nil
@@ -628,7 +738,23 @@ final class VideoPlaybackController: NSObject {
             }
         }
         // The clock matters only while playing or landing a seek; a settled pause never adopts it.
-        if !quiet { observeClock(state: state) }
+        if !quiet {
+            if waitingForFirstPicture() { return }
+            if hasStarted, isPlaying, state == .playing, pendingSeek == nil, resumeTime == nil,
+               hasVideo, duration == 0 || time < duration - 0.5 {
+                switch outputProgress.sample(frames: displayedPictures, buffers: playedAudioBuffers,
+                                             at: ProcessInfo.processInfo.systemUptime) {
+                case .advance: observeClock()
+                case .hold: break
+                case .recover:
+                    recoverStalledOutput()
+                    return
+                }
+            } else {
+                outputProgress = VideoOutputProgress()
+                observeClock()
+            }
+        }
         if !audioSelectionApplied, !quiet, !player.audioTracks.isEmpty, let movie, let store {
             let saved = store.state(for: movie).audioTrack.value
             let tracks = player.audioTracks
@@ -707,7 +833,50 @@ final class VideoPlaybackController: NSObject {
         }
         return true
     }
-    private func observeClock(state: VLCMediaPlayerState) {
+    /// Matroska often omits the AVC profile. On devices that accept High 10
+    /// but fail every frame, VLC can play audio all the way to EOF with no
+    /// picture. Retry only that file, keeping hardware for ordinary movies.
+    private func waitingForFirstPicture() -> Bool {
+        guard displayedPictures == 0, playedAudioBuffers > 0, isPlaying,
+              pendingSeek == nil, resumeTime == nil, let movie, let store,
+              player.media?.videoTracks.contains(where: { $0.codec == 0x34363268 }) == true else {
+            firstAudioWithoutPicture = nil
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if firstAudioWithoutPicture == nil { firstAudioWithoutPicture = now }
+        guard now - (firstAudioWithoutPicture ?? now) > 1.5 else { return true }
+        if softwareDecodeForMovie == movie.id {
+            pause()
+            error = "No picture could be decoded from this video."
+        } else {
+            logStatus("playback.retry_software_video", level: "warning")
+            softwareDecodeForMovie = movie.id
+            // No frame has been presented. The existing view can host the new decoder.
+            open(movie, store: store, autoplay: true, position: time)
+        }
+        return true
+    }
+
+    private func recoverStalledOutput() {
+        guard wantsPlayback, !suspendedForBackground, let movie, let store else { return }
+        logStatus("playback.output_stalled", level: "warning")
+        // Freeze saved progress at the last confirmed output. Replace the stale
+        // renderer just once. A second failure must not leave an endless reload.
+        guard !retriedStall else {
+            pause()
+            needsFreshPlaybackAfterRecovery = true
+            error = "Video playback stopped responding. Press Play to retry from here."
+            return
+        }
+        let position = time
+        videoSurfaceID = UUID()
+        open(store.movies.first(where: { $0.id == movie.id }) ?? movie,
+             store: store, autoplay: true, position: position)
+        retriedStall = true
+    }
+
+    private func observeClock() {
         let clock = Double(player.time.intValue) / 1000
         let observedClock = PlaybackSeek.validatedClock(clock, duration: duration)
         if let seek = pendingSeek {
@@ -744,7 +913,7 @@ final class VideoPlaybackController: NSObject {
             "video_width": .number(videoSize.width), "video_height": .number(videoSize.height),
             "decoded_frames": .count(decodedPictures), "submitted_frames": .count(displayedPictures),
             "lost_frames": .count(lostPictures), "late_frames": .count(latePictures),
-            "decoded_audio": .count(decodedAudioBlocks),
+            "decoded_audio": .count(decodedAudioBlocks), "played_audio": .count(playedAudioBuffers),
             "subtitle_cues": .count(track?.cues.count ?? 0), "active_cues": .count(activeCues.count)]
         if let movie { fields["movie"] = .id(movie.id); fields["external"] = .flag(movie.isExternal) }
         if let player = storedPlayer {
@@ -762,9 +931,16 @@ final class VideoPlaybackController: NSObject {
         }
         Diagnostics.record(event, fields, level: level)
     }
-    func toggle() { if wantsPlayback { pause() } else { play() } }
+    func toggle() { if wantsPlayback { pauseForStudy() } else { play() } }
+    func pauseForStudy() {
+        // Opening a panel during an interruption cancels automatic resumption
+        // without queuing another VLC pause on an already paused movie.
+        resumeAfterInterruption = false
+        if wantsPlayback { pause(keepSession: true) }
+    }
     func play() {
         logStatus("playback.play_pressed")
+        outputProgress = VideoOutputProgress()
         guard !suspendedForBackground else { return }
         if needsFreshPlaybackAfterRecovery, let movie, let store {
             let position = reachedEnd ? 0 : time
@@ -775,6 +951,7 @@ final class VideoPlaybackController: NSObject {
             return
         }
         if isOpening && player.media == nil {
+            guard !wantsPlayback else { return }
             LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
             wantsPlayback = true
             return
@@ -789,7 +966,6 @@ final class VideoPlaybackController: NSObject {
         pendingSeek?.includePlaybackRate(speed)
         if player.state == .stopping {
             // VLC ignores play while tearing the session down; restart once it has stopped.
-            activateAudioSessionInBackground()
             wantsPlayback = true; awaitingPlaybackStart = true; restartAfterStop = true
             if resumeTime == nil { time = 0 }
             return
@@ -802,19 +978,54 @@ final class VideoPlaybackController: NSObject {
             awaitingPlaybackStart = true; audioSelectionApplied = false
             error = nil
         }
-        // Pronunciation playback switches the session to spoken audio and may deactivate it while paused.
+        if hasStarted { waitingForResumeSince = ProcessInfo.processInfo.systemUptime }
+        if retainedAudioForResume, hasStarted, !restartAfterStop {
+            if !VideoDefaults.isTestRun, player.audio?.isMuted == true { player.audio?.isMuted = false }
+            // The same movie still owns the active session. Switching player, interruption,
+            // route loss, background, or closing the movie clears this fast path.
+            wantsPlayback = true; awaitingPlaybackStart = true
+            VideoPlayerChrome.idleDisabled(true)
+            player.play()
+            return
+        }
+        retainedAudioForResume = false
+        // A real handoff needs to reclaim the movie audio session.
         wantsPlayback = true; awaitingPlaybackStart = true
         VideoPlayerChrome.idleDisabled(true)
-        let currentSession = sessionID
+        playAfterAudioActivation()
+    }
+    private func playAfterAudioActivation() {
+        awaitingReplayAudio = !hasStarted
+        stoppedWhileStartingAt = nil
         activateAudioSessionInBackground { [weak self] in
-            guard let self, self.sessionID == currentSession, self.wantsPlayback, !self.suspendedForBackground else { return }
+            guard let self else { return }
+            self.awaitingReplayAudio = false
+            guard self.wantsPlayback, !self.suspendedForBackground else { return }
             self.player.play()
         }
     }
-    func pause() {
+    func pause() { pause(keepSession: false) }
+    private func pause(keepSession: Bool) {
+        waitingForResumeSince = nil
+        firstAudioWithoutPicture = nil
+        // Route loss and interruptions matter even when the decoder is already paused.
+        pauseRevision &+= 1
         logStatus("playback.pause_requested")
-        wantsPlayback = false; resumeAfterInterruption = false; player.pause(); isPlaying = false
-        releaseAudioSession()
+        let keep = keepSession && wantsPlayback && hasStarted && !suspendedForBackground
+            && (isPlaying || retainedAudioForResume) && !restartAfterStop
+        wantsPlayback = false; resumeAfterInterruption = false
+        if awaitingReplayAudio {
+            // Pause invalidated the pending activation. VLC was never asked to
+            // start, so its stopped state is expected and must not time out.
+            awaitingReplayAudio = false; awaitingPlaybackStart = false
+            stoppedWhileStartingAt = nil
+            timer?.invalidate(); timer = nil
+        } else {
+            player.pause()
+        }
+        isPlaying = false
+        if keep { retainedAudioForResume = true }
+        else { releaseAudioSession() }
         saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
     }
     func seek(_ seconds: Double) {
@@ -844,7 +1055,7 @@ final class VideoPlaybackController: NSObject {
             // Queue scrubs made during opening or after reaching the end.
             time = target; resumeTime = target; pendingSeek = nil; resumeQueuedAt = ProcessInfo.processInfo.systemUptime
             if player.state == .stopped || player.state == .error {
-                awaitingPlaybackStart = true; restartAfterStop = false
+                awaitingPlaybackStart = true; restartAfterStop = false; awaitingReplayAudio = false
                 error = nil
                 hasStarted = false; audioSelectionApplied = false
                 if !wantsPlayback { player.audio?.isMuted = true }
@@ -853,6 +1064,7 @@ final class VideoPlaybackController: NSObject {
         }
     }
     private func beginSeek(_ seconds: Double) {
+        outputProgress = VideoOutputProgress()
         let maxSeekSeconds = Double(Int32.max - 1) / 1000
         let rawTarget = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
         let target = min(maxSeekSeconds, rawTarget)
@@ -861,6 +1073,12 @@ final class VideoPlaybackController: NSObject {
                                    sourceClock: Double(player.time.intValue) / 1000,
                                    playbackRate: wantsPlayback ? speed : 0)
         player.time = VLCTime(int: Int32(target * 1000))
+        // Without an audio clock, VLC can leave the old picture displayed
+        // after a paused seek. Stepping an audio-backed movie would instead
+        // disrupt synchronization when resuming, especially at non-unit rates.
+        if !wantsPlayback, player.state == .paused, player.audioTracks.isEmpty {
+            player.gotoNextFrame()
+        }
     }
     func adjacentCue(_ direction: Int) {
         guard let track else { return }
@@ -1100,12 +1318,14 @@ final class VideoPlaybackController: NSObject {
         scopedURL = nil; hasScope = false; isPlaying = false; hasVideo = false; isOpening = false
         externalUnavailable = false; lastExternalCheck = 0; sessionID = UUID()
         videoSize = .zero
-        decodedPictures = 0; displayedPictures = 0; lostPictures = 0; latePictures = 0; decodedAudioBlocks = 0
+        decodedPictures = 0; displayedPictures = 0; lostPictures = 0; latePictures = 0; decodedAudioBlocks = 0; playedAudioBuffers = 0
         resumeTime = nil; pendingSeek = nil; track = nil; movie = nil; time = 0; duration = 0; error = nil
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
-        stoppedWhileStartingAt = nil
+        stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
+        outputProgress = VideoOutputProgress(); retriedStall = false
+        waitingForResumeSince = nil; firstAudioWithoutPicture = nil
         sessionObservers.forEach(NotificationCenter.default.removeObserver); sessionObservers = []
         resumeAfterInterruption = false
         releaseAudioSession()
