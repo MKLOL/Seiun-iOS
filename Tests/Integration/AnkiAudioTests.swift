@@ -145,6 +145,58 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testSuccessfulAudioNoteClearsAnEarlierDuplicateError() async throws {
+        let server = try await StandIn.start(.duplicate)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Audio": ""], server: server) {
+            let anki = AnkiManager.shared
+            let first = await add("星空", clip: nil)
+            XCTAssertTrue(first.added)
+            let repeated = await add("星空", clip: nil)
+            XCTAssertFalse(repeated.added)
+            XCTAssertEqual(anki.connectionMessage, "cannot create note because it is a duplicate")
+            XCTAssertTrue(anki.isConnected)
+            anki.fieldMappings["Audio"] = "{audio}"
+            let next = await add("花火", clip: nil, audio: "\(server.base)/word?id=1")
+            XCTAssertTrue(next.added)
+            XCTAssertFalse(next.lacksAudio)
+            XCTAssertEqual(server.requests("storeMediaFile").count, 1)
+            XCTAssertTrue(anki.isConnected)
+            XCTAssertNil(anki.connectionMessage)
+        }
+    }
+
+    @MainActor func testLateDuplicateRejectionCannotReplaceANewerSuccess() async throws {
+        let server = try await StandIn.start(.duplicate)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let first = await add("星空", clip: nil)
+            XCTAssertTrue(first.added)
+            server.beforeNextReply = {
+                let fresh = await self.add("花火", clip: nil)
+                XCTAssertTrue(fresh.added)
+            }
+            let repeated = await add("星空", clip: nil)
+            XCTAssertFalse(repeated.added)
+            XCTAssertNil(AnkiManager.shared.connectionMessage)
+        }
+    }
+
+    @MainActor func testLateNoteAcknowledgementCannotHideANewerError() async throws {
+        let server = try await StandIn.start(.duplicate)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            // The server accepted the first note but the second response reaches us first.
+            server.beforeNextReply = {
+                let repeated = await self.add("星空", clip: nil)
+                XCTAssertFalse(repeated.added)
+            }
+            let first = await add("星空", clip: nil)
+            XCTAssertTrue(first.added)
+            XCTAssertEqual(AnkiManager.shared.connectionMessage, "cannot create note because it is a duplicate")
+        }
+    }
+
     @MainActor func testAddingAWordStoresItsSoundAndPlaysItFromTheCard() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }
@@ -504,6 +556,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         case oldVersion, invalidVersion, badModelFields, duplicate, invalidFields
     }
     var onAction: ((String) -> Void)?
+    var beforeNextReply: (@MainActor () async -> Void)?
+    private var acceptedExpressions = Set<String>()
 
     private let listener: NWListener
     private let failure: Failure?
@@ -544,6 +598,10 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 guard body.count >= length else { self.receive(connection, all); return }
                 let path = head[0].split(separator: " ").dropFirst().first.map(String.init) ?? "/"
                 let reply = self.reply(path, Data(body))
+                if let before = self.beforeNextReply {
+                    self.beforeNextReply = nil
+                    await before()
+                }
                 if self.failure == .ankiHangsUp, path.hasPrefix("/anki") { connection.cancel(); return }
                 let header = "HTTP/1.1 \(reply.status)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(header.utf8) + reply.body, completion: .contentProcessed { _ in connection.cancel() })
@@ -588,7 +646,13 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 return answer([["canAdd": false, "error": "cannot create note because it is a duplicate"]])
             }
             return answer([["canAdd": true]])
-        case "addNote": return answer(1_700_000_000_000)
+        case "addNote":
+            if failure == .duplicate, let note = params["note"] as? [String: Any],
+               let fields = note["fields"] as? [String: String], let word = fields["Expression"],
+               !acceptedExpressions.insert(word).inserted {
+                return json(["result": NSNull(), "error": "cannot create note because it is a duplicate"])
+            }
+            return answer(1_700_000_000_000)
         default: return answer(6)
         }
     }

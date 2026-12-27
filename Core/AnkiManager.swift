@@ -99,6 +99,7 @@ class AnkiManager {
     private(set) var isConnecting = false
     private(set) var connectionMessage: String?
     @ObservationIgnored private var endpointID = UUID()
+    @ObservationIgnored private var latestNoteRequest: UUID?
     @ObservationIgnored private var confirmedAddress: String?
 
     private func resetConnection() {
@@ -428,6 +429,9 @@ class AnkiManager {
         
         // Capture the destination and card configuration before audio or media requests suspend.
         guard let endpoint = try? currentEndpoint() else { return MinedCard() }
+        // Notes can finish out of order. Only the latest attempt may update the settings footer.
+        let requestID = UUID()
+        latestNoteRequest = requestID
         let options = duplicateOptions(deck: deck, allowDuplicate: allowDupes)
         let forceSync = ankiConnectConfig?.forceSync == true
         let tagList = tags.split(separator: " ").map(String.init)
@@ -507,6 +511,7 @@ class AnkiManager {
         do {
             let result = try await ankiConnectRequest(endpoint, action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
+            if endpoint.id == endpointID, latestNoteRequest == requestID { connectionMessage = nil }
             addWord(content["expression"] ?? "")
             LocalFileServer.shared.clearMedia()
             
@@ -515,7 +520,7 @@ class AnkiManager {
             }
             return MinedCard(status: .added, lacksAudio: lacksAudio)
         } catch {
-            if endpoint.id == endpointID {
+            if endpoint.id == endpointID, latestNoteRequest == requestID {
                 if error is URLError { isAnkiConnectReachable = false }
                 connectionMessage = Self.connectionError(error)
             }
