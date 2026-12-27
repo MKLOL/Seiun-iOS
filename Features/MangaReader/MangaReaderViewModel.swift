@@ -12,6 +12,33 @@
 
 import SwiftUI
 import CHoshiDicts
+import CxxStdlib
+
+/// Look up the short, local lesson glossary without swapping out the shared
+/// engine. Prefer the reader's own dictionaries for equally complete matches.
+nonisolated enum WelcomeGlossary {
+    @concurrent static func supplement(_ ordinary: LookupSnapshot, from path: URL,
+                                       text: String, maxResults: Int, scanLength: Int) async -> LookupSnapshot {
+        guard maxResults > 0, scanLength > 0, !Task.isCancelled else { return ordinary }
+        let scan = JapaneseTap.scan(text, limit: scanLength)
+        let matched = ordinary.results.first.map { cxxStringToSwift($0.matched) } ?? ""
+        guard scan.count > matched.count, matched.isEmpty || scan.hasPrefix(matched),
+              DictionaryDownloads.isImportedDictionary(at: path) else { return ordinary }
+        var query = DictionaryQuery()
+        query.add_term_dict(std.string(path.path(percentEncoded: false)))
+        var deinflector = Deinflector()
+        return withUnsafeMutablePointer(to: &query) { query in
+            withUnsafeMutablePointer(to: &deinflector) { deinflector in
+                let lookup = Lookup(&query.pointee, &deinflector.pointee)
+                let hits = lookup.lookup(std.string(scan), 1, scanLength)
+                guard let best = Array(hits).first, cxxStringToSwift(best.matched).count > matched.count else {
+                    return ordinary
+                }
+                return LookupSnapshot(results: [best] + ordinary.results.prefix(maxResults - 1), styles: ordinary.styles)
+            }
+        }
+    }
+}
 
 @Observable
 @MainActor
@@ -430,19 +457,23 @@ final class MangaReaderViewModel {
             ? await selection.mangaWordContext?.containingWord(scan: selection.text, limit: scanLength)
             : nil
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
-        var snapshot = await LookupEngine.shared.lookupTapAsync(
-            candidate?.word ?? selection.text, maxResults: maxResults, scanLength: scanLength,
-            precedingText: candidate == nil ? selection.precedingText : "", study: study
-        )
+        func lookup(_ text: String, precedingText: String, study: JapaneseTap.StudyWord? = nil) async -> LookupSnapshot {
+            let ordinary = await LookupEngine.shared.lookupTapAsync(
+                text, maxResults: maxResults, scanLength: scanLength, precedingText: precedingText, study: study)
+            guard isWelcomeManga, selection.mangaWordContext != nil, lookupGeneration == generation,
+                  let glossary = DictionaryManager.shared.welcomeGlossary else { return ordinary }
+            return await WelcomeGlossary.supplement(ordinary, from: glossary, text: text,
+                                                    maxResults: maxResults, scanLength: scanLength)
+        }
+        var snapshot = await lookup(candidate?.word ?? selection.text,
+                                    precedingText: candidate == nil ? selection.precedingText : "", study: study)
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
         var prefix = ""
         if let candidate {
             if let first = snapshot.results.first, cxxStringToSwift(first.matched).utf8.elementsEqual(candidate.word.utf8) {
                 prefix = candidate.prefix
             } else {
-                snapshot = await LookupEngine.shared.lookupTapAsync(
-                    selection.text, maxResults: maxResults, scanLength: scanLength, precedingText: selection.precedingText
-                )
+                snapshot = await lookup(selection.text, precedingText: selection.precedingText)
                 guard !Task.isCancelled, lookupGeneration == generation else { return nil }
             }
         }

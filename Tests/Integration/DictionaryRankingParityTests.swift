@@ -1,6 +1,7 @@
 import CHoshiDicts
 import CxxStdlib
 import Foundation
+import UIKit
 import XCTest
 @testable import Sui_Manga
 
@@ -276,6 +277,51 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
             XCTAssertEqual(cxxStringToSwift(selected[0].term.expression), lemma)
             XCTAssertFalse(selected[0].trace.isEmpty)
         }
+    }
+
+    @MainActor func testWelcomeGlossaryStaysOutOfTheSharedQuery() {
+        func dictionary(_ title: String, enabled: Bool = true) -> DictionaryInfo {
+            let index = DictionaryIndex(title: title, format: 3, revision: "1", isUpdatable: false,
+                                        indexUrl: "", downloadUrl: "")
+            return DictionaryInfo(index: index, path: URL(fileURLWithPath: "/" + title), isEnabled: enabled)
+        }
+        let welcome = dictionary(TutorialManga.glossaryTitle)
+        let general = dictionary("JMdict")
+        let paths = DictionaryManager.termPaths([welcome, dictionary("The Bookmark Cat Glossary"),
+                                                 dictionary("Off", enabled: false), general])
+        XCTAssertEqual(paths.general, [general.path])
+        XCTAssertEqual(paths.welcome, welcome.path)
+        XCTAssertTrue(DictionaryManager.termPaths([welcome]).general.isEmpty)
+        XCTAssertNil(DictionaryManager.termPaths([dictionary(TutorialManga.glossaryTitle, enabled: false)]).welcome)
+    }
+
+    @MainActor func testWelcomeGlossaryFillsGapsAndPreservesFullDictionaryMatches() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = root.appendingPathComponent("glossary.zip")
+        try XCTUnwrap(NSDataAsset(name: "SeiunWelcomeGlossary")?.data).write(to: archive)
+        let title = try DictionaryDownloads.importArchive(at: archive, to: root)
+        let path = root.appendingPathComponent(title)
+        let empty = LookupSnapshot(results: [], styles: [:])
+        let offline = await WelcomeGlossary.supplement(empty, from: path, text: "単語をタップ！",
+                                                       maxResults: 4, scanLength: 16)
+        let first = try XCTUnwrap(offline.results.first)
+        XCTAssertEqual(cxxStringToSwift(first.matched), "単語")
+        XCTAssertEqual(Array(first.term.glossaries).map { cxxStringToSwift($0.dict_name) }, [title])
+        let partial = LookupSnapshot(results: [try entry("単", "単")], styles: ["JMdict": "style"])
+        let filled = await WelcomeGlossary.supplement(partial, from: path, text: "単語",
+                                                      maxResults: 1, scanLength: 16)
+        XCTAssertEqual(filled.results.map { cxxStringToSwift($0.matched) }, ["単語"])
+        XCTAssertEqual(filled.styles, partial.styles)
+        let full = LookupSnapshot(results: [try entry("単語", "単語")], styles: partial.styles)
+        let preferred = await WelcomeGlossary.supplement(full, from: path, text: "単語をタップ！",
+                                                         maxResults: 4, scanLength: 16)
+        XCTAssertEqual(preferred.results.count, 1)
+        XCTAssertTrue(try XCTUnwrap(preferred.results.first).term.glossaries.isEmpty)
+        let limited = await WelcomeGlossary.supplement(empty, from: path, text: "単語",
+                                                       maxResults: 4, scanLength: 1)
+        XCTAssertTrue(limited.results.isEmpty)
     }
 
     func testMangaInteriorTapKeepsTheWholeTutorialWordAndRespectsScanLimits() async throws {

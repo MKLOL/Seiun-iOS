@@ -81,10 +81,18 @@ class DictionaryManager {
         }
     }
     
+    /// The welcome glossary contains lesson-specific definitions, even for common
+    /// particles. Keep it out of search, mining, and every other reader.
+    static func termPaths(_ dictionaries: [DictionaryInfo]) -> (general: [URL], welcome: URL?) {
+        let enabled = dictionaries.filter(\.isEnabled)
+        return (enabled.filter { $0.index.title != TutorialManga.glossaryTitle && $0.index.title != "The Bookmark Cat Glossary" }.map(\.path),
+                enabled.first { $0.index.title == TutorialManga.glossaryTitle }?.path)
+    }
+
+    var welcomeGlossary: URL? { Self.termPaths(termDictionaries).welcome }
+
     func rebuildLookupQuery() {
-        let enabledTermPaths = termDictionaries
-            .filter { $0.isEnabled }
-            .map { $0.path }
+        let enabledTermPaths = Self.termPaths(termDictionaries).general
         
         let enabledFreqPaths = frequencyDictionaries
             .filter { $0.isEnabled }
@@ -260,9 +268,7 @@ class DictionaryManager {
 
     /// The sample manga's glossary knows only its own few words, so it does not count.
     static func canLookUpWords(_ dictionaries: [DictionaryInfo]) -> Bool {
-        dictionaries.contains {
-            $0.isEnabled && $0.index.title != TutorialManga.glossaryTitle && $0.index.title != "The Bookmark Cat Glossary"
-        }
+        !termPaths(dictionaries).general.isEmpty
     }
 
     var canLookUpWords: Bool { Self.canLookUpWords(termDictionaries) }
