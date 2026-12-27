@@ -7,6 +7,14 @@ import VLCKit
 @testable import Sui_Manga
 
 nonisolated final class LocalVideoInteractionTests: XCTestCase {
+    func testResumeKeepsThePresentedTimeThroughShortDecoderCorrections() {
+        for (paused, firstSample) in [(0.91, 0.819), (0.717, 0.615), (1.04, 0.787)] {
+            XCTAssertEqual(VideoOutputProgress.continuousTime(firstSample, after: paused), paused)
+            XCTAssertEqual(VideoOutputProgress.continuousTime(paused + 0.1, after: paused), paused + 0.1)
+        }
+        XCTAssertEqual(VideoOutputProgress.continuousTime(2, after: 34), 2)
+    }
+
     /// Include the sample when available. TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY adds
     /// local, seekable clips with sound. Only copies inside the test directory are imported.
     @MainActor func testImportedVideosResumeAfterPausedSeeksAndRateChanges() async throws {
@@ -104,6 +112,23 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
             XCTAssertTrue(playback.error == nil, asset)
             print("\(asset) \(phase) time=\(playback.time) displayed=\(playback.displayedPictures) played=\(playback.playedAudioBuffers)")
         }
+
+        // Exercise a normal play/pause without seeking. A stale interpolated
+        // clock on the first live tick must not rewind the paused subtitle.
+        playback.toggle()
+        try await wait("ordinary pause") { playback.player.state == .paused }
+        let pausedTime = playback.time
+        let pausedFrames = playback.displayedPictures
+        let pausedBuffers = playback.playedAudioBuffers
+        playback.toggle()
+        var previous = pausedTime
+        try await wait("resume without a seek") {
+            XCTAssertGreaterThanOrEqual(playback.time, previous, "\(asset) moved backwards on resume")
+            previous = playback.time
+            return playback.isPlaying && playback.time > pausedTime + 0.35
+                && playback.displayedPictures >= pausedFrames + 3 && playback.playedAudioBuffers >= pausedBuffers + 3
+        }
+        XCTAssertEqual(playback.playbackSessionID, session, asset)
 
         // Leave room to resume even on a six-second clip. Verify VLC's own timestamp,
         // since seek() immediately sets the scrubber to the requested position.

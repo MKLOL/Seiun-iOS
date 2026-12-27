@@ -37,6 +37,15 @@ nonisolated struct VideoAudioChoice: Identifiable, Equatable, Sendable {
 /// silent movie or audio-only file must not be restarted for missing counters.
 nonisolated struct VideoOutputProgress {
     enum Action { case advance, hold, recover }
+
+    // The first decoder timestamp after resuming can trail VLC’s interpolated
+    // pause position by a few tenths. Hold that position until output catches
+    // up. Seek landings bypass this filter, and a large discontinuity must
+    // resynchronize immediately instead of freezing progress.
+    static func continuousTime(_ sample: Double, after displayed: Double) -> Double {
+        sample < displayed && displayed - sample <= 0.5 ? displayed : sample
+    }
+
     private var frames = 0
     private var buffers = 0
     private var lastOutput: TimeInterval?
@@ -895,7 +904,7 @@ final class VideoPlaybackController: NSObject {
             // VLCKit's interpolated time can keep advancing after a paused seek. The
             // decoder is still paused: adopting that clock scrolls subtitles and saves
             // unwatched progress. Only playing output or an explicit seek may move time.
-            acceptPlaybackClock(observedClock)
+            acceptPlaybackClock(VideoOutputProgress.continuousTime(observedClock, after: time))
         }
     }
     private func acceptPlaybackClock(_ position: Double) {
