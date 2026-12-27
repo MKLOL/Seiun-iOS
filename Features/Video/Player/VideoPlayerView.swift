@@ -639,6 +639,7 @@ struct VideoPlayerView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOptions = nil } } }
         }
         .preferredColorScheme(.dark)
+        .onDisappear { playback.sliderEditingChanged(false) }
     }
 
     @ViewBuilder private var subtitleOptions: some View {
@@ -686,13 +687,16 @@ struct VideoPlayerView: View {
             Toggle("Furigana", isOn: Binding(get: { playback.showFurigana }, set: { playback.setFurigana($0) }))
                 .accessibilityIdentifier("video-furigana")
             LabeledContent("Text size", value: "\(Int(playback.fontSize)) pt")
-            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: 18...46, step: 1)
+            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: 18...46, step: 1,
+                   onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Text size").accessibilityValue("\(Int(playback.fontSize)) points")
             LabeledContent("Height above bottom", value: "\(Int(playback.subtitleInset)) pt")
-            Slider(value: Binding(get: { playback.subtitleInset }, set: { playback.setSubtitleInset($0) }), in: 0...160, step: 1)
+            Slider(value: Binding(get: { playback.subtitleInset }, set: { playback.setSubtitleInset($0) }), in: 0...160, step: 1,
+                   onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Height above bottom").accessibilityValue("\(Int(playback.subtitleInset)) points")
             LabeledContent("Background opacity", value: "\(Int((playback.subtitleOpacity * 100).rounded()))%")
-            Slider(value: Binding(get: { playback.subtitleOpacity }, set: { playback.setSubtitleOpacity($0) }), in: 0...1, step: 0.05)
+            Slider(value: Binding(get: { playback.subtitleOpacity }, set: { playback.setSubtitleOpacity($0) }), in: 0...1, step: 0.05,
+                   onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Background opacity").accessibilityValue("\(Int((playback.subtitleOpacity * 100).rounded()))%")
             Button("Reset subtitle appearance") { playback.setFontSize(28); playback.setSubtitleInset(16); playback.setFurigana(true); playback.setSubtitleOpacity(0.58) }
         }
@@ -730,7 +734,8 @@ struct VideoPlayerView: View {
             if let status = playback.pictureStatus { Text(status).font(.footnote).foregroundStyle(.secondary) }
             Toggle("Detect black bars on first play", isOn: $detectBarsAutomatically)
             LabeledContent("Zoom", value: "\(Int((playback.zoom * 100).rounded()))%")
-            Slider(value: Binding(get: { playback.zoom }, set: { playback.setZoom($0) }), in: 1...1.5, step: 0.01)
+            Slider(value: Binding(get: { playback.zoom }, set: { playback.setZoom($0) }), in: 1...1.5, step: 0.01,
+                   onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Zoom").accessibilityValue("\(Int((playback.zoom * 100).rounded()))%")
             Button("Reset picture") { playback.setCrop(.full); playback.setZoom(1); playback.pictureStatus = nil }
         } header: { Text("Picture") } footer: {

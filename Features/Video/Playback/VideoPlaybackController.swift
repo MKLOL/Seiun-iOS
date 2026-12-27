@@ -277,7 +277,9 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private var lastSavedTime = -1.0
     @ObservationIgnored private var seekRevision = 0
     @ObservationIgnored private var playbackAccount: String?
-    private var timer: Timer?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var quietTicks = 0
+    var pollingInterval: TimeInterval? { timer?.timeInterval }
     private var audioSelectionApplied = false
     private(set) var audioTrackRevision = 0
     private var wantsPlayback = false
@@ -289,7 +291,7 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private var awaitingReplayAudio = false
     private var resumeQueuedAt = 0.0
     @ObservationIgnored private var lastDiagnosticState = ""
-    @ObservationIgnored private var lastDiagnosticTick = 0.0
+    @ObservationIgnored private(set) var lastDiagnosticTick = 0.0
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var resumeAfterInterruption = false
     /// A pause after a popup opened supersedes that popup’s permission to resume.
@@ -540,6 +542,7 @@ final class VideoPlaybackController: NSObject {
     func suspendForBackground() {
         guard movie != nil, !suspendedForBackground else { return }
         suspendedForBackground = true
+        sliderEditingChanged(false)
         previousSubtitleTarget = nil
         pause()
         timer?.invalidate(); timer = nil
@@ -560,12 +563,19 @@ final class VideoPlaybackController: NSObject {
         needsFreshPlaybackAfterRecovery = true; reachedEnd = ended
         logStatus("playback.foreground_restored")
     }
-    private func startPolling() {
-        guard timer == nil else { return }
+    // Play, seek and opening all rearm the fast clock synchronously. A paused
+    // player still checks for a removed drive or stopped decoder once a second.
+    private func startPolling(quiet: Bool = false) {
+        if !quiet { quietTicks = 0 }
+        let interval = quiet ? 1.0 : 0.1
+        guard pollingInterval != interval else { return }
+        timer?.invalidate()
         // Common modes also keep the clock running during scrolling and live resizing.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.tick() }
         }
+        if quiet { timer.tolerance = 0.1 }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -662,9 +672,10 @@ final class VideoPlaybackController: NSObject {
     private func tick() {
         guard !suspendedForBackground, movie != nil, player.media != nil else { return }
         let state = player.state
+        if state != .paused, quietTicks > 0 { startPolling() }
         if movie?.isExternal == true {
             let now = ProcessInfo.processInfo.systemUptime
-            let checkFile = now - lastExternalCheck >= 1
+            let checkFile = pollingInterval == 1 || now - lastExternalCheck >= 1
             if checkFile { lastExternalCheck = now }
             if state == .error || ((checkFile || state == .stopped) && scopedURL.map { !FileManager.default.fileExists(atPath: $0.path) } == true) {
                 externalVideoBecameUnavailable(); return
@@ -749,11 +760,15 @@ final class VideoPlaybackController: NSObject {
         }
         // A settled pause: VLC is idle, so its picture, counters, length, and clock cannot change.
         // Skipping those reads keeps the paused player (the usual dictionary lookup state) from
-        // spending main-thread time and SwiftUI updates ten times a second. Play, a seek, a
-        // queued resume, or a restart after stopping resumes full polling on the next tick.
+        // spending main-thread time and SwiftUI updates ten times a second.
         let quiet = state == .paused && !wantsPlayback && !awaitingPlaybackStart && !restartAfterStop
             && pendingSeek == nil && resumeTime == nil
         if quiet {
+            // Give a late first picture a few quick ticks to report its geometry.
+            if quietTicks < 4 {
+                quietTicks += 1
+                if quietTicks == 4 { startPolling(quiet: true) }
+            }
             if isPlaying { isPlaying = false }
             if isOpening { isOpening = false }
             // VLC creates its video output only when the first picture decodes, which can trail a
@@ -837,13 +852,13 @@ final class VideoPlaybackController: NSObject {
         if signature != lastDiagnosticState {
             lastDiagnosticState = signature; lastDiagnosticTick = now
             logStatus("playback.state_changed")
-        } else if now - lastDiagnosticTick >= 5 {
+        } else if !quiet, now - lastDiagnosticTick >= 5 {
             lastDiagnosticTick = now; logStatus("playback.heartbeat")
         }
     }
     // The MP4 demuxer can jump the clock or stall at successive AVFoundation edits.
-    // Ask the system for the picture timeline and leave ordinary movies alone.
-    nonisolated enum MovieReader: Sendable { case standard, edited, trimmed, welcome }
+    // Detect cuts that require special edit-list handling before choosing a reader.
+    nonisolated enum MovieReader: Sendable { case standard, audioVideo, edited, trimmed, welcome }
     // Resolve the bundle identity once on the reader worker. The library copy may be
     // renamed, and a user's own video with the same title must keep its usual reader.
     private nonisolated static let welcomeMovieID = BundledMedia.samples.video?.first.flatMap {
@@ -863,6 +878,13 @@ final class VideoPlaybackController: NSObject {
             // A cut between keyframes can expose negative timestamps to VLCKit's
             // timer. Use simple edit processing when decoding requires preroll.
             return await hasPreroll(asset, track) ? .trimmed : .edited
+        }
+        // The native MP4 reader can lose the A/V clock after a long study
+        // pause and seek, then report zero and stall both queues on Play.
+        // Route ordinary audio-backed MP4/MOV files through the same reader
+        // as the intro. Keep the native reader for silent frame stepping.
+        if !tracks.isEmpty, let audio = try? await asset.loadTracks(withMediaType: .audio), !audio.isEmpty {
+            return .audioVideo
         }
         return .standard
     }
@@ -1176,10 +1198,42 @@ final class VideoPlaybackController: NSObject {
         guard let movie, let store else { return }
         store.update(movie.id) { $0.speed = store.stamp(value) }
     }
+    private enum SliderSetting { case fontSize, subtitleInset, subtitleOpacity, zoom }
+    @ObservationIgnored private var previewedSettings: Set<SliderSetting>?
+
+    // Refresh the preview at finger speed, but write the library and notify
+    // sync only once per drag. Discrete changes (including VoiceOver) save immediately.
+    func sliderEditingChanged(_ editing: Bool) {
+        if editing {
+            if previewedSettings == nil { previewedSettings = [] }
+        } else if let settings = previewedSettings {
+            previewedSettings = nil
+            saveSliderSettings(settings)
+        }
+    }
+
+    private func sliderChanged(_ setting: SliderSetting) {
+        if previewedSettings != nil { previewedSettings?.insert(setting) }
+        else { saveSliderSettings([setting]) }
+    }
+
+    private func saveSliderSettings(_ settings: Set<SliderSetting>) {
+        guard !settings.isEmpty, let movie, let store else { return }
+        store.update(movie.id) { state in
+            for setting in settings {
+                switch setting {
+                case .fontSize: state.fontSize = store.stamp(fontSize)
+                case .subtitleInset: state.subtitleInset = store.stamp(subtitleInset)
+                case .subtitleOpacity: state.subtitleOpacity = store.stamp(subtitleOpacity)
+                case .zoom: state.zoom = store.stamp(zoom)
+                }
+            }
+        }
+    }
+
     func setFontSize(_ value: Double) {
         fontSize = value
-        guard let movie, let store else { return }
-        store.update(movie.id) { $0.fontSize = store.stamp(value) }
+        sliderChanged(.fontSize)
     }
     func setFurigana(_ value: Bool) {
         showFurigana = value
@@ -1188,13 +1242,11 @@ final class VideoPlaybackController: NSObject {
     }
     func setSubtitleInset(_ value: Double) {
         subtitleInset = min(160, max(0, value))
-        guard let movie, let store else { return }
-        store.update(movie.id) { $0.subtitleInset = store.stamp(subtitleInset) }
+        sliderChanged(.subtitleInset)
     }
     func setSubtitleOpacity(_ value: Double) {
         subtitleOpacity = min(1, max(0, value.isFinite ? value : 0.58))
-        guard let movie, let store else { return }
-        store.update(movie.id) { $0.subtitleOpacity = store.stamp(subtitleOpacity) }
+        sliderChanged(.subtitleOpacity)
     }
     func setKeepLastSubtitle(_ value: Bool) {
         keepLastSubtitle = value
@@ -1210,8 +1262,7 @@ final class VideoPlaybackController: NSObject {
     }
     func setZoom(_ value: Double) {
         zoom = min(1.5, max(1, value.isFinite ? value : 1))
-        guard let movie, let store else { return }
-        store.update(movie.id) { $0.zoom = store.stamp(zoom) }
+        sliderChanged(.zoom)
     }
     /// Scan the frame VLC is showing right now for encoded black borders and crop to the picture.
     func detectPictureCrop() async {
@@ -1358,6 +1409,7 @@ final class VideoPlaybackController: NSObject {
         while !isStopped(retiringPlayer), .now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
     }
     func close(preserveSurfaceTracking: Bool = false) {
+        sliderEditingChanged(false)
         if movie != nil { logStatus("playback.close_requested") }
         openingTask?.cancel(); openingTask = nil
         subtitleLoading?.cancel(); subtitleLoading = nil

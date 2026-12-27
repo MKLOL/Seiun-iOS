@@ -808,6 +808,93 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         try await requireVideoOutput("An interrupted recording cannot displace the new video owner")
     }
 
+    @MainActor func testStudyPauseSlowsPollingAndResumesAtFullSpeedOnSeekAndPlay() async throws {
+        // A silent clip cannot reproduce the MP4 clock resetting to zero on
+        // resume after a settled seek. Prefer a local video with sound in CI.
+        var source: URL?
+        #if targetEnvironment(simulator)
+        if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_PLAYBACK_DIRECTORY"], !path.isEmpty {
+            source = try FileManager.default.contentsOfDirectory(
+                at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+            ).filter {
+                $0.pathExtension.lowercased() == "mp4" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            }.min { $0.lastPathComponent < $1.lastPathComponent }
+        }
+        #endif
+        let (playback, _, _) = try await playing(seconds: 30, source: source)
+        let session = playback.playbackSessionID
+        XCTAssertEqual(playback.pollingInterval, 0.1)
+        playback.pauseForStudy()
+        try await Self.wait(5, "settled study pause") {
+            playback.pollingInterval == 1 && playback.player.state == .paused && playback.hasVideo
+        }
+        let paused = playback.time
+        let diagnostic = playback.lastDiagnosticTick
+        try await Task.sleep(for: .milliseconds(6200))
+        XCTAssertEqual(playback.lastDiagnosticTick, diagnostic, "A quiet pause does not send playback heartbeats.")
+        XCTAssertEqual(playback.time, paused)
+
+        let target = playback.duration / 3
+        playback.seek(target)
+        XCTAssertEqual(playback.pollingInterval, 0.1)
+        try await Self.wait(5, "seek to land and return to a quiet pause") {
+            playback.pollingInterval == 1 && abs(playback.time - target) < 0.8
+        }
+        let frames = playback.displayedPictures, buffers = playback.playedAudioBuffers
+        playback.play()
+        XCTAssertEqual(playback.pollingInterval, 0.1)
+        try await Self.wait(5, "pictures, sound and clock after resuming") {
+            XCTAssertGreaterThanOrEqual(playback.time, target - 0.8)
+            return playback.time > target + 0.35 && playback.displayedPictures > frames
+                && (source == nil || playback.playedAudioBuffers > buffers)
+        }
+        XCTAssertEqual(playback.playbackSessionID, session, "Resuming must keep the live decoder.")
+        playback.suspendForBackground()
+        XCTAssertNil(playback.pollingInterval)
+        playback.restoreAfterBackground()
+        try await Self.wait(15, "paused foreground preview") { playback.pollingInterval == 1 && playback.hasVideo }
+        playback.close()
+        XCTAssertNil(playback.pollingInterval)
+    }
+
+    @MainActor func testSliderPreviewSavesOnceAndSurvivesAnInterruptedDrag() async throws {
+        let (playback, movie, library) = try await playing(seconds: 30)
+        playback.pauseForStudy()
+        try await Self.wait(5, "settled pause") { playback.pollingInterval == 1 }
+        let index = library.root.appendingPathComponent("library.json")
+        let before = try Data(contentsOf: index)
+        var changes = 0
+        library.onChange = { changes += 1 }
+        playback.sliderEditingChanged(true)
+        for height in 0...160 { playback.setSubtitleInset(Double(height)) }
+        XCTAssertEqual(playback.subtitleInset, 160)
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(try Data(contentsOf: index), before)
+        playback.sliderEditingChanged(false)
+        playback.sliderEditingChanged(false)
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(library.state(for: movie).subtitleInset?.value, 160)
+
+        // A discrete accessibility adjustment can arrive without editing callbacks.
+        playback.setFontSize(37)
+        XCTAssertEqual(changes, 2)
+        playback.sliderEditingChanged(true)
+        playback.setZoom(1.1)
+        playback.setZoom(1.4)
+        playback.suspendForBackground()
+        XCTAssertEqual(changes, 3)
+        playback.sliderEditingChanged(true)
+        playback.setSubtitleOpacity(0.8)
+        playback.close()
+        XCTAssertEqual(changes, 4)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
+        let stored = VideoLibraryStore(directory: library.root, defaults: defaults).state(for: movie)
+        XCTAssertEqual(stored.subtitleInset?.value, 160)
+        XCTAssertEqual(stored.fontSize.value, 37)
+        XCTAssertEqual(stored.zoom?.value, 1.4)
+        XCTAssertEqual(stored.subtitleOpacity?.value, 0.8)
+    }
+
     @MainActor func testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying() async throws {
         let (playback, _, _) = try await playing(seconds: 45)
         let session = playback.playbackSessionID
@@ -2135,11 +2222,12 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.error)
     }
 
-    /// A generated clip in a library of its own, already playing in a visible surface.
-    @MainActor private func playing(seconds: Int, storage: VideoStorage = .copy) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
+    /// A generated clip or an isolated copy of the supplied MP4, already playing in a visible surface.
+    @MainActor private func playing(seconds: Int, storage: VideoStorage = .copy, source: URL? = nil) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
         let folder = try Self.folder()
         let video = folder.appendingPathComponent("Clip.mp4")
-        try await VideoTestClip.write(to: video, seconds: seconds)
+        if let source { try FileManager.default.copyItem(at: source, to: video) }
+        else { try await VideoTestClip.write(to: video, seconds: seconds) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
         let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"), defaults: defaults)
         let added = await library.importURLs([video], storage: storage)
