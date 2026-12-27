@@ -912,6 +912,7 @@ private actor FailingGetKV: HttpSyncKvTransport {
 /// just before one key is fetched, i.e. while the lane is suspended on the network.
 private actor HookedKV: HttpSyncKvTransport {
     let base = DayParityKV()
+    private(set) var gets: [String] = []
     private var hooks: [String: @MainActor @Sendable () -> Void] = [:]
     func beforeGet(_ key: String, _ hook: @escaping @MainActor @Sendable () -> Void) { hooks[key] = hook }
     func listing() async throws -> [String: HttpSyncKvKeyMeta] {
@@ -920,6 +921,7 @@ private actor HookedKV: HttpSyncKvTransport {
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse { try await base.put(key: key, contentType: contentType, body: body) }
     func putFile(key: String, contentType: String, fileURL: URL) async throws -> HttpSyncKvWriteResponse { try await base.putFile(key: key, contentType: contentType, fileURL: fileURL) }
     func get(key: String) async throws -> HttpSyncKvFetched? {
+        gets.append(key)
         if let hook = hooks.removeValue(forKey: key) { await hook() }
         return try await base.get(key: key)
     }
@@ -995,7 +997,7 @@ nonisolated final class StatisticsPassSkipTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
         let clock = PassClock()
         let kv = HookedKV(), lane = HttpStatisticsLane(directory: root, device: ReadingDevice(id: "ios", name: "iOS"), defaults: defaults, now: { clock.now })
-        _ = try install("aaa_book", in: root, rows: [row("2026-10-01", seconds: 600)])
+        let folder = try install("aaa_book", in: root, rows: [row("2026-10-01", seconds: 600)])
         var errors = await lane.run(transport: kv, listing: try await kv.listing(), flush: true)
         errors += await lane.run(transport: kv, listing: try await kv.listing(), flush: true)
         XCTAssertEqual(errors, [])
@@ -1003,7 +1005,11 @@ nonisolated final class StatisticsPassSkipTests: XCTestCase {
         _ = try await kv.put(key: HttpStatisticsLane.prefix + "android/2026-10.json", contentType: "application/json", body: JSONEncoder().encode(shard))
         // The five-second poll's statistics passes (flush: false), the second after the 180 s legacy interval.
         clock.now += 60
+        let before = await kv.gets.count
         errors = await lane.run(transport: kv, listing: try await kv.listing())
+        let reads = await kv.gets.dropFirst(before)
+        XCTAssertTrue(ReadingStatisticsStore.reading(root: folder).contains { $0.deviceId == "android" })
+        XCTAssertEqual(reads.filter { $0.hasPrefix("books/") }, [], "a monthly import does not need unchanged legacy copies until upload")
         clock.now += 200
         errors += await lane.run(transport: kv, listing: try await kv.listing())
         XCTAssertEqual(errors, [])

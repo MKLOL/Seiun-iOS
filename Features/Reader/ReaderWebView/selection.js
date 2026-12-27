@@ -613,15 +613,35 @@ window.hoshiSelection = {
         return this.getPointSelectionRect(x, y);
     },
     
-    highlightSelection(charCount, selectionId) {
+    highlightSelection(charCount, selectionId, prefix = '') {
         if (!this.selection?.ranges.length || (selectionId !== undefined && this.selection.id !== selectionId)) {
             return false;
         }
         
+        let ranges = this.selection.ranges;
+        if (prefix) {
+            // A verified manga token can start before the tap, even in another
+            // ruby span. DOM offsets are UTF-16, dictionary lengths are scalars.
+            if (!window.hoshiManga || Array.from(prefix).length >= charCount) return false;
+            let node = this.selection.startNode, end = this.selection.startOffset;
+            const walker = this.lineWalker(this.findParagraph(node) || document.body);
+            walker.currentNode = node;
+            const before = [];
+            let left = prefix.length;
+            while (node && left > 0) {
+                const start = Math.max(0, end - left);
+                if (start < end) before.unshift({node, start, end});
+                left -= end - start;
+                node = walker.previousNode();
+                end = node?.textContent.length ?? 0;
+            }
+            if (left || before.map(r => r.node.textContent.slice(r.start, r.end)).join('') !== prefix) return false;
+            ranges = before.concat(ranges);
+        }
         const highlights = [];
         let remaining = charCount;
         
-        for (const r of this.selection.ranges) {
+        for (const r of ranges) {
             if (remaining <= 0) {
                 break;
             }

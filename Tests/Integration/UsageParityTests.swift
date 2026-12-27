@@ -752,6 +752,25 @@ nonisolated final class UsageParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testActivityUploadsStopAfterAWrappedNetworkFailureButRetryAfterStorageIsFreed() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-12T12:00:00Z"))
+        for status in [nil, 507] as [Int?] {
+            let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+            let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
+            log.append(event(.lookup, date: now.addingTimeInterval(-86400), term: "yesterday"))
+            log.append(event(.lookup, date: now, term: "today"))
+            await kv.failWrites(status: status)
+            let errors = await lane.run(transport: kv, listing: [:], deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertEqual(errors.count, 1)
+            let writes = await kv.writes
+            XCTAssertEqual(writes.count, status == nil ? 0 : 1, "a 507 can still leave room for a smaller log")
+            let retry = await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+            XCTAssertEqual(retry, [])
+            let listing = await kv.metadata()
+            XCTAssertEqual(listing.count, 2)
+        }
+    }
+
     /// Both histories need the same requests and file checks, so only the lookup of the retained
     /// days in their months can make this device's own history cost more.
     @MainActor func testOwnRetainedDaysCostNoMoreMainThreadTimeThanAnotherDevices() async throws {
@@ -870,11 +889,16 @@ nonisolated final class UsageParityTests: XCTestCase {
         let misfiled = try line("misfiled", at), later = try line("later", at.addingTimeInterval(1))
         for device in ["ios", "peer"] {
             let day = BookSyncStatistics.usageKey(device: device, period: "2026-09-20"), month = BookSyncStatistics.usageKey(device: device, period: "2026-09")
-            for scenario in ["both at once", "the month later", "a failed day"] {
+            for scenario in ["both at once", "the month later", "the day later", "a failed day"] {
                 let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
                 let log = UsageLog(directory: directory), kv = UsageMemoryKV(), lane = HttpUsageLane(log: log, now: { now })
                 func pass() async -> [String] {
                     await lane.run(transport: kv, listing: await kv.metadata(), deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+                }
+                if scenario == "the day later" {
+                    _ = try await kv.put(key: month, contentType: "application/gzip", body: UsageGzip.compress(misfiled + misfiled + later))
+                    let errors = await pass()
+                    XCTAssertEqual(errors, [])
                 }
                 _ = try await kv.put(key: day, contentType: "application/gzip", body: UsageGzip.compress(misfiled + misfiled))
                 if scenario == "the month later" {
@@ -1051,8 +1075,8 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
     private var readHook: (number: Int, action: @Sendable () async -> Void)?
     /// Runs inside the pass's own request, before that read returns.
     func onRead(_ number: Int, _ action: @escaping @Sendable () async -> Void) { readHook = (number, action) }
-    private var failedWrite = false
-    func failWrites() { failedWrite = true }
+    private var failedWrite: HttpSyncError?
+    func failWrites(status: Int? = nil) { failedWrite = HttpSyncError(status == 507 ? "Storage full" : "offline", statusCode: status) }
     func metadata() -> [String: HttpSyncKvKeyMeta] {
         data.reduce(into: [:]) { result, value in result[value.key] = meta(value.key) }
     }
@@ -1064,7 +1088,7 @@ private actor UsageMemoryKV: HttpSyncKvTransport {
     }
     func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
         requests += 1
-        if failedWrite { failedWrite = false; throw HttpSyncError("offline") }
+        if let failedWrite { self.failedWrite = nil; throw failedWrite }
         attempts.append(condition.etag)
         if !winners.isEmpty { data[key] = winners.removeFirst() }
         guard meta(key)?.etag == condition.etag else { throw HttpSyncError("Changed", statusCode: 412) }

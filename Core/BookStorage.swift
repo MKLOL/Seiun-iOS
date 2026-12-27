@@ -205,15 +205,17 @@ struct BookStorage {
     }
     
     static func save<T: Encodable>(_ object: T, inside directory: URL, as fileName: String) throws {
-        let targetURL = directory.appendingPathComponent(fileName)
-        
+        _ = try saveReturningData(object, inside: directory, as: fileName)
+    }
+
+    static func saveReturningData<T: Encodable>(_ object: T, inside directory: URL, as fileName: String) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
         let data = try encoder.encode(object)
-        
-        try data.write(to: targetURL, options: .atomic)
+        try data.write(to: directory.appendingPathComponent(fileName), options: .atomic)
+        return data
     }
-    
+
     nonisolated static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
               let data = try? Data(contentsOf: url) else {

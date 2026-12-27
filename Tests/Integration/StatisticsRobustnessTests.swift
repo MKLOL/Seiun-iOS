@@ -87,6 +87,21 @@ nonisolated final class StatisticsRobustnessTests: XCTestCase {
         try ReadingStatisticsStore.save([value], root: folder, scheduleSync: false)
         return folder
     }
+    @MainActor func testReaderReloadsReplacedHistoryEvenWithMatchingSizeAndDate() throws {
+        let (root, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let folder = try install(row(30), in: root)
+        let file = folder.appendingPathComponent(FileNames.statistics)
+        let before = try file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        XCTAssertEqual(ReadingStatisticsStore.reading(root: folder), [row(30)])
+        try BookStorage.save([row(60)], inside: folder, as: FileNames.statistics)
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(before.contentModificationDate)], ofItemAtPath: file.path)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, before.fileSize)
+        try ReadingStatisticsStore.save([row(40)], root: folder, scheduleSync: false)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: folder), [row(60)])
+        XCTAssertEqual(ReadingStatisticsStore.reading(root: folder), [row(60)])
+    }
+
     @MainActor func testOwnReadingAndSettingsUploadsDoNotStartTheNextPollPass() async throws {
         let (root, defaults, suite) = try fixture()
         defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
@@ -176,6 +191,31 @@ nonisolated final class StatisticsRobustnessTests: XCTestCase {
             XCTAssertEqual(after, before + 1, "an unchanged ETag must be fetched again after the local cache regresses")
         }
     }
+    @MainActor func testFailedRepairAfterRestoreCannotPublishOlderReadingOverTheServerMonth() async throws {
+        let (root, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let kv = RobustnessKV(), folder = try install(row(90), in: root)
+        let lane = HttpStatisticsLane(directory: root, device: ReadingDevice(id: "ios", name: "iOS"), defaults: defaults)
+        func sync() async -> [String] {
+            await lane.run(transport: kv, listing: await kv.listing(), scope: "account-a", flush: true, retryFailed: true)
+        }
+        let first = await sync()
+        XCTAssertEqual(first, [])
+        let key = HttpStatisticsLane.prefix + "ios/2026-10.json"
+        let saved = try await kv.get(key: key)
+        XCTAssertNotNil(saved)
+        for legacy in await kv.listing().keys where legacy.hasPrefix("books/") { try await kv.delete(key: legacy) }
+        try BookStorage.save([row(30)], inside: folder, as: FileNames.statistics)
+        await kv.failNextGet(key)
+        let failed = await sync()
+        XCTAssertFalse(failed.isEmpty)
+        let after = try await kv.get(key: key)
+        XCTAssertEqual(after?.body, saved?.body, "a cached ETag is not proof that the restored rows are complete")
+        let retried = await sync()
+        XCTAssertEqual(retried, [])
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: folder).first?.readingTime, 90)
+    }
+
     @MainActor func testAdvancingLocalReadingDoesNotRefetchItsUnchangedShard() async throws {
         let (root, defaults, suite) = try fixture()
         defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
@@ -295,6 +335,8 @@ nonisolated final class StatisticsRobustnessTests: XCTestCase {
 @MainActor private final class RobustnessOperation { var current = true }
 private actor RobustnessKV: HttpSyncKvTransport {
     private var bodies: [String: Data] = [:]
+    private var failingGet: String?
+    func failNextGet(_ key: String) { failingGet = key }
     private var hook: (key: String, work: @MainActor @Sendable () async -> Void)?
     private var getHook: (key: String, work: @MainActor @Sendable () async -> Void)?
     var gets: [String: Int] = [:]
@@ -315,6 +357,7 @@ private actor RobustnessKV: HttpSyncKvTransport {
     }
     func get(key: String) async throws -> HttpSyncKvFetched? {
         requests += 1; gets[key, default: 0] += 1
+        if failingGet == key { failingGet = nil; throw HttpSyncError("Unavailable", statusCode: 503) }
         if let pending = getHook, pending.key == key { getHook = nil; await pending.work() }
         return bodies[key].map { HttpSyncKvFetched(body: $0, contentType: "application/json", lastModified: "2026-10-01T00:00:00Z", etag: listing()[key]!.etag!) }
     }

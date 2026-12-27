@@ -51,8 +51,8 @@ import Observation
         return nil
     }
     nonisolated private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    nonisolated private static func days(_ data: Data, key: Key, own: Bool, log: UsageLog) async throws -> [String: Data] {
-        if let day = key.day { return [day: data] }
+    nonisolated private static func days(_ data: Data, key: Key, own: Bool, log: UsageLog, monthRestored: Bool) async throws -> [String: Data] {
+        if let day = key.day, !monthRestored { return [day: data] }
         let first = key.month + "-01"
         let utc = StatisticsZone.calendar(zone: TimeZone(secondsFromGMT: 0)!)
         guard let start = ReadingDay.parse(first, calendar: utc),
@@ -80,6 +80,13 @@ import Observation
             scanned += bytes.count
             guard scanned <= UsageGzip.expandedLimit else { throw HttpSyncError("Usage log exceeds the size limit") }
             for line in bytes.split(separator: 10) where take(line) { file(line, on: local.day) }
+        }
+        // A retained day can arrive after its month was unpacked. Keep any matches in
+        // their restored files and file only the additional events under the supplied day.
+        if let day = key.day {
+            for line in lines where take(line) { file(line, on: day) }
+            if result.isEmpty { result[day] = Data() }
+            return result
         }
         var formatters: [String: DateFormatter] = [:]
         let decoder = JSONDecoder()
@@ -183,7 +190,7 @@ import Observation
             let applied = sorted.compactMap { key, meta -> UsageLog.CachedDays? in
                 guard let etag = meta.etag, !etag.isEmpty, index.applied[key] == etag, let parsed = keys[key] else { return nil }
                 var stamp = index.stamps[key]
-                if parsed.device == deviceID, let day = parsed.day, parsed.month < currentMonth {
+                if parsed.device == deviceID, let day = parsed.day, parsed.month < currentMonth, index.days[key] == [day] {
                     // A day retained after compaction may have gained events from the month.
                     let month = BookSyncStatistics.usageKey(device: deviceID, period: parsed.month)
                     stamp = monthStamp(month, day: day) ?? stamp
@@ -195,13 +202,15 @@ import Observation
             func absorb(_ fetched: HttpSyncKvFetched, key: String, parsed: Key) async throws {
                 try checkCurrent()
                 let own = parsed.device == deviceID
+                let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
+                // A current own day can still be published individually and must remain intact.
+                let monthRestored = (!own || parsed.month < currentMonth) && metas[month] != nil && index.days[month] != nil
                 let decode = Task.detached(priority: .utility) { [log] in
-                    (try await Self.days(UsageGzip.expand(fetched.body), key: parsed, own: own, log: log), Self.hash(fetched.body))
+                    (try await Self.days(UsageGzip.expand(fetched.body), key: parsed, own: own, log: log, monthRestored: monthRestored), Self.hash(fetched.body))
                 }
                 let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
                 try checkCurrent()
                 let grouped = decoded.0
-                let month = BookSyncStatistics.usageKey(device: parsed.device, period: parsed.month)
                 let stored = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || daysOfListedMonths[month] != nil)
                 try checkCurrent()
                 index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()
@@ -298,13 +307,18 @@ import Observation
                                 index.applied[unit.key] = response.etag; index.hashes[unit.key] = hash; pushed = true
                             } catch let error as HttpSyncError where error.statusCode == 412 && attempt < Self.maxWriteAttempts {
                                 continue
+                            } catch let error as HttpSyncError where error.statusCode == nil {
+                                // Core wraps a failed URLSession upload without an HTTP status.
+                                // Local compression and decode errors must still affect only their own key.
+                                cutOff = true
+                                throw error
                             }
                         }
                         index.stamps[unit.key] = stamp; index.days[unit.key] = files.map(\.day); merged[unit.key] = stamp
                         failures.removeValue(forKey: unit.key)
                         break
                     }
-                } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error); cutOff = httpSyncIsCutOff(error) }
+                } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error); cutOff = cutOff || httpSyncIsCutOff(error) }
             }
             if pushed { lastPush = now }
             try await Self.save(index, to: indexURL)

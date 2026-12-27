@@ -249,8 +249,12 @@ final class MangaReaderViewModel {
     }
 
     func persistStatistics() {
-        guard let bookRoot else { return }
         statistics?.update(currentPage: pagesRead)
+        saveCurrentStatistics()
+    }
+
+    private func saveCurrentStatistics() {
+        guard let bookRoot else { return }
         if let rows = statistics?.statisticsForPersistence() {
             try? ReadingStatisticsStore.save(rows, root: bookRoot, origin: statisticsOrigin)
         }
@@ -387,8 +391,10 @@ final class MangaReaderViewModel {
         let shown = twoPageActive ? Self.spreadStart(pageIndex) : pageIndex
         let completed = isTurn && index > pageIndex ? shown..<index : 0..<0
         recordTurn(completed)
+        // pageChanged already advanced the clock. Counting the same turn again also
+        // charges the time spent saving the old page to the new page.
         statistics?.pageChanged(currentPage: pagesRead, completedPages: completed.count)
-        persistStatistics()
+        saveCurrentStatistics()
         // The view observes pageIndex to drive the directional page-turn slide and re-render.
         pageIndex = index
         writeBookmark(page: index, action: isTurn ? "pageTurn" : "jump")
@@ -415,17 +421,31 @@ final class MangaReaderViewModel {
     private var lookupGeneration = 0
     func handleTextSelection(_ selection: SelectionData, maxResults: Int, scanLength: Int,
                              isVertical: Bool, isFullWidth: Bool,
-                             highlight: ((Int) async -> Bool)? = nil) async -> Int? {
+                             highlight: ((Int, String) async -> Bool)? = nil) async -> Int? {
         guard !Task.isCancelled else { return nil }
         lookupGeneration += 1
         let generation = lookupGeneration
         let study = await selection.mangaWordContext?.word(folder: metadata.folder, scan: selection.text)
+        let candidate = study == nil
+            ? await selection.mangaWordContext?.containingWord(scan: selection.text, limit: scanLength)
+            : nil
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
-        let snapshot = await LookupEngine.shared.lookupTapAsync(
-            selection.text, maxResults: maxResults, scanLength: scanLength,
-            precedingText: selection.precedingText, study: study
+        var snapshot = await LookupEngine.shared.lookupTapAsync(
+            candidate?.word ?? selection.text, maxResults: maxResults, scanLength: scanLength,
+            precedingText: candidate == nil ? selection.precedingText : "", study: study
         )
         guard !Task.isCancelled, lookupGeneration == generation else { return nil }
+        var prefix = ""
+        if let candidate {
+            if let first = snapshot.results.first, cxxStringToSwift(first.matched).utf8.elementsEqual(candidate.word.utf8) {
+                prefix = candidate.prefix
+            } else {
+                snapshot = await LookupEngine.shared.lookupTapAsync(
+                    selection.text, maxResults: maxResults, scanLength: scanLength, precedingText: selection.precedingText
+                )
+                guard !Task.isCancelled, lookupGeneration == generation else { return nil }
+            }
+        }
         let lookupResults = snapshot.results
         usage?.record(.lookup, text: lookupResults.first.map { cxxStringToSwift($0.matched) } ?? selection.text,
             term: lookupResults.first.map { cxxStringToSwift($0.term.expression) },
@@ -434,7 +454,7 @@ final class MangaReaderViewModel {
         guard let firstResult = lookupResults.first else { return nil }
         let matchedLength = cxxStringToSwift(firstResult.matched).unicodeScalars.count
         if let highlight {
-            guard await highlight(matchedLength), !Task.isCancelled, lookupGeneration == generation else { return nil }
+            guard await highlight(matchedLength, prefix), !Task.isCancelled, lookupGeneration == generation else { return nil }
         }
         let popup = PopupItem(
             showPopup: false,

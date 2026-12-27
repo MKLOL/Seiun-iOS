@@ -112,6 +112,18 @@ assert.equal(message.sentence, '高さ3.5mです。');
 assert.equal(tap(['高さ3.', '5m\nです。'], 1, 0), '5mです');
 assert.equal(message.sentence, '高さ3.5mです。');
 
+// Tapping the last glyph in a word can require highlighting earlier base
+// glyphs in a separate ruby span. Never paint a stale or mismatched prefix.
+assert.equal(tap(['し', 'おりをありがとう。'], 1, 1), 'りをありがとう');
+ranges.length = 0;
+assert(!select.highlightSelection(3, message.selectionId, 'そお'));
+assert(select.highlightSelection(3, message.selectionId, 'しお'));
+assert.deepStrictEqual(ranges.map(r=>[r.start,r.end]), [[0,1], [0,1], [1,2]]);
+assert.equal(tap(['𠮷野家'], 0, 2), '野家');
+ranges.length = 0;
+assert(select.highlightSelection(2, message.selectionId, '𠮷'));
+assert.deepStrictEqual(ranges.map(r=>[r.start,r.end]), [[0,2], [2,3]]);
+
 // Exercise the production TreeWalker filter and paragraph selection too.
 window.hoshiManga = null;
 window.scanNonJapaneseText = true;

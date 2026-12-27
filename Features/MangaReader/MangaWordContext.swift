@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import Foundation
+import NaturalLanguage
 
 /// A word table is useful only at a known first glyph in the exact OCR bubble.
 nonisolated struct MangaWordContext: Sendable {
@@ -16,6 +17,24 @@ nonisolated struct MangaWordContext: Sendable {
         self.id = block
         self.text = text
         self.offset = offset
+    }
+
+    /// Suggest a word only inside verified OCR text. The caller still requires
+    /// a dictionary match for the whole token before moving the highlight.
+    @concurrent
+    func containingWord(scan: String, limit: Int) async -> (word: String, prefix: String)? {
+        guard offset > 0, limit > 1, !Task.isCancelled,
+              let tap = String.Index(String.Index(utf16Offset: offset, in: text), within: text) else { return nil }
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(.japanese)
+        tokenizer.string = text
+        let range = tokenizer.tokenRange(at: tap)
+        guard range.contains(tap), range.lowerBound < tap,
+              scan.utf8.starts(with: text[tap..<range.upperBound].utf8) else { return nil }
+        let word = String(text[range])
+        guard word.unicodeScalars.count <= limit,
+              word.range(of: #"^[\p{Han}ぁ-ゖァ-ヺー々ｦ-ﾟ]+$"#, options: .regularExpression) != nil else { return nil }
+        return (word, String(text[range.lowerBound..<tap]))
     }
 
     typealias Word = JapaneseTap.StudyWord

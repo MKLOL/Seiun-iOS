@@ -972,7 +972,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                         lookupPending.fulfill()
                     }
                 }
-                let marked = await highlight(cat ? 1 : 2)
+                let marked = await highlight(cat ? 1 : 2, "")
                 onLookupEnd?(marked)
             }, onTapOutside: {}, onAskAi: { _, _ in }, onCopy: { _ in },
             onPageReady: { _ in onReady?() }, pageTurnEnabled: false,

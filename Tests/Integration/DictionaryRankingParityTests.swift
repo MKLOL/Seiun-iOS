@@ -278,6 +278,24 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
         }
     }
 
+    func testMangaInteriorTapKeepsTheWholeTutorialWordAndRespectsScanLimits() async throws {
+        func context(at offset: Int) throws -> MangaWordContext {
+            try XCTUnwrap(MangaWordContext(message: [
+                "mangaContext": ["id": "p1b0", "text": "しおりをありがとう。", "offset": offset]
+            ]))
+        }
+        let middle = try await context(at: 1).containingWord(scan: "おりをありがとう", limit: 16)
+        XCTAssertEqual(middle?.word, "しおり")
+        XCTAssertEqual(middle?.prefix, "し")
+        let last = try await context(at: 2).containingWord(scan: "りをありがとう", limit: 16)
+        XCTAssertEqual(last?.word, "しおり")
+        XCTAssertEqual(last?.prefix, "しお")
+        for (offset, scan, limit) in [(0, "しおり", 16), (3, "をありがとう", 16), (1, "おれ", 16), (2, "り", 2)] {
+            let candidate = try await context(at: offset).containingWord(scan: scan, limit: limit)
+            XCTAssertNil(candidate)
+        }
+    }
+
     func testMangaTableRequiresCompleteAlignmentAndExactTappedStart() throws {
         let markdown = """
         | Word | Furigana | Romaji | Meaning |

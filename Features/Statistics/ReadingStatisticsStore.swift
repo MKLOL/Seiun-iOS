@@ -106,10 +106,24 @@ extension Notification.Name {
     nonisolated static func contentType(root: URL) -> ContentType {
         StatisticsHistory.info(root)?.contentType ?? (FileManager.default.fileExists(atPath: root.appendingPathComponent(FileNames.mangaStatistics).path) && StatisticsHistory.info(root) != nil ? .mokuro : ContentType.detect(bookDir: root))
     }
+    // Only the last reader snapshot. Always compare the actual file bytes before reusing
+    // decoded history. A restore or a sync can replace a file without changing its size or date.
+    private static var lastReading: (file: URL, bytes: Data, rows: [Statistics])?
+
+    private static func currentReading(root: URL) throws -> [Statistics] {
+        let file = root.appendingPathComponent(FileNames.statistics)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        let bytes = try Data(contentsOf: file)
+        if let lastReading, lastReading.file == file, lastReading.bytes == bytes { return lastReading.rows }
+        let rows = Statistics.merged(try JSONDecoder().decode([Statistics].self, from: bytes))
+        lastReading = bytes.count <= 1_048_576 ? (file, bytes, rows) : nil
+        return rows
+    }
+
     static func reading(root: URL) -> [Statistics] {
         try? StatisticsHistory.absorbIfPresent(root: root)
         try? migrate(root: root)
-        return Statistics.merged(BookStorage.load([Statistics].self, from: root.appendingPathComponent(FileNames.statistics)) ?? [])
+        return (try? currentReading(root: root)) ?? []
     }
     static func text(root: URL) -> [MangaTextStatistic] {
         try? StatisticsHistory.absorbIfPresent(root: root)
@@ -120,10 +134,19 @@ extension Notification.Name {
         try migrate(root: root)
         try StatisticsHistory.absorbIfPresent(root: root)
         var recovered = false
-        let existing = try preserveUnreadable(root: root, filename: FileNames.statistics, recovered: &recovered, load: { try strictReading(root: root) })
+        let existing = try preserveUnreadable(root: root, filename: FileNames.statistics, recovered: &recovered, load: { try currentReading(root: root) })
         let merged = Statistics.merged(rows + existing)
         guard recovered || merged != existing else { return }
-        try BookStorage.save(merged, inside: root, as: FileNames.statistics)
+        let bytes = try BookStorage.saveReturningData(merged, inside: root, as: FileNames.statistics)
+        // Only retain rows that round-trip without normalization by Statistics.init(from:).
+        if bytes.count <= 1_048_576, merged.allSatisfy({ row in
+            (0...253_402_300_799_999).contains(row.lastStatisticModified) && row.importedBaseline == nil
+                && row.mangaPageSeconds.allSatisfy { $0.key > 0 && $0.value > 0 }
+        }) {
+            lastReading = (root.appendingPathComponent(FileNames.statistics), bytes, merged)
+        } else {
+            lastReading = nil
+        }
         changed(root: root, scheduleSync: scheduleSync, origin: origin)
     }
     static func saveText(_ rows: [MangaTextStatistic], root: URL, scheduleSync: Bool = true, origin: UUID? = nil) throws {

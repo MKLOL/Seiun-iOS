@@ -936,8 +936,11 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         let changed = HttpStatisticsShard(deviceId: "scroll-remote", month: "2026-10", books: changedBooks)
         var incomingCompleted = false
         let incoming = Task { @MainActor in
+            // The peer encodes its own rows. Keep this work inside the measurement,
+            // off the receiving device's UI thread, just as in a real import.
+            let body = try await Task.detached { try JSONEncoder().encode(changed) }.value
             _ = try await remote.put(key: "\(HttpStatisticsLane.prefix)scroll-remote/2026-10.json",
-                contentType: "application/json", body: JSONEncoder().encode(changed))
+                contentType: "application/json", body: body)
             await HttpStatisticsLane.shared.refresh(flush: false)
             incomingCompleted = true
         }

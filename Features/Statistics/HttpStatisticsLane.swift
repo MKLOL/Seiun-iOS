@@ -490,6 +490,9 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             }
             let disk = try await readDisk(booksDirectory, index: index, stillCurrent: stillCurrent) { rootErrors.append($0) }
             try checkCurrent()
+            // Restoring an older sidecar invalidates its acknowledgement, even when the remote
+            // ETag did not change. A failed repair must not let a manual retry upload fewer rows.
+            for key in disk.invalidShards { index.applied[key] = nil }
             let listed = BookSyncStatistics.statisticsListing(listing)
             if !flush, !retryFailed, failures.isEmpty, rootErrors.isEmpty, disk.invalidShards.isEmpty,
                index.settled == settledSignature(disk, listed) {
@@ -527,7 +530,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             // Apply each key only after all its rows are safely saved, including own keys after restore.
             try checkCurrent()
             for meta in listing.values.filter({ $0.key.hasPrefix(Self.prefix) }).sorted(by: { $0.key < $1.key }) {
-                guard let parsed = Self.parse(meta.key), index.applied[meta.key] != meta.etag || meta.etag == nil || disk.invalidShards.contains(meta.key), !blocked(meta.key, meta.etag) else { continue }
+                guard let parsed = Self.parse(meta.key), index.applied[meta.key] != meta.etag || meta.etag == nil, !blocked(meta.key, meta.etag) else { continue }
                 var unsaved: Set<String> = [], unsavedError: Error?
                 do {
                     try checkCurrent()
@@ -596,8 +599,17 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             for item in roots.values.sorted(by: { $0.syncId < $1.syncId }) {
                 let key = "books/\(item.syncId)/statistics"
                 guard !blocked(key, listing[key]?.etag) else { legacySettled = false; continue }
-                // Files and server copies as its last exchange left them: nothing to exchange.
-                if !retryFailed, !touched.contains(item.syncId), let signature = legacySignature(item.syncId, disk.stamps[item.syncId]), legacy[item.syncId] == signature { continue }
+                if !retryFailed, let signature = legacySignature(item.syncId, disk.stamps[item.syncId]), legacy[item.syncId] == signature {
+                    guard touched.contains(item.syncId) else { continue }
+                    // Only the incoming shard changed this book since its last quiet exchange.
+                    // Avoid fetching and merging the same legacy rows for every imported book
+                    // while uploads are throttled. The next due pass must still relay the new rows.
+                    if !legacyDue {
+                        legacy[item.syncId] = nil
+                        legacySettled = false
+                        continue
+                    }
+                }
                 legacy[item.syncId] = nil
                 do {
                     let exchanged = try await HttpReadingStatisticsSync.shared.exchange(root: item.root, syncId: item.syncId, transport: transport, listing: listing, uploadLocal: legacyDue, stillCurrent: stillCurrent)

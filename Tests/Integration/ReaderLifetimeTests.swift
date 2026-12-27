@@ -638,7 +638,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
                 coordinator.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
             } else {
                 try await reader.turnPage()
-                try await reader.pageCoordinator().saveBookmark()
+                try reader.pageCoordinator().saveBookmark()
                 XCTAssertTrue(reader.model.nextChapter())
             }
             XCTAssertEqual(reader.model.index, 1, name)

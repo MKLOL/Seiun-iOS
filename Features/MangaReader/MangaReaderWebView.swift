@@ -233,7 +233,7 @@ struct MangaReaderWebView: UIViewRepresentable {
     /// Right-to-left manga paging: a right swipe moves forward (matches MangaPageNavigation).
     var onNavigate: (NavigationDirection) -> Void
     /// A revealed OCR word was tapped for lookup — drives the shared PopupView.
-    var onTextSelected: (SelectionData, @escaping (Int) async -> Bool) async -> Void
+    var onTextSelected: (SelectionData, @escaping (Int, String) async -> Bool) async -> Void
     /// Empty artwork tapped — dismiss any lookup popup.
     var onTapOutside: () -> Void
     /// A bubble's sparkles button was tapped — bubble text for the AI controller.
@@ -675,8 +675,8 @@ struct MangaReaderWebView: UIViewRepresentable {
                 lookup = request
                 selectionTask = Task {
                     guard isCurrentLookup(request, in: webView) else { return }
-                    await parent.onTextSelected(selection) { count in
-                        await self.highlightSelection(count: count, request: request, in: webView)
+                    await parent.onTextSelected(selection) { count, prefix in
+                        await self.highlightSelection(count: count, prefix: prefix, request: request, in: webView)
                     }
                 }
             case "hoshiManga":
@@ -745,12 +745,12 @@ struct MangaReaderWebView: UIViewRepresentable {
                 lookup?.document == request.document && lookup?.selectionId == request.selectionId
         }
 
-        private func highlightSelection(count: Int, request: LookupRequest, in webView: WKWebView) async -> Bool {
+        private func highlightSelection(count: Int, prefix: String, request: LookupRequest, in webView: WKWebView) async -> Bool {
             guard isCurrentLookup(request, in: webView) else { return false }
             let marked = try? await webView.callAsyncJavaScript("""
                 return window.hoshiMangaDocumentIdentity === documentId &&
-                    window.hoshiSelection?.highlightSelection(count, selectionId) === true;
-                """, arguments: ["documentId": request.document, "selectionId": request.selectionId, "count": count],
+                    window.hoshiSelection?.highlightSelection(count, selectionId, prefix) === true;
+                """, arguments: ["documentId": request.document, "selectionId": request.selectionId, "count": count, "prefix": prefix],
                 contentWorld: .page)
             return marked as? Bool == true && isCurrentLookup(request, in: webView)
         }
