@@ -228,20 +228,20 @@ struct MangaReaderView: View {
                 }
             }
         }
-        .sheet(isPresented: $showMangaSettings) {
+        .sheet(isPresented: $showMangaSettings, onDismiss: controller.requestPageFocus) {
             NavigationStack {
                 MangaReaderSettingsView(previewSource: textPreviewSource)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showMangaSettings = false } } }
             }
             .environment(userConfig)
         }
-        .fullScreenCover(isPresented: $showTextPreview) {
+        .fullScreenCover(isPresented: $showTextPreview, onDismiss: controller.requestPageFocus) {
             MangaTextPreviewLauncher(source: textPreviewSource).environment(userConfig)
         }
-        .sheet(isPresented: $showTutorialTranslation) {
+        .sheet(isPresented: $showTutorialTranslation, onDismiss: controller.requestPageFocus) {
             tutorialTranslation
         }
-        .sheet(isPresented: $showStatisticsSheet) {
+        .sheet(isPresented: $showStatisticsSheet, onDismiss: controller.requestPageFocus) {
             MangaStatisticsView(model: model, userConfig: userConfig)
         }
         .overlay {
@@ -510,7 +510,7 @@ struct MangaReaderView: View {
                 // translation, history, settings, statistics, crop or page-jump presentation.
                 onBubbleRevealed: { text, block in model.usage?.reveal(text: text, block: block, page: model.pageIndex + 1) },
                 pageTurnEnabled: pageNavigationEnabled,
-                takesKeyboard: !showGoToPageDialog,
+                takesKeyboard: model.isReady && !goToPageFieldFocused && model.popups.isEmpty,
                 onLookupDismissed: { model.closePopups() }
             )
             // One reused WebView (matches the Android single-WebView model).

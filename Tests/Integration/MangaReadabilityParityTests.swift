@@ -270,6 +270,94 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testPageKeysReturnAfterDismissingPageNumberWithoutNavigation() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+
+        let controller = MangaWebViewController()
+        var turns: [NavigationDirection] = []
+        @MainActor func page(enabled: Bool, takesKeyboard: Bool = true) -> MangaReaderWebView {
+            MangaReaderWebView(controller: controller, backgroundColor: .black, onNavigate: { turns.append($0) },
+                onTextSelected: { _, _ in }, onTapOutside: {}, onAskAi: { _, _ in }, onCopy: { _ in },
+                onPageReady: { _ in }, pageTurnEnabled: enabled, takesKeyboard: takesKeyboard)
+        }
+        @MainActor func reader(_ view: UIView) -> MangaKeyCommandWebView? {
+            if let page = view as? MangaKeyCommandWebView { return page }
+            return view.subviews.lazy.compactMap { reader($0) }.first
+        }
+        @MainActor func ownsFocus(_ view: UIView) -> Bool {
+            view.isFirstResponder || view.subviews.contains { ownsFocus($0) }
+        }
+        let token = controller.load(html: "<html><head></head><body>3–4</body></html>", allowedImagePaths: [])
+        let host = UIHostingController(rootView: page(enabled: true))
+        let presenter = UIViewController()
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        host.modalPresentationStyle = .overFullScreen
+        presenter.present(host, animated: false)
+        for _ in 0..<250 where !controller.isCurrentPageReady { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(controller.isCurrentPageReady)
+        let web = try XCTUnwrap(reader(host.view))
+        for _ in 0..<50 where !ownsFocus(web) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(ownsFocus(web))
+        let right = try XCTUnwrap(web.keyCommands?.first { $0.input == UIKeyCommand.inputRightArrow })
+        let left = try XCTUnwrap(web.keyCommands?.first { $0.input == UIKeyCommand.inputLeftArrow })
+        let field = UITextField(frame: CGRect(x: 30, y: 100, width: 160, height: 44))
+        field.text = "3"
+
+        // Cancel and submitting the current page both leave the displayed document untouched.
+        for command in [right, left] {
+            host.rootView = page(enabled: false, takesKeyboard: false)
+            host.view.layoutIfNeeded()
+            XCTAssertNil(web.keyCommands)
+            window.addSubview(field)
+            XCTAssertTrue(field.becomeFirstResponder())
+            try await Task.sleep(for: .milliseconds(60))
+            XCTAssertTrue(field.isFirstResponder)
+            XCTAssertNil(web.keyCommands)
+            let count = turns.count
+            let action = try XCTUnwrap(command.action)
+            _ = web.perform(action, with: command)
+            XCTAssertEqual(turns.count, count)
+            host.rootView = page(enabled: true)
+            host.view.layoutIfNeeded()
+            field.removeFromSuperview()
+            for _ in 0..<50 where !ownsFocus(web) { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(ownsFocus(web), "The same web view must take arrow keys when the field closes")
+            XCTAssertTrue(UIApplication.shared.sendAction(action, to: nil, from: command, for: nil))
+            XCTAssertEqual(controller.loadToken, token)
+            XCTAssertTrue(reader(host.view) === web)
+        }
+        XCTAssertEqual(turns, [.backward, .forward])
+
+        // A different editor, a child presentation or a hidden page must not lose focus to the reader.
+        host.rootView = page(enabled: false)
+        host.view.layoutIfNeeded()
+        window.addSubview(field)
+        XCTAssertTrue(field.becomeFirstResponder())
+        host.rootView = page(enabled: true)
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertNil(web.keyCommands)
+        field.removeFromSuperview()
+        let modal = UIViewController()
+        modal.modalPresentationStyle = .overFullScreen
+        host.present(modal, animated: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(host.presentedViewController === modal)
+        XCTAssertNil(web.keyCommands)
+        host.dismiss(animated: false)
+        for _ in 0..<50 where host.presentedViewController != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(web.keyCommands)
+        web.isHidden = true
+        XCTAssertNil(web.keyCommands)
+        _ = web.perform(try XCTUnwrap(right.action), with: right)
+        XCTAssertEqual(turns.count, 2)
+    }
+
     @MainActor func testPreviewAndReaderRestoreZoomAndPanAfterReloadAndRecovery() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)

@@ -222,6 +222,10 @@ final class MangaWebViewController {
         return result as? String ?? "actions=nil"
     }
 
+    func requestPageFocus() {
+        (webView as? MangaKeyCommandWebView)?.requestPageFocus()
+    }
+
     fileprivate func attach(_ webView: WKWebView) {
         self.webView = webView
     }
@@ -350,6 +354,7 @@ struct MangaReaderWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
+        (webView as? MangaKeyCommandWebView)?.pageKeysEnabled = pageTurnEnabled && takesKeyboard
         context.coordinator.bookRoot = controller.bookRootForScheme
         let topInset = tappableTopInset.isFinite ? max(0, tappableTopInset) : 0
         if controller.tappableTopInset != topInset {
@@ -413,6 +418,7 @@ struct MangaReaderWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        (webView as? MangaKeyCommandWebView)?.pageKeysEnabled = false
         coordinator.selectionTask?.cancel()
         coordinator.cancelImageReads()
         webView.stopLoading()
@@ -564,7 +570,7 @@ struct MangaReaderWebView: UIViewRepresentable {
                 guard let self, let webView else { return }
                 // Becoming first responder may change WebKit's unobscured viewport. Let
                 // that change and the new document settle before restoring the saved zoom.
-                if parent.takesKeyboard && webView.window != nil && !webView.isFirstResponder { webView.becomeFirstResponder() }
+                (webView as? MangaKeyCommandWebView)?.restorePageFocus()
                 await Self.waitForPageLayout(webView)
                 for _ in 0..<2 {
                     guard token == parent.controller.loadToken, parent.controller.webView === webView else { return }
@@ -602,7 +608,7 @@ struct MangaReaderWebView: UIViewRepresentable {
             parent.onPageReady(token)
             parent.controller.pageReady(token)
             // loadHTMLString may drop first responder. Re-assert it for reader hardware keys.
-            if parent.takesKeyboard && webView.window != nil && !webView.isFirstResponder { webView.becomeFirstResponder() }
+            parent.controller.requestPageFocus()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -1287,27 +1293,75 @@ final class MangaKeyCommandWebView: WKWebView {
     var onArrowLeft: (() -> Void)?
     var onArrowRight: (() -> Void)?
 
-    override var canBecomeFirstResponder: Bool { true }
+    fileprivate var pageKeysEnabled = false {
+        didSet {
+            guard oldValue != pageKeysEnabled else { return }
+            if pageKeysEnabled {
+                requestPageFocus()
+            } else if isFirstResponder {
+                resignFirstResponder()
+            }
+        }
+    }
+
+    override var canBecomeFirstResponder: Bool { pageKeysEnabled }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        // Grab first responder as soon as the view is on screen so the very first arrow press
-        // (before the page's first `didFinish`) still routes here. Re-asserted after each load too.
-        if window != nil { becomeFirstResponder() }
+        if window != nil { requestPageFocus() }
+    }
+
+    fileprivate func requestPageFocus() {
+        // Cancel and Go on the current page close the editor without loading another page.
+        // Wait for SwiftUI to remove the field, then recheck the live presentation.
+        Task { @MainActor [weak self] in self?.restorePageFocus() }
+    }
+
+    fileprivate func restorePageFocus() {
+        guard !isFirstResponder, acceptsPageKeys else { return }
+        becomeFirstResponder()
+    }
+
+    private var acceptsPageKeys: Bool {
+        guard pageKeysEnabled, let window, window.isKeyWindow,
+              var front = window.rootViewController else { return false }
+        while let child = front.presentedViewController { front = child }
+        guard !front.isBeingDismissed, let root = front.viewIfLoaded, isDescendant(of: root) else { return false }
+        var ancestor: UIView? = self
+        while let view = ancestor {
+            guard !view.isHidden, view.alpha > 0.01 else { return false }
+            ancestor = view.superview
+        }
+        func hasMenuOrEditor(_ view: UIView) -> Bool {
+            // WebKit's own content view can be the responder for this page.
+            guard view !== self else { return false }
+            if (view as? UIButton)?.isHeld == true || (view.isFirstResponder && view is UIKeyInput) { return true }
+            return view.subviews.contains(where: hasMenuOrEditor)
+        }
+        return !hasMenuOrEditor(window)
     }
 
     override var keyCommands: [UIKeyCommand]? {
+        guard acceptsPageKeys else { return nil }
         let left = UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [],
                                 action: #selector(handleLeftArrowKey(_:)))
         let right = UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [],
                                  action: #selector(handleRightArrowKey(_:)))
         left.wantsPriorityOverSystemBehavior = true
         right.wantsPriorityOverSystemBehavior = true
+        left.allowsAutomaticMirroring = false
+        right.allowsAutomaticMirroring = false
         return [left, right]
     }
 
-    @objc private func handleLeftArrowKey(_ sender: UIKeyCommand) { onArrowLeft?() }
-    @objc private func handleRightArrowKey(_ sender: UIKeyCommand) { onArrowRight?() }
+    @objc private func handleLeftArrowKey(_ sender: UIKeyCommand) {
+        guard acceptsPageKeys else { return }
+        onArrowLeft?()
+    }
+    @objc private func handleRightArrowKey(_ sender: UIKeyCommand) {
+        guard acceptsPageKeys else { return }
+        onArrowRight?()
+    }
 }
 
 /// Page-index math for right-to-left manga paging. Mirrors Android `MangaPageNavigation`: a
