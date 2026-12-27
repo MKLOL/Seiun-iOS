@@ -111,7 +111,7 @@ struct FirstLaunchSetupView: View {
             .resizable()
             .scaledToFit()
             .clipShape(RoundedRectangle(cornerRadius: 9))
-            .accessibilityLabel("Narwhy, Pandica and Manatoto welcome you under a sky full of stars.")
+            .accessibilityLabel("Narwhy the narwhal, Pandica the panda and Manatoto the manatee.")
         Text("Seiun Welcome")
             .font(.system(.largeTitle, design: .serif, weight: .bold))
             .accessibilityAddTraits(.isHeader)

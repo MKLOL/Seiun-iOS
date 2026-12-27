@@ -1,6 +1,6 @@
 # Seiun Welcome
 
-Choose **Read sample manga** in the tutorial. Three pages and a small offline glossary install on this device. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
+Choose **Read sample manga** in the tutorial. The three pages use horizontal Japanese on plain white panels. Read the middle row of page 2 from left to right, starting with Narwhy. The small glossary installs locally. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
 
 1. Tap Pandica’s speech bubble on page 1 and tap either character of 単語. The printed example is an iOS dictionary card. To use the real + button, first choose an Anki deck and note type.
 2. Swipe right. On page 2, reveal Narwhy’s settings bubble, then try the bottom bubble and tap **EN** for Manatoto’s English translation.
