@@ -6,7 +6,9 @@
 """Draw Seiun (星雲) entirely in Python. No image inputs, fonts or project files.
 
     python3 -m pip install numpy Pillow
-    python3 draw_seiun_icon.py
+    python3 draw_seiun_icon.py                   # app assets and scalable SVGs
+    python3 draw_seiun_icon.py --svg             # vector files only
+    python3 draw_seiun_icon.py --size 8192       # custom square PNG
 
 Or with uv: uv run draw_seiun_icon.py
 Pass an optional output folder to change the default, Seiun-Icon.
@@ -21,76 +23,125 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageChops
 
 # The pen uses a 1024-unit grid at triple resolution for smooth edges.
-S = 3
-SIZE = S * 1024
+SIZE = 3 * 1024
 INK = "#050f2b"
 PAPER = "#fff4e2"
 BRONZE = "#94531d"
 SEED = 8231  # Change this for a different field of clouds and stars.
 
 
-def noise(rng, shape, cells, falloff, levels):
-    """Smooth value noise with finer and finer detail in successive octaves."""
-    out = np.zeros((shape, shape), dtype=np.float32)
+def noise(rng, cells, falloff=0.63, levels=7):
+    """Seed the same value-noise octaves once, independent of export size."""
+    layers = []
     for level in range(levels):
         n = cells * 2**level
         grid = rng.standard_normal((n, n), dtype=np.float32)
-        resized = Image.fromarray(grid).resize((shape, shape), Image.Resampling.BICUBIC)
-        out += np.asarray(resized) * falloff**level
-    return out
+        layers.append((Image.fromarray(grid), falloff**level))
+    return layers
 
 
-def nebula():
-    """Twisted filaments of gas seen through patches of dark dust."""
+def nebula(size=SIZE):
+    """Render the gas in strips. Keep the original sampling for bundled icons."""
     rng = np.random.default_rng(SEED)
-    side = 1536
-    axis = (np.arange(side, dtype=np.float32) + 0.5) * (1024 / side) - 512
-    along = (axis - axis[:, None]) * 0.707107
-    across = (axis + axis[:, None]) * 0.707107
+    reference = 1536
+    bundled = size <= 2 * reference
+    side = reference if bundled else size
+    current = noise(rng, 9)
+    flow = noise(rng, 12)
+    eddies = noise(rng, 10, 0.6)
+    dust_field = noise(rng, 55, 0.69, 5)
+    mist_field = noise(rng, 20, 0.71)
+    grid = np.arange(side, dtype=np.float32)
+    axis = (grid + 0.5) * (1024 / side) - 512
 
     def bell(x, radius):
         return np.exp(-0.5 * (x / radius) ** 2)
 
-    def cloud(scale, decay=0.63, octaves=7):
-        return noise(rng, side, scale, decay, octaves)
+    def cloud(layers, start, stop):
+        out = np.zeros((stop - start, side), dtype=np.float32)
+        for image, weight in layers:
+            n = image.width
+            box = (0, n * start / side, n, n * stop / side)
+            strip = image.resize((side, stop - start), Image.Resampling.BICUBIC, box=box)
+            out += np.asarray(strip) * weight
+        return out
 
-    # Displace the fine structure with a broad current. A remapped noise
-    # field makes the small knots follow the flow of the larger clouds.
-    curls = cloud(9)
-    swirls = cloud(12)
-    grid = np.arange(side, dtype=np.float32)
-    u = np.int32(grid + curls * 34) % side
-    v = np.int32(grid[:, None] + swirls * 27) % side
-    folds = cloud(10, 0.6)[v, u]
-    dust = cloud(55, 0.69, 5)
-    mist = cloud(20, 0.71)
-    x = across - 0.042 * along + 2 + 16 * np.sin(0.022 * along)
-    w = x + 21 * curls + 10 * folds + 3 * dust
-    halo = bell(w, 126)
-    knots = bell(along - 496, 70) + bell(along + 475, 73)
-    dark = 1 - 0.72 * bell(w - 57 + 17 * swirls, 16)
-    density = np.maximum(0.08, 1 + 0.19 * folds + 0.22 * mist + 0.13 * dust)
-    blue = (
-        0.25 * halo
-        + 0.31 * bell(w, 51)
-        + 0.22 * bell(w + swirls * 14 + 106, 27)
-        + 0.21 * bell(w - 97 - 10 * folds, 29)
-    )
-    blue *= density * dark
-    purple = (0.19 + 1.01 * knots) * bell(w + 9 * folds, 36) * np.clip(0.83 + 0.18 * mist, 0, 1.5)
-    purple += 0.46 * bell(w - 69 + swirls * 11, 19) * density * knots
-    filament = bell(w + 12 * swirls + 6 * folds, 9)
-    light = knots * (0.49 * filament + 0.34 * bell(w, 19)) * density
-    light += 0.12 * halo * np.maximum(0, dust)
-    channels = []
-    for dark_sky, gas, violet, hot in [(2, 17, 113, 103), (9, 92, 32, 129), (30, 216, 124, 92)]:
-        color = dark_sky + gas * blue + violet * purple + hot * light
-        color += 0.58 * rng.standard_normal(color.shape, dtype=np.float32)
-        channels.append(np.clip(color, 0, 255).astype("uint8"))
-    return Image.fromarray(np.stack(channels, axis=2)).resize((SIZE, SIZE), Image.Resampling.BICUBIC)
+    def displaced(u, v):
+        # Sample each octave directly at the warped coordinates. A fold
+        # can reach outside this strip or wrap around to the opposite edge.
+        def cubic(a, b, c, d, t):
+            # Catmull–Rom interpolation between b and c.
+            return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)))
+
+        out = np.zeros_like(u)
+        u, v = u % 1, v % 1
+        for image, weight in eddies:
+            # Two replicated edge cells give every pixel a full 4x4 stencil.
+            samples = np.pad(np.asarray(image), 2, mode="edge")
+            n = image.width
+            x, y = u * n + 0.5, v * n + 0.5
+            i, j = np.int32(x), np.int32(y)
+            tx, ty = x - i.astype("float32"), y - j.astype("float32")
+            rows = []
+            for dy in range(4):
+                offset = (j + dy) * samples.shape[1] + i
+                rows.append(cubic(*(samples.take(offset + dx) for dx in range(4)), tx))
+            out += cubic(*rows, ty) * weight
+        return out
+
+    def render(start, stop):
+        rows = grid[start:stop, None]
+        along = (axis - axis[start:stop, None]) * 0.707107
+        across = (axis + axis[start:stop, None]) * 0.707107
+        curls = cloud(current, start, stop)
+        swirls = cloud(flow, start, stop)
+        if bundled:
+            u = np.int32(grid + curls * 34) % side
+            v = np.int32(rows + swirls * 27) % side
+            folds = cloud(eddies, start, stop)[v, u]
+        else:
+            # The original offsets were measured on a 1536-pixel grid,
+            # where rounding down moved the samples back half a pixel.
+            u = (grid + 0.5) / side + (34 * curls - 0.5) / reference
+            v = (rows + 0.5) / side + (27 * swirls - 0.5) / reference
+            folds = displaced(u, v)
+        dust = cloud(dust_field, start, stop)
+        mist = cloud(mist_field, start, stop)
+        x = across - 0.042 * along + 2 + 16 * np.sin(0.022 * along)
+        w = x + 21 * curls + 10 * folds + 3 * dust
+        halo = bell(w, 126)
+        knots = bell(along - 496, 70) + bell(along + 475, 73)
+        dark = 1 - 0.72 * bell(w - 57 + 17 * swirls, 16)
+        density = np.maximum(0.08, 1 + 0.19 * folds + 0.22 * mist + 0.13 * dust)
+        blue = (
+            0.25 * halo
+            + 0.31 * bell(w, 51)
+            + 0.22 * bell(w + swirls * 14 + 106, 27)
+            + 0.21 * bell(w - 97 - 10 * folds, 29)
+        )
+        blue *= density * dark
+        purple = (0.19 + 1.01 * knots) * bell(w + 9 * folds, 36) * np.clip(0.83 + 0.18 * mist, 0, 1.5)
+        purple += 0.46 * bell(w - 69 + swirls * 11, 19) * density * knots
+        filament = bell(w + 12 * swirls + 6 * folds, 9)
+        light = knots * (0.49 * filament + 0.34 * bell(w, 19)) * density
+        light += 0.12 * halo * np.maximum(0, dust)
+        channels = []
+        for dark_sky, gas, violet, hot in [(2, 17, 113, 103), (9, 92, 32, 129), (30, 216, 124, 92)]:
+            color = dark_sky + gas * blue + violet * purple + hot * light
+            color += 0.58 * rng.standard_normal(color.shape, dtype=np.float32)
+            channels.append(np.clip(color, 0, 255).astype("uint8"))
+        return Image.fromarray(np.stack(channels, axis=2))
+
+    if bundled:
+        return render(0, side).resize((size, size), Image.Resampling.BICUBIC)
+    result = Image.new("RGB", (side, side))
+    step = max(1, 512 * 1024 // side)
+    for y in range(0, side, step):
+        result.paste(render(y, min(y + step, side)), (0, y))
+    return result
 
 
-def curve(points):
+def curve(points, steps):
     """A pair is a vertex. Six numbers give two controls and a cubic endpoint."""
     out = []
     for point in points:
@@ -99,8 +150,8 @@ def curve(points):
         else:
             x0, y0 = out[-1]
             x1, y1, x2, y2, x3, y3 = point
-            for i in range(1, 49):
-                t = i / 48
+            for i in range(1, steps + 1):
+                t = i / steps
                 s = 1 - t
                 out.append(
                     (
@@ -111,28 +162,7 @@ def curve(points):
     return out
 
 
-class Drawing:
-    def __init__(self, image, warp=lambda x, y: (x, y)):
-        self.pen = ImageDraw.Draw(image)
-        self.warp = warp
-
-    def pt(self, x, y):
-        u, v = self.warp(x, y)
-        return round(S * u), round(S * v)
-
-    def circle(self, x, y, r, color):
-        self.pen.ellipse([self.pt(x - r, y - r), self.pt(x + r, y + r)], fill=color)
-
-    def fill(self, color, *points):
-        self.pen.polygon([self.pt(x, y) for x, y in curve(points)], fill=color)
-
-    def stroke(self, color, weight, *points):
-        xy = [self.pt(x, y) for x, y in curve(points)]
-        self.pen.line(xy, fill=color, width=round(S * weight), joint="curve")
-        r = S * weight / 2
-        for x, y in [xy[0], xy[-1]]:
-            self.pen.ellipse((x - r, y - r, x + r, y + r), fill=color)
-
+class Pen:
     def star(self, x, y, r, color, ratio=0.77):
         # Four concave sides, with long vertical tips.
         a = r * ratio
@@ -146,11 +176,124 @@ class Drawing:
         )
 
 
+class RasterPen(Pen):
+    def __init__(self, image, warp):
+        self.pen = ImageDraw.Draw(image)
+        self.scale = image.width / 1024
+        self.steps = math.ceil(48 * math.sqrt(image.width / SIZE))
+        self.warp = warp
+
+    def pt(self, x, y):
+        u, v = self.warp(x, y)
+        return round(self.scale * u), round(self.scale * v)
+
+    def circle(self, x, y, r, color):
+        self.pen.ellipse([self.pt(x - r, y - r), self.pt(x + r, y + r)], fill=color)
+
+    def fill(self, color, *points):
+        self.pen.polygon([self.pt(x, y) for x, y in curve(points, self.steps)], fill=color)
+
+    def stroke(self, color, weight, *points):
+        xy = [self.pt(x, y) for x, y in curve(points, self.steps)]
+        self.pen.line(xy, fill=color, width=round(self.scale * weight), joint="curve")
+        r = self.scale * weight / 2
+        for x, y in [xy[0], xy[-1]]:
+            self.pen.ellipse((x - r, y - r, x + r, y + r), fill=color)
+
+
+class SVG:
+    """Self-contained SVG. All coordinates are in the original 1024-unit grid."""
+
+    def __init__(self):
+        self.defs = []
+        self.content = []
+
+    def add(self, element):
+        self.content.append(element)
+
+    def gradient(self, name, color, stops):
+        self.defs.append(f'<radialGradient id="{name}">')
+        for offset, opacity in stops:
+            self.defs.append(f'<stop offset="{offset}" stop-color="{color}" stop-opacity="{opacity}"/>')
+        self.defs.append("</radialGradient>")
+
+    def save(self, path, overlay=()):
+        lines = [
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">',
+            "<title>Seiun · 星雲（せいうん）</title>",
+            "<defs>",
+            *self.defs,
+            "</defs>",
+            *self.content,
+            *overlay,
+            "</svg>",
+            "",
+        ]
+        path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def number(value):
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+class SvgPen(Pen):
+    def __init__(self, svg, warp):
+        self.svg = svg
+        self.warp = warp
+
+    def path(self, points):
+        # All lettering transforms are affine. Transform each control point
+        # directly to keep the original cubic curves at any magnification.
+        commands = []
+        for index, point in enumerate(points):
+            op = "M" if index == 0 else "C" if len(point) == 6 else "L"
+            pairs = zip(point[::2], point[1::2])
+            coords = [number(n) for x, y in pairs for n in self.warp(x, y)]
+            commands.append(op + " ".join(coords))
+        return "".join(commands)
+
+    def circle(self, x, y, r, color):
+        self.svg.add(f'<circle cx="{number(x)}" cy="{number(y)}" r="{number(r)}" fill="{color}"/>')
+
+    def fill(self, color, *points):
+        self.svg.add(f'<path d="{self.path(points)}Z" fill="{color}"/>')
+
+    def stroke(self, color, weight, *points):
+        self.svg.add(
+            f'<path d="{self.path(points)}" fill="none" stroke="{color}" stroke-width="{number(weight)}" stroke-linecap="round" stroke-linejoin="round"/>'
+        )
+
+    def glow(self, x, y, radius, color):
+        # A transformed circle keeps its gradient in renderers that drop
+        # object-bounding-box gradients on very thin ellipses.
+        name = "warm" if color[0] == 255 else "cool"
+        grad = f"url(#{name})"
+        self.circle(x, y, radius, grad)
+        self.svg.add(f'<g transform="translate({x} {y}) scale({radius})">')
+        for angle, length, width in [
+            (0, 1, 0.025),
+            (90, 1, 0.025),
+            (45, 0.54, 0.022),
+            (-45, 0.54, 0.022),
+        ]:
+            fill = grad if abs(angle) == 45 else f"url(#{name}Ray)"
+            self.svg.add(
+                f'<circle r="1" fill="{fill}" transform="rotate({angle}) scale({length} {width})"/>'
+            )
+        self.svg.add("</g>")
+
+
+def drawing(canvas, warp=lambda x, y: (x, y)):
+    if isinstance(canvas, SVG):
+        return SvgPen(canvas, warp)
+    return RasterPen(canvas, warp)
+
+
 def kana(image, char, x, y, size, color=BRONZE):
     def warp(u, v):
         return x + size * u / 100, y + size * v / 100
 
-    d = Drawing(image, warp)
+    d = drawing(image, warp)
 
     def line(*p):
         d.stroke(color, 0.119 * size, *p)
@@ -197,7 +340,7 @@ def lettering(img):
         )
 
     # 星 = 日 over 生.
-    a = Drawing(img, lambda x, y: (338 + x, 213 + y * 0.979))
+    a = drawing(img, lambda x, y: (338 + x, 213 + y * 0.979))
     a.fill(
         INK,
         (50, 0),
@@ -241,7 +384,7 @@ def lettering(img):
     bar(a, 4, 238, 298, 16, 25)
 
     # 雲 = 雨 over 云. Four short strokes flank the downstroke of 雨.
-    b = Drawing(img, lambda x, y: (337 + x, 495 + y))
+    b = drawing(img, lambda x, y: (337 + x, 495 + y))
     bar(b, 36, 9, 247, 14, 19)
     b.fill(
         INK,
@@ -311,34 +454,42 @@ def lettering(img):
 def balloon(img):
     """A single paper-coloured silhouette with a tapered lower-left tail."""
 
-    def mask(inset):
-        out = Image.new("L", img.size)
-        d = Drawing(out)
-        r = 369 - inset
-        d.circle(512, 505, r, 255)
+    def shape(d, inset, color):
+        d.circle(512, 505, 369 - inset, color)
         t = inset
         d.fill(
-            255,
+            color,
             (293 + t, 689),
             (295 + t, 803, 265 + 1.5 * t, 878 - t, 202 + 2.35 * t, 935 - 1.47 * t),
             (302 + 0.68 * t, 925 - 0.85 * t, 387, 869 - 1.69 * t, 451, 783 - 2.25 * t),
         )
-        return out
 
-    gold = Image.new("RGB", (1, SIZE))
-    for y in range(SIZE):
-        t = y / SIZE
-        gold.putpixel((0, y), (255, int(237 - 53 * t), int(177 - 87 * t)))
-    img.paste(gold.resize(img.size), mask=mask(0))
-    img.paste(INK, (0, 0, SIZE, SIZE), mask(12))
-    img.paste(PAPER, (0, 0, SIZE, SIZE), mask(23))
+    if isinstance(img, SVG):
+        d = drawing(img)
+        shape(d, 0, "url(#rim)")
+        shape(d, 12, INK)
+        shape(d, 23, PAPER)
+    else:
+
+        def mask(inset):
+            out = Image.new("L", img.size)
+            shape(drawing(out), inset, 255)
+            return out
+
+        gold = Image.new("RGB", (1, img.width))
+        for y in range(img.width):
+            t = y / img.width
+            gold.putpixel((0, y), (255, int(237 - 53 * t), int(177 - 87 * t)))
+        img.paste(gold.resize(img.size), mask=mask(0))
+        img.paste(INK, (0, 0, img.width, img.width), mask(12))
+        img.paste(PAPER, (0, 0, img.width, img.width), mask(23))
     lettering(img)
 
 
 def stars(img):
     """Pinpricks in the gas and a few warm, four-point stars in the dark sky."""
     rng = random.Random(SEED)
-    d = Drawing(img)
+    d = drawing(img)
     for _ in range(2900):
         x, y = rng.uniform(0, 1024), rng.uniform(0, 1024)
         if abs(x + y - 1024) < rng.gauss(133, 65) and math.hypot(x - 512, y - 505) > 369:
@@ -353,9 +504,11 @@ def stars(img):
 
     # Each flare is a small RGB light map drawn with Python. Add the
     # colours so that the blue gas still shows through the outer glow.
-    def flare(x, y, radius, color):
-        extent = math.ceil(radius * S)
-        pos = (np.arange(-extent, extent + 1, dtype=np.float32)) / (radius * S)
+    def light_map(x, y, radius, color):
+        scale = img.width / 1024
+        x, y = round(x * scale), round(y * scale)
+        extent = math.ceil(radius * scale)
+        pos = (np.arange(-extent, extent + 1, dtype=np.float32)) / (radius * scale)
         a, b = np.abs(pos[None, :]), np.abs(pos[:, None])
         r = np.hypot(a, b)
         glow = 0.4 * np.exp(-5 * r) + 1.35 * np.exp(-12 * r)
@@ -367,8 +520,14 @@ def stars(img):
             )
         glow += 0.52 * np.maximum(0, 1 - 1.8 * r) * np.exp(-np.abs(a - b) * 145)
         light = np.clip(glow[..., None] * np.array(color, np.float32), 0, 255).astype("uint8")
-        box = (x * S - extent, y * S - extent, x * S + extent + 1, y * S + extent + 1)
+        box = (x - extent, y - extent, x + extent + 1, y + extent + 1)
         img.paste(ImageChops.add(img.crop(box), Image.fromarray(light)), box)
+
+    def flare(x, y, radius, color):
+        if isinstance(img, SVG):
+            d.glow(x, y, radius, color)
+        else:
+            light_map(x, y, radius, color)
         d.star(x, y, radius * 0.29, "#fff8da", 0.93)
 
     for x, y, r in [
@@ -409,11 +568,83 @@ def stars(img):
         d.circle(x, y, r * 0.70, "#fff3c1")
 
 
-def draw_icon():
-    image = nebula()
-    stars(image)
-    balloon(image)
-    return image
+def cloud_shapes(svg, sky):
+    """Fit overlapping pools of light to the seeded gas, from broad haze to fine knots."""
+    field = sky.resize((1024, 1024), Image.Resampling.LANCZOS)
+    # Share a small set of radial gradients throughout the drawing.
+    palette = field.quantize(128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    # Median cut undersamples the rare near-white patches in the two knots.
+    rgb_values = palette.getpalette()[: 128 * 3]
+    for luma in range(168, 256, 8):
+        rgb_values.extend((luma, min(255, luma + 15), 255))
+    palette.putpalette(rgb_values)
+    colors = [tuple(rgb_values[i : i + 3]) for i in range(0, len(rgb_values), 3)]
+    stops = [(0, 0.82), (0.24, 0.69), (0.5, 0.35), (0.75, 0.07), (1, 0)]
+    for i, rgb in enumerate(colors):
+        svg.gradient(f"g{i}", "#%02x%02x%02x" % rgb, stops)
+    rng = random.Random(SEED)
+    base = "#02091e"
+    current = Image.new("RGB", field.size, base)
+    svg.add(f'<rect width="1024" height="1024" fill="{base}"/>')
+    for radius, threshold in [(160, 2), (85, 2), (44, 3), (22, 4), (12, 7), (7, 11), (4, 16), (2, 27)]:
+        # At each scale model only the light the larger clouds missed.
+        n = min(1024, round(3200 / radius))
+        target = field.resize((n, n), Image.Resampling.BICUBIC).resize(
+            field.size, Image.Resampling.BICUBIC
+        )
+        # Compensate for the partial opacity at the center of the gradient.
+        richer = Image.blend(current, target, 1.18)
+        ids = richer.quantize(palette=palette, dither=Image.Dither.NONE)
+        axis = np.arange(-radius, radius + 1) / (radius + 0.5)
+        alpha = np.interp(np.hypot(axis, axis[:, None]), *zip(*stops))
+        mask = Image.fromarray(np.rint(255 * alpha).astype("uint8"))
+        step = max(1, round(radius * 0.62))
+        # Skip regions hidden by the balloon or far from the diagonal band.
+        points = [
+            (min(1023, x + rng.randrange(step)), min(1023, y + rng.randrange(step)))
+            for x in range(0, 1024, step)
+            for y in range(0, 1024, step)
+            if 420 - step < x + y < 1630 and (x - 512) ** 2 + (y - 505) ** 2 > (343 - radius) ** 2
+        ]
+        rng.shuffle(points)
+        for x, y in points:
+            r, g, b = current.getpixel((x, y))
+            u, v, w = target.getpixel((x, y))
+            if max(abs(r - u), abs(g - v), abs(b - w)) < threshold:
+                continue
+            i = ids.getpixel((x, y))
+            current.paste(colors[i], (x - radius, y - radius, x + radius + 1, y + radius + 1), mask)
+            svg.add(f'<circle cx="{x + 0.5}" cy="{y + 0.5}" r="{radius + 0.5}" fill="url(#g{i})"/>')
+
+
+def export_vectors(out, sky):
+    """Use the same geometries as the app, inset the mark under round launcher masks."""
+    out.mkdir(parents=True, exist_ok=True)
+    mark = SVG()
+    mark.defs.append(
+        '<linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="1024">'
+        '<stop offset="0" stop-color="#ffedb1"/><stop offset="1" stop-color="#ffb85a"/>'
+        "</linearGradient>"
+    )
+    balloon(mark)
+    mark.save(out / "Seiun-Mark.svg")
+
+    icon = SVG()
+    cloud_shapes(icon, sky)
+    stops = [(0, 1), (0.06, 0.96), (0.12, 0.54), (0.2, 0.26), (0.3, 0.13), (0.6, 0.022), (1, 0)]
+    icon.gradient("warm", "#ffbd57", stops)
+    icon.gradient("cool", "#d3ebff", stops)
+    rays = [(0, 1), (0.25, 0.92), (0.5, 0.48), (0.8, 0.085), (1, 0)]
+    icon.gradient("warmRay", "#ffdb90", rays)
+    icon.gradient("coolRay", "#f1faff", rays)
+    stars(icon)
+    icon.defs.extend(mark.defs)
+    # Keep a separate group so the type and balloon can be edited together.
+    for name, transform in [
+        ("Seiun.svg", ""),
+        ("Seiun-Round.svg", ' transform="translate(512 512) scale(.95) translate(-512 -512)"'),
+    ]:
+        icon.save(out / name, [f'<g id="mark"{transform}>', *mark.content, "</g>"])
 
 
 def save_square(img, path, size):
@@ -423,8 +654,19 @@ def save_square(img, path, size):
     img.save(path, format="PNG")
 
 
-def export(out):
-    master = draw_icon()
+def export(out, *, svg_only=False, size=None):
+    if size is not None and size <= 0:
+        raise ValueError("Size must be positive")
+    master = nebula(max(SIZE, size or SIZE))
+    if size is None:
+        export_vectors(out, master)
+        if svg_only:
+            return
+    stars(master)
+    balloon(master)
+    if size is not None:
+        save_square(master, out / f"Seiun-{size}.png", size)
+        return
     save_square(master, out / "Seiun.png", SIZE)
     catalog = out / "ios/Assets.xcassets"
     save_square(master, catalog / "AppIcon.appiconset/Seiun1024.png", 1024)
@@ -461,8 +703,17 @@ if __name__ == "__main__":
         nargs="?",
         type=Path,
         default=Path("Seiun-Icon"),
-        help="Directory for the master PNG and the iOS and Android assets",
+        help="Output folder (default: Seiun-Icon)",
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--svg",
+        action="store_true",
+        help="Export the scalable icon, round-safe icon and transparent mark only",
+    )
+    mode.add_argument("--size", type=int, metavar="PIXELS", help="Render a single PNG at a custom size")
     args = parser.parse_args()
-    export(args.out)
-    print(f"Saved {args.out / 'Seiun.png'} and the iOS and Android sizes.")
+    if args.size is not None and args.size <= 0:
+        parser.error("Size must be positive")
+    export(args.out, svg_only=args.svg, size=args.size)
+    print(f"Saved artwork in {args.out}")
