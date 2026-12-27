@@ -151,7 +151,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         context.coordinator.load("""
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
         *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
-        #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:2.05;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - 32px);margin:0 auto;user-select:none;-webkit-user-select:none}
+        #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:2.05;white-space:pre-wrap;text-wrap:balance;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - 32px);margin:0 auto;user-select:none;-webkit-user-select:none}
         ruby{ruby-position:over}rt{font-size:0.45em;font-weight:400;color:#c5cad5;user-select:none}span{cursor:pointer}.selected{color:#efba6b;background:rgba(239,186,107,.16);border-radius:3px}
         </style></head><body><div id="subtitle">\(content)</div><script>
         const root=document.getElementById('subtitle');
