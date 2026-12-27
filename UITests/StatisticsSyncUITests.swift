@@ -16,13 +16,19 @@ final class StatisticsSyncUITests: XCTestCase {
         let reset = app.buttons["statistics-day-reset"]
         for _ in 0..<6 { if reset.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(reset.isHittable, app.debugDescription)
-        reset.tap()
-        let hour = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "4:00", "AM")).firstMatch
-        XCTAssertTrue(hour.waitForExistence(timeout: 5), app.debugDescription)
-        hour.tap()
-        XCTAssertTrue(reset.label.contains("4:00") || (reset.value as? String)?.contains("4:00") == true, reset.debugDescription)
+        func selectResetHour(_ time: String) {
+            reset.tap()
+            let hour = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", time, "AM")).firstMatch
+            XCTAssertTrue(hour.waitForExistence(timeout: 5), app.debugDescription)
+            hour.tap()
+            XCTAssertTrue(reset.label.contains(time) || (reset.value as? String)?.contains(time) == true, reset.debugDescription)
+        }
+        selectResetHour("4:00")
         XCTAssertTrue(app.descendants(matching: .any)["statistics-time-zone"].exists)
         capture(app, "statistics-streak-settings")
+        // The fixture uses a 3 AM day boundary. Between 3 and 4 AM a 4 AM
+        // reset correctly makes Trends end on the preceding reading day.
+        selectResetHour("3:00")
         let history = app.staticTexts["Retained reading history"].firstMatch
         for _ in 0..<12 { if history.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(history.isHittable, app.debugDescription)

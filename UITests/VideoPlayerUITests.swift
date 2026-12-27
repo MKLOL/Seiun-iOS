@@ -74,20 +74,25 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(wait { play.label == "Pause" })
         app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
         XCTAssertTrue(wait { play.label == "Play" })
-        let slider = app.sliders["Video position"]
+        let clock = app.staticTexts["video-time"]
         let original = surface.frame
-        for fraction in [0.06, 0.46, 0.06, 0.46, 0.06] {
-            slider.adjust(toNormalizedSliderPosition: CGFloat(fraction))
+        // Slider drag positions vary with the device width. Use exact transport
+        // steps here and verify both the timestamp and the decoded picture.
+        for target in [0, 10, 0, 10, 0] {
+            let action = app.buttons[target == 0 ? "Back 10 seconds" : "Forward 10 seconds"]
+            XCTAssertTrue(wait { action.isHittable })
+            action.tap()
+            let expected = target == 0 ? "0:00" : "0:10"
             var x: Double?
             let correct = wait(6) {
+                guard clock.label == expected, play.label == "Play" else { return false }
                 x = self.penguinPosition(surface)
                 guard let x else { return false }
-                return fraction < 0.2 ? x < 0.40 : x > 0.60
+                return target == 0 ? x < 0.40 : x > 0.60
             }
-            let clock = app.staticTexts["video-time"].label
-            print("Welcome paused at", clock, "penguin x", x as Any)
+            print("Welcome paused at", clock.label, "penguin x", x as Any)
             if !correct { capture(app, "welcome-stale-paused-picture") }
-            XCTAssertTrue(correct, "Seek to \(fraction) at \(clock) left penguin at \(String(describing: x))")
+            XCTAssertTrue(correct, "Seek to \(expected) at \(clock.label) left penguin at \(String(describing: x))")
             XCTAssertEqual(play.label, "Play")
             assertSamePictureFrame(surface, original, "after pausing and seeking")
         }
