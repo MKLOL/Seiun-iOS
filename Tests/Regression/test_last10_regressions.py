@@ -433,8 +433,8 @@ precondition(!nan.isEmpty)
 let sane = appleSecondsToRfc3339(800_000_000.0)
 precondition(sane.hasPrefix("2026-"), sane)
 """
-            # SyncCore's only non-stdlib dependency is BookMetadata (three fields used).
-            stub = "struct BookMetadata { var title: String?; var folder: String?; var syncId: String? }\n"
+            # Minimal local metadata for the standalone SyncCore harness.
+            stub = "struct BookMetadata { var title: String?; var folder: String?; var syncId: String?; var isLocalSample = false }\n"
             with tempfile.TemporaryDirectory() as tmp:
                 script = Path(tmp) / "main.swift"
                 script.write_text(stub + core + assertions, encoding="utf-8")
@@ -1039,7 +1039,11 @@ assertEqual(
         self.assertIn("showActionButtons: config.showActionButtons", cache)
         self.assertIn("showActionButtons: !canTranslate || userConfig.mangaShowActionButtons", view_model)
         self.assertIn("showActionButtons: Bool = true", html)
-        self.assertIn("let actionButtons = showActionButtons ? actionButtonsHtml(showTranslation: showTranslationButton) : \"\"", html)
+        # The welcome manga's offline lesson remains available with the toolbar hidden.
+        self.assertIn("let lesson = welcomeManga && page.textBoxes.contains", html)
+        self.assertIn("let actionButtons = (showActionButtons || lesson) ? actionButtonsHtml(", html)
+        self.assertIn("showTranslation: showTranslationButton && !welcomeManga", html)
+        self.assertIn("showCopy: showActionButtons, lesson: lesson", html)
         self.assertIn("\\(actionButtons)", html)
 
     def test_docs_do_not_reference_removed_eink_mode(self):

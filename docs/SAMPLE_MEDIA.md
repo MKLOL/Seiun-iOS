@@ -40,6 +40,11 @@ Before release, check on-device transcription, word taps in both players and vid
 
 ## Manga
 
+The **Seiun Welcome** manga appears in Books even when the reader skips the tutorial.
+On a fresh simulator, run `BookshelfNavigationUITests/testAutomaticWelcomeLibrariesAndMangaDeletion`
+with `TEST_RUNNER_HOSHI_TEST_FRESH_LIBRARY=1` to check all three entries without playback.
+The test opens the manga, verifies resume, deletes it and checks again after relaunch.
+
 The current example uses the bundled Seiun Welcome archive and glossary. See
 [the bubble settings](SAMPLE_MANGA.md). Replacing the manga requires updating the dataset,
 preview, glossary, per-bubble entries and tutorial copy together.

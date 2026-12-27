@@ -22,7 +22,7 @@ final class FirstLaunchSetup {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        // Returning readers keep their existing shelf. They can replay the tutorial in Settings.
+        // Returning readers can replay the tutorial in Settings without seeing setup again.
         isPresented = !defaults.bool(forKey: Self.finishedKey) && !defaults.bool(forKey: "firstLaunchSetup.hasLaunched")
     }
 
@@ -40,6 +40,13 @@ final class FirstLaunchSetup {
 
     func didDismissSheet() {
         isWaitingForSheetDismissal = false
+    }
+
+    /// Registration outlives the book, including copies deleted before automatic setup.
+    /// Share the explicit install's lock, but never present a reader from this path.
+    func addWelcomeIfNeeded() async -> Bool {
+        guard !isBlockingPresentation, WelcomeManga.registeredID == nil else { return false }
+        return await openSample() != nil
     }
 
     func openSample() async -> BookMetadata? {
@@ -80,12 +87,6 @@ final class FirstLaunchSetup {
         defer { try? FileManager.default.removeItem(at: work) }
         let comic = work.appendingPathComponent("Seiun Welcome.cbz")
         try manga.write(to: comic)
-        let book: BookMetadata
-        if registerTutorial, NSDataAsset(name: "SeiunWelcome")?.data == manga {
-            book = try await MokuroImportWorker.shared.installWelcomeManga(from: comic, books: books)
-        } else {
-            book = try await MokuroImportWorker.shared.importBundle(from: comic, booksDirectory: books)
-        }
         let destination = dictionaries.appendingPathComponent(glossaryTitle, isDirectory: true)
         // Preserve any dictionary the reader already keeps under this name.
         if !FileManager.default.fileExists(atPath: destination.path) {
@@ -93,7 +94,11 @@ final class FirstLaunchSetup {
             try glossary.write(to: archive)
             _ = try DictionaryDownloads.importArchive(at: archive, to: dictionaries)
         }
-        return book
+        // Publish and register last, so a failed glossary import can retry next time.
+        if registerTutorial, NSDataAsset(name: "SeiunWelcome")?.data == manga {
+            return try await MokuroImportWorker.shared.installWelcomeManga(from: comic, books: books)
+        }
+        return try await MokuroImportWorker.shared.importBundle(from: comic, booksDirectory: books)
     }
 }
 
@@ -102,9 +107,7 @@ private extension MokuroImportWorker {
     // Replays reuse the verified tutorial, or install it alongside that copy.
     func installWelcomeManga(from url: URL, books: URL) throws -> BookMetadata {
         try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        let book = try MokuroImporter.importBundle(from: url, booksDirectory: books) { existing, root in
-            WelcomeManga.matches(id: existing.id, root: root)
-        }
+        let book = try MokuroImporter.importBundle(from: url, booksDirectory: books, bundledWelcome: true)
         if let folder = book.folder, book.id != WelcomeManga.registeredID {
             WelcomeManga.register(id: book.id, root: books.appendingPathComponent(folder))
         }

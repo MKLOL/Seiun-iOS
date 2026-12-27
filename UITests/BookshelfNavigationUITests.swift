@@ -300,6 +300,76 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
     }
 
+    /// Run on a clean simulator with TEST_RUNNER_HOSHI_TEST_FRESH_LIBRARY=1.
+    /// This checks the bundled media without ever starting playback.
+    @MainActor func testAutomaticWelcomeLibrariesAndMangaDeletion() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HOSHI_TEST_FRESH_LIBRARY"] == "1")
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING_TUTORIAL"] = "1"
+        app.launchArguments = ["-suiManga.tutorial.completed", "NO", "-firstLaunchSetup.hasLaunched", "NO",
+                               "-audioEnableAutoplay", "NO"]
+        app.launch()
+        let dictionaries = app.buttons["dictionary-setup-continue"]
+        XCTAssertTrue(dictionaries.waitForExistence(timeout: 20))
+        if !dictionaries.isHittable { app.swipeUp() }
+        dictionaries.tap()
+        let skip = app.buttons["Go to my library"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 10))
+        if !skip.isHittable { app.swipeUp() }
+        skip.tap()
+
+        let books = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'manga-book-' AND label CONTAINS 'Seiun Welcome'"))
+        let cover = books.firstMatch
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        XCTAssertEqual(books.count, 1)
+        XCTAssertFalse(app.buttons["manga-back"].exists)
+        capture(app, "automatic-books")
+        app.waitForHoshiTab("Podcasts").tap()
+        XCTAssertTrue(app.staticTexts["Welcome to Seiun"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["podcast-play-pause"].exists)
+        capture(app, "automatic-podcasts")
+        app.waitForHoshiTab("Video").tap()
+        let movie = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-row-' AND label CONTAINS 'Welcome to Seiun'")).firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 10))
+        XCTAssertTrue(movie.label.contains("Japanese subtitles"))
+        XCTAssertFalse(app.buttons["video-play-pause"].exists)
+        capture(app, "automatic-video")
+        app.waitForHoshiTab("Books").tap()
+        XCTAssertTrue(cover.waitForExistence(timeout: 5))
+        cover.tap()
+        let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "こんにちは")).firstMatch
+        XCTAssertTrue(greeting.waitForExistence(timeout: 15))
+        app.webViews.firstMatch.swipeRight()
+        let pageTwo = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "お忘れなく")).firstMatch
+        XCTAssertTrue(pageTwo.waitForExistence(timeout: 10))
+        let back = app.buttons["manga-back"]
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launchArguments = ["-suiManga.tutorial.completed", "YES", "-audioEnableAutoplay", "NO"]
+        app.launch()
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        XCTAssertEqual(books.count, 1)
+        cover.tap()
+        XCTAssertTrue(pageTwo.waitForExistence(timeout: 10), "Opening the automatic copy should resume.")
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        cover.press(forDuration: 1)
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(cover.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["No Books"].waitForExistence(timeout: 10))
+        XCTAssertFalse(cover.waitForExistence(timeout: 2))
+        capture(app, "automatic-deleted")
+    }
+
     @MainActor func testBooksOpensThreePageWelcomeWithoutSetup() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -308,17 +378,8 @@ extension BookshelfNavigationUITests {
         app.launch()
         let add = app.buttons["bookshelf-add-manga"]
         XCTAssertTrue(add.waitForExistence(timeout: 15))
-        let sample = app.buttons["bookshelf-welcome-manga"].firstMatch
         let back = app.buttons["manga-back"]
         let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "こんにちは")).firstMatch
-        if app.staticTexts["No Books"].exists {
-            XCTAssertTrue(sample.isHittable)
-            capture(app, "welcome-empty-books")
-            sample.tap()
-            XCTAssertTrue(greeting.waitForExistence(timeout: 15))
-            back.tap()
-            XCTAssertTrue(back.waitForNonExistence(timeout: 5))
-        }
         add.tap()
         let menuSample = app.buttons["Seiun Welcome · 3 pages"]
         XCTAssertTrue(menuSample.waitForExistence(timeout: 5))

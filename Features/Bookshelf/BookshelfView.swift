@@ -73,8 +73,6 @@ struct BookshelfView: View {
                                 Label("No Books", systemImage: "books.vertical")
                             } description: {
                                 Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a link to a ZIP or CBZ.")
-                            } actions: {
-                                welcomeMangaButton.buttonStyle(.borderedProminent)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 160)
@@ -110,6 +108,11 @@ struct BookshelfView: View {
                     }
                     .onAppear {
                         viewModel.loadBooks()
+                    }
+                    .task(id: FirstLaunchSetup.shared.isBlockingPresentation) {
+                        if await FirstLaunchSetup.shared.addWelcomeIfNeeded() {
+                            viewModel.loadBooks()
+                        }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .hoshiLibraryChanged)) { _ in
                         // A downloaded manga moves from Not downloaded onto its shelf.

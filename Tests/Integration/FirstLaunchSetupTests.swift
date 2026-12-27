@@ -78,6 +78,50 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         }
     }
 
+    @MainActor func testWelcomeIsLocalAndDoesNotReplaceAnOrdinaryImportOrReturnAfterDeletion() async throws {
+        let defaults = UserDefaults.standard
+        let key = "seiun.welcomeManga.installation"
+        let prior = defaults.object(forKey: key)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.set(prior, forKey: key)
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let manga = try XCTUnwrap(NSDataAsset(name: "SeiunWelcome")?.data)
+        let glossary = try XCTUnwrap(NSDataAsset(name: "SeiunWelcomeGlossary")?.data)
+        let books = temp.appendingPathComponent("Books")
+        let dictionaries = temp.appendingPathComponent("Dictionaries/Term")
+        func install() async throws -> BookMetadata {
+            try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
+                                            dictionaries: dictionaries, registerTutorial: true)
+        }
+        let sample = try await install()
+        let root = books.appendingPathComponent(try XCTUnwrap(sample.folder))
+        XCTAssertEqual(sample.lastAccess, .distantPast)
+        let stored = try XCTUnwrap(BookStorage.loadMetadata(root: root))
+        XCTAssertNil(syncId(for: stored), "No book, bookmark, or deletion should be sent to Book Sync.")
+        let source = temp.appendingPathComponent("Seiun Welcome.cbz")
+        try manga.write(to: source)
+        let other = try await MokuroImportWorker.shared.importBundle(from: source, booksDirectory: books)
+        XCTAssertEqual(sample.title, other.title)
+        XCTAssertNotEqual(sample.id, other.id)
+        XCTAssertEqual(syncId(for: other), deriveSyncId(other.title))
+        var legacy = stored
+        legacy.isBundledSample = nil
+        legacy.syncId = deriveSyncId(legacy.title)
+        XCTAssertNil(syncId(for: legacy))
+        let replay = try await install()
+        XCTAssertEqual(replay.id, sample.id)
+        try FileManager.default.removeItem(at: root)
+        XCTAssertEqual(WelcomeManga.registeredID, sample.id)
+        let added = await FirstLaunchSetup().addWelcomeIfNeeded()
+        XCTAssertFalse(added)
+        let restored = try await install()
+        XCTAssertNotEqual(restored.id, sample.id)
+        XCTAssertNotEqual(restored.id, other.id)
+        XCTAssertNil(syncId(for: restored))
+    }
+
     @MainActor func testBundledTutorialImportsThreeSelectablePagesAndOfflineGlossary() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }

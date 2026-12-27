@@ -77,7 +77,8 @@ nonisolated func deriveSyncId(_ title: String?, folderName: String?) -> String? 
 
 /// Returns the stable sync id for a metadata record, backfilling legacy records from title+folder.
 nonisolated func syncId(for metadata: BookMetadata) -> String? {
-    metadata.syncId ?? deriveSyncId(metadata.title, folderName: metadata.folder)
+    guard !metadata.isLocalSample else { return nil }
+    return metadata.syncId ?? deriveSyncId(metadata.title, folderName: metadata.folder)
 }
 
 /// A lone persisted ID remains authoritative. When multiple books hold the same old

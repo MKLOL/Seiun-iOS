@@ -36,6 +36,13 @@ nonisolated struct BookMetadata: Codable, Identifiable, Hashable, Sendable {
     /// Stable HTTP-sync key for this local book. Optional for legacy metadata; sync backfills it
     /// from title + folder so duplicate/sanitized-colliding manga volumes do not share one key.
     var syncId: String?
+    /// Local starter content has no Book Sync payload, bookmark or deletion to send.
+    var isBundledSample: Bool?
+
+    // Earlier tutorial installs only recorded the UUID on this device.
+    var isLocalSample: Bool {
+        isBundledSample == true || (title == "Seiun Welcome" && id == WelcomeManga.registeredID)
+    }
 
     init(id: UUID = UUID(), title: String?, cover: String?, folder: String?, lastAccess: Date,
          contentType: ContentType? = nil, importedAt: String? = nil, syncId: String? = nil) {

@@ -27,6 +27,29 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         return book
     }
 
+    @MainActor func testBundledMangaBookmarkStaysLocalEvenWhenAReaderImportsTheSameTitle() async throws {
+        let (directory, _) = try fixture()
+        let kv = BookmarkRaceKV()
+        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let title = "Seiun Welcome"
+        var sample = BookMetadata(title: title, cover: nil, folder: "Seiun Welcome (Sample)",
+                                  lastAccess: .now, contentType: .mokuro)
+        sample.isBundledSample = true
+        let own = BookMetadata(title: title, cover: nil, folder: title, lastAccess: .now, contentType: .mokuro)
+        for book in [sample, own] {
+            let root = directory.appendingPathComponent(try XCTUnwrap(book.folder))
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try BookStorage.save(book, inside: root, as: FileNames.metadata)
+            try save(book.id == sample.id ? 2 : 1, book: book, directory: directory)
+        }
+        exchange.queueBookmark(book: sample)
+        XCTAssertFalse(exchange.hasPending)
+        _ = try await exchange.publishMaps(transport: kv, scope: "account")
+        let uploaded = try await kv.uploadedEntries()
+        XCTAssertEqual(uploaded.count, 1)
+        XCTAssertEqual(uploaded[try XCTUnwrap(deriveSyncId(title))]?.value?.chapterIndex, 1)
+    }
+
     @MainActor func testLegacyCollisionFiltersPendingAndCachedShardsBeforeShelfLoadAndAfterRestart() async throws {
         let (directory, other) = try fixture(), kv = BookmarkRaceKV()
         let journals = directory.appendingPathComponent(".journals")
