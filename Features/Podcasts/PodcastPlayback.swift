@@ -53,9 +53,9 @@ import Observation
     }
     func play(_ episode: PodcastEpisode) { load(episode, original: false, autoplay: true) }
     /// Opening a transcript prepares its saved original position without starting sound.
-    func prepareOriginal(_ episode: PodcastEpisode) {
+    func prepareOriginal(_ episode: PodcastEpisode, transcriptDuration: Double? = nil) {
         guard !isCurrent(episode, account: store.account, original: true) || error != nil else { return }
-        load(episode, original: true, autoplay: false)
+        load(episode, original: true, autoplay: false, transcriptDuration: transcriptDuration)
     }
     func playOriginal(_ episode: PodcastEpisode, from seconds: Double) {
         prepareOriginal(episode)
@@ -69,7 +69,7 @@ import Observation
         guard isCurrent(episode, account: store.account, original: true), error == nil else { return }
         if !playing { toggle() }
     }
-    private func load(_ episode: PodcastEpisode, original: Bool, autoplay: Bool) {
+    private func load(_ episode: PodcastEpisode, original: Bool, autoplay: Bool, transcriptDuration: Double? = nil) {
         guard store.enabled, let account = store.account,
               let url = store.audioURL(account: account, id: episode.id, original: original),
               store.hasMedia(episode.id, original: original) else {
@@ -87,7 +87,9 @@ import Observation
         let player = AVPlayer(playerItem: item)
         player.isMuted = VideoDefaults.isTestRun // simulators play through the Mac's speakers
         self.player = player
-        duration = max(0, original ? (store.transcript(episode.id)?.duration ?? Double(episode.durationSeconds)) : (episode.lessonDurationSeconds ?? 0))
+        // Reuse the transcript already decoded by the reader. Opening the controls
+        // independently can fall back to the recording metadata until AVPlayer is ready.
+        duration = max(0, original ? (transcriptDuration ?? Double(episode.durationSeconds)) : (episode.lessonDurationSeconds ?? 0))
         let saved = store.position(account: account, id: episode.id, original: original)
         position = saved < 0 || (duration > 0 && saved >= duration - 1) ? 0 : saved
         observer = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in

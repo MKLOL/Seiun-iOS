@@ -96,7 +96,10 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         let store = PodcastStore(files: files, configuration: { config })
         let playback = PodcastPlayback(store: store)
         defer { playback.stop() }
-        playback.prepareOriginal(episode)
+        // The open reader already has its validated timeline. Preparing playback
+        // must reuse it without reading the duration from disk again.
+        playback.prepareOriginal(episode, transcriptDuration: 59.75)
+        XCTAssertEqual(playback.duration, 59.75)
         XCTAssertNil(playback.error)
         XCTAssertTrue(playback.original)
         XCTAssertFalse(playback.playing)

@@ -48,39 +48,47 @@ import Foundation
         guard let url, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return false }
         return size > 0
     }
-    func isTranscriptDownloaded(account: String, id: String) -> Bool {
+    private func completedTranscript(account: String, id: String) -> (url: URL, stamp: TranscriptStamp)? {
         guard nonempty(originalAudio(account: account, id: id)), let url = transcript(account: account, id: id),
               let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? Int, size > 0, size <= PodcastTranscript.maximumBytes,
-              let modified = attributes[.modificationDate] as? Date else { return false }
+              let modified = attributes[.modificationDate] as? Date else { return nil }
         let stamp = TranscriptStamp(modified: modified, size: size, inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0)
-        if let cached = transcriptAvailability[url], cached.stamp == stamp { return cached.valid }
-        let valid = (try? transcriptData(at: url, id: id)) != nil
-        transcriptAvailability[url] = (stamp, valid)
-        return valid
+        return (url, stamp)
+    }
+    func isTranscriptDownloaded(account: String, id: String) -> Bool {
+        guard let file = completedTranscript(account: account, id: id) else { return false }
+        if let cached = transcriptAvailability[file.url], cached.stamp == file.stamp { return cached.valid }
+        return loadTranscript(file, id: id) != nil
     }
     func hasSavedMedia(account: String, id: String) -> Bool {
         isDownloaded(account: account, id: id) || isTranscriptDownloaded(account: account, id: id)
     }
-    private func transcriptData(at url: URL?, id: String) throws -> Data {
+    private func readTranscript(at url: URL?, id: String) throws -> (data: Data, document: PodcastTranscript) {
         guard let url, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               size > 0, size <= PodcastTranscript.maximumBytes else {
             throw PodcastHTTPError(status: 0, message: "The podcast transcript is empty or too large.")
         }
         let data = try Data(contentsOf: url)
-        guard PodcastTranscript.parse(data: data, episodeID: id) != nil else {
+        guard let document = PodcastTranscript.parse(data: data, episodeID: id) else {
             throw PodcastHTTPError(status: 0, message: "The podcast transcript is invalid. Try downloading it again.")
         }
-        return data
+        return (data, document)
     }
     func loadTranscript(account: String, id: String) -> PodcastTranscript? {
-        guard isTranscriptDownloaded(account: account, id: id),
-              let data = try? transcriptData(at: transcript(account: account, id: id), id: id) else { return nil }
-        return PodcastTranscript.parse(data: data, episodeID: id)
+        guard let file = completedTranscript(account: account, id: id) else { return nil }
+        return loadTranscript(file, id: id)
+    }
+    /// Retain just the availability stamp for the shelf. The open reader receives
+    /// the same document we decoded to validate this download.
+    private func loadTranscript(_ file: (url: URL, stamp: TranscriptStamp), id: String) -> PodcastTranscript? {
+        let document = try? readTranscript(at: file.url, id: id).document
+        transcriptAvailability[file.url] = (file.stamp, document != nil)
+        return document
     }
     /// Validate and persist the small half before requesting the original recording.
     func stageTranscript(_ staged: URL, account: String, id: String) throws {
-        let data = try transcriptData(at: staged, id: id)
+        let data = try readTranscript(at: staged, id: id).data
         _ = try directory(account)
         guard let destination = pendingTranscript(account: account, id: id) else { throw CocoaError(.fileReadInvalidFileName) }
         try data.write(to: destination, options: .atomic)
@@ -89,7 +97,7 @@ import Foundation
     /// make the UI advertise a transcript whose original audio is not present.
     func installAudio(_ staged: URL, account: String, id: String, original: Bool = false) throws {
         _ = try directory(account)
-        let text = original ? try transcriptData(at: pendingTranscript(account: account, id: id), id: id) : nil
+        let text = original ? try readTranscript(at: pendingTranscript(account: account, id: id), id: id).data : nil
         guard let destination = original ? originalAudio(account: account, id: id) : audio(account: account, id: id) else {
             throw CocoaError(.fileReadInvalidFileName)
         }

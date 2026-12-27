@@ -80,7 +80,7 @@ struct PodcastTranscriptView: View {
             guard store.enabled else { transcript = nil; loaded = true; return }
             transcript = store.transcript(episode.id)
             loaded = true
-            if transcript != nil { playback.prepareOriginal(episode) }
+            if let transcript { playback.prepareOriginal(episode, transcriptDuration: transcript.duration) }
         }
         .onChange(of: store.enabled) { _, enabled in if !enabled { lookup.dismiss(); transcript = nil; dismiss() } }
         .onDisappear { dismissLookup() }
