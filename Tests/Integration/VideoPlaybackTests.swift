@@ -1855,6 +1855,7 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
             delayNextWrite = false
             try await Task.sleep(for: .milliseconds(150))
         }
+        if revoked { throw HttpSyncError("Unauthorized", statusCode: 401) }
         let etag = "sha256:" + ContentHash.data(body)
         etags[key] = etag
         if keepsBodies { bodies[key] = body }
@@ -1956,6 +1957,25 @@ nonisolated final class VideoPositionSyncTests: XCTestCase {
         let reads = await kv.readCount
         XCTAssertFalse(failures.isEmpty)
         XCTAssertEqual(reads, 1)
+    }
+
+    @MainActor func testRevokedPauseFlushStopsQueuedWritesAndKeepsPositionForReconnect() async throws {
+        let account = Account(), kv = MemoryVideoKV(), config = try XCTUnwrap(account.current)
+        let sync = VideoProgressSync(connection: { account.current }, transport: { _ in kv }, onUnauthorized: {
+            XCTAssertEqual($0, config)
+            account.current = nil
+        })
+        let library = VideoLibraryStore(directory: try folder(), progressSync: sync)
+        library.savePosition(42, duration: 200, id: id)
+        await kv.revokeAccess()
+        let pause = try XCTUnwrap(sync.flush(library, id: id))
+        let background = try XCTUnwrap(sync.flush(library, id: id))
+        await pause.value
+        await background.value
+        let writes = await kv.writeCount
+        XCTAssertEqual(writes, 1)
+        XCTAssertNil(sync.config)
+        XCTAssertEqual(library.progressJournal.pending[config.account]?[id]?.positionMs, 42000)
     }
 
     @MainActor func testFirstOpenUsesNewestValidRemoteWithoutEchoAndCachesIt() async throws {

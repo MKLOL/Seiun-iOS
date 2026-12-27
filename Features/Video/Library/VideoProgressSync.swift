@@ -29,6 +29,7 @@ nonisolated struct VideoProgressJournal: Codable {
 @MainActor final class VideoProgressSync {
     private let connection: @MainActor () -> HttpSyncConfig?
     private let transport: @MainActor (HttpSyncConfig) -> any HttpSyncKvTransport
+    private let onUnauthorized: @MainActor (HttpSyncConfig) -> Void
     private var uploads: [String: Task<Void, Error>] = [:]
     private var pollTask: Task<Void, Never>?
     private var cached: [String: (etag: String, point: VideoProgress?)] = [:]
@@ -37,9 +38,13 @@ nonisolated struct VideoProgressJournal: Codable {
     init(connection: @escaping @MainActor () -> HttpSyncConfig? = { nil },
          transport: @escaping @MainActor (HttpSyncConfig) -> any HttpSyncKvTransport = {
              HttpSyncKvClient(baseURL: $0.baseURL, bearerToken: $0.token)
+         },
+         onUnauthorized: @escaping @MainActor (HttpSyncConfig) -> Void = {
+             HttpSyncSettingsStore.shared.rejectIfUnauthorized(401, for: $0)
          }) {
         self.connection = connection
         self.transport = transport
+        self.onUnauthorized = onUnauthorized
     }
 
     var config: HttpSyncConfig? {
@@ -141,19 +146,19 @@ nonisolated struct VideoProgressJournal: Codable {
             }
         } catch {
             if Task.isCancelled || self.config != config { return [] }
-            HttpSyncSettingsStore.shared.rejectIfUnauthorized((error as? HttpSyncError)?.statusCode, for: config)
+            if (error as? HttpSyncError)?.statusCode == 401 { onUnauthorized(config) }
             failed = true
         }
         return failed ? ["Could not sync video playback positions."] : []
     }
 
-    func flush(_ library: VideoLibraryStore, id: String) {
-        guard let config, library.progressJournal.pending[config.account]?[id] != nil else { return }
+    @discardableResult func flush(_ library: VideoLibraryStore, id: String) -> Task<Void, Never>? {
+        guard let config, library.progressJournal.pending[config.account]?[id] != nil else { return nil }
         var lease = UIBackgroundTaskIdentifier.invalid
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save video position") {
             if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
         }
-        Task {
+        return Task {
             defer { if lease != .invalid { UIApplication.shared.endBackgroundTask(lease) } }
             // Failed uploads remain in the library snapshot for a later foreground sync.
             try? await upload(library, id: id, config: config)
@@ -173,7 +178,15 @@ nonisolated struct VideoProgressJournal: Codable {
             defer { uploads[key] = nil }
             guard self.config == config else { return }
             let body = try JSONEncoder().encode(point)
-            let reply = try await transport(config).put(key: key, contentType: "application/json", body: body)
+            let reply: HttpSyncKvWriteResponse
+            do {
+                reply = try await transport(config).put(key: key, contentType: "application/json", body: body)
+            } catch let error as HttpSyncError where error.statusCode == 401 {
+                // Pause and background saves bypass reconcile. Disconnect before
+                // the next queued checkpoint wakes up and retries the same token.
+                if self.config == config { onUnauthorized(config) }
+                throw error
+            }
             guard reply.key == key, reply.size == body.count, let etag = reply.etag, etag == "sha256:" + ContentHash.data(body) else {
                 throw VideoTransferError.invalid
             }
