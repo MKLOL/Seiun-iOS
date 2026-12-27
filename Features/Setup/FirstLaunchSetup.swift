@@ -47,7 +47,8 @@ final class FirstLaunchSetup {
     func addWelcomeIfNeeded(restoredIDs: Set<UUID> = []) async -> Bool {
         guard !isBlockingPresentation else { return false }
         if let registered = WelcomeManga.registeredID {
-            guard !restoredIDs.isEmpty, !restoredIDs.contains(registered) else { return false }
+            guard !restoredIDs.isEmpty,
+                  !restoredIDs.contains(registered) || WelcomeManga.needsUpgrade else { return false }
         }
         return await openSample(recoverOnly: !restoredIDs.isEmpty) != nil
     }
@@ -113,7 +114,7 @@ private extension MokuroImportWorker {
         try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
         let book = try MokuroImporter.importBundle(from: url, booksDirectory: books,
                                                   mode: recoverOnly ? .recoverWelcome : .welcome)
-        if let folder = book.folder, book.id != WelcomeManga.registeredID {
+        if let folder = book.folder, book.id != WelcomeManga.registeredID || WelcomeManga.needsUpgrade {
             WelcomeManga.register(id: book.id, root: books.appendingPathComponent(folder))
         }
         return book
@@ -134,10 +135,12 @@ nonisolated enum WelcomeManga {
     )
 
     private static let key = "seiun.welcomeManga.installation"
+    private static let artworkRevision = 2
 
     private struct Installation: Codable {
         let id: UUID
         let digests: [Data]
+        let revision: Int? // The original 1440 × 2080 edition had no revision.
         // Before the on-disk flag, only this device knew which book was local.
         // Keep that first ID when a replay or Books restore changes the current one.
         let originalID: UUID?
@@ -177,13 +180,18 @@ nonisolated enum WelcomeManga {
     static func register(id: UUID, root: URL, defaults: UserDefaults = .standard) {
         let previous = receipt(defaults, key: key)
         guard let digests = digests(root: root),
-              let data = try? JSONEncoder().encode(Installation(id: id, digests: digests,
+              let data = try? JSONEncoder().encode(Installation(id: id, digests: digests, revision: artworkRevision,
                                                                originalID: previous?.originalID ?? previous?.id ?? id)) else { return }
         defaults.set(data, forKey: key)
     }
 
     static var registeredID: UUID? {
         receipt(.standard, key: key)?.id
+    }
+
+    static var needsUpgrade: Bool {
+        guard let saved = receipt(.standard, key: key) else { return false }
+        return (saved.revision ?? 1) < artworkRevision
     }
 
     static func matches(id: UUID, root: URL, defaults: UserDefaults = .standard) -> Bool {

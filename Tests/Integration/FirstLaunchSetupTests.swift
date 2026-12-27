@@ -122,6 +122,70 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         XCTAssertNil(syncId(for: restored))
     }
 
+    @MainActor func testWelcomeArtworkUpgradePreservesTheBookAndSkipsEditedOrDeletedSamples() async throws {
+        let defaults = UserDefaults.standard
+        let key = "seiun.welcomeManga.installation"
+        let prior = defaults.object(forKey: key)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.set(prior, forKey: key)
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let manga = try XCTUnwrap(NSDataAsset(name: "SeiunWelcome")?.data)
+        let glossary = try XCTUnwrap(NSDataAsset(name: "SeiunWelcomeGlossary")?.data)
+        let books = temp.appendingPathComponent("Books")
+        func install(recoverOnly: Bool) async throws -> BookMetadata {
+            try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
+                                            dictionaries: temp.appendingPathComponent("Term"),
+                                            registerTutorial: true, recoverOnly: recoverOnly)
+        }
+        let sample = try await install(recoverOnly: false)
+        let root = books.appendingPathComponent(try XCTUnwrap(sample.folder))
+        let bookmark = Bookmark(chapterIndex: 1, progress: 0.5, characterCount: 3, lastModified: nil)
+        try BookStorage.save(bookmark, inside: root, as: FileNames.bookmark)
+        let pages = (1...3).map { root.appendingPathComponent("images/page-\($0).jpg") }
+        let current = try pages.map { try Data(contentsOf: $0) }
+        let text = root.appendingPathComponent(FileNames.mokuro)
+        func makeLegacyCopy() throws {
+            // Model an earlier set of scans and text without shipping two editions.
+            for (file, bytes) in zip(pages, current) {
+                try (bytes + Data([0])).write(to: file)
+            }
+            try Data(#"{"revision":1}"#.utf8).write(to: text)
+            WelcomeManga.register(id: sample.id, root: root)
+            let receipt = try XCTUnwrap(defaults.data(forKey: key))
+            var old = try XCTUnwrap(JSONSerialization.jsonObject(with: receipt) as? [String: Any])
+            old.removeValue(forKey: "revision")
+            defaults.set(try JSONSerialization.data(withJSONObject: old), forKey: key)
+            XCTAssertTrue(WelcomeManga.needsUpgrade)
+        }
+        for recovery in [true, false] {
+            try makeLegacyCopy()
+            let upgraded = try await install(recoverOnly: recovery)
+            XCTAssertEqual(upgraded.id, sample.id)
+            XCTAssertEqual(upgraded.folder, sample.folder)
+            XCTAssertEqual(BookStorage.loadBookmark(root: root), bookmark)
+            XCTAssertEqual(try pages.map { try Data(contentsOf: $0) }, current)
+            XCTAssertEqual(try JSONDecoder().decode(RawMokuro.self, from: Data(contentsOf: text)).pages.count, 3)
+            XCTAssertTrue(WelcomeManga.matches(id: sample.id, root: root))
+            XCTAssertFalse(WelcomeManga.needsUpgrade)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: books.path).count, 1)
+        }
+
+        try makeLegacyCopy()
+        try Data("edited".utf8).write(to: pages[0])
+        do {
+            _ = try await install(recoverOnly: true)
+            XCTFail("An altered book must not be upgraded.")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        }
+        XCTAssertEqual(try Data(contentsOf: pages[0]), Data("edited".utf8))
+        try FileManager.default.removeItem(at: root)
+        let added = await FirstLaunchSetup().addWelcomeIfNeeded()
+        XCTAssertFalse(added)
+    }
+
     @MainActor func testRestoredWelcomeReusesVerifiedPagesAndBookmarkWithoutAdoptingFilesCopies() async throws {
         let defaults = UserDefaults.standard
         let key = "seiun.welcomeManga.installation"

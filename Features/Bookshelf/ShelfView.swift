@@ -115,6 +115,7 @@ struct ShelfView: View {
                             isSelecting: isSelecting,
                             selectedBooks: $selectedBooks
                         )
+                        .disabled(FirstLaunchSetup.shared.isOpening && book.id == WelcomeManga.registeredID)
                     }
                 }
                 .padding(.horizontal)

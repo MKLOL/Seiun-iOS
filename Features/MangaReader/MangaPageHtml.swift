@@ -197,9 +197,11 @@ nonisolated enum MangaPageHtml {
         let sizing = MangaTextEnlargement(enabled: enlargeSmallText, amount: textEnlargementAmount, threshold: smallTextThreshold)
         let sizes = sizing.fontSizes(originals: page.textBoxes.map(\.originalFontSize))
         let boxes = zip(page.textBoxes, sizes).map { box, fontSize in
-            let forceReadings = welcomeManga && "p\(page.index)b\(box.blockIndex)" == WelcomeManga.furiganaBlock
+            let readings = welcomeManga
+                ? "p\(page.index)b\(box.blockIndex)" == WelcomeManga.furiganaBlock
+                : showFurigana
             return textBoxHtml(box, imageWidth: imageWidth, imageHeight: imageHeight, fontSize: fontSize,
-                               pageIndex: page.index, showFurigana: forceReadings || showFurigana)
+                               pageIndex: page.index, showFurigana: readings)
         }.joined(separator: "\n")
         let uiTestBoxes = uiTestActionBoxesHtml(
             imageWidth: imageWidth,
@@ -350,6 +352,20 @@ nonisolated enum MangaPageHtml {
           pointer-events: none;
           background: #ffd400;
           mix-blend-mode: multiply;
+        }
+        /* Match the printed tutorial. Its short columns are centered independently.
+           The single furigana lesson keeps the wider ruby spacing below. */
+        .welcome-page .ocr-box.vertical {
+          font-family: 'Hiragino Sans', sans-serif;
+          font-weight: 500;
+          text-align: center;
+        }
+        .welcome-page .ocr-box.revealed { color: #15172b; }
+        /* Native vertical ruby already offsets the first column by half the reading size. */
+        .welcome-page .ocr-box.vertical.has-furigana { padding-right: 0.25em; }
+        .welcome-page .ocr-box.vertical:not(.has-furigana) {
+          line-height: 1.35;
+          padding: 0.15em;
         }
         .ocr-box.has-furigana { line-height: 1.7; padding: 0.5em 0.15em 0.15em; }
         .ocr-box.has-furigana.vertical { padding: 0.15em 0.5em 0.15em 0.15em; }

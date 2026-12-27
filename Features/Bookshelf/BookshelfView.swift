@@ -43,7 +43,9 @@ struct BookshelfView: View {
     // Ignore unrelated shelf changes and wait for the welcome sheet to dismiss.
     private var welcomeSampleIDs: Set<UUID>? {
         guard !FirstLaunchSetup.shared.isBlockingPresentation else { return nil }
-        return Set(viewModel.books.compactMap { $0.isBundledSample == true ? $0.id : nil })
+        // Earlier bundled samples had a local receipt but no metadata flag.
+        let registered = WelcomeManga.registeredID
+        return Set(viewModel.books.compactMap { $0.isBundledSample == true || $0.id == registered ? $0.id : nil })
     }
     
     // An image-only archive suspends until the shelf can present its OCR prompt. Wait for

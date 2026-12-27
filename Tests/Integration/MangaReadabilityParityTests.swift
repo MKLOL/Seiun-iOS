@@ -648,13 +648,14 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             let visible = try await browser.web.callAsyncJavaScript("""
             await document.images[0].decode();
             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-            return document.images[0].naturalWidth === 1440 && document.images[0].naturalHeight === 2080;
+            return document.images[0].naturalWidth === 2880 && document.images[0].naturalHeight === 4160;
             """, arguments: [:], in: nil, contentWorld: .page)
             XCTAssertEqual(visible as? Bool, true)
             let shot = XCTAttachment(image: try await browser.web.takeSnapshot(configuration: nil))
             shot.name = "Seiun Welcome page \(page.index + 1)"
             shot.lifetime = .keepAlways
             add(shot)
+            try await checkWelcomePlacement(in: browser)
             let hiddenExamples = try await browser.web.evaluateJavaScript("""
             (() => {
               const layer = document.querySelector('.ocr-layer');
@@ -700,15 +701,76 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         let plain = try await browser.web.evaluateJavaScript("document.querySelectorAll('ruby, .ocr-lesson-btn').length")
         XCTAssertEqual(plain as? Int, 0)
         settings.showFurigana = true
-        settings.welcomeManga = true
         try await load(await cache.htmlFor(page: pages[1], config: settings), in: browser)
         let inherited = try await browser.web.evaluateJavaScript("""
         document.querySelector('[data-hoshi-block="p1b0"] ruby rt') !== null
         """)
         XCTAssertEqual(inherited as? Bool, true)
 
+        for viewport in [CGSize(width: 393, height: 852), CGSize(width: 744, height: 1133)] {
+            let reader = try MangaTestBrowser(viewport: viewport)
+            defer { reader.close() }
+            settings = config(copy: true, furigana: true, viewport: viewport)
+            settings.welcomeManga = true
+            for page in pages {
+                try await load(await cache.htmlFor(page: page, config: settings), in: reader)
+                try await checkWelcomePlacement(in: reader)
+                let readings = try await reader.web.evaluateJavaScript("""
+                Array.from(document.querySelectorAll('.ocr-box[data-hoshi-block]'))
+                  .filter(box => box.querySelector('ruby rt')).map(box => box.dataset.hoshiBlock)
+                """) as? [String]
+                XCTAssertEqual(readings, page.index == 1 ? ["p1b1"] : [])
+            }
+        }
+
         try Data("changed".utf8).write(to: root.appendingPathComponent("images/page-1.jpg"))
         XCTAssertFalse(WelcomeManga.matches(id: book.id, root: root))
+    }
+
+    /// Compare actual WebKit glyph centers with the printed, centered Japanese columns.
+    /// A change in line-height, padding, ruby or vertical alignment must not move tap targets.
+    @MainActor private func checkWelcomePlacement(in browser: MangaTestBrowser) async throws {
+        let result = try await browser.web.evaluateJavaScript("""
+        (() => {
+          const manga = window.hoshiManga, offsets = {};
+          for (const box of document.querySelectorAll('.ocr-box[data-hoshi-block]')) {
+            manga.clearRevealed();
+            const original = box.getBoundingClientRect(), id = box.dataset.hoshiBlock;
+            const em = parseFloat(getComputedStyle(box).fontSize), ruby = id === 'p1b1';
+            manga.prepareReveal(box);
+            box.classList.add('revealed');
+            manga.fitFurigana(box);
+            manga.placeActions(box);
+            const lines = box.dataset.ocrText.split('\\n');
+            const walker = document.createTreeWalker(box.querySelector('p'), NodeFilter.SHOW_TEXT);
+            let col = 0, row = 0, maxError = 0;
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              if (node.parentElement.closest('rt')) continue;
+              for (let i = 0; i < node.length; ++i) {
+                if (node.data[i] === '\\n') { ++col; row = 0; continue; }
+                const span = document.createRange();
+                span.setStart(node, i); span.setEnd(node, i + 1);
+                const r = span.getBoundingClientRect();
+                const x = original.left + original.width / 2 +
+                  (((lines.length - 1)/2 - col) * (ruby ? 1.7 : 1.35) - (ruby ? 0.175 : 0)) * em;
+                const y = original.top + original.height/2 + (row + .5 - lines[col].length/2) * em;
+                maxError = Math.max(maxError, Math.abs(r.left + r.width/2 - x)/em,
+                                    Math.abs(r.top + r.height/2 - y)/em);
+                ++row;
+              }
+            }
+            if (col !== lines.length - 1 || row !== lines[col].length) throw new Error("Missing text in " + id);
+            offsets[id] = maxError;
+          }
+          manga.clearRevealed();
+          return offsets;
+        })()
+        """)
+        let offsets = try XCTUnwrap(result as? [String: Double])
+        XCTAssertFalse(offsets.isEmpty)
+        for (block, error) in offsets {
+            XCTAssertLessThan(error, 0.20, "Revealing \(block) moved a character by \(error) em")
+        }
     }
 
     @MainActor func testWelcomeMangaLessonWorksInSpreadWithToolbarOffAndNoLiveRequest() async throws {

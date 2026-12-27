@@ -223,6 +223,7 @@ nonisolated struct MokuroImporter {
         var rewrittenRoot = rootObject
         rewrittenRoot["pages"] = rewrittenPages
         let bundledWelcome = mode != .ordinary
+        let upgradingWelcome = bundledWelcome && WelcomeManga.needsUpgrade
         var recovered: BookMetadata?
 
         // A higher-quality text layer deserves its own volume without overwriting
@@ -243,6 +244,13 @@ nonisolated struct MokuroImporter {
                loadSidecar(BookInfo.self, root: candidate, name: FileNames.bookinfo)?.characterCount == plannedBasenames.count,
                let previous = loadSidecar(TextSource.self, root: candidate, name: FileNames.mokuro),
                previous.quality >= incoming.quality {
+                // Only the original installation can have a device receipt matching all
+                // four files. A Files import or an edited sample must keep its own pages.
+                if upgradingWelcome, existing.folder == candidate.lastPathComponent,
+                   WelcomeManga.matches(id: existing.id, root: candidate) {
+                    try upgradeWelcome(at: candidate, id: existing.id, images: plannedSources, text: rewrittenRoot)
+                    return existing
+                }
                 // Different scans often share both a filename and a page count.
                 let images = candidate.appendingPathComponent(imagesDir)
                 let sameScans = try plannedSources.allSatisfy { name, source in
@@ -256,7 +264,7 @@ nonisolated struct MokuroImporter {
                     // A Books backup carries the flag but not the device's receipt. Only
                     // adopt a copy whose scans AND complete text layer match our archive.
                     // Prefer the current verified installation if it occurs later in the scan.
-                    if existing.isBundledSample == true, existing.id != WelcomeManga.registeredID,
+                    if existing.isBundledSample == true, existing.id != WelcomeManga.registeredID || upgradingWelcome,
                        matchesWelcomeText(root: candidate, expected: rewrittenRoot) {
                         recovered = existing
                     }
@@ -343,6 +351,41 @@ nonisolated struct MokuroImporter {
             try? fileManager.removeItem(at: targetRoot)
             throw error
         }
+    }
+
+    /// Stage the new artwork and its coordinates together, retaining the local UUID,
+    /// bookmark, shelf order and all other sidecars. A failed upgrade leaves the old book.
+    private static func upgradeWelcome(at root: URL, id: UUID, images: [String: URL],
+                                       text: [String: Any]) throws {
+        let files = FileManager.default
+        let staged = root.deletingLastPathComponent().appendingPathComponent(stagingPrefix + UUID().uuidString)
+        defer { try? files.removeItem(at: staged) }
+        // BookStorage publishes bookmarks and metadata by atomic replacement.
+        // Abort if a newer sidecar appeared while copying this volume.
+        func snapshot() throws -> (UInt64, Date) {
+            let info = try files.attributesOfItem(atPath: root.path)
+            guard let inode = info[.systemFileNumber] as? UInt64,
+                  let modified = info[.modificationDate] as? Date else { throw CocoaError(.fileReadCorruptFile) }
+            return (inode, modified)
+        }
+        let original = try snapshot()
+        try files.copyItem(at: root, to: staged)
+        let pages = staged.appendingPathComponent(imagesDir)
+        for directory in [staged, pages] {
+            guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        for (name, source) in images {
+            try Data(contentsOf: source).write(to: pages.appendingPathComponent(name), options: .atomic)
+        }
+        try JSONSerialization.data(withJSONObject: text, options: .prettyPrinted)
+            .write(to: staged.appendingPathComponent(FileNames.mokuro), options: .atomic)
+        try Task.checkCancellation()
+        guard WelcomeManga.matches(id: id, root: root), try snapshot() == original else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        _ = try files.replaceItemAt(root, withItemAt: staged)
     }
 
     private static func matchesWelcomeText(root: URL, expected: [String: Any]) -> Bool {
