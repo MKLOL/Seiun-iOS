@@ -31,7 +31,7 @@ final class DeviceAcceptanceUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         let playing = NSPredicate(format: "label == 'Pause'")
         wait(for: [expectation(for: playing, evaluatedWith: toggle)], timeout: 10)
-        let before = try percent(app)
+        let before = percent(app)
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 8)
         // The cover sheet is the lock screen without the lock, with the same player on it.
@@ -42,10 +42,10 @@ final class DeviceAcceptanceUITests: XCTestCase {
         let shown = title.waitForExistence(timeout: 5)
         let pause = system.buttons["Pause"].firstMatch
         let paused = pause.waitForExistence(timeout: 2)
-        if paused { pause.tap() }
+        if shown && paused { pause.tap() }
         app.activate()
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        let after = try percent(app)
+        let after = percent(app)
         print("DEVICE played from \(before)% to \(after)% in the background; title on the lock screen: \(shown), pause button: \(paused)")
         XCTAssertGreaterThan(after - before, 20, "Playback stopped in the background.")
         XCTAssertTrue(shown, "The lock screen does not name the recording.")
@@ -65,6 +65,11 @@ final class DeviceAcceptanceUITests: XCTestCase {
         more.element.tap()
         app.buttons["Remove backup"].tap()
         XCTAssertTrue(backedUp.waitForNonExistence(timeout: 60), "The backup was not removed.")
+        // The badge disappears as soon as removal starts. Wait for the completed
+        // state before allowing the test host to terminate.
+        more.element.tap()
+        XCTAssertTrue(app.buttons["Back up to iCloud"].waitForExistence(timeout: 60),
+                      "The sample did not return to its unbacked state.")
     }
 
     @MainActor private func capture(_ app: XCUIApplication, _ name: String) {
@@ -72,9 +77,11 @@ final class DeviceAcceptanceUITests: XCTestCase {
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
-    @MainActor private func percent(_ app: XCUIApplication) throws -> Int {
-        let value = try XCTUnwrap(app.sliders["Playback position"].firstMatch.value as? String)
-        return try XCTUnwrap(Int(value.filter(\.isNumber)), value)
+    @MainActor private func percent(_ app: XCUIApplication) -> CGFloat {
+        // A localized accessibility value may be seconds with fractional digits.
+        let fraction = app.sliders["Playback position"].firstMatch.normalizedSliderPosition
+        XCTAssertTrue((0...1).contains(fraction), "Invalid slider position: \(fraction)")
+        return fraction * 100
     }
 }
 
