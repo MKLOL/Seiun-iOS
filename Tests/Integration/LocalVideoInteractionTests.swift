@@ -2,11 +2,59 @@
 #if targetEnvironment(simulator)
 import XCTest
 import UIKit
+import AVFoundation
 import ViewerCore
 import VLCKit
 @testable import Sui_Manga
 
 nonisolated final class LocalVideoInteractionTests: XCTestCase {
+    func testSentenceAudioOnlyIncludesTheSelectedPodcastLine() async throws {
+        XCTAssertNil(SentenceAudioClip(start: .nan, end: 1))
+        XCTAssertNil(SentenceAudioClip(start: 1, end: .infinity))
+        XCTAssertNil(SentenceAudioClip(start: -4, end: -1))
+        XCTAssertNil(SentenceAudioClip(start: 1, end: 1))
+        XCTAssertNil(SentenceAudioClip(start: 10, end: 12, duration: 9))
+        XCTAssertEqual(SentenceAudioClip(start: 5, end: 12, duration: 6)?.range.duration.seconds, 1)
+        XCTAssertEqual(SentenceAudioClip(start: -0.1, end: 1)?.range.duration.seconds, 1)
+        XCTAssertEqual(SentenceAudioClip(start: 2, end: 4_000)?.range.duration.seconds, 30)
+
+        // Four seconds with a tone only in the third second. A zero-based cut
+        // or an export of the whole recording must fail the assertions below.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("Speech.wav")
+        do {
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+            let output = try AVAudioFile(forWriting: source, settings: format.settings)
+            let data = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64_000))
+            data.frameLength = data.frameCapacity
+            let samples = try XCTUnwrap(data.floatChannelData?[0])
+            for i in 0..<64_000 {
+                samples[i] = (32_000..<48_000).contains(i) ? Float(sin(Double(i) * .pi / 16)) * 0.5 : 0
+            }
+            try output.write(from: data)
+        }
+        let clip = try XCTUnwrap(SentenceAudioClip(start: 1.5, end: 3.5))
+        let bytes = await clip.record(recording: source)
+        let file = folder.appendingPathComponent("Card.m4a")
+        try XCTUnwrap(bytes).write(to: file)
+        let audio = try AVAudioFile(forReading: file)
+        XCTAssertEqual(Double(audio.length) / audio.fileFormat.sampleRate, 2, accuracy: 0.15)
+        let result = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.length)))
+        try audio.read(into: result)
+        let samples = try XCTUnwrap(result.floatChannelData?[0])
+        func peak(_ second: Double) -> Float {
+            let rate = audio.processingFormat.sampleRate
+            let start = Int(second * rate), end = min(Int(result.frameLength), Int((second + 0.1) * rate))
+            guard end > start else { return .nan }
+            return (start..<end).reduce(0) { max($0, abs(samples[$1])) }
+        }
+        XCTAssertLessThan(peak(0.15), 0.01)
+        XCTAssertGreaterThan(peak(0.95), 0.2)
+        XCTAssertLessThan(peak(1.8), 0.01)
+    }
+
     func testResumeKeepsThePresentedTimeThroughShortDecoderCorrections() {
         for (paused, firstSample) in [(0.91, 0.819), (0.717, 0.615), (1.04, 0.787)] {
             XCTAssertEqual(VideoOutputProgress.continuousTime(firstSample, after: paused), paused)
@@ -118,6 +166,20 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         playback.toggle()
         try await wait("ordinary pause") { playback.player.state == .paused }
         let pausedTime = playback.time
+        // Mine with a different time range from the paused picture. A second
+        // decoder must leave the live player, selected track and clock alone.
+        let audioChoice = try XCTUnwrap(playback.audioChoices.first(where: \.selected)?.id)
+        let clip = try XCTUnwrap(SentenceAudioClip(start: duration * 0.25, end: duration * 0.25 + 1.5))
+        let bytes = await clip.record(movie: movie, root: library.root, selection: audioChoice)
+        let cardFile = root.appendingPathComponent("Card.m4a")
+        try XCTUnwrap(bytes, asset).write(to: cardFile)
+        let sound = try AVAudioFile(forReading: cardFile)
+        XCTAssertEqual(Double(sound.length) / sound.fileFormat.sampleRate, 1.5, accuracy: 0.15, asset)
+        XCTAssertEqual(playback.player.state, .paused, asset)
+        XCTAssertEqual(playback.time, pausedTime, accuracy: 0.05, asset)
+        XCTAssertEqual(playback.audioChoices.first(where: \.selected)?.id, audioChoice, asset)
+        XCTAssertEqual(playback.playbackSessionID, session, asset)
+
         let pausedFrames = playback.displayedPictures
         let pausedBuffers = playback.playedAudioBuffers
         playback.toggle()

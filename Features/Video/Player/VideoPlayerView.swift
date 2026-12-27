@@ -239,6 +239,7 @@ struct VideoPlayerView: View {
                 ZStack {
                     NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
                         screenSize: geometry.size, documentTitle: movie.title,
+                        sentenceAudio: selectedSentenceAudio,
                         bottomInset: captionFrame.isEmpty ? 0 : max(0, geometry.size.height - captionFrame.minY),
                         onTextSelected: { await lookup.show($0, config: config) },
                         onDismiss: closeDictionary, onCloseChildren: lookup.closeChildren)
@@ -319,6 +320,20 @@ struct VideoPlayerView: View {
     }
 
     // MARK: Lookup
+
+    /// Bind the clip to the tapped subtitle, even during overlapping or lingering lines.
+    /// Don't touch the live decoder or open the file until the card requests sound.
+    private var selectedSentenceAudio: (@MainActor () async -> Data?)? {
+        guard let selectedCueID, let cue = playback.displayedCues.first(where: { $0.id == selectedCueID }) else { return nil }
+        let delay = playback.delay
+        return { [playback, movie, library] in
+            guard let current = playback.movie, current.id == movie.id,
+                  let selection = playback.audioChoices.first(where: \.selected)?.id,
+                  let clip = SentenceAudioClip(start: cue.start + delay, end: cue.end + delay,
+                                               duration: playback.duration > 0 ? playback.duration : nil) else { return nil }
+            return await clip.record(movie: current, root: library.root, selection: selection)
+        }
+    }
 
     private func lookUp(_ selected: SubtitleWordSelection, in cue: SubtitleCue) {
         guard playback.displayedCues.contains(where: { $0.id == cue.id }) else { return }

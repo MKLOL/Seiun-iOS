@@ -45,6 +45,7 @@ struct PodcastTranscriptView: View {
                 } else { ProgressView() }
                 NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
                     screenSize: geometry.size, documentTitle: episode.title,
+                    sentenceAudio: selectedSentenceAudio,
                     onTextSelected: { await lookup.show($0, config: config) },
                     onDismiss: dismissLookup, onCloseChildren: lookup.closeChildren)
             }
@@ -75,13 +76,28 @@ struct PodcastTranscriptView: View {
                 .presentationDetents([.medium, .large])
         }
         .task(id: store.account) {
-            guard store.enabled else { lookup.dismiss(); transcript = nil; loaded = true; return }
+            lookup.dismiss()
+            guard store.enabled else { transcript = nil; loaded = true; return }
             transcript = store.transcript(episode.id)
             loaded = true
             if transcript != nil { playback.prepareOriginal(episode) }
         }
         .onChange(of: store.enabled) { _, enabled in if !enabled { lookup.dismiss(); transcript = nil; dismiss() } }
         .onDisappear { dismissLookup() }
+    }
+
+    /// The recording used to time a transcript can differ from the lesson.
+    private var selectedSentenceAudio: (@MainActor () async -> Data?)? {
+        guard let index = lookup.line, let transcript, transcript.lines.indices.contains(index) else { return nil }
+        let line = transcript.lines[index]
+        let account = store.account
+        return { [store, episode] in
+            guard let account, store.enabled, store.account == account,
+                  let url = store.audioURL(account: account, id: episode.id, original: true),
+                  let clip = SentenceAudioClip(start: line.start, end: line.end) else { return nil }
+            let result = await clip.record(recording: url)
+            return store.enabled && store.account == account ? result : nil
+        }
     }
 
     private func dismissLookup() {

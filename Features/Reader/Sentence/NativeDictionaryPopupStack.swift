@@ -7,6 +7,7 @@ struct NativeDictionaryPopupStack: View {
     let screenSize: CGSize
     var coverURL: URL? = nil
     var documentTitle: String? = nil
+    var sentenceAudio: (@MainActor () async -> Data?)? = nil
     var bottomInset: CGFloat = 0
     let onTextSelected: (SelectionData) async -> Int?
     let onDismiss: () -> Void
@@ -27,6 +28,8 @@ struct NativeDictionaryPopupStack: View {
                 bottomInset: bottomInset,
                 coverURL: coverURL,
                 documentTitle: documentTitle,
+                // A nested lookup is a new sentence from a dictionary definition.
+                sentenceAudio: popups.first?.id == popupId ? sentenceAudio : nil,
                 clearSelection: popup.clearSelection,
                 onTextSelected: { selection in
                     if let index = popups.firstIndex(where: { $0.id == popupId }) {
