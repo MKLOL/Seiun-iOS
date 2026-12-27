@@ -26,8 +26,12 @@ class ShippingTests(unittest.TestCase):
         (self.root / "tools").mkdir()
         (self.root / "tools/prepare-hoshi-core.sh").write_text("exit 0\n")
         (self.root / "tools/test_ios_parity.py").write_text(
-            "import os\nfrom pathlib import Path\n"
-            "Path('test-media').write_text(os.environ.get('TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA', ''))\n"
+            "import os, sys\nfrom pathlib import Path\n"
+            "if len(sys.argv) == 1:\n"
+            "    Path('test-media').write_text(os.environ.get('TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA', ''))\n"
+            "else:\n"
+            "    assert sys.argv[1:] == ['--verify-welcome-assets', 'build/testflight/Seiun.xcarchive/Products/Applications/Seiun.app/Assets.car']\n"
+            "    if os.environ.get('FAIL_STAGE') == 'catalog': sys.exit('invalid catalog')\n"
         )
         self.samples = self.root / "Features/Setup/Samples"
         self.samples.mkdir(parents=True)
@@ -163,6 +167,13 @@ echo "$2" >> calls
                     self.assertIn(sample.name, result.stdout)
                     self.assertEqual(self.calls(), ["archive 13"])
                     self.assertEqual(self.version.read_text(), self.original)
+
+    def test_invalid_tutorial_catalog_stops_before_export(self):
+        result = self.run_ship(fail="catalog")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("invalid catalog", result.stdout)
+        self.assertEqual(self.calls(), ["archive 13"])
+        self.assertEqual(self.version.read_text(), self.original)
 
     def test_validated_upload_records_only_the_submitted_number(self):
         result = self.run_ship("--validate")

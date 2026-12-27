@@ -175,10 +175,11 @@ for field in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion; do
     }
 done
 
-# The simulator and Release build copy resources independently. Verify the app
-# that will actually be exported, including both subtitle tracks.
+# The simulator and Release build copy resources independently. Check the
+# compiled tutorial catalog even on a local build without the welcome media.
+app_path=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:ApplicationPath" "$ARCHIVE_INFO")
+"$GATE_PYTHON" tools/test_ios_parity.py --verify-welcome-assets "$ARCHIVE/Products/$app_path/Assets.car"
 if (( ! MISSING )); then
-    app_path=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:ApplicationPath" "$ARCHIVE_INFO")
     for sample in "${SAMPLES[@]}"; do
         archived="$ARCHIVE/Products/$app_path/$sample"
         if [[ ! -f "$archived" || ! -s "$archived" ]] || ! cmp -s "$SAMPLE_DIR/$sample" "$archived"; then

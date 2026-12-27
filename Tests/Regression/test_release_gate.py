@@ -1,5 +1,6 @@
 import contextlib
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,9 +13,37 @@ gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
 
+class ArchiveAssetTests(unittest.TestCase):
+    def test_requires_named_catalog_renditions_and_the_current_zip_payloads(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate, "ROOT", Path(directory)):
+            catalog = gate.ROOT / "Assets.car"
+            payloads = {"SeiunWelcome": b"manga bytes", "SeiunWelcomeGlossary": b"glossary bytes"}
+            assets = [{"Name": "SeiunWelcomePreview", "AssetType": "Image", "PixelWidth": 650, "PixelHeight": 200}]
+            for name, data in payloads.items():
+                folder = gate.ROOT / "Assets.xcassets" / (name + ".dataset")
+                folder.mkdir(parents=True)
+                (folder / (name + ".zip")).write_bytes(data)
+                assets.append({"Name": name, "AssetType": "Data", "Data Length": len(data)})
+            contents = b"|".join(payloads.values())
+            catalog.write_bytes(contents)
+            with patch.object(gate.subprocess, "check_output", return_value=json.dumps(assets)) as inspect:
+                gate.verify_welcome_assets(catalog)
+                inspect.assert_called_once_with(["assetutil", "--info", str(catalog)], text=True)
+                for name, data in payloads.items():
+                    catalog.write_bytes(contents.replace(data, b"!" * len(data)))
+                    with self.subTest(stale=name), self.assertRaisesRegex(SystemExit, name):
+                        gate.verify_welcome_assets(catalog)
+                catalog.write_bytes(contents)
+                for asset in assets:
+                    inspect.return_value = json.dumps([item for item in assets if item != asset])
+                    with self.subTest(omitted=asset["Name"]), self.assertRaisesRegex(SystemExit, asset["Name"]):
+                        gate.verify_welcome_assets(catalog)
+
+
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
-        self.family = patch.dict(gate.os.environ, {"HOSHI_IOS_DEVICE_FAMILY": "iPhone"})
+        self.family = patch.dict(gate.os.environ, {"HOSHI_IOS_DEVICE_FAMILY": "iPhone",
+                                                  "TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA": "0"})
         self.family.start()
         self.addCleanup(self.family.stop)
         self.dependencies = patch.object(gate, "require_dependencies")
@@ -119,9 +148,11 @@ class ReleaseGateTests(unittest.TestCase):
         success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTranslationAndLookupFollowTheCurrentSubtitle]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testMangaLinkImportRejectsUntrustedURLBeforeDownloading]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden]' passed"
+        without_menu = success
+        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testBooksOpensThreePageWelcomeWithoutSetup]' passed"
         without_credits = success
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testCreditsAndBookSyncAccountLinks]' passed"
-        for log, status, expected in [(without_credits, 0, 1), (without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
+        for log, status, expected in [(without_menu, 0, 1), (without_credits, 0, 1), (without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
             with self.subTest(status=status, log=log), tempfile.TemporaryDirectory() as directory:
                 calls = []
                 def run(command, **kwargs):
@@ -157,6 +188,35 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide", calls[4])
                 self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", "owned-device"])
+
+        fresh = "Test Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAutomaticWelcomeLibrariesAndMangaDeletion]' passed\n** TEST SUCCEEDED **"
+        podcast = "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount]' passed"
+        video = "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTabOffersToAddAVideo]' passed"
+        for skip_fresh, media, expected in [(True, podcast + video, 1), (False, podcast, 1),
+                                            (False, video, 1), (False, podcast + video, 0)]:
+            with self.subTest(skip_fresh=skip_fresh, media=media), tempfile.TemporaryDirectory() as directory:
+                calls = []
+                def run_bundled(command, **kwargs):
+                    calls.append(command)
+                    if command[0] == "xcodebuild":
+                        env = kwargs["env"]
+                        self.assertIn("platform=iOS Simulator,id=owned-device", command)
+                        self.assertEqual(env["TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA"], "1")
+                        if "TEST_RUNNER_HOSHI_TEST_FRESH_LIBRARY" in env:
+                            self.assertEqual(env["TEST_RUNNER_HOSHI_TEST_FRESH_LIBRARY"], "1")
+                            self.assertIn("-only-testing:HoshiReaderUITests/BookshelfNavigationUITests/testAutomaticWelcomeLibrariesAndMangaDeletion", command)
+                            kwargs["stdout"].write(fresh.replace("passed", "skipped") if skip_fresh else fresh)
+                        else:
+                            kwargs["stdout"].write(success + media)
+                    return subprocess.CompletedProcess(command, 0)
+                with patch.dict(gate.os.environ, {"TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA": "1"}), \
+                     patch.object(gate, "ROOT", Path(directory)), \
+                     patch.object(gate, "sync_server", return_value=contextlib.nullcontext(("http://localhost", "test"))), \
+                     patch.object(gate.subprocess, "check_output", side_effect=[json.dumps({"runtimes": [self.runtime()]}), "owned-device"]), \
+                     patch.object(gate.subprocess, "run", side_effect=run_bundled):
+                    self.assertEqual(gate.main(), expected)
+                self.assertEqual(calls.count(["xcrun", "simctl", "uninstall", "owned-device", "com.ristache.seiun"]),
+                                 1 if skip_fresh else 2)
 
 
 class SimulatorReadinessTests(unittest.TestCase):

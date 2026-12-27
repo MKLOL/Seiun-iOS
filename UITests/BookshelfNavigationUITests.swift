@@ -368,6 +368,27 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(app.staticTexts["No Books"].waitForExistence(timeout: 10))
         XCTAssertFalse(cover.waitForExistence(timeout: 2))
         capture(app, "automatic-deleted")
+
+        // A deliberate replay after deletion should restore a single working
+        // copy at page one. Try the second character with no downloaded dictionary.
+        app.buttons["bookshelf-add-manga"].tap()
+        let replay = app.buttons["Seiun Welcome · 3 pages"]
+        XCTAssertTrue(replay.waitForExistence(timeout: 5))
+        replay.tap()
+        XCTAssertTrue(greeting.waitForExistence(timeout: 15))
+        let word = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "単語をタップ")).firstMatch
+        XCTAssertTrue(word.waitForExistence(timeout: 5))
+        word.tap()
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.79, dy: 0.22)).tap()
+        XCTAssertTrue(app.staticTexts["単語"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["word; vocabulary item"].firstMatch.waitForExistence(timeout: 5))
+        capture(app, "automatic-restored-lookup")
+        greeting.tap()
+        back.tap()
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        XCTAssertEqual(books.count, 1)
     }
 
     @MainActor func testBooksOpensThreePageWelcomeWithoutSetup() {
@@ -441,6 +462,11 @@ extension BookshelfNavigationUITests {
         app.webViews.firstMatch.swipeRight()
         let translationBubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "お忘れなく")).firstMatch
         XCTAssertTrue(translationBubble.waitForExistence(timeout: 10), app.debugDescription)
+        let settingsBubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "ふりがなを")).firstMatch
+        XCTAssertTrue(settingsBubble.waitForExistence(timeout: 5))
+        settingsBubble.tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        capture(app, "seiun-welcome-furigana")
         translationBubble.tap()
         let translate = app.buttons["Show translation"]
         XCTAssertTrue(translate.waitForExistence(timeout: 5), app.debugDescription)

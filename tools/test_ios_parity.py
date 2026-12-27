@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the real-server iOS regression gate on a newly created disposable simulator."""
+"""Check an archived tutorial catalog or run the iOS gate on a disposable simulator."""
+import argparse
 import json
 import importlib.util
 from contextlib import contextmanager
@@ -12,6 +13,31 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def verify_welcome_assets(catalog):
+    """Check the actual Release renditions, independently of the simulator build."""
+    assets = json.loads(subprocess.check_output(["assetutil", "--info", str(catalog)], text=True))
+    contents = catalog.read_bytes()
+    for name in ("SeiunWelcome", "SeiunWelcomeGlossary"):
+        source = (ROOT / "Assets.xcassets" / (name + ".dataset") / (name + ".zip")).read_bytes()
+        if not source or source not in contents or not any(
+            item.get("Name") == name and item.get("AssetType") == "Data"
+            and item.get("Data Length") == len(source) for item in assets
+        ):
+            raise SystemExit(f"error: archived sample missing or different: {name}")
+    # The catalog compiler may recompress an image, unlike the two ZIP payloads.
+    if not any(item.get("Name") == "SeiunWelcomePreview" and item.get("AssetType") == "Image"
+               and item.get("PixelWidth", 0) > 0 and item.get("PixelHeight", 0) > 0 for item in assets):
+        raise SystemExit("error: archived sample preview missing or empty: SeiunWelcomePreview")
+    print("Verified Seiun Welcome, glossary and preview in", catalog)
+
+
+def passed_cases(output, required):
+    return "** TEST SUCCEEDED **" in output and all(
+        any(suite in line and method in line and "passed" in line for line in output.splitlines())
+        for suite, method in required
+    )
 
 
 def require_dependencies():
@@ -87,10 +113,12 @@ def main():
             )
             if tests.returncode:
                 return tests.returncode
-        command = [
+        common = [
             "xcodebuild", "test", "-project", "Hoshi Reader.xcodeproj", "-scheme", "HoshiReaderUITests",
             "-destination", f"platform=iOS Simulator,id={device}",
             "-derivedDataPath", env.get("HOSHI_DERIVED_DATA", str(ROOT / "build/DD-sim")),
+        ] + shlex.split(env["HOSHI_XCODEBUILD_ARGS"])
+        command = common + [
             "-only-testing:HoshiReaderUITests/PodcastTranscriptUITests",
             "-only-testing:HoshiReaderUITests/StatisticsSyncUITests",
             "-only-testing:HoshiReaderUITests/CloudMangaDownloadUITests",
@@ -99,7 +127,7 @@ def main():
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",
-        ] + shlex.split(env["HOSHI_XCODEBUILD_ARGS"])
+        ]
         if family == "iPhone Duo":
             command.append("-only-testing:HoshiReaderUITests/IPhoneDuoUITests")
         log = ROOT / "build/ios-parity-ui.log"
@@ -108,7 +136,27 @@ def main():
         # UI scenarios start from a fresh install, as a reader's first sync would.
         # Uninstalling needs a booted device; booting one that already runs fails harmlessly.
         subprocess.run(["xcrun", "simctl", "boot", device], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        subprocess.run(["xcrun", "simctl", "uninstall", device, "com.ristache.seiun"], check=True)
+        uninstall = ["xcrun", "simctl", "uninstall", device, "com.ristache.seiun"]
+        subprocess.run(uninstall, check=True)
+        bundled = env.get("TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA") == "1"
+        env.pop("TEST_RUNNER_HOSHI_TEST_FRESH_LIBRARY", None)
+        if bundled:
+            # This case checks all three samples and removes the book. Run it by
+            # itself before the other tests import books or delete the welcome media.
+            fresh = ("BookshelfNavigationUITests", "testAutomaticWelcomeLibrariesAndMangaDeletion")
+            case = "HoshiReaderUITests/" + "/".join(fresh)
+            welcome_log = log.with_name("ios-parity-welcome.log")
+            with welcome_log.open("w") as output:
+                welcome = subprocess.run(
+                    common + ["-only-testing:" + case], cwd=ROOT,
+                    env=dict(env, TEST_RUNNER_HOSHI_TEST_FRESH_LIBRARY="1"),
+                    stdout=output, stderr=subprocess.STDOUT, check=False, timeout=1800,
+                )
+            if welcome.returncode or not passed_cases(welcome_log.read_text(), [fresh]):
+                print(f"Fresh library gate failed. See {welcome_log}", file=sys.stderr)
+                return welcome.returncode or 1
+            subprocess.run(uninstall, check=True)
+            command.append("-skip-testing:" + case)
         with sync_server() as (base, token), log.open("w") as output:
             # xcodebuild hands TEST_RUNNER_ variables to the UI test runner without the prefix.
             ui_env = dict(env, TEST_RUNNER_HOSHI_KV_BASE_URL=base, TEST_RUNNER_HOSHI_KV_TOKEN=token)
@@ -120,8 +168,14 @@ def main():
             ("VideoPlayerUITests", "testVideoTranslationAndLookupFollowTheCurrentSubtitle"),
             ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),
             ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),
+            ("BookshelfNavigationUITests", "testBooksOpensThreePageWelcomeWithoutSetup"),
             ("BookshelfNavigationUITests", "testCreditsAndBookSyncAccountLinks"),
         )
+        if bundled:
+            required += (
+                ("BookshelfNavigationUITests", "testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount"),
+                ("VideoPlayerUITests", "testVideoTabOffersToAddAVideo"),
+            )
         if family == "iPhone Duo":
             required += tuple(("IPhoneDuoUITests", name) for name in (
                 "testBookshelfTabsNavigationAndRotationAcrossFoldAndUnfold",
@@ -134,9 +188,7 @@ def main():
                 "testPopupCardSettingsFollowALiveFold",
                 "testGoToPageKeepsItsKeyboardAcrossFold",
             ))
-        passed = all(any(suite in line and method in line and "passed" in line
-                         for line in output.splitlines()) for suite, method in required)
-        if ui.returncode or "** TEST SUCCEEDED **" not in output or not passed:
+        if ui.returncode or not passed_cases(output, required):
             print(f"iOS UI regression gate failed; see {log}", file=sys.stderr)
             return ui.returncode or 1
         return 0
@@ -147,4 +199,11 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-welcome-assets", type=Path, metavar="Assets.car",
+                        help="verify the archived welcome assets without running a simulator")
+    args = parser.parse_args()
+    if args.verify_welcome_assets is not None:
+        verify_welcome_assets(args.verify_welcome_assets)
+        raise SystemExit(0)
     raise SystemExit(main())

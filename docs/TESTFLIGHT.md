@@ -23,7 +23,11 @@ gate allows up to 30 minutes for the cold build and hosted tests together. UI te
 their own 30-minute limit. Individual performance assertions retain their shorter limits.
 
 For uploads, `ship.sh` requires all four [sample files](SAMPLE_MEDIA.md), turns on the welcome
-media UI checks and verifies the actual archive against the originals. To exercise the same
+media UI checks and verifies the actual archive against the originals. It checks the compiled
+comic, glossary and preview and runs sample deletion and restoration on a separate clean install.
+To recheck the compiled catalog, run
+`python3 tools/test_ios_parity.py --verify-welcome-assets path/to/Seiun.app/Assets.car`.
+To exercise the same
 examples directly, run `TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA=1 python3 tools/test_ios_parity.py`
 from the configured Python environment. A local build-only run can still omit the samples.
 

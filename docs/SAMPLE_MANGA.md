@@ -4,7 +4,7 @@
 
 The automatic installation leaves your current book first in Recent. The bundled manga stays on this device and has its own local bookmark. Importing the same archive through Files creates a separate book that can sync normally.
 
-The three pages use vertical Japanese on white panels, with columns ordered from right to left inside each bubble. Read the middle row of page 2 from left to right, starting with Narwhy. The small glossary installs locally. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
+The three pages use vertical Japanese on white panels, with columns ordered from right to left inside each bubble. Read the middle row of page 2 from left to right, starting with Narwhy. The small glossary supplements lookups in this comic only. A complete match from an enabled general dictionary takes precedence. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
 
 1. Tap Pandica’s speech bubble on page 1 and tap either character of 単語. The printed example is an iOS dictionary card. To use the real + button, first choose an Anki deck and note type.
 2. Swipe right. On page 2, reveal Narwhy’s settings bubble, then try the bottom bubble and tap **EN** for Manatoto’s English translation.
@@ -19,7 +19,7 @@ The pictures include printed ruby. Revealed text normally follows the reader’s
 | `p1b1` | Show readings even when manga furigana is off. |
 | `p1b3` | Show **EN** and open the bundled translation and grammar note locally. No provider or account is needed. |
 
-Only the tutorial installer registers a book. The reader verifies the local ID, text layer and all three page images. An ordinary copy imported first stays untouched. Replaying the tutorial reuses the verified copy. No lesson changes the reader’s saved preferences.
+Only the tutorial installer registers a book. The reader verifies the local ID, text layer and all three page images. An ordinary copy imported first stays untouched. Replaying the tutorial reuses the verified copy. When you restore a Books backup, a flagged copy with the original images and text can regain the lessons without losing its bookmark. No lesson changes the reader’s saved preferences. If you enable activity sync, the usual reading and lookup events may sync separately as described in the [privacy policy](../PRIVACY.md).
 
 ## Updating the book
 
