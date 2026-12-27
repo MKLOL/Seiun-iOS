@@ -636,6 +636,112 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
     }
 
+    /// Both players consume real local tracks. The AAC samples are zeroes even if a test
+    /// host uses the system audio output. A silent video alone cannot exercise VLC audio.
+    private static func handoffMedia(in folder: URL) async throws -> (recording: URL, movie: URL) {
+        let recording = folder.appendingPathComponent("Recording.m4a")
+        let output = try AVAudioFile(forWriting: recording, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 96_000
+        ])
+        let second = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: 48_000))
+        second.frameLength = second.frameCapacity
+        let channels = try XCTUnwrap(second.floatChannelData)
+        for index in 0..<Int(second.format.channelCount) {
+            channels[index].update(repeating: 0, count: Int(second.frameLength))
+        }
+        for _ in 0..<31 { try output.write(from: second) }
+        output.close()
+
+        let source = folder.appendingPathComponent("Picture.mp4")
+        let movie = folder.appendingPathComponent("Movie.mp4")
+        try await VideoTestClip.write(to: source, seconds: 30)
+        let composition = AVMutableComposition()
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 30, preferredTimescale: 600))
+        for (url, kind) in [(source, AVMediaType.video), (recording, .audio)] {
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: kind)
+            let track = try XCTUnwrap(composition.addMutableTrack(withMediaType: kind, preferredTrackID: kCMPersistentTrackID_Invalid))
+            try track.insertTimeRange(range, of: XCTUnwrap(tracks.first), at: .zero)
+        }
+        let export = try XCTUnwrap(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        try await export.export(to: movie, as: .mp4)
+        return (recording, movie)
+    }
+
+    @MainActor func testPodcastAndVideoHandoffRejectsStaleLookupAndInterruptionResumes() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let media = try await Self.handoffMedia(in: folder)
+        let recordings = LocalPodcastLibrary(root: folder.appendingPathComponent("Recordings"))
+        let recording = try await recordings.importAudio(from: media.recording)
+        let podcast = PodcastPlayback(store: recordings)
+        let movies = VideoLibraryStore(directory: folder.appendingPathComponent("Movies"))
+        let imported = await movies.importURLs([media.movie])
+        let movie = try XCTUnwrap(imported)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        let video = VideoPlaybackController()
+        defer {
+            video.close()
+            podcast.stop()
+            surface.removeFromSuperview()
+        }
+        video.draw(in: surface)
+
+        func requireVideoOutput(_ phase: String) async throws {
+            let time = video.time, frames = video.displayedPictures, buffers = video.playedAudioBuffers
+            let position = podcast.position
+            try await Self.wait(12, phase) {
+                video.isPlaying && video.hasVideo && video.time > time + 0.65
+                    && video.displayedPictures >= frames + 8 && video.playedAudioBuffers >= buffers + 12
+            }
+            XCTAssertFalse(podcast.playing, phase)
+            // AVPlayer can deliver its last 200 ms observer tick after pause().
+            XCTAssertEqual(podcast.position, position, accuracy: 0.4, phase)
+            XCTAssertTrue(LongFormAudioCoordinator.shared.isActive, phase)
+            XCTAssertNil(video.error, phase)
+        }
+
+        func requirePodcastOutput(_ phase: String) async throws {
+            let time = video.time, position = podcast.position
+            try await Self.wait(10, phase) {
+                podcast.playing && podcast.position > position + 0.65 && video.player.state == .paused
+            }
+            XCTAssertFalse(video.intendsToPlay, phase)
+            XCTAssertEqual(video.time, time, accuracy: 0.1, phase)
+            XCTAssertTrue(LongFormAudioCoordinator.shared.isActive, phase)
+            XCTAssertNil(podcast.error, phase)
+        }
+
+        video.open(movie, store: movies)
+        try await requireVideoOutput("Opening video with sound")
+        podcast.playOriginal(recording.episode, from: 2)
+        try await requirePodcastOutput("Recording takes over from playing video")
+        video.play()
+        try await requireVideoOutput("Video takes over from playing recording")
+
+        let lookup = try XCTUnwrap(VideoPopupResume(pausing: video))
+        podcast.toggle()
+        lookup.resume(video)
+        try await requirePodcastOutput("Closing the old dictionary leaves the recording in control")
+
+        let session = AVAudioSession.sharedInstance()
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: session,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        try await Self.wait(5, "The call pauses the recording and releases ownership") {
+            !podcast.playing && !LongFormAudioCoordinator.shared.isActive
+        }
+        video.play()
+        try await requireVideoOutput("Video explicitly started during the interruption")
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: session,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                       AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        try await requireVideoOutput("An interrupted recording cannot displace the new video owner")
+    }
+
     @MainActor func testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying() async throws {
         let (playback, _, _) = try await playing(seconds: 45)
         let session = playback.playbackSessionID
