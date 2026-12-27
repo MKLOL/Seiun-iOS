@@ -107,3 +107,76 @@ nonisolated final class JapanesePronunciationTests: XCTestCase {
         }
     }
 }
+
+extension JapanesePronunciationTests {
+    /// Feed the real AAC writer directly. No installed voice, playback, or callback timing assumptions.
+    @MainActor func testSpeechFileFinishesOnceAndKeepsTheLastAudioBlock() async throws {
+        enum End { case delegate, zero }
+        let endings: [[End]] = [[.delegate], [.zero], [.delegate, .zero], [.zero, .delegate]]
+        let synth = AVSpeechSynthesizer()
+        let utterance = AVSpeechUtterance(string: "きょう")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1))
+        let block = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192))
+        let zero = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        zero.frameLength = 0
+        block.frameLength = block.frameCapacity
+        let samples = try XCTUnwrap(block.floatChannelData?[0])
+        let frames = Int(block.frameLength)
+
+        for ending in endings {
+            let sink = JapanesePronunciation.SpeechFile()
+            defer { sink.close() }
+            // Only the last of three equal blocks contains sound.
+            for i in 0..<frames { samples[i] = 0 }
+            sink.append(block)
+            sink.append(block)
+            for i in 0..<frames { samples[i] = (i / 24).isMultiple(of: 2) ? 0.4 : -0.4 }
+            sink.append(block)
+            for signal in ending {
+                switch signal {
+                case .delegate: sink.speechSynthesizer(synth, didFinish: utterance)
+                case .zero: sink.append(zero)
+                }
+            }
+            let count = await publishedFiles(sink)
+            XCTAssertEqual(count, 1, "\(ending)")
+            let file = try AVAudioFile(forReading: sink.url)
+            XCTAssertEqual(file.fileFormat.streamDescription.pointee.mFormatID, kAudioFormatMPEG4AAC)
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 32_768))
+            try file.read(into: pcm)
+            file.close()
+            let decoded = Int(pcm.frameLength)
+            XCTAssertLessThanOrEqual(abs(decoded - 3 * frames), 1024, "\(ending)")
+            let channel = try XCTUnwrap(pcm.floatChannelData?[0])
+            let audibleTail = withExtendedLifetime(pcm) {
+                UnsafeBufferPointer(start: channel, count: decoded).suffix(frames / 2).contains { abs($0) > 0.1 }
+            }
+            XCTAssertTrue(audibleTail, "\(ending)")
+            sink.close()
+            sink.append(block)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sink.url.path), "\(ending)")
+        }
+    }
+
+    @MainActor func testSpeechFileDoesNotPublishAnEmptyUtterance() async {
+        let sink = JapanesePronunciation.SpeechFile()
+        defer { sink.close() }
+        sink.speechSynthesizer(AVSpeechSynthesizer(), didFinish: AVSpeechUtterance(string: ""))
+        let count = await publishedFiles(sink)
+        XCTAssertEqual(count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sink.url.path))
+    }
+
+    @MainActor private func publishedFiles(_ sink: JapanesePronunciation.SpeechFile) async -> Int {
+        // Completion should already be buffered. Bound a regression that leaves the stream open.
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(3))
+            XCTFail("Speech output stream did not finish")
+            sink.finished.finish()
+        }
+        defer { watchdog.cancel() }
+        var count = 0
+        for await _ in sink.events { count += 1 }
+        return count
+    }
+}

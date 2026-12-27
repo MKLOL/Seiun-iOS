@@ -30,6 +30,7 @@ import Synchronization
         let utterance = AVSpeechUtterance(string: readingForVoice(text))
         utterance.voice = voice
         let output = SpeechFile()
+        speech.delegate = output
         // A missing voice asset may leave the synthesizer without a final buffer.
         let timeout = Task {
             try await Task.sleep(for: .seconds(8))
@@ -64,7 +65,7 @@ import Synchronization
 
     /// AVFoundation owns and reuses each buffer. Write it synchronously on
     /// the callback queue and serialize cleanup against a late callback.
-    nonisolated private final class SpeechFile: Sendable {
+    nonisolated final class SpeechFile: NSObject, AVSpeechSynthesizerDelegate, Sendable {
         struct State {
             var file: AVAudioFile?
             var closed = false
@@ -74,8 +75,24 @@ import Synchronization
         let finished: AsyncStream<Void>.Continuation
         private let state = Mutex(State())
 
-        init() {
+        override init() {
             (events, finished) = AsyncStream<Void>.makeStream()
+        }
+
+        // Some system voices finish without writing a zero-length buffer (iOS 27.3).
+        // Either signal can arrive first. Flush the file exactly once before publishing it.
+        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+            state.withLock { complete(&$0) }
+        }
+
+        private func complete(_ state: inout State) {
+            guard !state.closed else { return }
+            state.closed = true
+            let recorded = state.file != nil
+            state.file?.close()
+            state.file = nil
+            if recorded { finished.yield() }
+            finished.finish()
         }
 
         func append(_ buffer: AVAudioBuffer) {
@@ -87,11 +104,7 @@ import Synchronization
                     return
                 }
                 guard pcm.frameLength > 0 else {
-                    state.closed = true
-                    let recorded = state.file != nil
-                    state.file = nil // Flush AAC before handing the file to the caller.
-                    if recorded { finished.yield() }
-                    finished.finish()
+                    complete(&state)
                     return
                 }
                 do {
