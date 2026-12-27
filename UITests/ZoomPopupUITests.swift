@@ -214,7 +214,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     @MainActor func testMangaTextSizePreviewStartsAtCurrentPageAndDoesNotMoveBookmark() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true, textSizePreview: true)
+        let app = try launchZoomFixture(textSizePreview: true)
         app.buttons["manga-options-menu"].tap()
         app.buttons["Go to page"].tap()
         let field = app.textFields["manga-go-to-page-field"]
@@ -274,7 +274,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testPageJumpSubmitsWithKeyboardGo() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true)
+        let app = try launchZoomFixture()
         let probe = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
         app.buttons["manga-options-menu"].tap()
         app.buttons["Go to page"].tap()
@@ -291,7 +291,7 @@ final class ZoomPopupUITests: XCTestCase {
     }
 
     func testReaderWithoutProviderOffersOnlyCopyForBubble() throws {
-        let app = try launchZoomFixture(showCopy: false, syntheticFixture: true)
+        let app = try launchZoomFixture(showCopy: false)
         let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 5))
         bubble.tap()
@@ -309,7 +309,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testScreenshotCropClearsRevealedOCRBeforeSelecting() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(aiStub: true, syntheticFixture: true)
+        let app = try launchZoomFixture(aiStub: true)
         let box = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 5))
         box.tap()
@@ -330,7 +330,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testTranslationAndHistoryBlockHardwarePageTurns() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(aiStub: true, syntheticFixture: true)
+        let app = try launchZoomFixture(aiStub: true)
         let probe = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
         XCTAssertTrue(waitForViewport(probe, containing: "page=1;"), probe.label)
         try askAboutBubble(app: app, textContains: "日本語")
@@ -363,7 +363,7 @@ final class ZoomPopupUITests: XCTestCase {
     func testRepeatedOCRTapKeepsTranslateButtonInPlace() throws {
         continueAfterFailure = false
         for showCopy in [false, true] {
-            let app = try launchZoomFixture(aiStub: true, showCopy: showCopy, syntheticFixture: true, chromeFixture: true)
+            let app = try launchZoomFixture(aiStub: true, showCopy: showCopy, chromeFixture: true)
             for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
                 XCUIDevice.shared.orientation = orientation
                 let box = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
@@ -392,7 +392,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(aiStub: true, syntheticFixture: true, chromeFixture: true, lookupFixture: true)
+        let app = try launchZoomFixture(aiStub: true, chromeFixture: true, lookupFixture: true)
         let page = app.webViews.firstMatch
         let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫")).firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 5))
@@ -460,7 +460,7 @@ final class ZoomPopupUITests: XCTestCase {
     /// document, even if the reader turns straight back to the same bubble.
     @MainActor func testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true, chromeFixture: true,
+        let app = try launchZoomFixture(chromeFixture: true,
                                         lookupFixture: true, delayDogLookup: true)
         let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
         let selection = app.descendants(matching: .any)["manga-selection-probe"].firstMatch
@@ -508,7 +508,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testSwitchingMangaWordsMasksThePreviousDefinitionWhileLookingUp() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true, chromeFixture: true, lookupFixture: true, delayDogLookup: true)
+        let app = try launchZoomFixture(chromeFixture: true, lookupFixture: true, delayDogLookup: true)
         let page = app.webViews.firstMatch
         let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 5))
@@ -553,9 +553,27 @@ final class ZoomPopupUITests: XCTestCase {
         let translation = app.segmentedControls["card-type"].buttons["Translation"]
         let reset = app.buttons["card-reset"]
         func reveal(_ element: XCUIElement) {
-            let controls = app.descendants(matching: .any)["card-controls"].firstMatch
-            controls.swipeUp()
-            for _ in 0..<3 where !element.isHittable { controls.swipeUp() }
+            let controls = app.collectionViews["card-controls"].firstMatch
+            XCTAssertTrue(controls.waitForExistence(timeout: 5))
+            // The form can sit partially under the tab bar on compact phones.
+            // Keep both ends of the gesture inside the visible part of the form.
+            for _ in 0..<8 {
+                if element.exists && element.isHittable { return }
+                let form = controls.frame.intersection(app.frame)
+                let tabs = app.tabBars.firstMatch
+                let bottom = tabs.exists ? min(tabs.frame.minY, form.maxY) : form.maxY
+                let height = bottom - form.minY
+                XCTAssertGreaterThan(height, 30)
+                let scrollBack = (element.exists && element.frame.midY < form.minY)
+                    || (!element.exists && reset.exists && reset.isHittable)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                func point(_ fraction: CGFloat) -> XCUICoordinate {
+                    origin.withOffset(CGVector(dx: form.minX + 25, dy: form.minY + fraction * height))
+                }
+                point(scrollBack ? 0.17 : 0.83).press(forDuration: 0.05,
+                    thenDragTo: point(scrollBack ? 0.83 : 0.17), withVelocity: .slow, thenHoldForDuration: 0.12)
+            }
+            XCTAssertTrue(element.exists && element.isHittable, "Could not reveal \(element.identifier)")
         }
         reveal(reset); reset.tap()
         let word = app.webViews.staticTexts["本"].firstMatch
@@ -696,7 +714,7 @@ final class ZoomPopupUITests: XCTestCase {
     /// pinch back to fit it must give the next horizontal swipe back to manga navigation.
     @MainActor func testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true)
+        let app = try launchZoomFixture()
         let page = app.webViews.firstMatch
         let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
         let fit = "zoom=1.000;offsetX=0.0;offsetY=0.0"
@@ -735,7 +753,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testPageJumpResetsZoomAndAllowsTheNextSwipe() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true)
+        let app = try launchZoomFixture()
         let webView = app.webViews.firstMatch
         let probe = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
         XCTAssertTrue(probe.waitForExistence(timeout: 5))
@@ -811,7 +829,13 @@ final class ZoomPopupUITests: XCTestCase {
         app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
         app.launch()
         app.waitForHoshiTab("Settings", timeout: 15).tap()
-        app.buttons["About"].tap()
+        let about = app.buttons["About"]
+        for _ in 0..<3 {
+            if about.exists && about.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(about.isHittable, app.debugDescription)
+        about.tap()
         let privateAccess = app.buttons["about-private-access"]
         XCTAssertTrue(privateAccess.waitForExistence(timeout: 5), app.debugDescription)
         privateAccess.tap()
@@ -837,7 +861,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testUltraThinActionButtonsStayVisibleAndTappable() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(aiStub: true, syntheticFixture: true)
+        let app = try launchZoomFixture(aiStub: true)
         let webView = app.webViews.firstMatch
         XCTAssertTrue(webView.waitForExistence(timeout: 5))
 
@@ -914,7 +938,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testSelectionRectStaysNearZoomedMangaTap() throws {
         continueAfterFailure = false
-        let app = try launchZoomFixture(syntheticFixture: true)
+        let app = try launchZoomFixture()
 
         let japaneseBox = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
         XCTAssertTrue(japaneseBox.waitForExistence(timeout: 5))
@@ -979,7 +1003,7 @@ final class ZoomPopupUITests: XCTestCase {
 
     func testLowerRevealedMangaTextCanBeSelected() throws {
         // The lookup page leaves room around this bubble, and a provider gives it its buttons.
-        let app = try launchZoomFixture(aiStub: true, syntheticFixture: true, lookupFixture: true)
+        let app = try launchZoomFixture(aiStub: true, lookupFixture: true)
         let webView = app.webViews.firstMatch
         XCTAssertTrue(webView.waitForExistence(timeout: 5))
 
@@ -1121,10 +1145,9 @@ final class ZoomPopupUITests: XCTestCase {
     /// Regression: browsing a large chat history (many screenshot entries, plus one entry with a
     /// corrupt out-of-range timestamp as a hostile sync writer could produce) must neither trap in
     /// `AiChatEntry.id` (Int64 conversion, SyncCore) nor balloon memory by decoding every
-    /// screenshot at full resolution. Requires the stress log:
-    /// `python3 tools/seed_zoom_fixture.py <container> --stress-chat-log --poison-timestamp`.
+    /// screenshot at full resolution. The debug host creates the stress log for this test.
     func testHistoryWithManyScreenshotsAndPoisonedTimestampSurvives() throws {
-        let app = try launchZoomFixture(aiStub: true)
+        let app = try launchZoomFixture(aiStub: true, stressHistory: true)
 
         app.buttons["manga-options-menu"].firstMatch.tap()
         let historyItem = app.buttons["Chat history"].firstMatch
@@ -1134,7 +1157,7 @@ final class ZoomPopupUITests: XCTestCase {
         let marker = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "STRESS_LOG")).firstMatch
         guard marker.waitForExistence(timeout: 5) else {
             XCTAssertEqual(app.state, .runningForeground, "app crashed opening chat history")
-            throw ProbeError("Requires the stress chat log — seed with tools/seed_zoom_fixture.py --stress-chat-log --poison-timestamp")
+            throw ProbeError("The generated stress history was not displayed.")
         }
 
         // Scroll through the list so many screenshot rows come on screen, then linger so the
@@ -1191,14 +1214,13 @@ final class ZoomPopupUITests: XCTestCase {
         add(attachment)
     }
 
-    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, syntheticFixture: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false) throws -> XCUIApplication {
+    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchArguments += ["-mangaShowCopyButton", showCopy ? "YES" : "NO"]
-        if syntheticFixture {
-            app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
-            app.launchArguments += ["-mangaSingleTapLookup", "NO", "-mangaShowFurigana", textSizePreview ? "YES" : "NO"]
-        }
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        app.launchArguments += ["-mangaSingleTapLookup", "NO", "-mangaShowFurigana", textSizePreview ? "YES" : "NO"]
+        if stressHistory { app.launchEnvironment["HOSHI_UI_TESTING_STRESS_HISTORY"] = "1" }
         if chromeFixture { app.launchEnvironment["HOSHI_UI_TESTING_CHROME"] = "1" }
         if textSizePreview { app.launchEnvironment["HOSHI_UI_TESTING_TEXT_SIZE"] = "1" }
         if lookupFixture { app.launchEnvironment["HOSHI_UI_TESTING_MANGA_LOOKUP"] = "1" }
@@ -1211,7 +1233,7 @@ final class ZoomPopupUITests: XCTestCase {
 
         let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
         guard fixture.waitForExistence(timeout: 5) else {
-            throw ProbeError("Requires IDB Zoom Fixture seeded into the app container.")
+            throw ProbeError("The debug host did not create the zoom fixture.")
         }
         let openingStarted = ProcessInfo.processInfo.systemUptime
         fixture.tap()
@@ -1255,19 +1277,21 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(webView.waitForExistence(timeout: 3))
         let boxFrame = probe?.box.screenRect(in: webView.frame) ?? box.frame
         let tapPoint = hitSlopPoint(for: boxFrame, in: webView.frame)
+        // On a compact screen an edge bubble can be directly under the options
+        // menu. Enter focus mode with the page counter, just as a reader can.
+        let menu = app.buttons["manga-options-menu"].firstMatch
+        if menu.exists && menu.frame.contains(tapPoint) {
+            let counter = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ / [0-9]+")).firstMatch
+            XCTAssertTrue(counter.waitForExistence(timeout: 3))
+            counter.tap()
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+        }
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: tapPoint.x, dy: tapPoint.y))
             .tap()
 
-        if let probe {
-            let actionRect = accessibilityLabel.contains("Copy") ? probe.copy : probe.ai
-            let actionFrame = actionRect.screenRect(in: webView.frame)
-            let actionPoint = CGPoint(x: actionFrame.midX, y: actionFrame.midY)
-            app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: actionPoint.x, dy: actionPoint.y))
-                .tap()
-            return
-        }
+        // The toolbar moves when the top bar is hidden. Verify that the actual
+        // action belongs to this bubble, then tap its current screen position.
 
         let button = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", accessibilityLabel, textContains)

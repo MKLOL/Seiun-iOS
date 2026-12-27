@@ -377,6 +377,19 @@ class WebViewPreloader {
                                     contentType: .mokuro, syncId: "ui_zoom_fixture_\(UUID().uuidString)")
         try BookStorage.save(metadata, inside: root, as: FileNames.metadata)
         try BookStorage.save(Bookmark(chapterIndex: 0, progress: 0, characterCount: 0), inside: root, as: FileNames.bookmark)
+        if ProcessInfo.processInfo.environment["HOSHI_UI_TESTING_STRESS_HISTORY"] == "1" {
+            // Keep this opt-in fixture inside the disposable test book. Its 40 full-size
+            // pages exercise thumbnail loading and the last row tests an invalid date.
+            let shot = ["mimeType": "image/png", "base64Data": data.base64EncodedString()]
+            var entries = (0..<40).map { index -> [String: Any] in
+                ["bubbleText": "STRESS_LOG entry \(index)", "prompt": "stress", "model": "stress-test",
+                 "response": "Stress reply \(index)", "timestampSeconds": 800_000_000 + index, "screenshotImage": shot]
+            }
+            entries.append(["bubbleText": "STRESS_LOG invalid timestamp", "prompt": "stress",
+                            "model": "stress-test", "response": "Invalid date", "timestampSeconds": 1e300])
+            try JSONSerialization.data(withJSONObject: ["entries": entries])
+                .write(to: root.appendingPathComponent(FileNames.aiChatLog))
+        }
         if lookup { try seedLookupDictionary() }
     }
 
