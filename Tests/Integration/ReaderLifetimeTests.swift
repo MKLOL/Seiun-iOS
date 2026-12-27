@@ -663,6 +663,60 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         try await reader.settle("the keyboard to work after the sheet closes") { reader.model.currentProgress > 0 }
     }
 
+    @MainActor func testScrollingReusesChapterCountsUntilTheTextChanges() async throws {
+        let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: true, vertical: false,
+                                        size: CGSize(width: 400, height: 640))
+        defer { reader.close() }
+        try await reader.scroll(views: 2)
+        let result = try await reader.page().callAsyncJavaScript("""
+            const reader = window.hoshiReader;
+            const count = reader.countChars;
+            let calls = 0;
+            reader.countChars = function(text) { calls++; return count.call(this, text); };
+            const original = reader.calculateProgress();
+            calls = 0;
+            for (let i = 0; i < 10; i++) reader.calculateProgress();
+            const repeated = calls;
+            const paragraph = document.createElement("p");
+            paragraph.textContent = "海岸".repeat(1000);
+            document.body.append(paragraph);
+            await Promise.resolve();
+            const edited = reader.calculateProgress();
+            reader.buildNodeOffsets();
+            return [original, repeated, edited, reader.calculateProgress()];
+            """, arguments: [:], in: nil, contentWorld: .page) as? [Double]
+        let values = try XCTUnwrap(result)
+        XCTAssertGreaterThan(values[0], 0)
+        XCTAssertEqual(values[1], 0, "A stationary chapter should not be normalized on each scroll event")
+        XCTAssertLessThan(values[2], values[0])
+        XCTAssertEqual(values[2], values[3], accuracy: 0.0001)
+    }
+
+    @MainActor func testScrollSamplesCoalesceAndRecoverAfterWebKitError() async throws {
+        let reader = try await OpenBook(chapters: [Self.ordinaryChapter], continuous: true, vertical: false,
+                                        size: CGSize(width: 400, height: 640))
+        defer { reader.close() }
+        let page = try reader.page(), coordinator = try reader.scrollCoordinator()
+        page.scrollView.delegate = nil
+        _ = try await page.evaluateJavaScript("""
+            window.samples = 0;
+            hoshiReader.calculateProgress = () => {
+                if (++window.samples === 1) throw new Error("measurement interrupted");
+                return 0.4;
+            };
+            0
+            """)
+        coordinator.scrollViewDidScroll(page.scrollView)
+        for _ in 0..<30 { coordinator.saveBookmark() }
+        try await reader.settle("the new bookmark after an error") {
+            BookStorage.loadBookmark(root: reader.root)?.progress == 0.4
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        let total = try await page.evaluateJavaScript("window.samples") as? Int
+        XCTAssertLessThanOrEqual(try XCTUnwrap(total), 3, "One running, one queued and one settled measurement")
+        XCTAssertEqual(reader.model.currentProgress, 0.4, accuracy: 0.0001)
+    }
+
     /// Scrolling keeps the reading place inside a paragraph taller than the page when the reader
     /// is folded, unfolded, rotated or opened again. The page used to return to the paragraph's
     /// first line. A paragraph without kanji is a single text node; one with kanji is many, whose

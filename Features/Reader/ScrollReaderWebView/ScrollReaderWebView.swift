@@ -185,9 +185,19 @@ struct ScrollReaderWebView: UIViewRepresentable {
         var shouldSyncProgressAfterRestore = false
         private var lastProgressUpdate: CFTimeInterval = 0
         private var settledMeasurement: DispatchWorkItem?
+        private var measuring = false
+        private var progressRequested = false
+        private var bookmarkRequested = false
         var isRestoring = true {
-            // It would measure the place gone to instead of the one scrolled to.
-            didSet { if isRestoring { settledMeasurement?.cancel() } }
+            didSet {
+                // Pending work would measure the destination instead of the place scrolled to.
+                if isRestoring {
+                    settledMeasurement?.cancel()
+                    progressRequested = false
+                    bookmarkRequested = false
+                    lastProgressUpdate = 0
+                }
+            }
         }
         var recovery = LostPageRecovery()
         /// Counts the times the page was loaded or given a new size. What the page answers about
@@ -720,10 +730,9 @@ struct ScrollReaderWebView: UIViewRepresentable {
         }
         
         func saveBookmark() {
-            fetchCurrentProgress { [weak self] progress in
-                guard let self, !self.isDismantled, !self.isRestoring else { return }
-                self.parent.onSaveBookmark(progress)
-            }
+            guard !isRestoring, !isDismantled else { return }
+            bookmarkRequested = true
+            measureIfNeeded()
         }
         
         /// The place the reader chooses counts, not that of a sentence reached just before.
@@ -765,27 +774,25 @@ struct ScrollReaderWebView: UIViewRepresentable {
         
         private func syncLinkJumpProgress() {
             fetchCurrentProgress { [weak self] progress in
-                guard let self else { return }
+                guard let self, let progress else { return }
                 self.parent.onInternalJump(progress)
             }
         }
         
-        private func fetchCurrentProgress(_ completion: @escaping (Double) -> Void) {
-            guard let webView = webView else {
-                return
-            }
-            
-            // The chapter can turn while its page is measured. The answer is about the old one.
-            let chapter = currentURL
+        // Always finish a request, including when WebKit loses the chapter or returns an error.
+        private func fetchCurrentProgress(_ completion: @escaping (Double?) -> Void) {
+            guard let webView else { completion(nil); return }
+            let chapter = currentURL, number = layout, jump = jumps
             webView.evaluateJavaScript("window.hoshiReader.calculateProgress()") { [weak self] result, _ in
-                guard let progress = result as? Double,
-                      let self, self.parent.bridge.chapterURL == chapter else {
+                guard let self, !self.isDismantled, self.layout == number, self.jumps == jump,
+                      self.parent.bridge.chapterURL == chapter else {
+                    completion(nil)
                     return
                 }
-                completion(progress)
+                completion(result as? Double)
             }
         }
-        
+
         func javaScriptStringLiteral(_ value: String) -> String {
             let escaped = value
                 .replacingOccurrences(of: "\\", with: "\\\\")
@@ -857,7 +864,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
         }
         
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard !isRestoring else { return }
+            guard !isDismantled, !isRestoring else { return }
             parent.onScroll()
             // Once more when it stands still. The page follows the native view and can still report
             // an earlier position during the last step.
@@ -869,15 +876,33 @@ struct ScrollReaderWebView: UIViewRepresentable {
             settledMeasurement = settled
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: settled)
             let now = CACurrentMediaTime()
-            guard now - lastProgressUpdate >= 0.05 else { return }
+            guard now - lastProgressUpdate >= 0.1 else { return }
             lastProgressUpdate = now
             measureProgress()
         }
         
         private func measureProgress() {
+            progressRequested = true
+            measureIfNeeded()
+        }
+
+        // A long chapter can take longer than the throttle interval to measure. Keep
+        // at most one WebKit request running, then sample the latest place once more.
+        // A final measurement and a bookmark can share that next sample.
+        private func measureIfNeeded() {
+            guard !measuring, !isDismantled, !isRestoring, progressRequested || bookmarkRequested else { return }
+            let update = progressRequested, save = bookmarkRequested
+            progressRequested = false
+            bookmarkRequested = false
+            measuring = true
             fetchCurrentProgress { [weak self] progress in
-                guard let self, !self.isRestoring else { return }
-                self.parent.onProgressChanged(progress)
+                guard let self else { return }
+                if let progress, !self.isRestoring {
+                    if update { self.parent.onProgressChanged(progress) }
+                    if save { self.parent.onSaveBookmark(progress) }
+                }
+                self.measuring = false
+                self.measureIfNeeded()
             }
         }
         

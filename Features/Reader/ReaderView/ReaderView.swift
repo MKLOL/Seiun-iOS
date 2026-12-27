@@ -263,7 +263,10 @@ struct ReaderView: View {
                             onTapOutside: viewModel.closePopups,
                             onScroll: {
                                 viewModel.beginPageTurn()
-                                viewModel.closePopups()
+                                if viewModel.isLookingUp || viewModel.popups.contains(where: \.showPopup)
+                                    || (viewModel.popups.isEmpty && viewModel.wasPaused) {
+                                    viewModel.closePopups()
+                                }
                                 if userConfig.statisticsAutostartMode == .pageturn && !viewModel.isTracking {
                                     viewModel.startTracking()
                                 }

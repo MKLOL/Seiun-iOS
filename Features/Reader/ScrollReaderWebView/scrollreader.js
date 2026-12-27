@@ -115,6 +115,7 @@ window.hoshiReader = {
     buildNodeOffsets() {
         const offsets = new WeakMap();
         const rawOffsets = new WeakMap();
+        const runs = [];
         const walker = this.createWalker();
         let count = 0;
         let rawCount = 0;
@@ -123,12 +124,22 @@ window.hoshiReader = {
         while (node = walker.nextNode()) {
             offsets.set(node, count);
             rawOffsets.set(node, rawCount);
-            count += this.countChars(node.textContent);
+            const length = this.countChars(node.textContent);
+            if (length) runs.push({ node, length });
+            count += length;
             rawCount += this.countRawChars(node.textContent);
         }
         
         this.nodeStartOffsets = offsets;
         this.nodeStartRawOffsets = rawOffsets;
+        this.progressRuns = runs;
+        this.totalChars = count;
+
+        // Highlighting and translation edits rebuild the offsets themselves. Invalidate
+        // the cache if a book changes its own text between those rebuilds.
+        this.progressObserver ??= new MutationObserver(() => { this.progressRuns = null; });
+        this.progressObserver.takeRecords();
+        this.progressObserver.observe(document.body, { childList: true, characterData: true, subtree: true });
     },
     
     textOffsetForCharCount(node, count) {
@@ -171,32 +182,24 @@ window.hoshiReader = {
     },
     
     calculateProgress() {
-        var vertical = this.isVertical();
-        var walker = this.createWalker();
-        var totalChars = 0;
-        var exploredChars = 0;
-        var range = document.createRange();
-        var viewWidth = this.viewportSize().width;
-        var node;
-        
-        while (node = walker.nextNode()) {
-            var nodeLen = this.countChars(node.textContent);
-            totalChars += nodeLen;
-            
-            if (nodeLen > 0) {
-                range.selectNodeContents(node);
-                var rect = range.getBoundingClientRect();
-                if (vertical ? (rect.left > viewWidth) : (rect.bottom < 0)) {
-                    exploredChars += nodeLen;
-                } else if (vertical ? (rect.right > viewWidth) : (rect.top < 0)) {
-                    exploredChars += this.countCharsBeforeView(node, vertical, viewWidth);
-                }
+        // Reuse the normalized character counts. Only the visible boundary can cut
+        // through a text node. Rectangles still come from the current layout.
+        if (!this.progressRuns) this.buildNodeOffsets();
+        const vertical = this.isVertical(), viewWidth = this.viewportSize().width;
+        const range = document.createRange();
+        let exploredChars = 0;
+        for (const { node, length } of this.progressRuns) {
+            range.selectNodeContents(node);
+            const rect = range.getBoundingClientRect();
+            if (vertical ? rect.left > viewWidth : rect.bottom < 0) {
+                exploredChars += length;
+            } else if (vertical ? rect.right > viewWidth : rect.top < 0) {
+                exploredChars += this.countCharsBeforeView(node, vertical, viewWidth);
             }
         }
-        
-        return totalChars > 0 ? exploredChars / totalChars : 0;
+        return this.totalChars > 0 ? exploredChars / this.totalChars : 0;
     },
-    
+
     collectSasayakiCueRanges(cues) {
         const cueRanges = new Map();
         if (!cues.length) {
