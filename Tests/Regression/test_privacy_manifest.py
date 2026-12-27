@@ -81,4 +81,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         self.assertIn("Delete my account", settings)
         self.assertIn("500 MB", settings)
         self.assertIn("Delete my account", privacy)
-        self.assertIn("https://dragos.games/sui-manga/privacy", privacy)
+        self.assertIn("https://dragos.games/sui-manga/privacy", settings)
+        self.assertIn("SeiunWebsite.privacy.link", privacy)
+        self.assertIn("SeiunWebsite.account.link", privacy)
+        self.assertIn("url == destination ? .systemAction : .discarded", settings)

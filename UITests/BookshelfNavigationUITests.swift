@@ -364,3 +364,27 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(add.waitForExistence(timeout: 5))
     }
 }
+
+#if targetEnvironment(simulator)
+final class ExternalWebsiteUITests: XCTestCase {
+    /// Opt in on a disposable simulator. This opens an external page without signing in.
+    @MainActor func testBookSyncOpensTheAccountWebsite() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HOSHI_TEST_EXTERNAL_LINKS"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launch()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
+        let sync = app.buttons["settings-book-sync"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 10))
+        if !sync.isHittable { app.swipeUp() }
+        sync.tap()
+        let manage = app.descendants(matching: .any)["book-sync-delete"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        manage.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 10))
+        app.activate()
+    }
+}
+#endif

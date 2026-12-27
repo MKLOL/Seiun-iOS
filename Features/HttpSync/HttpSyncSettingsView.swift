@@ -7,8 +7,19 @@
 //
 import SwiftUI
 
-enum BookSyncWebsite {
-    static let account = URL(string: "https://dragos.games/book-sync?tab=sync")!
+/// Only these built-in controls may open the browser. Imported content keeps the
+/// app's default policy of discarding external links.
+enum SeiunWebsite: String {
+    case account = "https://dragos.games/book-sync?tab=sync"
+    case privacy = "https://dragos.games/sui-manga/privacy"
+
+    func link(_ title: LocalizedStringKey) -> some View {
+        let destination = URL(string: rawValue)!
+        return Link(title, destination: destination)
+            .environment(\.openURL, OpenURLAction { url in
+                url == destination ? .systemAction : .discarded
+            })
+    }
 }
 
 struct HttpSyncSettingsView: View {
@@ -57,10 +68,10 @@ struct HttpSyncSettingsView: View {
             }
             Section {
                 if !store.isConfigured {
-                    Link("Create an account or get a token", destination: BookSyncWebsite.account)
+                    SeiunWebsite.account.link("Create an account or get a token")
                         .accessibilityIdentifier("book-sync-account")
                 }
-                Link("Manage or delete account", destination: BookSyncWebsite.account)
+                SeiunWebsite.account.link("Manage or delete account")
                     .accessibilityIdentifier("book-sync-delete")
             } header: {
                 Text("Book Sync account")

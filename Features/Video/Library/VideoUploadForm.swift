@@ -103,7 +103,7 @@ struct VideoUploadForm: View {
                             Text("Enter a short show name and numbers from 0 to 9999.").foregroundStyle(.red)
                         }
                     }
-                    Link("Check Book Sync storage", destination: BookSyncWebsite.account)
+                    SeiunWebsite.account.link("Check Book Sync storage")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Accounts you create include 500 MB. Check that the video and both subtitle files fit. An interrupted upload keeps completed parts so you can resume it.")

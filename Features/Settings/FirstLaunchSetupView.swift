@@ -162,14 +162,14 @@ struct PrivacyPolicyView: View {
             Section("Book Sync accounts") {
                 Text("An optional account at dragos.games stores your email, username, password hash and sign-up date. The administrator can see your email, username, storage use, last sync and library token. The token gives access to your library.")
                 Text("To remove an account you created, sign in and choose Delete my account. Your online library is deleted with it. Backups may retain data until replaced. Local files stay on your device.")
-                Link("Delete my account on dragos.games", destination: BookSyncWebsite.account)
+                SeiunWebsite.account.link("Delete my account on dragos.games")
             }
             Section("Usage reporting and diagnostics") {
                 Text("Optional usage reporting sends a random installation identifier, app and device details and aggregate settings and counts to dragos.games. Reports exclude titles and reading text. The server expires inactive installation records and old activity after 400 days. Turn reporting off in Advanced to stop sending and clear the local identifier.")
                 Text("Diagnostics stay on your device unless you share them. Seiun does not use advertising or cross-app tracking.")
             }
             Section {
-                Link("Full privacy policy", destination: URL(string: "https://dragos.games/sui-manga/privacy")!)
+                SeiunWebsite.privacy.link("Full privacy policy")
             }
             Section("Privacy contact") {
                 Text("Email ristachedragos@gmail.com for privacy questions or to request deletion of hosted data. Leave tokens and API keys out of the message.")
