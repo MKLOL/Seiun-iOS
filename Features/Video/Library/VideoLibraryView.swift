@@ -18,6 +18,10 @@ struct VideoTab: View {
                 await library.addWelcomeIfNeeded(BundledMedia.samples.video)
                 await library.progressSync.refresh(library)
             }
+            .task(id: HttpSyncSettingsStore.shared.currentConfig().generation) {
+                let library = VideoLibraryStore.shared
+                await library.artwork.loadPublished(for: Set(library.movies.compactMap(\.episodeInfo.showKey)))
+            }
     }
 }
 
@@ -72,24 +76,13 @@ struct VideoLibraryView: View {
                 }
                 if !folders.isEmpty {
                     Section("Shows") {
-                        ForEach(folders) { group in
-                            Button { openShow = group.id } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "folder.fill").font(.title2).foregroundStyle(.tint)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(group.name ?? "").font(.headline)
-                                        Text(group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes")
-                                            .font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-                                }
-                                .padding(.vertical, 5)
-                                .contentShape(Rectangle())
+                        VideoShowShelf {
+                            ForEach(folders) { group in
+                                VideoShowTile(artwork: library.artwork, show: group.id, name: group.name ?? "",
+                                              caption: group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes",
+                                              identifier: "video-local-show-\(group.id)", remote: false,
+                                              open: { openShow = group.id }) { EmptyView() }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Open show \(group.name ?? "")")
-                            .accessibilityIdentifier("video-local-show-\(group.id)")
                         }
                     }
                 }
@@ -102,6 +95,9 @@ struct VideoLibraryView: View {
                     List(group.items) { movie in localRow(movie) }
                         .navigationTitle(group.name ?? "")
                         .toolbar {
+                            ToolbarItem(placement: .primaryAction) {
+                                VideoShowArtworkMenu(artwork: library.artwork, show: group.id, remote: false)
+                            }
                             ToolbarItem(placement: .primaryAction) {
                                 Button("Book Sync", systemImage: "icloud") { showingBookSync = true }
                                     .accessibilityIdentifier("video-book-sync")

@@ -83,8 +83,11 @@ struct VideoBookSyncView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 if settings.isConfigured {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await sync.refresh(library) } }
-                            .disabled(sync.refreshing)
+                        Button("Refresh", systemImage: "arrow.clockwise") {
+                            library.artwork.refresh()
+                            Task { await sync.refresh(library) }
+                        }
+                        .disabled(sync.refreshing)
                     }
                 }
             }
@@ -113,34 +116,18 @@ struct VideoBookSyncView: View {
         let local = library.movies.filter { installed.contains($0.id) && !remoteIDs.contains($0.id) }
         if !shows.isEmpty {
             Section("Shows") {
-                ForEach(shows) { group in
-                    let suggestion = sync.suggestion(in: group.items, installed: installed, library: library)
-                    // Keep the tapped episode in place through completion so the same button becomes Play.
-                    let shown = group.items.first { $0.id == selected[group.id] } ?? suggestion
-                    HStack {
-                        Button { path.append(group.id) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder.fill").font(.title2).foregroundStyle(.tint)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(group.name ?? "").font(.headline)
-                                    if let shown {
-                                        Text(Self.showCaption(shown, installed: installed.contains(shown.id), suggestion: suggestion))
-                                            .font(.subheadline).foregroundStyle(.secondary)
-                                    } else {
-                                        Text(group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes").font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .multilineTextAlignment(.leading)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
+                VideoShowShelf {
+                    ForEach(shows) { group in
+                        let suggestion = sync.suggestion(in: group.items, installed: installed, library: library)
+                        // Keep the tapped episode pinned so its button becomes Play after downloading.
+                        let shown = group.items.first { $0.id == selected[group.id] } ?? suggestion
+                        let caption = shown.map { Self.showCaption($0, installed: installed.contains($0.id), suggestion: suggestion) }
+                            ?? (group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes")
+                        VideoShowTile(artwork: library.artwork, show: group.id, name: group.name ?? "",
+                                      caption: caption, identifier: "video-cloud-show-\(group.id)",
+                                      open: { path.append(group.id) }) {
+                            if let shown { action(shown, pin: group.id) }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open show \(group.name ?? "")")
-                        .accessibilityIdentifier("video-cloud-show-\(group.id)")
-                        if let shown { action(shown, pin: group.id) }
                     }
                 }
             }
@@ -187,6 +174,9 @@ struct VideoBookSyncView: View {
                 if let next = selected[group.id] ?? suggestion?.id { proxy.scrollTo(next, anchor: .center) }
             }
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    VideoShowArtworkMenu(artwork: library.artwork, show: group.id)
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }

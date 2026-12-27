@@ -84,6 +84,7 @@ final class VideoLibraryStore {
     let root: URL
     let writer: String
     let videoTransfers = VideoTransfers()
+    let artwork: VideoShowArtwork
     let progressSync: VideoProgressSync
     let progressWriter: String
     @ObservationIgnored private(set) var progressJournal = VideoProgressJournal()
@@ -119,6 +120,7 @@ final class VideoLibraryStore {
         Diagnostics.record("library.load_started")
         defer { Diagnostics.record("library.load_finished", ["movies": .count(movies.count), "translations": .count(translations.count), "writes_blocked": .flag(writesBlocked)]) }
         root = directory ?? (try? VideoFiles.directory()) ?? FileManager.default.temporaryDirectory.appendingPathComponent("HoshiVideo")
+        artwork = VideoShowArtwork(root: root)
         writer = defaults.string(forKey: VideoDefaults.writerKey) ?? UUID().uuidString
         // A restored backup can contain another device's writer. Keep each device's key distinct.
         progressWriter = String(ContentHash.text(writer + (UIDevice.current.identifierForVendor?.uuidString ?? "")).prefix(32))

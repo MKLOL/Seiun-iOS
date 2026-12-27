@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 
 /// The cloud manga flow as a reader sees it, against the real local sync server that
 /// tools/test_ios_parity.py starts with the Android corpus: the server's manga is listed under
@@ -104,7 +105,28 @@ final class CloudMangaDownloadUITests: XCTestCase {
         confirm.tap()
         let folder = app.buttons["video-cloud-show-test show"]
         XCTAssertTrue(folder.waitForExistence(timeout: 30), app.debugDescription)
+        waitUntil(folder, "value == 'Folder'")
         capture(app, "video-show-published")
+        // The next launch simulates a second device. Only the disposable
+        // loopback server gets this picture, separately from the video index.
+        let key = SHA256.hash(data: Data("test show".utf8)).map { String(format: "%02x", $0) }.joined()
+        let address = try XCTUnwrap(URL(string: url + "/v1/kv/videos/v1/artwork/\(key)/cover.jpg"))
+        var request = URLRequest(url: address)
+        request.httpMethod = "PUT"
+        request.setValue("Bearer " + (try XCTUnwrap(environment["HOSHI_KV_TOKEN"])), forHTTPHeaderField: "Authorization")
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        if let fixture = environment["HOSHI_VIDEO_ARTWORK_FILE"] {
+            request.httpBody = try Data(contentsOf: URL(fileURLWithPath: fixture))
+        } else {
+            let card = UIGraphicsImageRenderer(size: CGSize(width: 140, height: 200)).image { drawing in
+                UIColor.systemIndigo.setFill()
+                drawing.fill(CGRect(x: 0, y: 0, width: 140, height: 200))
+                UIImage(systemName: "film")?.withTintColor(.white).draw(in: CGRect(x: 32, y: 62, width: 76, height: 76))
+            }
+            request.httpBody = try XCTUnwrap(card.jpegData(compressionQuality: 0.9))
+        }
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         app.terminate()
 
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] = "[]"
@@ -114,6 +136,7 @@ final class CloudMangaDownloadUITests: XCTestCase {
         let download = app.buttons["Download Test Clip"]
         XCTAssertTrue(download.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(folder.waitForExistence(timeout: 10), app.debugDescription)
+        waitUntil(folder, "value == 'Cover artwork'")
         capture(app, "video-up-next")
         folder.tap()
         XCTAssertTrue(app.staticTexts["Episode 1"].waitForExistence(timeout: 10), app.debugDescription)
@@ -132,10 +155,13 @@ final class CloudMangaDownloadUITests: XCTestCase {
         let localFolder = app.buttons["video-local-show-test show"]
         XCTAssertTrue(localFolder.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertFalse(reveal.exists, "A download must never start the player.")
+        waitUntil(localFolder, "value == 'Cover artwork'")
         capture(app, "video-library-folders")
         localFolder.tap()
         let movie = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-row-'")).firstMatch
         XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        let artwork = app.buttons["video-show-artwork"]
+        XCTAssertTrue(artwork.waitForExistence(timeout: 5), app.debugDescription)
         capture(app, "video-local-episodes")
         sync.tap()
         XCTAssertTrue(folder.waitForExistence(timeout: 15), app.debugDescription)
