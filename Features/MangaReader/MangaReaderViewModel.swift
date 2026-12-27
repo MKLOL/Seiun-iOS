@@ -21,7 +21,7 @@ final class MangaReaderViewModel {
 
     private(set) var book: MokuroBook?
     private(set) var bookRoot: URL?
-    private(set) var isBookmarkCatDemo = false
+    private(set) var isWelcomeManga = false
     private(set) var isReady = false
     private(set) var errorMessage: String?
 
@@ -116,7 +116,7 @@ final class MangaReaderViewModel {
         let parsing = Task.detached(priority: .userInitiated) { () -> (book: MokuroBook?, demo: Bool, error: String?) in
             do {
                 let book = try MokuroBookParser.shared.parse(bookRoot: root)
-                return (book, BookmarkCatDemo.matches(id: bookID, root: root), nil)
+                return (book, WelcomeManga.matches(id: bookID, root: root), nil)
             } catch { return (nil, false, error.localizedDescription) }
         }
         // Opening reads the durable local winner without manufacturing a page-turn event.
@@ -134,7 +134,7 @@ final class MangaReaderViewModel {
         guard !Task.isCancelled else { return }
 
         if let parsedBook = parsed.book {
-            isBookmarkCatDemo = parsed.demo
+            isWelcomeManga = parsed.demo
             book = parsedBook
             bookRoot = root
             controller.bookRootForScheme = root
@@ -357,7 +357,7 @@ final class MangaReaderViewModel {
             textEnlargementAmount: userConfig.mangaTextEnlargement.amount,
             smallTextThreshold: userConfig.mangaTextEnlargement.threshold,
             showFurigana: userConfig.mangaShowFurigana,
-            bookmarkCatDemo: isBookmarkCatDemo
+            welcomeManga: isWelcomeManga
         )
     }
 

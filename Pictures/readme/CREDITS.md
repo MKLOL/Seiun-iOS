@@ -1,7 +1,7 @@
 # What the screenshots show
 
-The screenshots were taken with material that may be shown publicly. Apart from *The Bookmark Cat*, none
-of it comes with the app. The reading history in the statistics is invented.
+The screenshots were taken with material that may be shown publicly. The books pictured here
+are separate from the current welcome comic. The reading history in the statistics is invented.
 
 ## Manga
 
@@ -10,7 +10,7 @@ of it comes with the app. The reading history in the statistics is invented.
   created by David Revoy with contributions by Craig Maloney and corrections by Willem Sonke, Moini, Hali,
   CGand and Alex Gryson. Licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   A text layer was added so that words can be tapped. Seiun draws the revealed text over the pages.
-- **The Bookmark Cat (しおり猫)** is Seiun's own sample comic, laid out as full pages for these pictures.
+- **The Bookmark Cat (しおり猫)** is Seiun's former sample comic, laid out as full pages for these pictures.
 
 ## Video
 

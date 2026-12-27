@@ -595,94 +595,135 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertTrue(UserConfig().disablePageTurnAnimation)
     }
 
-    @MainActor func testBookmarkCatDemoAppliesReadingsOnlyToRegisteredOriginalBubbles() async throws {
+    @MainActor func testWelcomeMangaAppliesReadingsOnlyToRegisteredOriginalBubbles() async throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let key = "seiun.bookmarkCat.installation"
+        let key = "seiun.welcomeManga.installation"
         let saved = UserDefaults.standard.object(forKey: key)
         defer {
             UserDefaults.standard.set(saved, forKey: key)
             try? FileManager.default.removeItem(at: temp)
         }
-        let manga = try XCTUnwrap(NSDataAsset(name: "BookmarkCat")?.data)
-        let glossary = try XCTUnwrap(NSDataAsset(name: "BookmarkCatGlossary")?.data)
+        let manga = try XCTUnwrap(NSDataAsset(name: "SeiunWelcome")?.data)
+        let glossary = try XCTUnwrap(NSDataAsset(name: "SeiunWelcomeGlossary")?.data)
         let dictionaries = temp.appendingPathComponent("Dictionaries/Term")
         let books = temp.appendingPathComponent("Books")
+        // An identical file imported first cannot take the place of the tutorial.
+        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        let source = temp.appendingPathComponent("Imported.cbz")
+        try manga.write(to: source)
+        let copy = try await MokuroImportWorker.shared.importBundle(from: source, booksDirectory: books)
         let book = try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
                                                    dictionaries: dictionaries, registerTutorial: true)
         let root = books.appendingPathComponent(try XCTUnwrap(book.folder))
-        XCTAssertTrue(BookmarkCatDemo.matches(id: book.id, root: root))
-        XCTAssertFalse(BookmarkCatDemo.matches(id: UUID(), root: root))
-        XCTAssertEqual(BookmarkCatDemo.registeredID, book.id)
+        XCTAssertTrue(WelcomeManga.matches(id: book.id, root: root))
+        XCTAssertFalse(WelcomeManga.matches(id: UUID(), root: root))
+        XCTAssertEqual(WelcomeManga.registeredID, book.id)
 
-        // Even an identical copy installed from Files must stay ordinary on tutorial replay.
-        let other = temp.appendingPathComponent("AnotherLibrary")
-        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        let source = temp.appendingPathComponent("Imported.cbz")
-        try manga.write(to: source)
-        let copy = try await MokuroImportWorker.shared.importBundle(from: source, booksDirectory: other)
-        let replay = try await TutorialManga.install(manga: manga, glossary: glossary, books: other,
+        let replay = try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
                                                      dictionaries: dictionaries, registerTutorial: true)
-        XCTAssertEqual(replay.id, copy.id)
-        let copyRoot = other.appendingPathComponent(try XCTUnwrap(copy.folder))
-        XCTAssertFalse(BookmarkCatDemo.matches(id: copy.id, root: copyRoot))
-        XCTAssertTrue(BookmarkCatDemo.matches(id: book.id, root: root))
+        XCTAssertEqual(replay.id, book.id)
+        XCTAssertNotEqual(replay.id, copy.id)
+        let copyRoot = books.appendingPathComponent(try XCTUnwrap(copy.folder))
+        XCTAssertFalse(WelcomeManga.matches(id: copy.id, root: copyRoot))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: books.path).count, 2)
 
         let pages = try MokuroBookParser.shared.parse(bookRoot: root).pages
         guard pages.count == 3 else { return XCTFail("Expected three tutorial pages") }
         let cache = MangaPageRenderCache()
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
         defer { browser.close() }
-        for (index, preference, tutorial, expected) in [
-            (0, false, true, true), (0, false, false, false), (2, true, true, false), (2, true, false, true)
-        ] {
-            var settings = config(furigana: preference)
-            settings.bookmarkCatDemo = tutorial
-            let page = pages[index]
+        XCTAssertEqual(pages.map(\.textBoxes.count), [3, 4, 1])
+        var settings = config(copy: true, furigana: false)
+        settings.welcomeManga = true
+        settings.showTranslationButton = false
+        for page in pages {
             let html = await cache.htmlFor(page: page, config: settings)
-            XCTAssertEqual(html.contains("tutorial-heading"), tutorial)
-            XCTAssertEqual(html.contains("tutorial-tip"), tutorial && index == 2)
+            XCTAssertFalse(html.contains("tutorial-heading"))
+            XCTAssertFalse(html.contains("tutorial-tip"))
+            XCTAssertFalse(html.contains(#"<button class="ocr-action-btn ocr-ai-btn""#))
             let picture = try Data(contentsOf: root.appendingPathComponent(page.imagePath))
             let actualPage = html.replacingOccurrences(of: "src=\"\(page.imagePath)\"",
                 with: "src=\"data:image/jpeg;base64,\(picture.base64EncodedString())\"")
             try await load(actualPage, in: browser)
-            if tutorial {
-                let visible = try await browser.web.callAsyncJavaScript("""
-                await document.images[0].decode();
-                await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-                return Array.from(document.querySelectorAll('.tutorial-heading,.tutorial-tip')).every(label =>
-                  label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1 &&
-                  getComputedStyle(label).pointerEvents === 'none') && document.images[0].naturalWidth === 900
-                """, arguments: [:], in: nil, contentWorld: .page)
-                XCTAssertEqual(visible as? Bool, true)
-                let shot = XCTAttachment(image: try await browser.web.takeSnapshot(configuration: nil))
-                shot.name = "Bookmark Cat page \(index + 1)"
-                shot.lifetime = .keepAlways
-                add(shot)
-            }
+            let visible = try await browser.web.callAsyncJavaScript("""
+            await document.images[0].decode();
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return document.images[0].naturalWidth === 1440 && document.images[0].naturalHeight === 2080;
+            """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(visible as? Bool, true)
+            let shot = XCTAttachment(image: try await browser.web.takeSnapshot(configuration: nil))
+            shot.name = "Seiun Welcome page \(page.index + 1)"
+            shot.lifetime = .keepAlways
+            add(shot)
             let result = try await browser.web.evaluateJavaScript("""
             (() => {
-              const box = document.querySelector('[data-hoshi-block="p\(index)b0"]');
-              window.hoshiManga.prepareReveal(box);
-              return box.querySelector('ruby rt') !== null;
+              const manga = window.hoshiManga, ruby = [], lesson = [];
+              for (const box of document.querySelectorAll('.ocr-box[data-hoshi-block]')) {
+                manga.clearRevealed();
+                manga.prepareReveal(box);
+                box.classList.add('revealed');
+                manga.placeActions(box);
+                if (box.querySelector('ruby rt')) ruby.push(box.dataset.hoshiBlock);
+                if (document.querySelector('.ocr-lesson-btn')?.offsetWidth) lesson.push(box.dataset.hoshiBlock);
+              }
+              return { ruby, lesson };
             })()
-            """)
-            XCTAssertEqual(result as? Bool, expected, "Page \(index), demo \(tutorial)")
+            """) as? [String: [String]]
+            XCTAssertEqual(result?["ruby"], page.index == 1 ? ["p1b1"] : [])
+            XCTAssertEqual(result?["lesson"], page.index == 1 ? ["p1b3"] : [])
         }
+
+        // The same cached source must inherit the reader’s choices on an ordinary import.
+        settings.welcomeManga = false
+        try await load(await cache.htmlFor(page: pages[1], config: settings), in: browser)
+        let plain = try await browser.web.evaluateJavaScript("document.querySelectorAll('ruby, .ocr-lesson-btn').length")
+        XCTAssertEqual(plain as? Int, 0)
+        settings.showFurigana = true
+        settings.welcomeManga = true
+        try await load(await cache.htmlFor(page: pages[1], config: settings), in: browser)
+        let inherited = try await browser.web.evaluateJavaScript("""
+        document.querySelector('[data-hoshi-block="p1b0"] ruby rt') !== null
+        """)
+        XCTAssertEqual(inherited as? Bool, true)
 
         try Data("changed".utf8).write(to: root.appendingPathComponent("images/page-1.jpg"))
-        XCTAssertFalse(BookmarkCatDemo.matches(id: book.id, root: root))
+        XCTAssertFalse(WelcomeManga.matches(id: book.id, root: root))
     }
 
-    @MainActor func testBookmarkCatDemoEnlargesOnlyTheSelectedDictionaryCard() {
-        let original = PopupCardStyle(width: 230, height: 170, fontScale: 1)
-        for block in ["p0b0", "p1b1", "p2b0", nil] {
-            XCTAssertNil(BookmarkCatDemo.dictionaryStyle(enabled: true, block: block, base: original))
+    @MainActor func testWelcomeMangaLessonWorksInSpreadWithToolbarOffAndNoLiveRequest() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let lesson = WelcomeManga.lesson
+        let second = MokuroPage(index: 1, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
+            textBoxes: [MokuroTextBox(left: 55, top: 320, width: 190, height: 170,
+                fontSize: 18, vertical: true, lines: lesson.bubbleText.components(separatedBy: "\n"), blockIndex: 3)])
+        let html = MangaPageHtml.build(page: page, leftPage: second, backgroundCssColor: "#000",
+            selectionScript: "", scanNonJapaneseText: false, viewportCssWidth: 320, viewportCssHeight: 640,
+            showActionButtons: false, showTranslationButton: true, welcomeManga: true)
+        XCTAssertFalse(html.contains(#"<button class="ocr-action-btn ocr-ai-btn""#))
+        XCTAssertFalse(html.contains(#"<button class="ocr-action-btn ocr-copy-btn""#))
+        let tapped = expectation(description: "Local lesson button sent the original text and block")
+        browser.translationTapped = { text, block in
+            XCTAssertEqual(text, lesson.bubbleText)
+            XCTAssertEqual(block, "p1b3")
+            tapped.fulfill()
         }
-        XCTAssertNil(BookmarkCatDemo.dictionaryStyle(enabled: false, block: "p1b0", base: original))
-        let card = BookmarkCatDemo.dictionaryStyle(enabled: true, block: "p1b0", base: original)
-        XCTAssertEqual(card, PopupCardStyle(width: 420, height: 360, fontScale: 1.3))
-        let large = PopupCardStyle(width: 500, height: 400, scale: 1.5, fontScale: 1.8)
-        XCTAssertEqual(BookmarkCatDemo.dictionaryStyle(enabled: true, block: "p1b0", base: large), large)
+        try await load(html, in: browser)
+        let closed = try await browser.web.evaluateJavaScript("""
+        (() => {
+          const box = document.querySelector('[data-hoshi-block="p1b3"]'), manga = window.hoshiManga;
+          manga.prepareReveal(box);
+          box.classList.add('revealed');
+          manga.placeActions(box);
+          const button = document.querySelector('button[aria-label="Show translation"]');
+          const r = button.getBoundingClientRect();
+          if (!r.width || !r.height) return false;
+          manga.handleTap(r.x + r.width / 2, r.y + r.height / 2, 16);
+          return !button.offsetWidth && !box.classList.contains('revealed');
+        })()
+        """)
+        XCTAssertEqual(closed as? Bool, true)
+        await fulfillment(of: [tapped], timeout: 5)
     }
 
     @MainActor func testGeneratedRubyPreservesCanonicalOCRAndCachedPreferenceChanges() async throws {
@@ -1122,6 +1163,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
     var finished: XCTestExpectation?
     var failure: Error?
     var loaded = false
+    var translationTapped: ((String, String) -> Void)?
 
     init(viewport: CGSize) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -1134,6 +1176,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         super.init()
         web.scrollView.contentInsetAdjustmentBehavior = .never
         config.userContentController.add(self, name: "hoshiManga")
+        config.userContentController.add(self, name: "hoshiMangaAi")
         config.userContentController.add(self, name: "textSelected")
         web.navigationDelegate = self
         let host = UIViewController()
@@ -1147,6 +1190,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         web.stopLoading()
         web.navigationDelegate = nil
         web.configuration.userContentController.removeScriptMessageHandler(forName: "hoshiManga")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "hoshiMangaAi")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "textSelected")
         web.removeFromSuperview()
         window.isHidden = true
@@ -1155,6 +1199,10 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
     }
     private func finish() { finished?.fulfill(); finished = nil }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "hoshiMangaAi", let body = message.body as? [String: Any],
+           let text = body["text"] as? String, let block = body["blockId"] as? String {
+            translationTapped?(text, block)
+        }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true; finish() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

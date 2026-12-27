@@ -1,19 +1,24 @@
-# The Bookmark Cat
+# Seiun Welcome
 
-Choose **Read sample manga** in the tutorial to install the three pages and offline glossary. The sample uses the same page reader, word lookup and reading settings as other books.
+Choose **Read sample manga** in the tutorial. Three pages and a small offline glossary install on this device. To try the glossary alone, choose **Continue without downloading** on the dictionary screen.
 
-## Edit a bubble
+1. Tap Pandica’s speech bubble on page 1 and tap either character of 単語. The printed example is an iOS dictionary card. To use the real + button, first choose an Anki deck and note type.
+2. Swipe right. On page 2, reveal Narwhy’s settings bubble, then try the bottom bubble and tap **EN** for Manatoto’s English translation.
+3. On the last page, all three characters say goodbye. Open the book from the shelf to resume reading, or replay the tutorial to start on the first page.
 
-Edit `BookmarkCatDemo.bubbles` in [FirstLaunchSetup.swift](../Features/Setup/FirstLaunchSetup.swift) and rebuild. A key like `p1b0` means page 2, first block. Both indices start at zero and refer to the source Mokuro JSON, even in a two-page spread.
+## Text and lesson controls
 
-| Key | Try it | Setting |
-| --- | --- | --- |
-| `p0b0` | Reveal 猫 on page 1 | `furigana: true` shows its reading |
-| `p1b0` | Look up しおり on page 2 | `furigana: nil, largeDictionary: true` keeps the reader’s furigana choice and enlarges this dictionary card |
-| `p2b0` | Read 読もう on page 3 | `furigana: false` hides the reading |
+The pictures include printed ruby. Revealed text normally follows the reader’s settings. Two blocks have special behavior in [FirstLaunchSetup.swift](../Features/Setup/FirstLaunchSetup.swift). Block IDs count from zero in the original Mokuro file, even in a spread.
 
-Remove an entry to inherit all reader preferences. The larger card still fits the available space. These overrides never change saved preferences.
+| Block | Behavior |
+| --- | --- |
+| `p1b1` | Show readings even when manga furigana is off. |
+| `p1b3` | Show **EN** and open the bundled translation and grammar note locally. No provider or account is needed. |
 
-The tutorial registers a newly installed copy on this device. The reader checks its book ID, text layer and all three images. A matching title, an imported copy, a changed page or a pre-existing unregistered volume does not enable these settings. To test a fresh install, use an empty simulator library. Run the two `testBookmarkCatDemo` tests in `MangaReadabilityParityTests` after changes.
+Only the tutorial installer registers a book. The reader verifies the local ID, text layer and all three page images. An ordinary copy imported first stays untouched. Replaying the tutorial reuses the verified copy. No lesson changes the reader’s saved preferences.
 
-To revise the Seiun header or the import tip on page 3, edit `tutorialCaptions(page:)` in [MangaPageHtml.swift](../Features/MangaReader/MangaPageHtml.swift). The labels scale with each page in the reader and text-size preview. The shelf uses the center panel of the welcome artwork. Neither change rewrites the bundled pages.
+## Updating the book
+
+Keep the SeiunWelcome archive, SeiunWelcomeGlossary dictionary and SeiunWelcomePreview crop in Assets.xcassets together. The welcome art uses Narwhy, Pandica and Manatoto from the artist’s Procreate drawings. Python and Pillow compose the pages and write the tappable text layer directly. The screenshot in the first two pages comes from the iOS popup with a test deck.
+
+Check the printed examples against the glossary and the lesson text against the final block of page 2. Run FirstLaunchSetupTests, the two testWelcomeManga cases in MangaReadabilityParityTests, the interior tap test in DictionaryRankingParityTests and the first-launch tutorial in BookshelfNavigationUITests.

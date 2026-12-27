@@ -43,6 +43,7 @@ struct MangaReaderView: View {
     @State private var showMangaSettings = false
     @State private var showTextPreview = false
     @State private var showStatisticsSheet = false
+    @State private var showTutorialTranslation = false
     @State private var goToPageText = ""
     @FocusState private var goToPageFieldFocused: Bool
     @State private var pageOpacity: Double = 1
@@ -99,7 +100,7 @@ struct MangaReaderView: View {
     private var textPreviewSource: MangaTextPreviewSource? {
         guard let book = model.book, let root = model.bookRoot else { return nil }
         return MangaTextPreviewSource(book: book, root: root, pageIndex: model.pageIndex,
-            twoPageEnabled: model.twoPageEnabled, viewport: controller.viewportForReload(), bookmarkCatDemo: model.isBookmarkCatDemo)
+            twoPageEnabled: model.twoPageEnabled, viewport: controller.viewportForReload(), welcomeManga: model.isWelcomeManga)
     }
 
     private let backgroundColor: Color = .black
@@ -146,7 +147,7 @@ struct MangaReaderView: View {
 
     private var pageNavigationEnabled: Bool {
         !screenshotCropMode && !showGoToPageDialog && !showMangaSettings &&
-        !showStatisticsSheet && !showTextPreview && !aiController.isPresented
+        !showStatisticsSheet && !showTextPreview && !showTutorialTranslation && !aiController.isPresented
     }
 
     var body: some View {
@@ -231,6 +232,9 @@ struct MangaReaderView: View {
         .fullScreenCover(isPresented: $showTextPreview) {
             MangaTextPreviewLauncher(source: textPreviewSource).environment(userConfig)
         }
+        .sheet(isPresented: $showTutorialTranslation) {
+            tutorialTranslation
+        }
         .sheet(isPresented: $showStatisticsSheet) {
             MangaStatisticsView(model: model, userConfig: userConfig)
         }
@@ -303,6 +307,33 @@ struct MangaReaderView: View {
         }
     }
 
+    private var tutorialTranslation: some View {
+        let lesson = WelcomeManga.lesson
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(verbatim: lesson.bubbleText.replacingOccurrences(of: "\n", with: ""))
+                        .font(.title3)
+                    Text(verbatim: lesson.translation)
+                    Divider()
+                    Text(verbatim: lesson.explanation).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .textSelection(.enabled)
+            }
+            .navigationTitle("Pre-translated")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showTutorialTranslation = false }
+                        .accessibilityIdentifier("close-tutorial-translation")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
     @State private var lastSize: CGSize = .zero
 
     @ViewBuilder
@@ -316,11 +347,6 @@ struct MangaReaderView: View {
                             let popupId = popup.id
                             PopupView(
                                 userConfig: userConfig,
-                                cardStyleOverride: BookmarkCatDemo.dictionaryStyle(
-                                    enabled: model.isBookmarkCatDemo,
-                                    block: popup.currentSelection?.mangaWordContext?.id,
-                                    base: userConfig.dictionaryCard
-                                ),
                                 isVisible: $popup.showPopup,
                                 selectionData: popup.currentSelection,
                                 lookupResults: popup.lookupResults,
@@ -437,6 +463,14 @@ struct MangaReaderView: View {
                     }
                 },
                 onAskAi: { text, blockId in
+                    // Reuse the bubble action bridge, but never send tutorial text to a provider.
+                    if model.isWelcomeManga {
+                        guard blockId == WelcomeManga.translationBlock,
+                              text == WelcomeManga.lesson.bubbleText else { return }
+                        model.closePopups()
+                        showTutorialTranslation = true
+                        return
+                    }
                     guard AiChatSettingsStore.shared.showsReaderTranslationControls else { return }
                     model.closePopups()
                     model.usage?.record(.translated, text: text, page: model.pageIndex + 1)

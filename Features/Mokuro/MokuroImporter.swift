@@ -100,11 +100,12 @@ nonisolated struct MokuroImporter {
 
     /// Filesystem-only entry point. Resolve app storage on the caller's actor, then perform
     /// expensive archive/image work without touching the main-actor BookStorage caches.
-    static func importBundle(from sourceURL: URL, booksDirectory: URL) throws -> BookMetadata {
+    static func importBundle(from sourceURL: URL, booksDirectory: URL,
+                             canReuse: (BookMetadata, URL) -> Bool = { _, _ in true }) throws -> BookMetadata {
         let staged = try StagedVolume(sourceURL)
         defer { staged.close() }
         guard let sidecar = staged.sidecar else { throw MokuroImportError.noMokuroFile }
-        return try staged.publish(sidecar: sidecar, books: booksDirectory)
+        return try staged.publish(sidecar: sidecar, books: booksDirectory, canReuse: canReuse)
     }
 
     /// Keep security-scoped access and a single extraction alive while the reader
@@ -143,7 +144,8 @@ nonisolated struct MokuroImporter {
             findMokuroFile(in: root, files: files) ?? (temporary ? MokuroLinkDownload.companion(for: source) : nil)
         }
 
-        func publish(sidecar: URL, books: URL) throws -> BookMetadata {
+        func publish(sidecar: URL, books: URL,
+                     canReuse: (BookMetadata, URL) -> Bool = { _, _ in true }) throws -> BookMetadata {
             let data: Data
             do { data = try Data(contentsOf: sidecar) }
             catch { throw MokuroImportError.unreadable(error) }
@@ -153,7 +155,7 @@ nonisolated struct MokuroImporter {
             let external = temporary && parent == source.deletingLastPathComponent()
             return try assembleBook(staging: root, sourceRoot: external ? root : parent, rawData: data,
                                     fallbackName: sidecar.deletingPathExtension().lastPathComponent,
-                                    booksDirectory: books)
+                                    booksDirectory: books, canReuse: canReuse)
         }
 
         func close() {
@@ -165,7 +167,8 @@ nonisolated struct MokuroImporter {
     // MARK: - Assembly
 
     fileprivate static func assembleBook(staging: URL, sourceRoot: URL, rawData: Data, fallbackName: String,
-                                          booksDirectory: URL) throws -> BookMetadata {
+                                          booksDirectory: URL,
+                                          canReuse: (BookMetadata, URL) -> Bool = { _, _ in true }) throws -> BookMetadata {
         try Task.checkCancellation()
         let fileManager = FileManager.default
         // Decode a typed model for the reader and preserve unknown fields in the rewritten JSON.
@@ -238,7 +241,7 @@ nonisolated struct MokuroImporter {
                     try Task.checkCancellation()
                     return fileManager.contentsEqual(atPath: source.path, andPath: images.appendingPathComponent(name).path)
                 }
-                if sameScans { return existing }
+                if sameScans, canReuse(existing, candidate) { return existing }
             }
         }
         // A folder whose sync ID another book holds is taken as well: the two would share a

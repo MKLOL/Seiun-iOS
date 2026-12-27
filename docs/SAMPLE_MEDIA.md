@@ -40,7 +40,7 @@ Before release, check on-device transcription, word taps in both players and vid
 
 ## Manga
 
-The current example uses the bundled Bookmark Cat archive and glossary. See
+The current example uses the bundled Seiun Welcome archive and glossary. See
 [the bubble settings](SAMPLE_MANGA.md). Replacing the manga requires updating the dataset,
-preview, verified page fingerprints, glossary, per-bubble entries and tutorial copy together.
+preview, glossary, per-bubble entries and tutorial copy together.
 A plain CBZ imported through Files cannot opt into special behavior.

@@ -279,6 +279,13 @@ nonisolated final class DictionaryRankingParityTests: XCTestCase {
     }
 
     func testMangaInteriorTapKeepsTheWholeTutorialWordAndRespectsScanLimits() async throws {
+        let tutorial = try XCTUnwrap(MangaWordContext(message: [
+            "mangaContext": ["id": "p0b2", "text": "単語をタップ！", "offset": 1]
+        ]))
+        let tapped = await tutorial.containingWord(scan: "語をタップ！", limit: 16)
+        XCTAssertEqual(tapped?.word, "単語")
+        XCTAssertEqual(tapped?.prefix, "単")
+
         func context(at offset: Int) throws -> MangaWordContext {
             try XCTUnwrap(MangaWordContext(message: [
                 "mangaContext": ["id": "p1b0", "text": "しおりをありがとう。", "offset": offset]

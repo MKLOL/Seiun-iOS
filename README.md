@@ -38,8 +38,8 @@ There is also an [Android app](https://github.com/MKLOL/Hoshi-Reader-Android).
 - Ask for a translation of a bubble or any part of the page, if you add a
   [translation provider](#first-steps).
 
-Seiun comes with *The Bookmark Cat*, a [three-page comic](docs/SAMPLE_MANGA.md) with its own small
-glossary, so you can try all this right away.
+Meet Narwhy, Pandica and Manatoto in *Seiun Welcome*, a [three-page comic](docs/SAMPLE_MANGA.md)
+with a small offline glossary and an English translation to try on page 2.
 
 ### Watch videos
 

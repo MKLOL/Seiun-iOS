@@ -67,7 +67,7 @@ nonisolated enum MangaPageHtml {
         smallTextThreshold: Int = MangaTextEnlargement.defaults.threshold,
         showFurigana: Bool = true,
         textSizePreview: Bool = false,
-        bookmarkCatDemo: Bool = false,
+        welcomeManga: Bool = false,
         imageSources: [String: String] = [:]
     ) -> String {
         // Each page is fitted with `object-fit: contain` into its share of the viewport, baked into
@@ -87,14 +87,14 @@ nonisolated enum MangaPageHtml {
                                 viewportHeight: viewportHeight,
                                 showActionButtons: showActionButtons, showTranslationButton: showTranslationButton, enlargeSmallText: enlargeSmallText,
                                 textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
-                                bookmarkCatDemo: bookmarkCatDemo, imageURL: imageSources[leftPage.imagePath])
+                                welcomeManga: welcomeManga, imageURL: imageSources[leftPage.imagePath])
             frames += "\n"
         }
         frames += frameHtml(page: page, availableWidth: perPageWidth,
                             viewportHeight: viewportHeight,
                             showActionButtons: showActionButtons, showTranslationButton: showTranslationButton, enlargeSmallText: enlargeSmallText,
                                 textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
-                                bookmarkCatDemo: bookmarkCatDemo, imageURL: imageSources[page.imagePath])
+                                welcomeManga: welcomeManga, imageURL: imageSources[page.imagePath])
 
         let css = pageCss(
             backgroundCssColor: backgroundCssColor,
@@ -183,7 +183,7 @@ nonisolated enum MangaPageHtml {
         textEnlargementAmount: Int,
         smallTextThreshold: Int,
         showFurigana: Bool,
-        bookmarkCatDemo: Bool,
+        welcomeManga: Bool,
         imageURL: String?
     ) -> String {
         let imageWidth = max(page.imageWidth, 1)
@@ -197,21 +197,28 @@ nonisolated enum MangaPageHtml {
         let sizing = MangaTextEnlargement(enabled: enlargeSmallText, amount: textEnlargementAmount, threshold: smallTextThreshold)
         let sizes = sizing.fontSizes(originals: page.textBoxes.map(\.originalFontSize))
         let boxes = zip(page.textBoxes, sizes).map { box, fontSize in
-            let lesson = bookmarkCatDemo ? BookmarkCatDemo.bubbles["p\(page.index)b\(box.blockIndex)"] : nil
+            let forceReadings = welcomeManga && "p\(page.index)b\(box.blockIndex)" == WelcomeManga.furiganaBlock
             return textBoxHtml(box, imageWidth: imageWidth, imageHeight: imageHeight, fontSize: fontSize,
-                               pageIndex: page.index, showFurigana: lesson?.furigana ?? showFurigana)
+                               pageIndex: page.index, showFurigana: forceReadings || showFurigana)
         }.joined(separator: "\n")
         let uiTestBoxes = uiTestActionBoxesHtml(
             imageWidth: imageWidth,
             imageHeight: imageHeight,
             enlargeSmallText: enlargeSmallText
         )
-        let actionButtons = showActionButtons ? actionButtonsHtml(showTranslation: showTranslationButton) : ""
+        // The verified sample has one offline lesson. Its button works without a provider
+        // or any changes to the reader’s saved toolbar preferences.
+        let lesson = welcomeManga && page.textBoxes.contains {
+            "p\(page.index)b\($0.blockIndex)" == WelcomeManga.translationBlock &&
+            $0.lines.joined(separator: "\n") == WelcomeManga.lesson.bubbleText
+        }
+        let actionButtons = (showActionButtons || lesson) ? actionButtonsHtml(
+            showTranslation: showTranslationButton && !welcomeManga, showCopy: showActionButtons, lesson: lesson
+        ) : ""
         let imageSrc = escapeAttribute(imageURL ?? encodeImagePath(page.imagePath))
         return """
           <div class="frame" style="width: \(frameWidthCss)px; height: \(frameHeightCss)px;" data-page-index="\(page.index)" data-image-width="\(imageWidth)" data-image-height="\(imageHeight)">
             <img class="page-image" src="\(imageSrc)" alt="">
-            \(bookmarkCatDemo ? tutorialCaptions(page: page.index) : "")
             <div class="ocr-layer">
         \(boxes)
         \(uiTestBoxes)
@@ -219,26 +226,6 @@ nonisolated enum MangaPageHtml {
             \(actionButtons)
           </div>
         """
-    }
-
-    /// The original 900 × 1300 artwork has printed captions. These labels fit its paper
-    /// margins in each frame, below the interactive text layer, including in a spread.
-    private static func tutorialCaptions(page: Int) -> String {
-        let paper = "position:absolute;background:#fdfaf3;pointer-events:none;-webkit-user-select:none;"
-        let heading = """
-            <div class="tutorial-heading" lang="en" style="\(paper)right:8%;top:2%;width:30%;height:3.5%;
-                padding-right:2%;display:flex;align-items:center;justify-content:end;color:#9b462c;
-                font:800 3cqw/1 -apple-system,sans-serif;letter-spacing:0.06em">SEIUN　/　0\(page + 1)</div>
-            """
-        guard page == 2 else { return heading }
-        return heading + """
-            <div class="tutorial-tip" lang="en" style="\(paper)left:5%;right:5%;top:83%;bottom:4%;
-                padding-left:1%;color:#1d1c1b;font:400 3.5cqw/1.45 -apple-system,sans-serif">
-              In Books, tap + to add a file or a link.<br>
-              No .mokuro file? Seiun can read Japanese on<br>
-              this device. Choose Fast or Accurate recognition.
-            </div>
-            """
     }
 
     private static func pageCss(
@@ -399,6 +386,13 @@ nonisolated enum MangaPageHtml {
           -webkit-user-select: none;
           user-select: none;
         }
+        .ocr-lesson-btn {
+          display: none;
+          width: 32px;
+          height: 32px;
+          font: 700 13px -apple-system, sans-serif;
+        }
+        .ocr-actions[data-block-id="\(WelcomeManga.translationBlock)"] .ocr-lesson-btn { display: flex; }
         .ocr-action-btn svg {
           width: 100%;
           height: 100%;
@@ -521,7 +515,7 @@ nonisolated enum MangaPageHtml {
     /// The frame-level action buttons; CSS keeps the host hidden until JS anchors it to a revealed box.
     ///  - sparkles glyph → `window.webkit.messageHandlers.hoshiMangaAi`
     ///  - copy glyph → `window.webkit.messageHandlers.hoshiMangaClipboard`
-    private static func actionButtonsHtml(showTranslation: Bool) -> String {
+    private static func actionButtonsHtml(showTranslation: Bool, showCopy: Bool, lesson: Bool) -> String {
         let translate =
         #"<button class="ocr-action-btn ocr-ai-btn" type="button" "# +
         #"aria-label="Ask about this bubble">"# +
@@ -529,14 +523,16 @@ nonisolated enum MangaPageHtml {
         #"<path d="M11 2.5l1.8 4.7L17.5 9l-4.7 1.8L11 15.5l-1.8-4.7L4.5 9l4.7-1.8L11 2.5z"></path>"# +
         #"<path d="M18 13l.95 2.05L21 16l-2.05.95L18 19l-.95-2.05L15 16l2.05-.95L18 13z"></path>"# +
         #"</svg></button>"#
-        return #"<div class="ocr-actions" aria-hidden="true">"# + (showTranslation ? translate : "") +
+        let offline = #"<button class="ocr-action-btn ocr-lesson-btn" type="button" aria-label="Show translation">EN</button>"#
+        let copy =
         #"<button class="ocr-action-btn ocr-copy-btn" type="button" "# +
         #"aria-label="Copy bubble text">"# +
         #"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" "# +
         #"stroke-linecap="round" stroke-linejoin="round">"# +
         #"<rect x="9" y="9" width="11" height="11" rx="2"></rect>"# +
-        #"<path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg></button>"# +
-        #"</div>"#
+        #"<path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg></button>"#
+        return #"<div class="ocr-actions" aria-hidden="true">"# + (showTranslation ? translate : "") +
+            (lesson ? offline : "") + (showCopy ? copy : "") + "</div>"
     }
 
     /// The single tap entry point for the manga page. It inspects the element under the tap and
@@ -1399,7 +1395,7 @@ nonisolated enum MangaPageHtml {
         },
         handleTap: function(x, y, maxLength) {
           var el = document.elementFromPoint(x, y);
-          var aiBtn = el && el.closest && el.closest('.ocr-ai-btn');
+          var aiBtn = el && el.closest && el.closest('.ocr-ai-btn, .ocr-lesson-btn');
           if (aiBtn) {
             var aiActions = aiBtn.closest('.ocr-actions');
             var aiText = aiActions && aiActions.dataset ? aiActions.dataset.bubbleText : '';

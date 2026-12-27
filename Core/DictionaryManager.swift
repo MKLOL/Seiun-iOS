@@ -260,7 +260,9 @@ class DictionaryManager {
 
     /// The sample manga's glossary knows only its own few words, so it does not count.
     static func canLookUpWords(_ dictionaries: [DictionaryInfo]) -> Bool {
-        dictionaries.contains { $0.isEnabled && $0.index.title != TutorialManga.glossaryTitle }
+        dictionaries.contains {
+            $0.isEnabled && $0.index.title != TutorialManga.glossaryTitle && $0.index.title != "The Bookmark Cat Glossary"
+        }
     }
 
     var canLookUpWords: Bool { Self.canLookUpWords(termDictionaries) }

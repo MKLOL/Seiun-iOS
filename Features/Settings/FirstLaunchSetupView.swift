@@ -107,18 +107,18 @@ struct FirstLaunchSetupView: View {
     }
 
     @ViewBuilder private var tutorial: some View {
-        Image("BookmarkCatPreview")
+        Image("SeiunWelcomePreview")
             .resizable()
             .scaledToFit()
             .clipShape(RoundedRectangle(cornerRadius: 9))
-            .accessibilityLabel("A bookshop cat delivers a bookmark to a bookseller.")
-        Text("The Bookmark Cat")
+            .accessibilityLabel("Narwhy, Pandica and Manatoto welcome you under a sky full of stars.")
+        Text("Seiun Welcome")
             .font(.system(.largeTitle, design: .serif, weight: .bold))
             .accessibilityAddTraits(.isHeader)
-        Text("Learn to read a manga in Japanese with a three-page story and its own pocket dictionary.")
-        Label("Tap a speech bubble to reveal Japanese you can copy.", systemImage: "hand.tap")
-        Label("Tap a word in the revealed text to see its meaning. Swipe right for the next page.", systemImage: "character.book.closed")
-        Label("In Books, tap + to import a manga folder, ZIP or CBZ. Include a .mokuro file for tappable text, or let Seiun recognize Japanese in the images on this device.", systemImage: "books.vertical")
+        Text("Meet Narwhy, Manatoto and Pandica in three pages of Japanese manga with a built-in glossary.")
+        Label("Tap the text in a bubble, then tap a word to look it up.", systemImage: "hand.tap")
+        Label("Swipe right for page 2. Tap the bottom bubble, then EN for its English translation.", systemImage: "character.book.closed")
+        Label("To see the + on a word card, choose a deck and note type in Anki settings.", systemImage: "plus.square")
         if let error = setup.errorMessage {
             Text("Couldn’t open the sample. \(error)").foregroundStyle(.red)
         }

@@ -41,6 +41,7 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         let sample = dictionary(TutorialManga.glossaryTitle)
         XCTAssertFalse(DictionaryManager.canLookUpWords([]))
         XCTAssertFalse(DictionaryManager.canLookUpWords([sample]))
+        XCTAssertFalse(DictionaryManager.canLookUpWords([sample, dictionary("The Bookmark Cat Glossary")]))
         XCTAssertFalse(DictionaryManager.canLookUpWords([sample, dictionary("JMdict", enabled: false)]))
         XCTAssertTrue(DictionaryManager.canLookUpWords([sample, dictionary("JMdict")]))
     }
@@ -83,8 +84,8 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         let books = directory.appendingPathComponent("Books", isDirectory: true)
         let dictionaries = directory.appendingPathComponent("Dictionaries/Term", isDirectory: true)
         try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        let manga = try XCTUnwrap(NSDataAsset(name: "BookmarkCat")?.data)
-        let glossary = try XCTUnwrap(NSDataAsset(name: "BookmarkCatGlossary")?.data)
+        let manga = try XCTUnwrap(NSDataAsset(name: "SeiunWelcome")?.data)
+        let glossary = try XCTUnwrap(NSDataAsset(name: "SeiunWelcomeGlossary")?.data)
         let book = try await TutorialManga.install(manga: manga, glossary: glossary, books: books, dictionaries: dictionaries)
         let folder = try XCTUnwrap(book.folder)
         let bookRoot = books.appendingPathComponent(folder)
@@ -101,7 +102,12 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         XCTAssertTrue(backupMatches("Dictionaries", staging: dictionaries.deletingLastPathComponent(), fileManager: .default))
         var query = DictionaryQuery()
         query.add_term_dict(std.string(glossaryFolder.path(percentEncoded: false)))
-        XCTAssertFalse(Array(query.query(std.string("しおり"))).isEmpty)
+        XCTAssertEqual(raw.pages.map(\.blocks.count), [3, 4, 1])
+        XCTAssertEqual(raw.pages[0].blocks[2].lines.first, "単語をタップ！")
+        XCTAssertEqual(raw.pages[1].blocks[3].lines.joined(separator: "\n"), WelcomeManga.lesson.bubbleText)
+        for word in ["単語", "星雲", "設定", "字幕", "意味", "読める", "楽しんで"] {
+            XCTAssertFalse(Array(query.query(std.string(word))).isEmpty, word)
+        }
         let replay = try await TutorialManga.install(manga: manga, glossary: glossary, books: books, dictionaries: dictionaries)
         XCTAssertEqual(replay.folder, book.folder)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: books.path), [folder])

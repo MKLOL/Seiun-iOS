@@ -178,8 +178,7 @@ struct PopupLayout {
 
 struct PopupView: View {
     @Environment(UserConfig.self) private var userConfig
-    private let cardStyleOverride: PopupCardStyle?
-    private var cardStyle: PopupCardStyle { cardStyleOverride ?? userConfig.dictionaryCard }
+    private var cardStyle: PopupCardStyle { userConfig.dictionaryCard }
     @Binding var isVisible: Bool
     let selectionData: SelectionData?
     let lookupResults: [LookupResult]
@@ -207,7 +206,6 @@ struct PopupView: View {
     
     init(
         userConfig: UserConfig,
-        cardStyleOverride: PopupCardStyle? = nil,
         isVisible: Binding<Bool>,
         selectionData: SelectionData?,
         lookupResults: [LookupResult],
@@ -228,7 +226,6 @@ struct PopupView: View {
         sasayakiPlayer: SasayakiPlayer? = nil,
         wasPaused: Bool = false
     ) {
-        self.cardStyleOverride = cardStyleOverride
         _isVisible = isVisible
         self.selectionData = selectionData
         self.lookupResults = lookupResults

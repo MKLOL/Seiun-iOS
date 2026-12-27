@@ -57,11 +57,11 @@ final class FirstLaunchSetup {
 }
 
 @MainActor enum TutorialManga {
-    nonisolated static let glossaryTitle = "The Bookmark Cat Glossary"
+    nonisolated static let glossaryTitle = "Seiun Welcome Glossary"
 
     static func install() async throws -> BookMetadata {
-        guard let manga = NSDataAsset(name: "BookmarkCat"),
-              let glossary = NSDataAsset(name: "BookmarkCatGlossary") else {
+        guard let manga = NSDataAsset(name: "SeiunWelcome"),
+              let glossary = NSDataAsset(name: "SeiunWelcomeGlossary") else {
             throw CocoaError(.fileNoSuchFile)
         }
         let library = try BookStorage.getBooksDirectory()
@@ -78,11 +78,11 @@ final class FirstLaunchSetup {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
-        let comic = work.appendingPathComponent("The Bookmark Cat.cbz")
+        let comic = work.appendingPathComponent("Seiun Welcome.cbz")
         try manga.write(to: comic)
         let book: BookMetadata
-        if registerTutorial, NSDataAsset(name: "BookmarkCat")?.data == manga {
-            book = try await MokuroImportWorker.shared.installBookmarkCat(from: comic, books: books)
+        if registerTutorial, NSDataAsset(name: "SeiunWelcome")?.data == manga {
+            book = try await MokuroImportWorker.shared.installWelcomeManga(from: comic, books: books)
         } else {
             book = try await MokuroImportWorker.shared.importBundle(from: comic, booksDirectory: books)
         }
@@ -98,14 +98,15 @@ final class FirstLaunchSetup {
 }
 
 private extension MokuroImportWorker {
-    // Check for an existing folder on the same actor that serializes volume installation.
-    // A reader-owned book could share the title and page count and be returned by deduplication.
-    func installBookmarkCat(from url: URL, books: URL) throws -> BookMetadata {
+    // A copy imported through Files stays an ordinary book, even if every image matches.
+    // Replays reuse the verified tutorial, or install it alongside that copy.
+    func installWelcomeManga(from url: URL, books: URL) throws -> BookMetadata {
         try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        let previous = try? FileManager.default.contentsOfDirectory(atPath: books.path)
-        let book = try importBundle(from: url, booksDirectory: books)
-        if let previous, let folder = book.folder, !previous.contains(folder) {
-            BookmarkCatDemo.register(id: book.id, root: books.appendingPathComponent(folder))
+        let book = try MokuroImporter.importBundle(from: url, booksDirectory: books) { existing, root in
+            WelcomeManga.matches(id: existing.id, root: root)
+        }
+        if let folder = book.folder, book.id != WelcomeManga.registeredID {
+            WelcomeManga.register(id: book.id, root: books.appendingPathComponent(folder))
         }
         return book
     }
@@ -113,20 +114,18 @@ private extension MokuroImportWorker {
 
 /// The bundled comic is the only place that opts into bubble-specific presentation. Neither
 /// a book title nor metadata supplied by a downloaded archive can activate this table.
-nonisolated enum BookmarkCatDemo {
-    struct Bubble {
-        let furigana: Bool?
-        var largeDictionary = false
-    }
+nonisolated enum WelcomeManga {
+    // The source block numbers stay the same when these pages appear in a spread.
+    static let furiganaBlock = "p1b1"
+    static let translationBlock = "p1b3"
+    static let lesson = Pretranslation(
+        bubbleText: "お忘れなく！\n訳を入れておけば\nこんなふうに\n英語でも読めるよ。",
+        translation: "Don’t forget! If you add translations in advance, you can read along in English like this.",
+        explanation: "〜ておく means to do something in advance. 入れておけば means “if you put it in beforehand.”",
+        model: "Seiun"
+    )
 
-    // Edit the tutorial here. Keys use zero-based Mokuro page and source block indices.
-    static let bubbles: [String: Bubble] = [
-        "p0b0": Bubble(furigana: true),                         // 猫 with its reading
-        "p1b0": Bubble(furigana: nil, largeDictionary: true),  // しおり lookup lesson
-        "p2b0": Bubble(furigana: false)                         // 読もう without a hint
-    ]
-
-    private static let key = "seiun.bookmarkCat.installation"
+    private static let key = "seiun.welcomeManga.installation"
 
     private struct Installation: Codable {
         let id: UUID
@@ -163,14 +162,5 @@ nonisolated enum BookmarkCatDemo {
               let recorded = try? JSONDecoder().decode(Installation.self, from: data),
               recorded.id == id else { return false }
         return digests(root: root) == recorded.digests
-    }
-
-    @MainActor static func dictionaryStyle(enabled: Bool, block: String?, base: PopupCardStyle) -> PopupCardStyle? {
-        guard enabled, let block, bubbles[block]?.largeDictionary == true else { return nil }
-        var card = base.normalized
-        card.width = max(card.width ?? 0, 420)
-        card.height = max(card.height ?? 0, 360)
-        card.fontScale = max(card.fontScale ?? 1, 1.3)
-        return card
     }
 }

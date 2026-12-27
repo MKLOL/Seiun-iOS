@@ -43,7 +43,6 @@ struct BookCover: View {
     var isSelected: Bool = false
     var hasPretranslations: Bool = false
     
-    @State private var sampleCoverID: UUID?
     private let coverAspectRatio: CGFloat = 0.709
     private let innerCornerRadius: CGFloat = 6
     private let outerCornerRadius: CGFloat = 7
@@ -72,22 +71,7 @@ struct BookCover: View {
                 // as on Android; taps stay inside the shape, not on the cropped overflow.
                 Color.clear
                     .aspectRatio(coverAspectRatio, contentMode: .fit)
-                    .overlay {
-                        if sampleCoverID == book.id {
-                            // The tutorial panel omits the obsolete printed caption on the original cover.
-                            Image("BookmarkCatPreview").resizable().scaledToFill()
-                        } else {
-                            image.resizable().scaledToFill()
-                        }
-                    }
-                    .task(id: book.id) {
-                        let id = book.id
-                        guard BookmarkCatDemo.registeredID == id, let root = book.coverURL?.deletingLastPathComponent() else { return }
-                        let verified = await Task.detached(priority: .utility) {
-                            BookmarkCatDemo.matches(id: id, root: root)
-                        }.value
-                        if !Task.isCancelled { sampleCoverID = verified ? id : nil }
-                    }
+                    .overlay { image.resizable().scaledToFill() }
                     .clipShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
             } placeholder: {

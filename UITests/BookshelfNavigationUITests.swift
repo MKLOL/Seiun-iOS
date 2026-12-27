@@ -323,15 +323,30 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(back.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertFalse(app.buttons["manga-screenshot-button"].exists)
         capture(app, "sui-manga-tutorial-reader")
-        let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "おはよう")).firstMatch
+        let greeting = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "こんにちは")).firstMatch
         XCTAssertTrue(greeting.waitForExistence(timeout: 10), app.debugDescription)
         greeting.tap()
         let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         copy.tap()
         app.webViews.firstMatch.swipeRight()
-        let bookmark = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "しおり")).firstMatch
-        XCTAssertTrue(bookmark.waitForExistence(timeout: 10), app.debugDescription)
+        let translationBubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "お忘れなく")).firstMatch
+        XCTAssertTrue(translationBubble.waitForExistence(timeout: 10), app.debugDescription)
+        translationBubble.tap()
+        let translate = app.buttons["Show translation"]
+        XCTAssertTrue(translate.waitForExistence(timeout: 5), app.debugDescription)
+        capture(app, "seiun-welcome-translation-button")
+        translate.tap()
+        XCTAssertTrue(app.navigationBars["Pre-translated"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "read along in English")).firstMatch.exists)
+        capture(app, "seiun-welcome-translation")
+        let done = app.buttons["close-tutorial-translation"]
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        app.webViews.firstMatch.swipeRight()
+        let goodbye = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "楽しんでね")).firstMatch
+        XCTAssertTrue(goodbye.waitForExistence(timeout: 10), app.debugDescription)
+        capture(app, "seiun-welcome-finale")
         back.tap()
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.hoshiTabButton("Podcasts").exists, "The reader's own recordings need no library account.")

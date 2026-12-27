@@ -233,7 +233,7 @@ nonisolated final class MokuroLinkDownloadTests: XCTestCase {
                 let local = try await MokuroLinkDownload.fetch("https://library.example/\(name).cbz", configuration: config)
                 XCTAssertTrue(arrives, name)
                 XCTAssertEqual(local.lastPathComponent, name + ".cbz")
-                XCTAssertEqual(try Data(contentsOf: local), NSDataAsset(name: "BookmarkCat")?.data)
+                XCTAssertEqual(try Data(contentsOf: local), NSDataAsset(name: "SeiunWelcome")?.data)
                 MokuroLinkDownload.removeConsumedFile(local)
             } catch let failure as MokuroLinkDownload.Failure {
                 XCTAssertFalse(arrives, name)
@@ -365,7 +365,7 @@ private nonisolated final class MokuroLinkProtocol: URLProtocol, @unchecked Send
         let status = name == "missing.cbz" ? 404 : 200
         let headers = name == "huge.cbz" ? ["Content-Length": "2000000000"] : [:]
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        let body = ["猫 & 本.cbz", "moved"].contains(name) ? NSDataAsset(name: "BookmarkCat")?.data : Data("<html>".utf8)
+        let body = ["猫 & 本.cbz", "moved"].contains(name) ? NSDataAsset(name: "SeiunWelcome")?.data : Data("<html>".utf8)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body ?? Data())
         client?.urlProtocolDidFinishLoading(self)

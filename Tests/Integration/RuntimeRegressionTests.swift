@@ -370,7 +370,7 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
 
     @MainActor func testTutorialReplayStartsAtGreetingAndBooksStillResumes() async throws {
         let (root, book) = try mangaOpenFixture()
-        let key = "seiun.bookmarkCat.installation"
+        let key = "seiun.welcomeManga.installation"
         let saved = UserDefaults.standard.object(forKey: key)
         defer { UserDefaults.standard.set(saved, forKey: key) }
 
@@ -392,7 +392,7 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         for index in 1...3 {
             try Data([UInt8(index)]).write(to: images.appendingPathComponent("page-\(index).jpg"))
         }
-        BookmarkCatDemo.register(id: book.id, root: root)
+        WelcomeManga.register(id: book.id, root: root)
         let tutorial = await openingPage(replay: true)
         XCTAssertEqual(tutorial, 0)
         XCTAssertEqual(BookStorage.loadBookmark(root: root)?.chapterIndex, 1)
