@@ -167,6 +167,117 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         """)
     }
 
+    @MainActor func testMiningKeepsTheTappedWordsSoundAcrossLookups() async throws {
+        try await checkPopup("""
+        window.lookupEntries = [{glossaries: []}];
+        window.needsAudio = true;
+        window.audioSources = ['https://example.test/{term}'];
+        let finish, note;
+        window.fetch = () => new Promise(resolve => { finish = resolve; });
+        window.webkit = {messageHandlers: {mineEntry: {postMessage: async data => { note = data; }}}};
+        selectedDictionaries[0] = {name: 'First'};
+        const mining = mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '');
+        // A dictionary link opens a new lookup at the same index while the first audio source is busy.
+        audioUrls = {0: 'dog.mp3'};
+        selectedDictionaries = {0: {name: 'Second'}};
+        finish({json: async () => ({type: 'audioSourceList', audioSources: [{url:'https://example.test/cat.mp3'}]})});
+        await mining;
+        if (note.audio !== 'https://example.test/cat.mp3' || note.selectedDictionary !== 'First' || audioUrls[0] !== 'dog.mp3')
+            throw new Error('The new lookup changed a pending card');
+        """)
+    }
+
+    @MainActor func testMiningUnconfirmedOrRejectedSavesCanBeRetried() async throws {
+        try await checkPopup("""
+        const entry = {expression: '猫', reading: 'ねこ', matched: '猫', rules: [], frequencies: [], pitches: [], glossaries: []};
+        window.lookupEntries = [entry];
+        let saves = 0;
+        window.webkit = {messageHandlers: {
+            duplicateCheck: {postMessage: async () => { throw new Error('No duplicate reply'); }},
+            mineEntry: {postMessage: async () => {
+                saves++;
+                if (saves === 1) return {added: false, pending: false};
+                if (saves === 2) throw new Error('No bridge reply');
+                return {added: true};
+            }},
+        }};
+        const header = createEntryHeader(entry, 0);
+        document.body.append(header);
+        const button = header.querySelector('.mine-button');
+        await Promise.resolve();
+        if (button.disabled) throw new Error('Initial duplicate check blocked the button');
+        for (const attempt of [1, 2]) {
+            const save = button.onclick();
+            button.click();
+            await save;
+            if (saves !== attempt || button.disabled || button.textContent !== '+' ||
+                document.querySelector('[role=alert]')?.textContent !== 'Save not confirmed')
+                throw new Error('A failed save should explain the problem and allow one retry');
+        }
+        await button.onclick();
+        if (saves !== 3 || !button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
+            throw new Error('Retry success should clear the warning and block duplicate saves');
+        """)
+    }
+
+    @MainActor func testMiningWaitsForAnkiMobileBeforeCheckingForConfirmation() async throws {
+        try await checkPopup("""
+        const entry = {expression: '猫', reading: 'ねこ', matched: '猫', rules: [], frequencies: [], pitches: [], glossaries: []};
+        window.lookupEntries = [entry];
+        let check, checks = 0;
+        window.setTimeout = callback => { check = callback; };
+        window.webkit = {messageHandlers: {
+            duplicateCheck: {postMessage: async () => ++checks > 1},
+            mineEntry: {postMessage: async () => ({added: false, pending: true})},
+        }};
+        const header = createEntryHeader(entry, 0);
+        document.body.append(header);
+        const button = header.querySelector('.mine-button');
+        await Promise.resolve();
+        await button.onclick();
+        if (!button.disabled || checks !== 1 || document.querySelector('[role=alert]'))
+            throw new Error('Opening AnkiMobile should wait for a callback');
+        await check();
+        if (!button.disabled || button.textContent !== '✓' || checks !== 2)
+            throw new Error('Missed the AnkiMobile confirmation');
+        """)
+    }
+
+    @MainActor func testMiningReportsMissingSoundWithoutAPlaybackButton() async throws {
+        try await checkPopup("""
+        const entry = {expression: '猫', reading: 'ねこ', matched: '猫', rules: [], frequencies: [], pitches: [], glossaries: []};
+        window.lookupEntries = [entry];
+        window.audioSources = [];
+        window.webkit = {messageHandlers: {
+            duplicateCheck: {postMessage: async () => false},
+            mineEntry: {postMessage: async () => ({added: true, lacksAudio: true})},
+        }};
+        const header = createEntryHeader(entry, 0);
+        const button = header.querySelector('.mine-button');
+        await Promise.resolve();
+        await button.onclick();
+        if (!header.querySelector('[role=status]')?.textContent.includes('audio'))
+            throw new Error('No warning for a missing audiobook clip');
+        // A mixed first field can pass an expression-only duplicate check even after a successful add.
+        if (button.textContent !== '✓' || !button.disabled)
+            throw new Error('Anki confirmed the card but it can still be added again');
+        """)
+    }
+
+    @MainActor func testMiningSkipsAnInvalidAudioSourceAndFallsBackToTheWord() async throws {
+        try await checkPopup("""
+        let request = '';
+        window.audioSources = ['https://example.test/{reading}'];
+        window.fetch = async url => {
+            request = decodeURIComponent(url);
+            return {json: async () => ({type: 'audioSourceList', audioSources: [{url:42}, {url:'https://example.test/word.mp3'}]})};
+        };
+        const audio = await fetchAudioUrl('かな', '');
+        if (audio !== 'https://example.test/word.mp3' || !request.includes(encodeURIComponent('かな')))
+            throw new Error('Missing playback for a kana-only word');
+        """)
+    }
+
     /// The button did nothing at all while no deck and note type had been fetched from Anki.
     @MainActor func testAddingACardIsOfferedOnlyOnceAnkiIsSetUp() async throws {
         try await checkPopup("""

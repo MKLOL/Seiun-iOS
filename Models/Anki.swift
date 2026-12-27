@@ -63,7 +63,10 @@ struct MiningContext {
 
 /// What became of a word sent to Anki.
 struct MinedCard {
-    var added = false
+    /// Opening AnkiMobile hands off a draft. Only the callback confirms the save.
+    enum Status { case unconfirmed, pending, added }
+    var status: Status = .unconfirmed
+    var added: Bool { status == .added }
     /// The card asks for a sound that it went to Anki without.
     var lacksAudio = false
 }

@@ -183,7 +183,8 @@ class AnkiManager {
         selectedDeck = result.deck; selectedNoteType = result.model; fieldMappings = result.mappings
     }
 
-    func addNote(content: [String: String], context: MiningContext) async -> MinedCard {
+    func addNote(content: [String: String], context: MiningContext,
+                 openAnkiMobile: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }) async -> MinedCard {
         guard let deck = selectedDeck,
               let noteType = selectedNoteType else {
             return MinedCard()
@@ -193,14 +194,26 @@ class AnkiManager {
             return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType)
         }
 
-        let playsWord = fieldMappings.values.contains {
-            Self.untaggedSounds($0).trimmingCharacters(in: .whitespacesAndNewlines) == Handlebars.audio.rawValue
+        let lacksAudio = ankiMobileLacksAudio(wordLink: content["audio"], hasSentence: context.sasayakiAudioData != nil)
+        guard let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType),
+              await openAnkiMobile(url) else { return MinedCard() }
+        return MinedCard(status: .pending, lacksAudio: lacksAudio)
+    }
+
+    private func hasStandaloneField(_ placeholder: Handlebars) -> Bool {
+        fieldMappings.values.contains {
+            Self.untaggedSounds($0).trimmingCharacters(in: .whitespacesAndNewlines) == placeholder.rawValue
         }
-        if let url = ankiMobileURL(content: content, context: context, deck: deck, noteType: noteType) {
-            await UIApplication.shared.open(url)
-        }
-        
-        return MinedCard(lacksAudio: needsAudio && (!playsWord || (content["audio"] ?? "").isEmpty))
+    }
+
+    func ankiMobileLacksAudio(wordLink: String?, hasSentence: Bool) -> Bool {
+        (needsAudio && ((wordLink ?? "").isEmpty || !hasStandaloneField(.audio)))
+            || (needsSasayakiAudio && hasSentence && !hasStandaloneField(.sasayakiAudio))
+    }
+
+    var hasUnsupportedMobileAudioMapping: Bool {
+        !useAnkiConnect && ((needsAudio && !hasStandaloneField(.audio))
+            || (needsSasayakiAudio && !hasStandaloneField(.sasayakiAudio)))
     }
 
     /// AnkiMobile downloads a sound only when its link is the whole field and ends in the extension of an
@@ -428,7 +441,7 @@ class AnkiManager {
             if ankiConnectConfig?.forceSync == true {
                 await syncAnkiConnect()
             }
-            return MinedCard(added: true, lacksAudio: lacksAudio)
+            return MinedCard(status: .added, lacksAudio: lacksAudio)
         } catch {
             return MinedCard()
         }

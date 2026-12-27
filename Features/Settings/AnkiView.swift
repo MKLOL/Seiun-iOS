@@ -161,6 +161,10 @@ struct AnkiView: View {
                         Text("Cards get no pronunciation yet. Add an audio source in Settings → Advanced → Audio.")
                             .foregroundStyle(.red)
                     }
+                    if ankiManager.hasUnsupportedMobileAudioMapping {
+                        Text("AnkiMobile skips sounds mixed with text. Put {audio} and {sasayaki-audio} in separate fields, each on its own.")
+                            .foregroundStyle(.red)
+                    }
                 }
             }
         }
@@ -190,7 +194,7 @@ struct AnkiView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will clear your current mappings.")
+            Text("Mappings are kept for fields that still exist in the selected model.")
         }
         .alert("Error", isPresented: .init(
             get: { ankiManager.errorMessage != nil },

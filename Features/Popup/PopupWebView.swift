@@ -301,7 +301,7 @@ struct PopupWebView: UIViewRepresentable {
             if !hasContent && message.name != "duplicateCheck" { return (nil, nil) }
             if message.name == "mineEntry", let content = message.body as? [String: String] {
                 let card = await parent.onMine?(content) ?? MinedCard()
-                return (["added": card.added, "lacksAudio": card.lacksAudio], nil)
+                return (["added": card.added, "pending": card.status == .pending, "lacksAudio": card.lacksAudio], nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)

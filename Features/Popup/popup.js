@@ -47,11 +47,15 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     const pitchPositions = constructPitchPositionHtml(pitches);
     const pitchCategories = constructPitchCategories(pitches, reading, rules);
     
-    if (!audioUrls[idx] && window.audioSources?.length && window.needsAudio) {
-        audioUrls[idx] = await fetchAudioUrl(expression, reading || expression);
+    // Following a glossary link swaps both dictionaries and recordings. Keep this card
+    // tied to the lookup the user tapped even if the next lookup has the same index.
+    const recordings = audioUrls;
+    const selectedDictionary = selectedDictionaries[idx]?.name || '';
+    if (!recordings[idx] && window.audioSources?.length && window.needsAudio) {
+        recordings[idx] = await fetchAudioUrl(expression, reading);
     }
     
-    const audio = audioUrls[idx] || '';
+    const audio = recordings[idx] || '';
     
     return await webkit.messageHandlers.mineEntry.postMessage({
         expression,
@@ -67,7 +71,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         pitchCategories,
         popupSelectionText,
         audio,
-        selectedDictionary: selectedDictionaries[idx]?.name || '',
+        selectedDictionary,
         dictionaryMedia: JSON.stringify([...dictionaryMedia.values()])
     });
 }
@@ -110,12 +114,16 @@ async function fetchAudioUrl(expression, reading) {
     for (const template of templates) {
         const url = template
         .replace('{term}', encodeURIComponent(expression))
-        .replace('{reading}', encodeURIComponent(reading));
+        .replace('{reading}', encodeURIComponent(reading || expression));
         try {
             const response = await fetch(`audio://?url=${encodeURIComponent(url)}`);
             const data = await response.json();
-            if (data.type === 'audioSourceList' && data.audioSources?.[0]?.url) {
-                return data.audioSources[0].url;
+            if (data.type !== 'audioSourceList' || !Array.isArray(data.audioSources)) continue;
+            for (const source of data.audioSources) {
+                if (typeof source?.url !== 'string') continue;
+                const link = source.url.trim();
+                if (!URL.canParse(link)) continue;
+                if (['http:', 'https:'].includes(new URL(link).protocol)) return link;
             }
         } catch {}
     }
@@ -127,14 +135,12 @@ function createAudioButton(expression, reading, entryIndex) {
         className: 'audio-button',
         textContent: '♪',
         onclick: async () => {
-            if (!audioUrls[entryIndex]) {
-                audioUrls[entryIndex] = await fetchAudioUrl(expression, reading);
+            const recordings = audioUrls;
+            if (!recordings[entryIndex]) {
+                recordings[entryIndex] = await fetchAudioUrl(expression, reading);
             }
-            if (!audioUrls[entryIndex]) {
-                showAudioError(button);
-                return;
-            }
-            if (!playWordAudio(audioUrls[entryIndex])) {
+            if (recordings !== audioUrls) return;
+            if (!recordings[entryIndex] || !playWordAudio(recordings[entryIndex])) {
                 showAudioError(button);
             }
         }
@@ -167,6 +173,27 @@ function createEntryHeader(entry, idx) {
         buttonsContainer.appendChild(createAudioButton(expression, reading, idx));
     }
     
+    const markAdded = wasAdded => {
+        mineButton.textContent = wasAdded ? '✓' : '+';
+        mineButton.classList.toggle('duplicate', wasAdded);
+        mineButton.disabled = wasAdded && !window.allowDupes;
+        mineButton.setAttribute('aria-label', wasAdded ? (window.allowDupes ? 'Add another card to Anki' : 'In Anki') : 'Add to Anki');
+    };
+    const saveWarning = el('small', {role: 'alert', textContent: 'Save not confirmed'});
+    const unconfirmed = () => {
+        markAdded(false);
+        mineButton.setAttribute('aria-label', 'Retry saving to Anki');
+        header.after(saveWarning);
+    };
+    const checkDuplicate = async afterHandoff => {
+        let found = false;
+        try {
+            found = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
+        } catch {} // A failed probe must not permanently disable the button.
+        if (afterHandoff && !found) unconfirmed();
+        else markAdded(Boolean(found));
+    };
+
     // Without a deck and a note type there is nowhere to add a card.
     const mineButton = window.canMine !== false && el('button', {
         className: 'mine-button',
@@ -176,37 +203,38 @@ function createEntryHeader(entry, idx) {
             lastSelection = window.getSelection()?.toString() || '';
         },
         onclick: async () => {
+            if (mineButton.disabled) return;
             mineButton.disabled = true;
-            const result = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection);
+            saveWarning.remove();
+            let result;
+            try {
+                result = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection);
+            } catch {
+                return unconfirmed();
+            }
+            if (!result?.added && !result?.pending) return unconfirmed();
             const audioButton = buttonsContainer.querySelector('.audio-button');
             if (result?.lacksAudio && audioButton) {
                 showAudioError(audioButton);
+            } else if (result?.lacksAudio) {
+                // Audiobook clips can be missing even without a word pronunciation source.
+                const warning = el('small', {role: 'status', textContent: 'Missing audio'});
+                buttonsContainer.prepend(warning);
+                setTimeout(() => warning.remove(), 2500);
             }
-            const checkDuplicate = async () => {
-                const wasAdded = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
-                mineButton.textContent = wasAdded ? '✓' : '+';
-                if (wasAdded) {
-                    mineButton.classList.add('duplicate');
-                }
-                mineButton.disabled = wasAdded && !window.allowDupes;
-            };
             
             if (result?.added) {
-                await checkDuplicate();
+                // AnkiConnect returned a note ID. An expression-only duplicate probe
+                // can disagree for first fields containing a reading or formatting.
+                markAdded(true);
             } else {
-                setTimeout(checkDuplicate, 1000);
+                setTimeout(() => checkDuplicate(true), 1000);
             }
         }
     });
     if (mineButton) {
         buttonsContainer.appendChild(mineButton);
-        webkit.messageHandlers.duplicateCheck.postMessage(expression).then(isDuplicate => {
-            if (isDuplicate) {
-                mineButton.textContent = '✓';
-                mineButton.classList.add('duplicate');
-            }
-            mineButton.disabled = isDuplicate && !window.allowDupes;
-        });
+        checkDuplicate(false);
     }
     
     header.appendChild(buttonsContainer);

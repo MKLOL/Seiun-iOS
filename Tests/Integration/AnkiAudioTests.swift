@@ -64,6 +64,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         try await withAnki(["Expression": "{expression}", "Audio": "{audio}", "Sentence": "{sasayaki-audio}"], server: server) {
             let card = await add("猫", clip: Data("a sentence".utf8), audio: "\(server.base)/word?id=1")
             XCTAssertFalse(card.added)
+            XCTAssertEqual(card.status, .unconfirmed)
             XCTAssertEqual(server.requests("addNote").count, 0, "It would wait for the whole timeout again")
             XCTAssertEqual(Set(server.requests("storeMediaFile").compactMap { $0["filename"] as? String }).count, 1)
             XCTAssertFalse(AnkiManager.shared.savedWords.contains("猫"))
@@ -108,6 +109,39 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(server.paths.filter { $0.hasPrefix("/source") || $0.hasPrefix("/word") }, [])
             XCTAssertEqual(page.audio, "♪")
         }
+    }
+
+    @MainActor func testOnlyAnOpenedAnkiMobileURLWaitsForConfirmation() async {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.selectedDeck = "Japanese"
+        anki.selectedNoteType = "Lapis"
+        anki.fieldMappings = ["Expression": "{expression}"]
+        anki.useAnkiConnect = false
+        for opened in [false, true] {
+            let card = await anki.addNote(content: ["expression": "猫"],
+                                          context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil),
+                                          openAnkiMobile: { _ in opened })
+            XCTAssertEqual(card.status, opened ? .pending : .unconfirmed)
+            XCTAssertFalse(card.added)
+        }
+    }
+
+    @MainActor func testAnkiMobileWarnsWhenASentenceWouldBeDropped() {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
+        anki.fieldMappings = ["Sentence": "{sentence} [sound:{sasayaki-audio}]"]
+        XCTAssertTrue(anki.hasUnsupportedMobileAudioMapping)
+        XCTAssertTrue(anki.ankiMobileLacksAudio(wordLink: nil, hasSentence: true))
+        XCTAssertFalse(anki.ankiMobileLacksAudio(wordLink: nil, hasSentence: false))
+        anki.fieldMappings["Clip"] = " [sound:{sasayaki-audio}] "
+        XCTAssertFalse(anki.hasUnsupportedMobileAudioMapping)
+        XCTAssertFalse(anki.ankiMobileLacksAudio(wordLink: nil, hasSentence: true))
+        anki.fieldMappings["Word"] = "{audio} {reading}"
+        XCTAssertTrue(anki.ankiMobileLacksAudio(wordLink: "https://example.test/cat.mp3", hasSentence: true))
+        anki.useAnkiConnect = true
+        XCTAssertFalse(anki.hasUnsupportedMobileAudioMapping)
     }
 
     @MainActor func testAnkiMobileGetsALinkItDownloads() throws {
