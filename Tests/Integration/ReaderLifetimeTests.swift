@@ -52,6 +52,84 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         XCTAssertEqual(afterDismissal.count, count)
     }
 
+    @MainActor func testMangaPreviewPausesOneSessionAndReleasesBookOnlyOnWindowDismissal() async throws {
+        let id = "manga-preview-" + UUID().uuidString.lowercased()
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(id, isDirectory: true)
+        let journal = ReadingPositionRepository.journalURL(id, in: ReadingPositionRepository.shared.directory)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: journal)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let book = BookMetadata(title: "Preview", cover: nil, folder: id, lastAccess: .now, contentType: .mokuro, syncId: id)
+        try BookStorage.save(book, inside: root, as: FileNames.metadata)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 64)).pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 64))
+        }
+        let pages: [[String: Any]] = try (0..<2).map { index in
+            try image.write(to: root.appendingPathComponent("\(index).png"))
+            let block: [String: Any] = ["box": [20, 40, 120, 80], "lines": ["日本"], "font_size": 16]
+            return ["img_path": "\(index).png", "img_width": 320, "img_height": 640, "blocks": [block]]
+        }
+        try JSONSerialization.data(withJSONObject: ["pages": pages]).write(to: root.appendingPathComponent(FileNames.mokuro))
+        let log = UsageLog(directory: root.appendingPathComponent("usage"))
+        let model = MangaReaderViewModel(metadata: book, usageLog: log)
+        let config = UserConfig()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let presenter = UIViewController()
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        let reader = ReaderWindow()
+        defer {
+            reader.dismiss()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        reader.present(content: { MangaReaderView(model: model).environment(config) }, onDismiss: {})
+        try await waitUntil { reader.lifetime?.onDismiss != nil && model.statistics?.isTracking == true }
+        let host = try XCTUnwrap(presenter.presentedViewController)
+        let parsed = try XCTUnwrap(model.book)
+        func preview() async -> UIViewController {
+            let source = MangaTextPreviewSource(book: parsed, root: root, pageIndex: model.pageIndex)
+            let controller = UIHostingController(rootView: MangaTextPreviewLauncher(source: source).environment(config))
+            controller.modalPresentationStyle = .fullScreen
+            await withCheckedContinuation { continuation in
+                host.present(controller, animated: false) { continuation.resume() }
+            }
+            return controller
+        }
+        let first = await preview()
+        try await waitUntil { model.statistics?.isTracking == false }
+        XCTAssertTrue(HttpSyncActiveBooks.contains(id))
+        model.suspendStatistics() // A background/foreground cycle while the preview is open.
+        model.resumeStatistics()
+        XCTAssertEqual(model.statistics?.isTracking, false)
+        await withCheckedContinuation { continuation in
+            first.dismiss(animated: false) { continuation.resume() }
+        }
+        try await waitUntil { model.statistics?.isTracking == true }
+        model.navigate(.forward)
+        XCTAssertEqual(model.sessionCharacters, 2)
+        var events = await log.read().events
+        XCTAssertEqual(events.filter { $0.type == .opened }.count, 1)
+        XCTAssertFalse(events.contains { $0.type == .closed })
+        XCTAssertEqual(events.filter { $0.type == .page }.compactMap(\.page), [2])
+
+        // A shortcut can dismiss the whole reader with the preview still on screen.
+        _ = await preview()
+        let dismissed = expectation(description: "Reader and preview closed")
+        reader.dismiss { dismissed.fulfill() }
+        await fulfillment(of: [dismissed], timeout: 5)
+        try await waitUntil { !HttpSyncActiveBooks.contains(id) }
+        XCTAssertEqual(model.statistics?.isTracking, false)
+        events = await log.read().events
+        XCTAssertEqual(events.filter { $0.type == .closed }.count, 1)
+        XCTAssertEqual(Set(events.compactMap(\.session)).count, 1)
+    }
+
     @MainActor func testUnusedModelHasNoSessionAndSentenceAutostartUsesItsConfiguration() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("reader-start-\(UUID())", isDirectory: true)
         try makeBook(root)

@@ -43,7 +43,10 @@ nonisolated enum WelcomeGlossary {
 @Observable
 @MainActor
 final class MangaReaderViewModel {
-    private var metadata: BookMetadata
+    private(set) var metadata: BookMetadata
+    private let usageLog: UsageLog
+    private enum Presentation { case initial, visible, covered, closed }
+    @ObservationIgnored private var presentation = Presentation.initial
     let startupTrace: MangaStartupTrace
 
     private(set) var book: MokuroBook?
@@ -114,7 +117,8 @@ final class MangaReaderViewModel {
     // until the reader actually turns a page, even if a sync finishes in the meantime.
     private var awaitingTutorialTurn: Bool
 
-    init(metadata: BookMetadata, replayTutorial: Bool = false) {
+    init(metadata: BookMetadata, replayTutorial: Bool = false, usageLog: UsageLog = .shared) {
+        self.usageLog = usageLog
         self.awaitingTutorialTurn = replayTutorial
         self.metadata = metadata
         self.startupTrace = MangaStartupTrace.forOpeningBook(metadata.id)
@@ -123,11 +127,36 @@ final class MangaReaderViewModel {
         startupTrace.mark("model_created")
     }
 
+    // A full-screen text preview hides the page without releasing the book to sync.
+    func appear() {
+        guard presentation != .closed else { return }
+        if presentation == .initial { HttpSyncActiveBooks.open(syncId(for: metadata)) }
+        presentation = .visible
+        if UIApplication.shared.applicationState == .active { resumeStatistics() }
+    }
+
+    func covered() {
+        guard presentation == .visible else { return }
+        presentation = .covered
+        suspendStatistics()
+    }
+
+    func finishReading() -> Bool {
+        guard presentation != .closed, presentation != .initial else { return false }
+        presentation = .closed
+        closePopups()
+        flushPendingBookmark()
+        suspendStatistics()
+        usage?.close()
+        cancelPreload()
+        return true
+    }
+
     // MARK: Loading
 
     func load(controller: MangaWebViewController, userConfig: UserConfig,
               bookmarkRefresh: (@MainActor (BookMetadata) async -> Void)? = nil) async {
-        guard !isReady, errorMessage == nil else { return }
+        guard presentation != .closed, !isReady, errorMessage == nil else { return }
         controller.startupTrace = startupTrace
         startupTrace.mark("load_started")
         guard let booksDir = try? BookStorage.getBooksDirectory(), let folder = metadata.folder else {
@@ -158,7 +187,7 @@ final class MangaReaderViewModel {
         }
         let parsed = await parsing.value
         startupTrace.mark("parse_ready_on_main")
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, presentation != .closed else { return }
 
         if let parsedBook = parsed.book {
             isWelcomeManga = parsed.demo
@@ -169,7 +198,7 @@ final class MangaReaderViewModel {
             startupTrace.mark("image_loader_started")
             await imageLoader.configure(root: root, declaredPaths: Set(parsedBook.pages.map { $0.imagePath.trimmingPrefixSlash() }))
             startupTrace.mark("image_loader_finished")
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, presentation != .closed else { return }
             // Mark this book as the most recently opened so "Recent" sort floats it to the front of
             // its shelf. Mirrors the EPUB reader (ReaderLoaderViewModel.loadBook); the bookshelf
             // re-reads metadata from disk on its next loadBooks().
@@ -195,12 +224,12 @@ final class MangaReaderViewModel {
     // MARK: Statistics
 
     private func setUpStatistics(title: String, root: URL, userConfig: UserConfig) {
-        usage = ReaderUsageSession(book: metadata)
+        usage = ReaderUsageSession(book: metadata, log: usageLog)
         statistics = MangaStatisticsTracker(title: title, initialStatistics: ReadingStatisticsStore.reading(root: root), enabled: true,
                                             device: .current, trackPageDurations: true)
         textStatistics = ReadingStatisticsStore.text(root: root)
         // A slow load can finish after the app left the foreground; start when it returns.
-        if UIApplication.shared.applicationState == .active {
+        if presentation != .covered, UIApplication.shared.applicationState == .active {
             usage?.reading(true)
             statistics?.start(currentPage: pagesRead)
         } else {
@@ -218,13 +247,16 @@ final class MangaReaderViewModel {
 
     func suspendStatistics() {
         usage?.reading(false)
-        resumeTracking = statistics?.isTracking == true
+        // Resigning active can overlap a full-screen presentation. A second pause
+        // must preserve the first one's decision about whether to resume.
+        resumeTracking = resumeTracking || statistics?.isTracking == true
         statistics?.pause(currentPage: pagesRead)
         persistStatistics()
         if let root = bookRoot { HttpReadingStatisticsSync.shared.schedule(root: root, delay: .milliseconds(1500)) }
     }
 
     func resumeStatistics() {
+        guard presentation != .covered, presentation != .closed else { return }
         if resumeTracking { statistics?.start(currentPage: pagesRead); usage?.reading(true) }
         resumeTracking = false
     }

@@ -155,8 +155,13 @@ nonisolated struct MokuroImporter {
             // to the extracted archive, never to the external download directory.
             let parent = sidecar.deletingLastPathComponent()
             let external = temporary && parent == source.deletingLastPathComponent()
+            // A standard Mokuro export puts vol1.mokuro beside vol1/ and reuses
+            // filenames like 001.jpg in every volume. Bind the scans to this sidecar.
+            let sibling = sidecar.deletingPathExtension()
+            let info = external ? nil : (try? sibling.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]))
+            let imageFolder = info?.isDirectory == true && info?.isSymbolicLink == false ? sibling : nil
             return try assembleBook(staging: root, sourceRoot: external ? root : parent, rawData: data,
-                                    fallbackName: sidecar.deletingPathExtension().lastPathComponent,
+                                    fallbackName: sibling.lastPathComponent, imageFolder: imageFolder,
                                     booksDirectory: books, mode: mode)
         }
 
@@ -169,7 +174,7 @@ nonisolated struct MokuroImporter {
     // MARK: - Assembly
 
     fileprivate static func assembleBook(staging: URL, sourceRoot: URL, rawData: Data, fallbackName: String,
-                                          booksDirectory: URL,
+                                          imageFolder: URL? = nil, booksDirectory: URL,
                                           mode: Mode = .ordinary) throws -> BookMetadata {
         try Task.checkCancellation()
         let fileManager = FileManager.default
@@ -203,14 +208,16 @@ nonisolated struct MokuroImporter {
         var plannedSources: [String: URL] = [:]
         var takenBasenames: Set<String> = []
         var rewrittenPages = pageObjects
-        var cachedStagingFiles: [URL]?
+        let imageRoots = imageFolder.map { [$0, sourceRoot] } ?? [sourceRoot]
+        var cachedSearchFiles: [URL]?
 
         for (idx, page) in pageObjects.enumerated() {
             try Task.checkCancellation()
             guard let imgPath = (page["img_path"] as? String)?.nonBlank else {
                 throw MokuroImportError.missingImage("(page \(idx) has no img_path)")
             }
-            guard let sourceImage = locatePageImage(staging: staging, sourceRoot: sourceRoot, imgPath: imgPath, cachedStagingFiles: &cachedStagingFiles) else {
+            guard let sourceImage = locatePageImage(imgPath, roots: imageRoots, searchRoot: imageFolder ?? staging,
+                                                    cachedFiles: &cachedSearchFiles) else {
                 throw MokuroImportError.missingImage(imgPath)
             }
             let basename = uniqueBasename(sourceImage.lastPathComponent, taken: takenBasenames)
@@ -444,18 +451,14 @@ nonisolated struct MokuroImporter {
         }
     }
 
-    /// Locates the page image referenced by a mokuro `img_path`.
-    ///
-    /// Mokuro's standard output keeps the `.mokuro` file as a *sibling* of the image folder,
-    /// so `img_path` is relative to that folder rather than to the `.mokuro` file's own
-    /// directory. Resolution therefore falls back from the strict interpretation to matching
-    /// the `img_path` tail, then a unique basename, anywhere under the staging tree. Every
-    /// candidate comes from a walk over `staging`, so results stay inside it (no traversal).
-    private static func locatePageImage(staging: URL, sourceRoot: URL, imgPath: String, cachedStagingFiles: inout [URL]?) -> URL? {
-        // 1. Strict: img_path relative to the .mokuro file's own directory.
-        if let strict = resolveWithin(base: sourceRoot, relativePath: imgPath),
-           isFile(strict) {
-            return strict
+    /// Try the matching volume folder first, then explicit paths relative to the sidecar.
+    /// A fallback search must stay inside the known volume and identify a single file.
+    private static func locatePageImage(_ imgPath: String, roots: [URL], searchRoot: URL,
+                                        cachedFiles: inout [URL]?) -> URL? {
+        for root in roots {
+            if let exact = resolveWithin(base: root, relativePath: imgPath), isFile(exact) {
+                return exact
+            }
         }
 
         let normalized = imgPath
@@ -465,29 +468,15 @@ nonisolated struct MokuroImporter {
         let trimmed = normalized.hasPrefix("/") ? String(normalized.drop { $0 == "/" }) : normalized
         guard !trimmed.isEmpty else { return nil }
 
-        let allStagingFiles: [URL]
-        if let cached = cachedStagingFiles {
-            allStagingFiles = cached
-        } else {
-            let walked = allFiles(in: staging)
-            cachedStagingFiles = walked
-            allStagingFiles = walked
-        }
+        if cachedFiles == nil { cachedFiles = allFiles(in: searchRoot) }
+        guard let files = cachedFiles else { return nil }
+        let suffix = "/\(trimmed)"
+        let tails = files.lazy.filter { $0.path(percentEncoded: false).hasSuffix(suffix) }.prefix(2)
+        if !tails.isEmpty { return tails.count == 1 ? tails.first : nil }
 
-        // 2. Common mokuro layout: images in a sibling folder — match the img_path tail.
-        if let tailMatch = allStagingFiles.first(where: { fileURL in
-            fileURL.path(percentEncoded: false).hasSuffix("/\(trimmed)")
-        }) {
-            return tailMatch
-        }
-
-        // 3. Last resort: a single unambiguous basename match anywhere in the tree.
         let basename = String(trimmed.split(separator: "/").last ?? Substring(trimmed))
-        let basenameMatches = allStagingFiles.filter { $0.lastPathComponent == basename }
-        if basenameMatches.count == 1 {
-            return basenameMatches[0]
-        }
-        return nil
+        let matches = files.lazy.filter { $0.lastPathComponent == basename }.prefix(2)
+        return matches.count == 1 ? matches.first : nil
     }
 
     /// Resolves `relativePath` against `base`, returning nil if it escapes `base`.

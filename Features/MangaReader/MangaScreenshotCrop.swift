@@ -91,11 +91,15 @@ nonisolated func parseMangaImageCropRect(_ json: [String: Any]?) -> MangaImageCr
 nonisolated func cropMangaImageFilePng(imageFile: URL, crop: MangaImageCropRect) -> Data? {
     guard let source = CGImageSourceCreateWithURL(imageFile as CFURL, nil) else { return nil }
     guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-          let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-          let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-          pixelWidth > 0, pixelHeight > 0 else {
+          let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+          let rawHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+          rawWidth > 0, rawHeight > 0 else {
         return nil
     }
+    // The page and its OCR coordinates already reflect WebKit's EXIF transform.
+    let swapsAxes = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
+    let pixelWidth = swapsAxes ? rawHeight : rawWidth
+    let pixelHeight = swapsAxes ? rawWidth : rawHeight
 
     let cropLeft = clampInt(crop.left, 0, pixelWidth)
     let cropTop = clampInt(crop.top, 0, pixelHeight)
@@ -122,8 +126,14 @@ nonisolated func cropMangaImageFilePng(imageFile: URL, crop: MangaImageCropRect)
         ? min(imageMaxEdge, max(neededCropEdge, Int((Double(neededCropEdge) / cropFractionOfImage).rounded())))
         : imageMaxEdge
 
-    let decoded = decodeImage(source: source, thumbnailMaxEdge: thumbnailMaxEdge, imageMaxEdge: imageMaxEdge)
-    guard let decoded else { return nil }
+    // Request the transform even at full resolution, including mirrored orientations.
+    // A raw CGImageSourceCreateImageAtIndex would silently discard that transform.
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxEdge,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+    ]
+    guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
 
     // Map the crop (in original pixels) into the decoded image's coordinate space.
     let decodeScaleX = Double(decoded.width) / Double(pixelWidth)
@@ -154,23 +164,6 @@ nonisolated func mangaScreenshotAiImage(pngData: Data) -> AiChatImage {
 }
 
 // MARK: - Private helpers
-
-private nonisolated func decodeImage(source: CGImageSource, thumbnailMaxEdge: Int, imageMaxEdge: Int) -> CGImage? {
-    if thumbnailMaxEdge >= imageMaxEdge {
-        // Full-size decode requested — use the primary image directly.
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-    let options: [CFString: Any] = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxEdge,
-        // Keep raw (untransformed) pixel orientation so the decoded dims match the
-        // kCGImagePropertyPixelWidth/Height the crop rect is computed against, and so this path
-        // agrees with the full-size CGImageSourceCreateImageAtIndex branch (also untransformed).
-        kCGImageSourceCreateThumbnailWithTransform: false,
-    ]
-    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
-}
 
 private nonisolated func outputDownsampleScale(width: Int, height: Int) -> Double {
     if width <= 0 || height <= 0 { return 1 }

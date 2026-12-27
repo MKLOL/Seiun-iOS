@@ -456,6 +456,56 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "UI1OK")).firstMatch.waitForExistence(timeout: 5))
     }
 
+    /// Page two has no OCR. A delayed result from page one must disappear along with its
+    /// document, even if the reader turns straight back to the same bubble.
+    @MainActor func testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(syntheticFixture: true, chromeFixture: true,
+                                        lookupFixture: true, delayDogLookup: true)
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let selection = app.descendants(matching: .any)["manga-selection-probe"].firstMatch
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
+        let definition = app.staticTexts["Fixture dog definition"].firstMatch
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        bubble.tap()
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        requestDelayedDog(in: app, frame: bubble.frame, probe: selection)
+        XCTAssertFalse(definition.exists)
+        page.swipeRight()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=2;"), viewport.label)
+        XCTAssertTrue(bubble.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(copy.exists)
+        XCTAssertFalse(definition.exists)
+        page.swipeLeft()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;"), viewport.label)
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        XCTAssertFalse(copy.exists)
+
+        let late = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: definition)
+        late.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [late], timeout: 3.5), .completed)
+        XCTAssertFalse(try hasYellowHighlight(in: bubble.frame, app: app))
+        // Verify this is a working replacement document, not simply a disabled dictionary.
+        bubble.tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.32)).tap()
+        XCTAssertTrue(app.staticTexts["Fixture cat definition"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(try hasYellowHighlight(in: bubble.frame, app: app))
+        XCTAssertFalse(definition.exists)
+    }
+
+    private func requestDelayedDog(in app: XCUIApplication, frame: CGRect, probe: XCUIElement) {
+        let requestedDog = NSPredicate(format: "label BEGINSWITH %@", "text=犬;")
+        for fraction in [0.55, 0.36, 0.72, 0.25] {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.minX + frame.width * fraction,
+                                                                          dy: frame.minY + frame.height * 0.32)).tap()
+            if requestedDog.evaluate(with: probe) { break }
+        }
+        XCTAssertTrue(requestedDog.evaluate(with: probe), probe.label)
+    }
+
     func testSwitchingMangaWordsMasksThePreviousDefinitionWhileLookingUp() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture(syntheticFixture: true, chromeFixture: true, lookupFixture: true, delayDogLookup: true)
@@ -472,13 +522,7 @@ final class ZoomPopupUITests: XCTestCase {
         let catHighlightX = try XCTUnwrap(yellowHighlightCenterX(in: bubble.frame, app: app))
         let catGlossFrame = cat.frame
         let frame = bubble.frame
-        let requestedDog = NSPredicate(format: "label BEGINSWITH %@", "text=犬;")
-        for fraction in [0.55, 0.36, 0.72, 0.25] {
-            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.minX + frame.width * fraction,
-                                                                          dy: frame.minY + frame.height * 0.32)).tap()
-            if requestedDog.evaluate(with: probe) { break }
-        }
-        XCTAssertTrue(requestedDog.evaluate(with: probe), probe.label)
+        requestDelayedDog(in: app, frame: frame, probe: probe)
         XCTAssertFalse(cat.exists, "The previous definition is visible while the new word is loading")
         XCTAssertFalse(dog.exists, "The deliberate delay must still be active")
         XCTAssertTrue(dog.waitForExistence(timeout: 6))
@@ -553,6 +597,140 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(word.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(word.frame.height, originalHeight * 1.3, "Dictionary overrides survive relaunch")
         reveal(reset); reset.tap()
+    }
+
+    /// Exercise the actual welcome artwork without the additional diagnostic OCR boxes.
+    /// The launch menu deliberately replays page one even with a saved bookmark.
+    @MainActor func testWelcomeMangaReopensHighlightedWordAfterRotationAndPageTurns() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_MANGA_STARTUP_TRACE"] = "1"
+        app.launchArguments = ["-suiManga.tutorial.completed", "YES", "-audioEnableAutoplay", "NO",
+                               "-mangaSingleTapLookup", "NO", "-mangaShowFurigana", "NO",
+                               "-mangaShowActionButtons", "YES", "-mangaShowCopyButton", "YES",
+                               "-popupFullWidth", "NO"]
+        app.launch()
+        let add = app.buttons["bookshelf-add-manga"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        let sample = app.buttons["Seiun Welcome · 3 pages"]
+        XCTAssertTrue(sample.waitForExistence(timeout: 5))
+        sample.tap()
+        let image = app.descendants(matching: .any)["manga-first-image-probe"].firstMatch
+        let bubble = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "単語をタップ")).firstMatch
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        let definition = app.staticTexts["word; vocabulary item"].firstMatch
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 15))
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+
+        // A page number can change before the replacement WebKit document has painted.
+        func waitForArtwork(_ index: Int, after previous: Int = 0) throws -> Int {
+            let ready = NSPredicate { _, _ in
+                guard image.exists else { return false }
+                let fields = self.labelParts(image.label)
+                guard let token = fields["load_token"].flatMap(Int.init), token > previous,
+                      fields["painted_token"] == String(token) else { return false }
+                return fields["decoded_pages"]?.split(separator: ",").contains { Int($0) == index } == true
+            }
+            let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 12)
+            XCTAssertEqual(result, .completed, image.label)
+            return try XCTUnwrap(labelParts(image.label)["painted_token"].flatMap(Int.init))
+        }
+        func openWord(_ y: CGFloat) throws {
+            XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+            bubble.tap()
+            XCTAssertTrue(copy.waitForExistence(timeout: 5))
+            XCTAssertFalse(try hasYellowHighlight(in: bubble.frame, app: app))
+            bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.79, dy: y)).tap()
+            XCTAssertTrue(definition.waitForExistence(timeout: 8))
+            XCTAssertTrue(try hasYellowHighlight(in: bubble.frame, app: app))
+        }
+
+        var token = try waitForArtwork(0)
+        try openWord(0.22) // 語 must highlight the complete word 単語.
+        saveScreenshot(app, name: "welcome-second-character-lookup")
+        // Compact phones are portrait-only outside video. A full-width iPad can rotate.
+        if min(app.frame.width, app.frame.height) >= 600 {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            token = try waitForArtwork(0, after: token)
+            XCTAssertGreaterThan(page.frame.width, page.frame.height)
+            XCTAssertTrue(definition.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+            XCTAssertTrue(page.frame.contains(bubble.frame))
+            saveScreenshot(app, name: "welcome-rotated-after-lookup")
+            XCUIDevice.shared.orientation = .portrait
+            token = try waitForArtwork(0, after: token)
+            XCTAssertLessThan(page.frame.width, page.frame.height)
+        } else {
+            page.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.45)).tap()
+            XCTAssertTrue(definition.waitForNonExistence(timeout: 5))
+        }
+
+        page.swipeRight()
+        token = try waitForArtwork(1, after: token)
+        XCTAssertFalse(bubble.exists)
+        let lesson = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "お忘れなく")).firstMatch
+        XCTAssertTrue(lesson.waitForExistence(timeout: 5))
+        lesson.tap()
+        let translation = app.buttons["Show translation"]
+        XCTAssertTrue(translation.waitForExistence(timeout: 5))
+        translation.tap()
+        let close = app.buttons["close-tutorial-translation"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(translation.exists)
+        page.swipeLeft()
+        _ = try waitForArtwork(0, after: token)
+        XCTAssertFalse(lesson.exists)
+        XCTAssertFalse(definition.exists)
+        try openWord(0.085)
+        saveScreenshot(app, name: "welcome-reopened-lookup")
+    }
+
+    /// Both ends of this drag are on the artwork. At zoom the reader must pan, and after a
+    /// pinch back to fit it must give the next horizontal swipe back to manga navigation.
+    @MainActor func testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(syntheticFixture: true)
+        let page = app.webViews.firstMatch
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let fit = "zoom=1.000;offsetX=0.0;offsetY=0.0"
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;" + fit), viewport.label)
+        zoomIn(page, probe: viewport)
+        let start = labelParts(viewport.label)
+        let x = try XCTUnwrap(start["offsetX"].flatMap(Double.init))
+        let y = try XCTUnwrap(start["offsetY"].flatMap(Double.init))
+        let from = page.coordinate(withNormalizedOffset: CGVector(dx: 0.64, dy: 0.62))
+        let to = page.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.38))
+        from.press(forDuration: 0.08, thenDragTo: to)
+        let moved = NSPredicate { _, _ in
+            let current = self.labelParts(viewport.label)
+            guard current["page"] == "1", let nextX = current["offsetX"].flatMap(Double.init),
+                  let nextY = current["offsetY"].flatMap(Double.init) else { return false }
+            return nextX > x + 2 && nextY > y + 2
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: nil)], timeout: 5),
+                       .completed, "A diagonal pan should move both axes. \(start) → \(viewport.label)")
+        page.swipeRight()
+        XCTAssertEqual(labelParts(viewport.label)["page"], "1")
+        XCTAssertGreaterThan(try XCTUnwrap(labelParts(viewport.label)["zoom"].flatMap(Double.init)), 1.01)
+        saveScreenshot(app, name: "manga-pan-still-on-first-page")
+
+        for _ in 0..<3 {
+            page.pinch(withScale: 0.25, velocity: -2)
+            let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", fit), object: viewport)
+            if XCTWaiter.wait(for: [reset], timeout: 2) == .completed { break }
+        }
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;" + fit), viewport.label)
+        page.swipeRight()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=2;" + fit), viewport.label)
+        page.swipeLeft()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;" + fit), viewport.label)
     }
 
     func testPageJumpResetsZoomAndAllowsTheNextSwipe() throws {

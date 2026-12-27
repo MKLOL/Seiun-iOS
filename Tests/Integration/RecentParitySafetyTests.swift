@@ -1,4 +1,5 @@
 import EPUBKit
+import ImageIO
 import XCTest
 import UIKit
 @testable import Sui_Manga
@@ -114,9 +115,7 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
                     let name = book.lastPathComponent
                     let metadata = BookMetadata(title: name, cover: nil, folder: name, lastAccess: .now)
                     try JSONEncoder().encode(metadata).write(to: url)
-                    let container = book.appendingPathComponent("META-INF/container.xml")
-                    try FileManager.default.createDirectory(at: container.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try Data("<container/>".utf8).write(to: container)
+                    try writeBackupEPUB(in: book)
                 } else if url.lastPathComponent == "index.json" {
                     let dictionary = url.deletingLastPathComponent()
                     let index = DictionaryIndex(title: dictionary.lastPathComponent, format: 3, revision: "1",
@@ -179,6 +178,12 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         let container = book.appendingPathComponent("META-INF/container.xml")
         try fm.createDirectory(at: container.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("<container/>".utf8).write(to: container)
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm), "A container without a package is not a book.")
+        try writeBackupEPUB(in: book)
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
+        try fm.removeItem(at: book.appendingPathComponent("chapter.xhtml"))
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm), "Missing spine resource.")
+        try writeBackupEPUB(in: book)
         let mismatched = BookMetadata(title: "Novel", cover: nil, folder: "Other", lastAccess: .now)
         try JSONEncoder().encode(mismatched).write(to: metadata)
         XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
@@ -198,6 +203,49 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         return String(decoding: try JSONEncoder().encode(book), as: UTF8.self)
     }
 
+    private func writeBackupEPUB(in root: URL) throws {
+        try write([
+            "META-INF/container.xml": #"<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#,
+            "content.opf": """
+            <package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Novel</dc:title></metadata>
+            <manifest><item id="one" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+            <item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>
+            <spine toc="nav"><itemref idref="one"/></spine></package>
+            """,
+            "toc.ncx": #"<ncx><docTitle><text>Novel</text></docTitle><navMap><navPoint id="first"><navLabel><text>One</text></navLabel><content src="chapter.xhtml"/></navPoint></navMap></ncx>"#,
+            "chapter.xhtml": "<html><body><p>本</p></body></html>",
+        ], in: root)
+    }
+
+    func testRestoreRequiresEveryMangaPageAndKeepsIntactLiveCopies() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let books = root.appendingPathComponent("Books"), live = root.appendingPathComponent("Library")
+        let pages = #"{"pages":[{"img_path":"images/1.jpg"},{"img_path":"images/2.jpg"},{"img_path":"images/3.jpg"}]}"#
+        let manga = [
+            "Manga/metadata.json": try bookMetadata("Manga", folder: "Manga", type: .mokuro),
+            "Manga/mokuro.json": pages, "Manga/images/1.jpg": "one", "Manga/images/2.jpg": "two", "Manga/images/3.jpg": "three",
+        ]
+        try write(manga, in: books)
+        try write(manga, in: live)
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
+        for bad in ["invalid", "{}", #"{"pages":[{"img_path":"images/wrong.jpg"}]}"#] {
+            try write(["Manga/mokuro.json": bad], in: books)
+            XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
+        }
+        try write(["Manga/mokuro.json": pages, "Manga/images/2.jpg": ""], in: books)
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
+        try fm.removeItem(at: books.appendingPathComponent("Manga/images/2.jpg"))
+        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
+        try write(["Novel/metadata.json": try bookMetadata("Novel", folder: "Novel")], in: books)
+        try writeBackupEPUB(in: books.appendingPathComponent("Novel"))
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
+        let result = try prepareRestoredFolder("Books", staging: books, live: live, fileManager: fm)
+        XCTAssertEqual(result.kept, ["Manga"])
+        XCTAssertTrue(result.lost.isEmpty)
+        XCTAssertEqual(try String(contentsOf: books.appendingPathComponent("Manga/images/2.jpg"), encoding: .utf8), "two")
+    }
+
     /// A half-synced book has no metadata. One was enough for the restore to refuse the whole
     /// backup, which was only noticed when the backup was needed.
     func testABackupLeavesOutUnfinishedWorkAndCanBeRestored() throws {
@@ -205,9 +253,9 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         defer { try? fm.removeItem(at: root) }
         let books = root.appendingPathComponent("Books")
         let kept = [
-            "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"), "Novel/META-INF/container.xml": "<container/>",
+            "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"),
             "Novel/.payload.sha256": "sha", "Manga/metadata.json": try bookMetadata("Manga", folder: "Manga", type: .mokuro),
-            "Manga/\(FileNames.mokuro)": "{}", "Manga/\(FileNames.mokuroImages)/1.jpg": "page",
+            "Manga/\(FileNames.mokuro)": #"{"pages":[{"img_path":"images/1.jpg"}]}"#, "Manga/\(FileNames.mokuroImages)/1.jpg": "page",
             "shelves.json": "[]", ".reading_history/a/statistics.json": "[]",
         ]
         let left = [
@@ -215,6 +263,7 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
             "\(MokuroImporter.stagingPrefix)1/images/1.jpg": "page", ".hoshi-sync-import-1/metadata.json": "{}",
             ".hoshi-sync-update-1/metadata.json": "{}", ".hoshi-deleted-1/metadata.json": "{}",
         ]
+        try writeBackupEPUB(in: books.appendingPathComponent("Novel"))
         try write(kept.merging(left) { first, _ in first }, in: books)
         try fm.createDirectory(at: books.appendingPathComponent("Novel/empty"), withIntermediateDirectories: true)
         func roundTrip(_ folder: String, _ directory: URL) throws -> (URL, Set<String>) {
@@ -250,23 +299,24 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         defer { try? fm.removeItem(at: root) }
         let books = root.appendingPathComponent("Books")
         try write([
-            "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"), "Novel/META-INF/container.xml": "<container/>",
+            "Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"),
             "Novel/bookmark.json": "{}", "broken/metadata.json": try bookMetadata("Broken novel", folder: "broken"),
             "same/metadata.json": try bookMetadata("Kept novel", folder: "same"), "moved/metadata.json": try bookMetadata("Moved novel", folder: "moved"),
             "garbled/metadata.json": "not json", "Half/content.opf": "<package/>", "__MACOSX/Novel/metadata.json": "{}",
             "shelves.json": "[]",
         ], in: books)
+        try writeBackupEPUB(in: books.appendingPathComponent("Novel"))
         XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
         // The restore replaces this library. Books that are only damaged in the backup are safe.
         let library = root.appendingPathComponent("Library"), dictionaryLibrary = root.appendingPathComponent("Dictionary library")
         let renamed = try JSONDecoder().decode(BookMetadata.self, from: Data(contentsOf: books.appendingPathComponent("moved/metadata.json")))
         let here = BookMetadata(id: renamed.id, title: "Moved novel", cover: nil, folder: "moved here", lastAccess: .now, importedAt: "2026-01-01T00:00:00Z")
         try write([
-            "same/metadata.json": try bookMetadata("Kept novel", folder: "same"), "same/META-INF/container.xml": "<container/>", "same/highlights.json": "mine",
-            "moved here/metadata.json": String(decoding: try JSONEncoder().encode(here), as: UTF8.self), "moved here/META-INF/container.xml": "<container/>",
+            "same/metadata.json": try bookMetadata("Kept novel", folder: "same"), "same/highlights.json": "mine",
+            "moved here/metadata.json": String(decoding: try JSONEncoder().encode(here), as: UTF8.self),
             "garbled/metadata.json": "also not json", "Only here/metadata.json": try bookMetadata("Only here", folder: "Only here"),
-            "Only here/META-INF/container.xml": "<container/>",
         ], in: library)
+        for name in ["same", "moved here", "Only here"] { try writeBackupEPUB(in: library.appendingPathComponent(name)) }
         let result = try prepareRestoredFolder("Books", staging: books, live: library, fileManager: fm)
         XCTAssertEqual(result.lost, ["Broken novel", "garbled"])
         XCTAssertEqual(result.kept, ["Kept novel", "Moved novel"])
@@ -550,6 +600,91 @@ nonisolated final class MangaOCRTests: XCTestCase {
             try bytes.write(to: file)
         }
         return source
+    }
+
+    @MainActor func testMokuroUsesMatchingVolumeAndNeverGuessesBetweenRepeatedFilenames() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let source = root.appendingPathComponent("Series"), books = root.appendingPathComponent("Books")
+        let worker = MokuroImportWorker()
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32))
+        func page(_ color: UIColor) -> Data {
+            renderer.pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+            }
+        }
+        let first = page(.white), second = page(.black)
+        let sidecar = Data(#"{"pages":[{"img_path":"001.png","img_width":32,"img_height":32,"blocks":[]}]}"#.utf8)
+        for (name, data) in [("vol2", second), ("vol1", first)] {
+            let folder = source.appendingPathComponent(name)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appendingPathComponent("001.png"))
+            try sidecar.write(to: source.appendingPathComponent(name + ".mokuro"))
+        }
+        // Even a loose scan with the same name cannot displace the matching volume.
+        let loose = source.appendingPathComponent("001.png")
+        try second.write(to: loose)
+        let book = try await worker.importBundle(from: source, booksDirectory: books)
+        let installed = books.appendingPathComponent(try XCTUnwrap(book.folder))
+        XCTAssertEqual(book.title, "vol1")
+        XCTAssertEqual(try Data(contentsOf: installed.appendingPathComponent("images/001.png")), first)
+        try files.removeItem(at: loose)
+
+        let pageOne = source.appendingPathComponent("vol1/001.png")
+        try files.removeItem(at: pageOne)
+        do {
+            _ = try await worker.importBundle(from: source, booksDirectory: books)
+            XCTFail("A missing page cannot come from the adjacent volume")
+        } catch MokuroImportError.missingImage(let path) { XCTAssertEqual(path, "001.png") }
+
+        try first.write(to: pageOne)
+        try files.moveItem(at: source.appendingPathComponent("vol1.mokuro"),
+                           to: source.appendingPathComponent("book.mokuro"))
+        do {
+            _ = try await worker.importBundle(from: source, booksDirectory: books)
+            XCTFail("Two equal path suffixes cannot identify a page")
+        } catch MokuroImportError.missingImage(let path) { XCTAssertEqual(path, "001.png") }
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: books.path), [installed.lastPathComponent])
+
+        try files.removeItem(at: source.appendingPathComponent("vol2/001.png"))
+        let fallback = try await worker.importBundle(from: source, booksDirectory: books)
+        let fallbackRoot = books.appendingPathComponent(try XCTUnwrap(fallback.folder))
+        XCTAssertEqual(try Data(contentsOf: fallbackRoot.appendingPathComponent("images/001.png")), first)
+    }
+
+    @MainActor func testScreenshotCropMatchesDisplayedPixelsForAllPhotoOrientations() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let raw = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 128, height: 64), format: format)
+            .image { context in
+                UIColor.black.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 64, y: 0, width: 64, height: 64))
+            }.cgImage)
+        for orientation in 1...8 {
+            let encoder = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(encoder, raw, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(encoder))
+
+            // The right end of a landscape page, or the bottom of a portrait one.
+            // In portrait this entire region is outside the raw image's height.
+            let x = orientation < 5 ? 80 : 16, y = orientation < 5 ? 16 : 80
+            let crop = MangaImageCropRect(left: x, top: y, right: x + 32, bottom: y + 32, pageIndex: 0)
+            let data = try XCTUnwrap(cropMangaImageFilePng(imageFile: url, crop: crop), "EXIF \(orientation)")
+            let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+            XCTAssertEqual(image.width, 32)
+            XCTAssertEqual(image.height, 32)
+            let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            sample.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let brightness = try XCTUnwrap(sample.data).load(as: UInt8.self)
+            XCTAssertEqual(brightness > 127, [1, 4, 5, 6].contains(orientation), "EXIF \(orientation)")
+        }
     }
 
     @MainActor func testScansUseNaturalPageOrderAndImageCoordinatesAfterConsent() async throws {

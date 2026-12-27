@@ -23,6 +23,7 @@ import SwiftUI
 
 struct MangaReaderView: View {
     @Environment(\.dismissReader) private var dismissReader
+    @Environment(\.readerWindowLifetime) private var readerWindowLifetime
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(UserConfig.self) private var userConfig
 
@@ -87,10 +88,15 @@ struct MangaReaderView: View {
         onAskAi: ((String) -> Void)? = nil,
         onTranslateCrop: ((AiChatImage) -> Void)? = nil
     ) {
-        self.metadata = metadata
+        self.init(model: MangaReaderViewModel(metadata: metadata, replayTutorial: replayTutorial),
+                  onAskAi: onAskAi, onTranslateCrop: onTranslateCrop)
+    }
+
+    init(model: MangaReaderViewModel, onAskAi: ((String) -> Void)? = nil,
+         onTranslateCrop: ((AiChatImage) -> Void)? = nil) {
+        self.metadata = model.metadata
         self.onAskAi = onAskAi
         self.onTranslateCrop = onTranslateCrop
-        let model = MangaReaderViewModel(metadata: metadata, replayTutorial: replayTutorial)
         let controller = MangaWebViewController()
         controller.startupTrace = model.startupTrace
         _model = State(initialValue: model)
@@ -249,7 +255,9 @@ struct MangaReaderView: View {
             }
         }
         .onAppear {
-            HttpSyncActiveBooks.open(syncId(for: metadata))
+            guard readerWindowLifetime?.isClosed != true else { return }
+            readerWindowLifetime?.onDismiss = finishReading
+            model.appear()
             // Push new ChatGPT replies to the HTTP KV sync server (no-op unless sync is enabled).
             aiController.onEntryPersisted = { book, entry in
                 HttpSyncManager.shared.onChatEntryPersisted(book: book, entry: entry)
@@ -280,21 +288,9 @@ struct MangaReaderView: View {
             model.resumeStatistics()
         }
         .onDisappear {
-            model.closePopups()
-            model.flushPendingBookmark()
-            model.suspendStatistics()
-            model.usage?.close()
-            model.cancelPreload() // stop warming adjacent pages once we're leaving the reader
-            pageReadyTimeoutTask?.cancel()
-            pageReadyTimeoutTask = nil
-            aiController.dismiss() // detach the popup; the app-owned request keeps running
-            Task {
-                async let statistics: Void = HttpStatisticsLane.shared.refresh()
-                await HttpSyncManager.shared.flushBookmarkSync()
-                await statistics
-                HttpSyncActiveBooks.close(syncId(for: metadata))
-                HttpSyncManager.shared.syncInBackground()
-            }
+            // ReaderWindow owns the final flush, even if dismissed over a preview.
+            if readerWindowLifetime == nil, !showTextPreview { finishReading() }
+            else { model.covered() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readingStatisticsChanged)) { note in
             guard let changed = note.object as? URL, changed.standardizedFileURL == model.bookRoot?.standardizedFileURL,
@@ -304,6 +300,20 @@ struct MangaReaderView: View {
         .onReceive(NotificationCenter.default.publisher(for: .httpSyncBookmarkApplied)) { note in
             guard note.userInfo?["syncId"] as? String == syncId(for: metadata) else { return }
             model.reloadAfterHttpBookmark()
+        }
+    }
+
+    private func finishReading() {
+        guard model.finishReading() else { return }
+        pageReadyTimeoutTask?.cancel()
+        pageReadyTimeoutTask = nil
+        aiController.dismiss() // detach the popup; the app-owned request keeps running
+        Task {
+            async let statistics: Void = HttpStatisticsLane.shared.refresh()
+            await HttpSyncManager.shared.flushBookmarkSync()
+            await statistics
+            HttpSyncActiveBooks.close(syncId(for: metadata))
+            HttpSyncManager.shared.syncInBackground()
         }
     }
 

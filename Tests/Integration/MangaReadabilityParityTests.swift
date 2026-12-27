@@ -9,12 +9,12 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                    textBoxes: [MokuroTextBox(left: 60, top: 120, width: 160, height: 60,
                                            fontSize: 19, vertical: false, lines: ["こんにちは。"], originalFontSize: 8)])
     }
-    private func config(enlarge: Bool = true, copy: Bool = false, furigana: Bool = true,
+    private func config(enlarge: Bool = true, copy: Bool = false, translate: Bool = true, furigana: Bool = true,
                         amount: Int = 50, threshold: Int = 30,
                         viewport: CGSize = CGSize(width: 320, height: 640), selectionScript: String = "") -> MangaPageRenderConfig {
         MangaPageRenderConfig(backgroundCssColor: "#000", scanNonJapaneseText: false,
             viewportCssWidth: Int(viewport.width), viewportCssHeight: Int(viewport.height), singleTapLookup: false,
-            useNotoSansJpFont: false, showActionButtons: true, selectionScript: selectionScript,
+            useNotoSansJpFont: false, showActionButtons: translate, selectionScript: selectionScript,
             showCopyButton: copy, enlargeSmallText: enlarge, textEnlargementAmount: amount,
             smallTextThreshold: threshold, showFurigana: furigana)
     }
@@ -29,6 +29,38 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertFalse(copyOnly.contains(#"<button class="ocr-action-btn ocr-ai-btn""#))
         XCTAssertTrue(copyOnly.contains(#"<button class="ocr-action-btn ocr-copy-btn""#))
         XCTAssertFalse(copyOnly.contains(#"<body class="translate-only""#))
+    }
+
+    @MainActor func testCopyAndTranslationRemainIndependentlyTappableAfterSettingsChanges() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let cache = MangaPageRenderCache()
+        for (translate, copy) in [(true, true), (false, true), (false, false), (true, false), (false, true)] {
+            let settings = config(copy: copy, translate: translate, furigana: false)
+            try await load(await cache.htmlFor(page: page, config: settings), in: browser)
+            let result = try await browser.web.evaluateJavaScript("""
+            (() => {
+              const manga = window.hoshiManga;
+              const tap = element => {
+                const r = element.getBoundingClientRect();
+                return manga.handleTap(r.x + r.width / 2, r.y + r.height / 2, 16);
+              };
+              const reveal = () => tap(document.querySelector('.ocr-box'));
+              if (reveal() !== '__revealed__') throw new Error('Bubble did not open');
+              const row = document.querySelector('.ocr-actions');
+              if (!row) return [];
+              const buttons = [...row.querySelectorAll('button')];
+              if (!buttons.length) throw new Error('Empty toolbar');
+              return buttons.map(button => {
+                if (!row.classList.contains('is-visible')) reveal();
+                if (!button.offsetWidth || !button.offsetHeight) throw new Error('Hidden button');
+                return tap(button);
+              });
+            })()
+            """)
+            let expected = (translate ? ["__ai__"] : []) + (copy ? ["__copied__"] : [])
+            XCTAssertEqual(result as? [String], expected, "Translation \(translate), copy \(copy)")
+        }
     }
 
     @MainActor func testSmallTextPreferenceDefaultsOnAndPersistsIndependentlyOfCardSettings() {
@@ -553,11 +585,11 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
           window.hoshiManga.tryWrapFallback(box);
           window.hoshiManga.placeActions(box);
           const action = document.querySelector('.ocr-ai-btn').getBoundingClientRect();
-          const copy = getComputedStyle(document.querySelector('.ocr-copy-btn')).display;
+          const copy = document.querySelector('.ocr-copy-btn');
           const text = window.hoshiManga.renderedTextRects(box);
           const overlap = text.some(r => Math.min(r.right, action.right) > Math.max(r.left, action.left) &&
                                         Math.min(r.bottom, action.bottom) > Math.max(r.top, action.top));
-          return { width: action.width, height: action.height, copyHidden: copy === 'none', overlap };
+          return { width: action.width, height: action.height, copyHidden: copy === null, overlap };
         })()
         """
         try await load(await cache.htmlFor(page: page, config: config(copy: true)), in: browser)

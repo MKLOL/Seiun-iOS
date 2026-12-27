@@ -48,7 +48,9 @@ nonisolated enum MangaPageHtml {
     ///   - singleTapLookup: when `true`, the first tap reveals + looks up; default `false`
     ///     keeps the two-tap-to-lookup behaviour.
     ///   - useNotoSansJpFont: when `true`, emits an explicit `font-family` on `.ocr-box`.
-    ///   - showActionButtons: when `true`, revealed bubbles show Copy / AI quick actions.
+    ///   - showActionButtons: the reader's translation toggle, retained under its original preference name.
+    ///   - showTranslationButton: whether translation is available for ordinary manga.
+    ///   - showCopyButton: whether to offer Copy independently of translation.
     static func build(
         page: MokuroPage,
         leftPage: MokuroPage? = nil,
@@ -81,18 +83,19 @@ nonisolated enum MangaPageHtml {
         let gap = 2
         let perPageWidth = leftPage == nil ? viewportWidth : max(1, (viewportWidth - gap) / 2)
 
+        let translate = showActionButtons && showTranslationButton && !welcomeManga
         var frames = ""
         if let leftPage {
             frames += frameHtml(page: leftPage, availableWidth: perPageWidth,
                                 viewportHeight: viewportHeight,
-                                showActionButtons: showActionButtons, showTranslationButton: showTranslationButton, enlargeSmallText: enlargeSmallText,
+                                showCopyButton: showCopyButton, showTranslationButton: translate, enlargeSmallText: enlargeSmallText,
                                 textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
                                 welcomeManga: welcomeManga, imageURL: imageSources[leftPage.imagePath])
             frames += "\n"
         }
         frames += frameHtml(page: page, availableWidth: perPageWidth,
                             viewportHeight: viewportHeight,
-                            showActionButtons: showActionButtons, showTranslationButton: showTranslationButton, enlargeSmallText: enlargeSmallText,
+                            showCopyButton: showCopyButton, showTranslationButton: translate, enlargeSmallText: enlargeSmallText,
                                 textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
                                 welcomeManga: welcomeManga, imageURL: imageSources[page.imagePath])
 
@@ -111,7 +114,6 @@ nonisolated enum MangaPageHtml {
         <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5, user-scalable=yes">
         <style>
         \(css)
-        .translate-only .ocr-copy-btn { display: none; }
         /* 1.14 times each paired dimension is approximately 30% more area. */
         .translate-only .ocr-ai-btn {
           width: 29.64px; height: 29.64px;
@@ -177,7 +179,7 @@ nonisolated enum MangaPageHtml {
         page: MokuroPage,
         availableWidth: Int,
         viewportHeight: Int,
-        showActionButtons: Bool,
+        showCopyButton: Bool,
         showTranslationButton: Bool,
         enlargeSmallText: Bool,
         textEnlargementAmount: Int,
@@ -214,8 +216,8 @@ nonisolated enum MangaPageHtml {
             "p\(page.index)b\($0.blockIndex)" == WelcomeManga.translationBlock &&
             $0.lines.joined(separator: "\n") == WelcomeManga.lesson.bubbleText
         }
-        let actionButtons = (showActionButtons || lesson) ? actionButtonsHtml(
-            showTranslation: showTranslationButton && !welcomeManga, showCopy: showActionButtons, lesson: lesson
+        let actionButtons = (showTranslationButton || showCopyButton || lesson) ? actionButtonsHtml(
+            showTranslation: showTranslationButton, showCopy: showCopyButton, lesson: lesson
         ) : ""
         let imageSrc = escapeAttribute(imageURL ?? encodeImagePath(page.imagePath))
         return """
@@ -361,8 +363,9 @@ nonisolated enum MangaPageHtml {
           text-align: center;
         }
         .welcome-page .ocr-box.revealed { color: #15172b; }
-        /* Native vertical ruby already offsets the first column by half the reading size. */
-        .welcome-page .ocr-box.vertical.has-furigana { padding-right: 0.25em; }
+        /* WebKit includes the reading in the column width. A second right inset
+           shifts the narrow lesson's base glyphs left of the printed lettering. */
+        .welcome-page .ocr-box.vertical.has-furigana { padding: 0.15em; }
         .welcome-page .ocr-box.vertical:not(.has-furigana) {
           line-height: 1.35;
           padding: 0.15em;
@@ -781,6 +784,14 @@ nonisolated enum MangaPageHtml {
           }
           var viewHeight = Math.max(1, (vv ? vv.height : window.innerHeight) - 10 - actionHeight);
           var vertical = box.classList.contains('vertical');
+          // On narrow screens WebKit rounds small ruby columns up to whole
+          // pixels. Share the excess across both margins of the printed lesson.
+          if (vertical && box.closest('.welcome-page')) {
+            var em = parseFloat(getComputedStyle(box).fontSize);
+            var columns = box.dataset.ocrText.split('\\n').length;
+            var extra = text.getBoundingClientRect().width - (1.7 * columns + 0.35) * em;
+            box.style.paddingRight = Math.min(0.15 * em, Math.max(0, 0.15 * em - extra / 2)) + 'px';
+          }
           var range = document.createRange(); range.selectNodeContents(text);
           function paintedRect() {
             var rect = range.getBoundingClientRect();
@@ -1326,6 +1337,19 @@ nonisolated enum MangaPageHtml {
           this.tapListenerInstalled = true;
           var touchStart = null;
           var lastHandledTouchAt = 0;
+          function leftTapRange(touch) {
+            var host = window.hoshiManga;
+            // DOM coordinates are unzoomed. Keep the movement allowance fixed in host
+            // points, even when WebKit scrolls the page along with the finger.
+            var dx = touch.clientX - touchStart.x;
+            var dy = touch.clientY - touchStart.y;
+            var distance = Math.hypot(dx, dy) * touchStart.scale;
+            var elapsed = Date.now() - touchStart.time;
+            return distance > 14 || elapsed > 900 ||
+              Math.abs(host.hostScale() - touchStart.scale) > 0.01 ||
+              Math.abs(host.hostOffsetLeft() - touchStart.left) > 1 ||
+              Math.abs(host.hostOffsetTop() - touchStart.top) > 1;
+          }
           function dispatchTap(x, y, event) {
             if (!window.hoshiManga) return;
             if (event) {
@@ -1349,10 +1373,20 @@ nonisolated enum MangaPageHtml {
             touchStart = {
               x: touch.clientX,
               y: touch.clientY,
+              scale: window.hoshiManga.hostScale(),
+              left: window.hoshiManga.hostOffsetLeft(),
+              top: window.hoshiManga.hostOffsetTop(),
               time: Date.now()
             };
           }, { capture: true, passive: true });
+          document.addEventListener('touchmove', function(event) {
+            if (touchStart && (event.touches.length !== 1 || leftTapRange(event.touches[0]))) {
+              touchStart = null;
+            }
+          }, { capture: true, passive: true });
           document.addEventListener('touchend', function(event) {
+            // A compatibility click must not turn a rejected pan back into a tap.
+            lastHandledTouchAt = Date.now();
             if (!touchStart || !event.changedTouches || event.changedTouches.length !== 1) {
               touchStart = null;
               return;
@@ -1362,15 +1396,9 @@ nonisolated enum MangaPageHtml {
               return;
             }
             var touch = event.changedTouches[0];
-            var dx = touch.clientX - touchStart.x;
-            var dy = touch.clientY - touchStart.y;
-            var distance = Math.sqrt(dx * dx + dy * dy);
-            var elapsed = Date.now() - touchStart.time;
+            var moved = leftTapRange(touch);
             touchStart = null;
-            if (distance > 14 || elapsed > 900) {
-              return;
-            }
-            lastHandledTouchAt = Date.now();
+            if (moved) return;
             dispatchTap(touch.clientX, touch.clientY, event);
           }, { capture: true, passive: false });
           document.addEventListener('touchcancel', function() {

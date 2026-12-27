@@ -302,7 +302,7 @@ nonisolated private func visibleDirectories(in root: URL, _ fm: FileManager) thr
 }
 
 /// The book in `root` when the bookshelf could open it: its metadata and the files it needs.
-nonisolated private func completeBook(at root: URL, _ fm: FileManager) -> BookMetadata? {
+nonisolated private func completeBook(at root: URL) -> BookMetadata? {
     func nonemptyFile(_ file: URL) -> Bool {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
         return values.isRegularFile == true && (values.fileSize ?? 0) > 0
@@ -310,15 +310,32 @@ nonisolated private func completeBook(at root: URL, _ fm: FileManager) -> BookMe
     guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
           let book = try? JSONDecoder().decode(BookMetadata.self, from: data),
           book.folder == root.lastPathComponent else { return nil }
+    // Verify the files the reader will actually open. A leftover container or
+    // a single page must not let a partial backup replace an intact live book.
     switch book.resolvedContentType {
     case .epub:
-        return nonemptyFile(root.appendingPathComponent("META-INF/container.xml")) ? book : nil
+        guard let document = try? BookStorage.loadEpub(root), !document.spine.items.isEmpty else { return nil }
+        for item in document.spine.items {
+            guard let path = document.manifest.items[item.idref]?.path,
+                  let file = document.resourceURL(for: path), nonemptyFile(file) else { return nil }
+        }
     case .mokuro:
-        let images = root.appendingPathComponent(FileNames.mokuroImages)
-        return nonemptyFile(root.appendingPathComponent(FileNames.mokuro))
-            && (try? fm.contentsOfDirectory(at: images, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-                .contains(where: nonemptyFile)) == true ? book : nil
+        let sidecar = root.appendingPathComponent(FileNames.mokuro)
+        guard let data = try? Data(contentsOf: sidecar, options: .mappedIfSafe),
+              let volume = try? JSONDecoder().decode(RawMokuro.self, from: data),
+              !volume.pages.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = MangaImageScheme.scheme
+        components.host = MangaImageScheme.host
+        for page in volume.pages {
+            let path = String(page.imgPath.drop(while: { $0 == "/" }))
+            components.path = "/" + path
+            guard let url = components.url,
+                  let file = MangaImageScheme.resolveFile(url: url, bookRoot: root, allowedImagePaths: [path]),
+                  nonemptyFile(file) else { return nil }
+        }
     }
+    return book
 }
 
 nonisolated private func isCompleteDictionary(at root: URL) -> Bool {
@@ -334,7 +351,7 @@ nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: F
     let roots = entries.filter { $0.lastPathComponent != "__MACOSX" }
     switch folder {
     case "Books":
-        return roots.contains { completeBook(at: $0, fm) != nil }
+        return roots.contains { completeBook(at: $0) != nil }
     case "Dictionaries":
         return roots.allSatisfy {
             DictionaryType(rawValue: $0.lastPathComponent) != nil
@@ -368,7 +385,7 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
     var restored: [BookMetadata] = [], damaged: [(folder: String, book: BookMetadata?, listed: Bool)] = []
     for root in try visibleDirectories(in: staging, fm) {
         let metadata = root.appendingPathComponent(FileNames.metadata)
-        guard var book = completeBook(at: root, fm) else {
+        guard var book = completeBook(at: root) else {
             let title = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(BookMetadata.self, from: $0) }
             damaged.append((root.lastPathComponent, title, fm.fileExists(atPath: metadata.path(percentEncoded: false))))
             try fm.removeItem(at: root)
@@ -380,7 +397,7 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         try JSONEncoder().encode(book).write(to: metadata, options: .atomic)
         restored.append(book)
     }
-    let installed = damaged.isEmpty ? [] : ((try? visibleDirectories(in: live, fm)) ?? []).compactMap { root in completeBook(at: root, fm).map { (root, $0) } }
+    let installed = damaged.isEmpty ? [] : ((try? visibleDirectories(in: live, fm)) ?? []).compactMap { root in completeBook(at: root).map { (root, $0) } }
     for item in damaged {
         let match = installed.first { item.book != nil && $0.1.id == item.book?.id } ?? installed.first { $0.0.lastPathComponent == item.folder }
         if let (root, book) = match {
