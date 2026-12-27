@@ -25,6 +25,7 @@ struct SeiunApp: App {
     private var shortcutHandler = ShortcutHandler.shared
     
     init() {
+        if HoshiAutomation.isDeviceAcceptance { return }
         DiagnosticsCollector.shared.start()
         HttpSyncBackgroundDownloads.shared.restore()
         RetiredDriveSync.removeLeftovers()
@@ -82,70 +83,86 @@ struct SeiunApp: App {
     
     var body: some Scene {
         WindowGroup {
-            Group {
-                #if DEBUG
-                if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_PODCAST"] == "1" {
-                    PodcastTranscriptUITestFixture()
-                } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_STATISTICS"] == "1" {
-                    StatisticsUITestFixture()
-                } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO"] == "1" {
-                    VideoUITestFixture()
-                } else { bookshelf }
-                #else
-                bookshelf
-                #endif
-            }
-            .environment(userConfig)
-            .environment(\.openURL, OpenURLAction { _ in .discarded })
-            .preferredColorScheme(userConfig.theme == .custom ? userConfig.uiTheme.colorScheme : (userConfig.theme == .sepia && userConfig.sepiaInvertInDark ? nil : userConfig.theme.colorScheme))
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                switch phase {
-                case .active:
-                    // Device diagnostics must not ask the user to keep unlocking during capture.
-                    // This process-only flag is absent from normal launches; quitting restores
-                    // UIKit's default idle timer without changing a system preference.
-                    if MangaStartupTrace.isEnabled { ScreenAwake.set(.diagnostics, true) }
-                    LocalFileServer.shared.endBackgroundTask()
-                    LocalFileServer.shared.setAudioServer(enabled: userConfig.enableLocalAudio)
-                    HttpSyncManager.shared.resumePolling()
-                    VideoTransfers.reconnectIfNeeded()
-                    Task { await HttpStatisticsLane.shared.refresh() }
-                    ICloudReadingStatistics.shared.onForeground()
-                    AnonymousStatsReporter.shared.onForeground()
-                case .background:
-                    ICloudReadingStatistics.shared.onBackground()
-                    HttpSyncManager.shared.suspendPolling()
-                    Task {
-                        async let bookmarks: Void = HttpSyncManager.shared.flushBookmarkSync()
-                        await HttpStatisticsLane.shared.refresh()
-                        await bookmarks
-                    }
-                    LocalFileServer.shared.startBackgroundTask()
-                default:
-                    break
+            #if DEBUG
+            if HoshiAutomation.isDeviceAcceptance {
+                if ProcessInfo.processInfo.environment["HOSHI_UI_TESTING"] == "1" {
+                    LocalPodcastsView()
+                        .environment(userConfig)
+                        .environment(\.openURL, OpenURLAction { _ in .discarded })
+                } else {
+                    Color.clear
                 }
-            }
-            .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in
-                VideoTransfers.reconnectIfNeeded()
-            }
-            .onChange(of: userConfig.enableLocalAudio) { _, _ in
+            } else { reader }
+            #else
+            reader
+            #endif
+        }
+    }
+
+    private var reader: some View {
+        Group {
+            #if DEBUG
+            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_PODCAST"] == "1" {
+                PodcastTranscriptUITestFixture()
+            } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_STATISTICS"] == "1" {
+                StatisticsUITestFixture()
+            } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO"] == "1" {
+                VideoUITestFixture()
+            } else { bookshelf }
+            #else
+            bookshelf
+            #endif
+        }
+        .environment(userConfig)
+        .environment(\.openURL, OpenURLAction { _ in .discarded })
+        .preferredColorScheme(userConfig.theme == .custom ? userConfig.uiTheme.colorScheme : (userConfig.theme == .sepia && userConfig.sepiaInvertInDark ? nil : userConfig.theme.colorScheme))
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active:
+                // Device diagnostics must not ask the user to keep unlocking during capture.
+                // This process-only flag is absent from normal launches; quitting restores
+                // UIKit's default idle timer without changing a system preference.
+                if MangaStartupTrace.isEnabled { ScreenAwake.set(.diagnostics, true) }
+                LocalFileServer.shared.endBackgroundTask()
                 LocalFileServer.shared.setAudioServer(enabled: userConfig.enableLocalAudio)
-            }
-            .onOpenURL { url in
-                handleURL(url)
-            }
-            .modifier(OrientationTraitObserver())
-            .onChange(of: shortcutHandler.pendingType, initial: true) { _, type in
-                switch type {
-                case "com.ristache.seiun.books":
-                    pendingTab = 0
-                case "com.ristache.seiun.dictionary":
-                    pendingLookup = ""
-                default:
-                    break
+                HttpSyncManager.shared.resumePolling()
+                VideoTransfers.reconnectIfNeeded()
+                Task { await HttpStatisticsLane.shared.refresh() }
+                ICloudReadingStatistics.shared.onForeground()
+                AnonymousStatsReporter.shared.onForeground()
+            case .background:
+                ICloudReadingStatistics.shared.onBackground()
+                HttpSyncManager.shared.suspendPolling()
+                Task {
+                    async let bookmarks: Void = HttpSyncManager.shared.flushBookmarkSync()
+                    await HttpStatisticsLane.shared.refresh()
+                    await bookmarks
                 }
-                shortcutHandler.pendingType = nil
+                LocalFileServer.shared.startBackgroundTask()
+            default:
+                break
             }
+        }
+        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in
+            VideoTransfers.reconnectIfNeeded()
+        }
+        .onChange(of: userConfig.enableLocalAudio) { _, _ in
+            LocalFileServer.shared.setAudioServer(enabled: userConfig.enableLocalAudio)
+        }
+        .onOpenURL { url in
+            handleURL(url)
+        }
+        .modifier(OrientationTraitObserver())
+        .onChange(of: shortcutHandler.pendingType, initial: true) { _, type in
+            switch type {
+            case "com.ristache.seiun.books":
+                pendingTab = 0
+            case "com.ristache.seiun.dictionary":
+                pendingLookup = ""
+            default:
+                break
+            }
+            shortcutHandler.pendingType = nil
         }
     }
     

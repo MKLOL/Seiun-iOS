@@ -3,6 +3,15 @@ import Observation
 import UIKit
 
 nonisolated enum HoshiAutomation {
+    /// Explicitly opted-in acceptance runs must not resume a reader's real sync or open their shelf.
+    static var isDeviceAcceptance: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["HOSHI_DEVICE_ACCEPTANCE"] == "1"
+        #else
+        false
+        #endif
+    }
+
     static var isTesting: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment.keys.contains { $0.hasPrefix("HOSHI_UI_TESTING") || $0.hasPrefix("XCTest") || $0 == "XCInjectBundleInto" }

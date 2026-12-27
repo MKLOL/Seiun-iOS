@@ -9,6 +9,9 @@ nonisolated final class DeviceAcceptanceTests: XCTestCase {
     /// A folder of its own for each test, or a skip when no device run was asked for.
     private func folder() throws -> URL {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["HOSHI_DEVICE_ACCEPTANCE"] == "1", "Runs on a device, on request.")
+        guard HoshiAutomation.isDeviceAcceptance else {
+            throw XCTSkip("Device acceptance requires a Debug test host.")
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return root

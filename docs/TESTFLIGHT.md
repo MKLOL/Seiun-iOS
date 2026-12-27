@@ -29,12 +29,29 @@ from the configured Python environment. A local build-only run can still omit th
 
 ### Hardware acceptance
 
-The simulator gate excludes `DeviceAcceptanceTests`. On a development device signed in to iCloud,
-set `TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE=1` for xcodebuild and select
-`-only-testing:HoshiReaderTests/DeviceAcceptanceTests` in the Hoshi Reader scheme. The two tests
-use Apple’s Japanese speech model and a temporary recording in the development container.
-They exercise transcription and a backup, restore and removal. Repeat the cross-device checks
-on TestFlight to verify the production container.
+Use an unlocked, paired development device signed in to iCloud. The Japanese speech test
+needs iOS or iPadOS 26 or later, a supported device and space for Apple's Japanese model.
+Verify the exact device and the development profiles for Seiun and the UI runner. The Debug
+app has Seiun’s normal bundle identifier. Check for an existing installation before replacing it.
+
+Build with the welcome media. Target only the selected device. Set
+`TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE=1` for xcodebuild and use the following Debug tests.
+
+| Scheme | Test filter | Checks |
+| --- | --- | --- |
+| Hoshi Reader | `-only-testing:HoshiReaderTests/DeviceAcceptanceTests` | Transcribe the bundled audio, then back up a temporary recording to development iCloud, restore to a second temporary folder and verify removal. |
+| HoshiReaderUITests | `-only-testing:HoshiReaderUITests/DeviceAcceptanceUITests` | Read along, check background progress and Now Playing controls, then back up and remove a new copy of the sample. |
+
+The opt-in Debug test host bypasses normal shelf startup and sync. The UI test checks for
+a separate **Seiun device test** screen with a single local sample and no remote library rows.
+Each launch creates a new temporary library and a new recording ID. A failed or interrupted run
+may leave that test backup in development iCloud. Do not remove an existing personal recording.
+The automated player is muted. Verify audible playback separately. Use TestFlight on two devices
+to check production iCloud and cross-device restore.
+
+For a simulator smoke check, use `HoshiReaderUITests/DeviceIsolationUITests` with the bundled
+recording. The optional `ExternalWebsiteUITests` group opens a browser on a disposable simulator
+when `TEST_RUNNER_HOSHI_TEST_EXTERNAL_LINKS=1` is set.
 
 ## Verify iCloud before distribution
 

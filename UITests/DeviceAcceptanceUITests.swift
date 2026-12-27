@@ -10,10 +10,10 @@ final class DeviceAcceptanceUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
-        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = "http://localhost"
-        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
+        app.launchEnvironment["HOSHI_DEVICE_ACCEPTANCE"] = "1"
         app.launch()
-        app.waitForHoshiTab("Podcasts", timeout: 20).tap()
+        XCTAssertTrue(app.navigationBars["Seiun device test"].waitForExistence(timeout: 20),
+                      "Refusing to run against a personal library.")
         XCTAssertTrue(app.staticTexts["Welcome to Seiun"].firstMatch.waitForExistence(timeout: 15))
 
         let readAlong = app.buttons["local-podcast-read-along"]
@@ -52,13 +52,18 @@ final class DeviceAcceptanceUITests: XCTestCase {
         XCTAssertTrue(paused, "The lock screen has no pause button.")
         XCTAssertEqual(toggle.label, "Play", "Pause on the lock screen did not pause the recording.")
 
-        app.buttons["local-podcast-more"].firstMatch.tap()
-        app.buttons["Back up to iCloud"].firstMatch.tap()
+        let more = app.buttons.matching(identifier: "local-podcast-more")
+        XCTAssertEqual(more.count, 1)
+        let backedUpBefore = app.descendants(matching: .any)["local-podcast-backed-up"].firstMatch
+        XCTAssertFalse(backedUpBefore.exists)
+        more.element.tap()
+        app.buttons["Back up to iCloud"].tap()
         let backedUp = app.descendants(matching: .any)["local-podcast-backed-up"].firstMatch
         XCTAssertTrue(backedUp.waitForExistence(timeout: 90), "The recording was not backed up.")
         capture(app, "device-backed-up")
-        app.buttons["local-podcast-more"].firstMatch.tap()
-        app.buttons["Remove backup"].firstMatch.tap()
+        XCTAssertEqual(more.count, 1)
+        more.element.tap()
+        app.buttons["Remove backup"].tap()
         XCTAssertTrue(backedUp.waitForNonExistence(timeout: 60), "The backup was not removed.")
     }
 
@@ -72,3 +77,28 @@ final class DeviceAcceptanceUITests: XCTestCase {
         return try XCTUnwrap(Int(value.filter(\.isNumber)), value)
     }
 }
+
+#if targetEnvironment(simulator)
+/// Prove the device-test path opens its own library, even when the real sample
+/// has already been installed. No speech, backup or user account is required.
+final class DeviceIsolationUITests: XCTestCase {
+    @MainActor func testFreshSampleDoesNotOpenTheUsersShelf() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_DEVICE_ACCEPTANCE"] = "1"
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Seiun device test"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Welcome to Seiun"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons.matching(identifier: "local-podcast-more").count, 1)
+        XCTAssertFalse(app.buttons["local-podcast-read-along"].exists)
+        XCTAssertFalse(app.buttons["local-podcast-download"].exists)
+        XCTAssertFalse(app.buttons["settings-book-sync"].exists)
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "HOSHI_DEVICE_ACCEPTANCE")
+        app.launch()
+        XCTAssertTrue(app.hoshiTabButton("Settings").waitForExistence(timeout: 15))
+        XCTAssertFalse(app.navigationBars["Seiun device test"].exists)
+    }
+}
+#endif

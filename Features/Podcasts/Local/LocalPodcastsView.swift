@@ -10,9 +10,9 @@ extension PodcastPlayback {
 /// The reader's own Japanese audio: add a file, have it transcribed on the device, then
 /// listen while reading along and looking words up.
 struct LocalPodcastsView: View {
-    @State private var library = LocalPodcastLibrary.shared
-    @State private var transcriptions = LocalPodcastTranscriptions.shared
-    @State private var playback = PodcastPlayback.local
+    @State private var library: LocalPodcastLibrary
+    @State private var transcriptions: LocalPodcastTranscriptions
+    @State private var playback: PodcastPlayback
     @State private var choosingFiles = false
     @State private var importing = 0
     @State private var transcriptionOffer: [String] = []
@@ -23,8 +23,29 @@ struct LocalPodcastsView: View {
     @State private var renaming: LocalPodcastEpisode?
     @State private var newTitle = ""
     @State private var deleting: LocalPodcastEpisode?
-    @State private var backups = LocalPodcastBackups.shared
+    @State private var backups: LocalPodcastBackups
     @State private var removingBackup: RecordingBackupEntry?
+
+    init() {
+        #if DEBUG
+        if HoshiAutomation.isDeviceAcceptance {
+            // One newly imported sample, with a fresh ID. Never reuse a local recording,
+            // a connected Book Sync account, or the reader's playback position.
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let sample = LocalPodcastLibrary(root: root)
+            let cloud = ICloudRecordingBackup()
+            _library = State(initialValue: sample)
+            _transcriptions = State(initialValue: LocalPodcastTranscriptions(library: sample))
+            _playback = State(initialValue: PodcastPlayback(store: sample))
+            _backups = State(initialValue: LocalPodcastBackups(library: sample) { (cloud, .iCloud, "icloud") })
+            return
+        }
+        #endif
+        _library = State(initialValue: .shared)
+        _transcriptions = State(initialValue: .shared)
+        _playback = State(initialValue: .local)
+        _backups = State(initialValue: .shared)
+    }
 
     var body: some View {
         NavigationStack {
@@ -55,7 +76,7 @@ struct LocalPodcastsView: View {
                 ForEach(library.episodes) { episode in
                     Section { row(episode) }
                 }
-                let waiting = backups.remoteOnly
+                let waiting = HoshiAutomation.isDeviceAcceptance ? [] : backups.remoteOnly
                 if !waiting.isEmpty {
                     Section {
                         ForEach(waiting) { entry in backedUpRow(entry) }
@@ -86,9 +107,9 @@ struct LocalPodcastsView: View {
                     }
                 }
             }
-            .navigationTitle("Japanese Podcasts")
+            .navigationTitle(HoshiAutomation.isDeviceAcceptance ? "Seiun device test" : "Japanese Podcasts")
             .toolbar {
-                PodcastSourcePicker()
+                if !HoshiAutomation.isDeviceAcceptance { PodcastSourcePicker() }
                 ToolbarItem(placement: .primaryAction) {
                     Button { choosingFiles = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add audio")
