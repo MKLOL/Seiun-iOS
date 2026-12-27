@@ -55,6 +55,21 @@ bytes arrive. Tap the square to cancel. You can close Book Sync and use the app 
 download continues. The Play button appears after the video and both tracks are verified.
 Playback starts when you tap Play.
 
+### Show artwork
+
+A show can use a cover in both Video and Book Sync. Without artwork, the shelf shows
+the title. VoiceOver always announces the name. Open the show and use **Show artwork**
+→ **Choose artwork…** to pick an image in Files. Seiun accepts files up to 32 MB and
+64 megapixels, applies the orientation, and saves a JPEG with a maximum edge of 768 pixels.
+The saved copy omits the original metadata, including location.
+
+A local choice takes priority on this device. To share it with the connected library,
+choose **Upload artwork…** and confirm **Upload to Book Sync**. This replaces that
+show’s shared image without changing the episodes or subtitles. **Remove local artwork**
+clears the override on this device. Shared covers are cached separately for each account.
+
+### Downloads
+
 Book Sync looks for the furthest episode you’ve started, in season and episode order.
 If you’re partway through it and need a copy on this device, Book Sync suggests it first.
 Otherwise it suggests the next missing episode. With no history it starts at the first gap.
@@ -154,7 +169,33 @@ Hoshi Video is retired. It had these and the Video tab does not:
 
 ## Tests
 
-The default checks run with generated files. `VideoTestClip` (Debug only) writes a short grey H.264 clip.
+`VideoTestClip` (Debug only) writes a short grey H.264 clip. The hosted tests also use
+the [bundled movie](SAMPLE_MEDIA.md) when available. For a release run with the samples
+installed, run these commands from the repository root with the Simulator window closed.
+
+```sh
+bash tools/prepare-hoshi-core.sh
+TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA=1 \
+  build/parity-python/bin/python tools/test_ios_parity.py
+```
+
+The UI checks start with a fresh library. They compare the displayed picture and clock
+at alternating paused positions, confirm visible motion after resume, and exercise repeated
+dictionary lookups while manually paused. The hosted playback checks also track decoded
+frames, audio buffers and player identity, so a moving scrubber alone cannot pass.
+
+Two optional environment variables add local fixtures to that command.
+
+- `TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY` points to a directory of seekable videos
+  with sound. Use clips at least six seconds long. No sidecars are needed.
+  `LocalVideoInteractionTests` imports each file into a disposable library, seeks both
+  ways while paused, resumes at 0.75× and 1.25×, and tries an alternate audio track
+  when available.
+- `TEST_RUNNER_HOSHI_VIDEO_ARTWORK_FILE` points to a JPEG up to 2 MB for the local
+  Book Sync test server. The UI check verifies the cover before and after download.
+  With no path set, the test uses a generated image.
+
+### Playback and transfer coverage
 
 - `Libraries/ViewerCore`: `tools/test-viewer-core.sh`, which builds the shared core for the Mac and runs `swift test`.
 - `tools/subtitles`: `python3 tools/subtitles/test_check_subtitles.py`. `seiun-srt.sh` there checks a translated file with

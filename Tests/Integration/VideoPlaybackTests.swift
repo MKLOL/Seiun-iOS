@@ -809,16 +809,36 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let old = playback.player
         object_setClass(old, StuckPlayer.self)
         defer { object_setClass(old, VLCMediaPlayer.self) }
+        let oldSurface = try XCTUnwrap(old.drawable as? VLCVideoContainer)
+        let window = try XCTUnwrap(oldSurface.window)
+        let oldID = playback.videoSurfaceID
         playback.seek(22)
         try await Self.wait(8, "replace stalled teardown") { playback.player !== old }
         // Let the retired object finish so the decoder can start.
         object_setClass(old, VLCMediaPlayer.self)
+        // Mirror VideoPlayerView's .id(videoSurfaceID). The new decoder must
+        // render into a fresh surface instead of using the retiring drawable.
+        XCTAssertNotEqual(playback.videoSurfaceID, oldID)
+        let replacement = VLCVideoContainer(frame: oldSurface.frame)
+        oldSurface.removeFromSuperview()
+        window.addSubview(replacement)
+        defer { replacement.removeFromSuperview() }
+        playback.draw(in: replacement, surfaceID: playback.videoSurfaceID)
+        playback.draw(in: oldSurface, surfaceID: oldID)
+        XCTAssertTrue(playback.player.drawable as? UIView === replacement)
+        let session = playback.playbackSessionID
         try await Self.wait(12, "paused preview at the selected position") {
-            playback.player.state == .paused && !playback.isOpening && abs(playback.time - 22) < 0.3
+            playback.player.state == .paused && !playback.isOpening && playback.hasVideo
+                && abs(playback.time - 22) < 0.3 && abs(Double(playback.player.time.intValue) / 1000 - 22) < 0.8
         }
         XCTAssertFalse(playback.intendsToPlay)
+        let frames = playback.displayedPictures
         playback.play()
-        try await Self.wait(10, "resume from the selected frame") { playback.isPlaying && playback.time > 22.2 }
+        try await Self.wait(10, "resume from the selected frame") {
+            playback.isPlaying && playback.time > 22.2 && playback.displayedPictures >= frames + 3
+        }
+        XCTAssertEqual(playback.playbackSessionID, session)
+        XCTAssertTrue(playback.player.drawable as? UIView === replacement)
         XCTAssertNil(playback.error)
     }
 
