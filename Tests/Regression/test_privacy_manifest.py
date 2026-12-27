@@ -74,6 +74,23 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         self.assertIn("Thanks to Ioana-Maria Tamas for the drawing in the test video and app. "
                       "Test video and test manga made by Dragos Ristache. Audio by @voiceover_miho on fiverr.", about)
 
+    def test_seiun_links_and_review_notes(self):
+        checklist = (ROOT / "docs/APP_STORE_CHECKLIST.md").read_text()
+        self.assertIn("| Support URL | https://dragos.games/seiun |", checklist)
+        self.assertIn("| Privacy policy URL | https://dragos.games/seiun/privacy |", checklist)
+        notes = checklist.split("## Suggested review notes", 1)[1]
+        self.assertIn("No account is required", notes)
+        self.assertNotRegex(notes, r"(?i)\b(?:Hoshi|Sui)\b")
+
+        about = (ROOT / "Features/Settings/AboutView.swift").read_text()
+        self.assertIn("https://github.com/MKLOL/Seiun-iOS", about)
+        for dependency in ("Hoshi Reader", "Hoshi Reader Android", "hoshidicts"):
+            self.assertIn(f'name: "{dependency}"', about)
+        for path in ("Features/Settings/AboutView.swift", "Features/HttpSync/HttpSyncSettingsView.swift",
+                     "README.md", "docs/APP_STORE_CHECKLIST.md"):
+            with self.subTest(path=path):
+                self.assertNotRegex((ROOT / path).read_text(), r'(?i)https?://[^\s"<>)]*(?:hoshi|sui-manga)')
+
     def test_account_management_is_available_without_a_working_library_token(self):
         settings = (ROOT / "Features/HttpSync/HttpSyncSettingsView.swift").read_text()
         privacy = (ROOT / "Features/Settings/FirstLaunchSetupView.swift").read_text()
@@ -81,7 +98,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         self.assertIn("Delete my account", settings)
         self.assertIn("500 MB", settings)
         self.assertIn("Delete my account", privacy)
-        self.assertIn("https://dragos.games/sui-manga/privacy", settings)
+        self.assertIn("https://dragos.games/seiun/privacy", settings)
         self.assertIn("SeiunWebsite.privacy.link", privacy)
         self.assertIn("SeiunWebsite.account.link", privacy)
         self.assertIn("url == destination ? .systemAction : .discarded", settings)

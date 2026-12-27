@@ -6,12 +6,12 @@ Version 1.2.0 · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 
 ### Review on December 26, 2026
 
-- The app works offline with a built-in tutorial and glossary. **Settings → About → Credits** names the original Hoshi Reader author and the sample creators.
+- The app works offline with a built-in tutorial and glossary. **Settings → About → Credits** names the original reader’s author and the sample creators.
 - **Settings → Book Sync** links to [account management](https://dragos.games/book-sync?tab=sync) with or without a token. The reader can create an account, generate a token or delete their account and online library. Disconnecting only removes access on the current device. [Apple’s account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion)
 - Self-registered accounts have 500 MB and no access to the personal podcast catalogue. Use this kind of account for review. An administrator or invited account can have broader access.
 - The sample recording and video are intentional language practice material. The video’s description of itself as a test video is part of the spoken exercise. Keep both subtitle tracks aligned with it. The release script checks the four [media files](SAMPLE_MEDIA.md) against the archived copies and verifies the compiled Seiun Welcome comic, glossary and preview.
 
-[Support](https://dragos.games/sui-manga), [privacy](https://dragos.games/sui-manga/privacy) and the signup and recovery screens were verified on the live site after deployment. Account creation and deletion were exercised locally with intercepted email.
+Verify the [support](https://dragos.games/seiun), [privacy](https://dragos.games/seiun/privacy), signup and recovery pages on the live site before submission. Account creation and deletion were exercised locally with intercepted email.
 
 ## Before submission
 
@@ -32,8 +32,8 @@ Version 1.2.0 · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 | Subtitle | Manga, Books, Podcasts & Video |
 | Primary category | Books |
 | Keywords | Japanese,manga,podcast,video,subtitles,dictionary,reader,Mokuro,furigana,offline,EPUB,kanji |
-| Support URL | https://dragos.games/sui-manga |
-| Privacy policy URL | https://dragos.games/sui-manga/privacy |
+| Support URL | https://dragos.games/seiun |
+| Privacy policy URL | https://dragos.games/seiun/privacy |
 | Support and privacy contact | ristachedragos@gmail.com |
 | Screenshots | English-language portraits per device covering Manga, Japanese Podcasts, and Video. Use 1320 × 2868 PNGs for iPhone and 2064 × 2752 PNGs for 13-inch iPad. |
 
@@ -58,7 +58,7 @@ The [privacy manifest](../PrivacyInfo.xcprivacy) and [public policy source](../P
 
 ## Suggested review notes
 
-Seiun is a Japanese study app based on Hoshi Reader by Manh-Hao Steffen Pham. It adds a guided manga tutorial, podcast transcription and backup, interactive video subtitles and cross-device statistics. **Settings → About** lists credits and licenses. The tutorial, sample glossary, recording and subtitled practice video are included. Reading local files requires no sign-in.
+No account is required to read local files, use the sample glossary or play the included audio and video. The demo account is only for the optional Book Sync service in step 6.
 
 1. Choose **Continue without downloading**, then **Read sample manga**. On page 1, tap the bubble starting with 単語 and then tap either character of 単語 to look up the word. Swipe right to page 2. Tap the middle left bubble to see furigana, then the bottom bubble and **EN** for the included English translation and grammar note. Close it and swipe right to the last page. **Books → + → Seiun Welcome · 3 pages** replays or restores the comic. For other books, recordings and video subtitles, download JMdict in Settings.
 2. In **Books**, tap **+** to import your own manga. **From URL** accepts an HTTPS address you enter for a ZIP or CBZ, including a reader link containing one. No manga source is suggested. The bookshelf menu also imports EPUBs.

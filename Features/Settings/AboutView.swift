@@ -64,7 +64,6 @@ struct AboutView: View {
                 LicenseRow(
                     name: "Hoshi Reader",
                     license: "GPLv3 or later",
-                    url: "https://github.com/Manhhao/Hoshi-Reader",
                     text: "Original iOS reader by Manh-Hao Steffen Pham."
                 )
                 LicenseRow(
@@ -148,8 +147,7 @@ struct AboutView: View {
                 LicenseRow(
                     name: "hoshidicts",
                     license: "GPLv3",
-                    url: "https://github.com/Manhhao/hoshidicts",
-                    text: nil
+                    text: "Dictionary import and lookup by Manhhao."
                 )
                 LicenseRow(
                     name: "VLCKit 4.0.0-a22",
@@ -184,8 +182,7 @@ struct AboutView: View {
                 LicenseRow(
                     name: "Hoshi Reader Android",
                     license: "GPLv3",
-                    url: "https://github.com/HuangAntimony/Hoshi-Reader-Android",
-                    text: nil
+                    text: "Android reader by HuangAntimony."
                 )
                 LicenseRow(
                     name: "Ankiconnect Android",
@@ -433,14 +430,14 @@ private struct LicenseTextView: View {
 private struct LicenseRow: View {
     let name: String
     let license: String
-    let url: String
+    var url: String? = nil
     let text: String?
     var licenseURL: String? = nil
 
     var body: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
-                if let source = URL(string: url) {
+                if let url, let source = URL(string: url) {
                     Link("Source", destination: source)
                 }
                 if let licenseURL, let licenseLink = URL(string: licenseURL) {

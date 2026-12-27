@@ -13,7 +13,7 @@ books, watch videos with Japanese subtitles, and listen to podcasts and recordin
 the text. When you meet a word you don't know, tap it to see what it means and save it to Anki.
 
 It is free and open source. Once your dictionaries are downloaded, looking up words works offline.
-There is also an [Android app](https://github.com/MKLOL/Hoshi-Reader-Android).
+[Seiun support](https://dragos.games/seiun) · [Privacy policy](https://dragos.games/seiun/privacy)
 
 <p align="center">
   <img src="Pictures/readme/library.jpg" alt="The library with manga and books" width="165">
@@ -172,9 +172,9 @@ and runs without them.
 
 ## Credits
 
-Seiun is a fork of [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) by **Manhhao**. The book
+Seiun is a fork of Hoshi Reader by **Manhhao**. The book
 reader, popup dictionary, audiobooks and much of the app's design come from there. Thank you. Some
-features follow [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android) by
+features follow Hoshi Reader Android by
 **HuangAntimony**.
 
 The screenshots show works by other people that may be shared. See
@@ -184,7 +184,7 @@ The screenshots show works by other people that may be shared. See
 
 | Name | License |
 | :--- | :--- |
-| [hoshidicts](https://github.com/Manhhao/hoshidicts) | GPLv3 |
+| hoshidicts by Manhhao | GPLv3 |
 | [EPUBKit](https://github.com/witekbobrowski/EPUBKit) | MIT |
 | [SwiftUI Introspect](https://github.com/siteline/swiftui-introspect) | MIT |
 | [Textual](https://github.com/gonzalezreal/textual) ([swiftui-math](https://github.com/gonzalezreal/swiftui-math), [swift-concurrency-extras](https://github.com/pointfreeco/swift-concurrency-extras)) | MIT |
@@ -202,7 +202,7 @@ The screenshots show works by other people that may be shared. See
 | [Jiten frequency lists](https://jiten.moe/frequency-dictionaries) | Recommended frequency dictionary | CC BY-SA 4.0 |
 
 The original Hoshi Reader also thanks [TheMoeWay](https://learnjapanese.moe/), and
-[星街すいせい (Hoshimachi Suisei)](https://www.youtube.com/@HoshimachiSuisei), who inspired its name (星読み).
+星街すいせい (Hoshimachi Suisei), who inspired its name (星読み).
 
 ## License
 
