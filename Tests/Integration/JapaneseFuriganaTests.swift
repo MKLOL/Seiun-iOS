@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Sui_Manga
 
@@ -63,5 +64,46 @@ nonisolated final class JapaneseFuriganaTests: XCTestCase {
         }
         let cancelled = await task.value
         XCTAssertTrue(cancelled)
+    }
+}
+
+nonisolated final class JapanesePronunciationTests: XCTestCase {
+    @MainActor func testReadingWinsAndMissingReadingUsesJapaneseSpelling() {
+        XCTAssertEqual(JapanesePronunciation.spokenText(expression: "生物", reading: "  なまもの\n"), "なまもの")
+        XCTAssertEqual(JapanesePronunciation.spokenText(expression: "今日", reading: " \n"), "今日")
+        XCTAssertEqual(JapanesePronunciation.spokenText(expression: "図書館", reading: nil), "図書館")
+        XCTAssertNil(JapanesePronunciation.spokenText(expression: " ", reading: ""))
+        XCTAssertNil(JapanesePronunciation.spokenText(expression: String(repeating: "字", count: 257), reading: nil))
+    }
+
+    @MainActor func testCancelledWordProducesNoRecording() async {
+        let task = Task { await JapanesePronunciation.recording(expression: "今日", reading: "きょう") }
+        task.cancel()
+        let data = await task.value
+        XCTAssertNil(data)
+    }
+
+    @MainActor func testConcurrentWordsProduceDistinctPlayableM4ARecordings() async throws {
+        guard let voice = AVSpeechSynthesisVoice(language: "ja-JP"),
+              voice.identifier.hasPrefix("com.apple."), !voice.voiceTraits.contains(.isPersonalVoice)
+        else { throw XCTSkip("No Apple Japanese voice on this device") }
+        async let first = JapanesePronunciation.recording(expression: "今日", reading: "きょう")
+        async let second = JapanesePronunciation.recording(expression: "図書館", reading: nil)
+        let (a, b) = await (first, second)
+        let recordings = try [XCTUnwrap(a), XCTUnwrap(b)]
+        XCTAssertNotEqual(recordings[0], recordings[1])
+        for data in recordings {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).m4a")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try data.write(to: url)
+            let file = try AVAudioFile(forReading: url)
+            XCTAssertEqual(file.fileFormat.streamDescription.pointee.mFormatID, kAudioFormatMPEG4AAC)
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 96_000))
+            try file.read(into: pcm)
+            XCTAssertGreaterThan(pcm.frameLength, 0)
+            let channel = try XCTUnwrap(pcm.floatChannelData?[0])
+            let samples = UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength))
+            XCTAssertTrue(samples.contains { abs($0) > 0.01 })
+        }
     }
 }
