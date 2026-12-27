@@ -146,6 +146,9 @@ class ReleaseGateTests(unittest.TestCase):
         success += "\nTest Case '-[HoshiReaderUITests.CloudMangaDownloadUITests testThreeVideoFilesUploadAndReopenWithTranslation]' passed"
         without_translation = success
         success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTranslationAndLookupFollowTheCurrentSubtitle]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testSameCueSeeksCancelDictionaryResumeIntent]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testMangaLinkImportRejectsUntrustedURLBeforeDownloading]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden]' passed"
         without_menu = success
@@ -192,8 +195,14 @@ class ReleaseGateTests(unittest.TestCase):
         fresh = "Test Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAutomaticWelcomeLibrariesAndMangaDeletion]' passed\n** TEST SUCCEEDED **"
         podcast = "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount]' passed"
         video = "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTabOffersToAddAVideo]' passed"
-        for skip_fresh, media, expected in [(True, podcast + video, 1), (False, podcast, 1),
-                                            (False, video, 1), (False, podcast + video, 0)]:
+        extra = (
+            "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testBundledVideoResumesAfterMultipleWordLookupsWhileManuallyPaused]' passed"
+            "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testBundledVideoShowsTheRightFrameOnSuccessivePausedSeeks]' passed"
+            "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testWelcomeMangaReopensHighlightedWordAfterRotationAndPageTurns]' passed"
+        )
+        for skip_fresh, media, expected in [(True, podcast + video + extra, 1), (False, podcast + extra, 1),
+                                            (False, podcast + video, 1),
+                                            (False, video + extra, 1), (False, podcast + video + extra, 0)]:
             with self.subTest(skip_fresh=skip_fresh, media=media), tempfile.TemporaryDirectory() as directory:
                 calls = []
                 def run_bundled(command, **kwargs):

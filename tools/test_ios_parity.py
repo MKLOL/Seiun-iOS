@@ -127,6 +127,8 @@ def main():
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",
+            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack",
+            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit",
         ]
         if family == "iPhone Duo":
             command.append("-only-testing:HoshiReaderUITests/IPhoneDuoUITests")
@@ -157,6 +159,7 @@ def main():
                 return welcome.returncode or 1
             subprocess.run(uninstall, check=True)
             command.append("-skip-testing:" + case)
+            command.append("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testWelcomeMangaReopensHighlightedWordAfterRotationAndPageTurns")
         with sync_server() as (base, token), log.open("w") as output:
             # xcodebuild hands TEST_RUNNER_ variables to the UI test runner without the prefix.
             ui_env = dict(env, TEST_RUNNER_HOSHI_KV_BASE_URL=base, TEST_RUNNER_HOSHI_KV_TOKEN=token)
@@ -166,6 +169,9 @@ def main():
         required += (
             ("CloudMangaDownloadUITests", "testThreeVideoFilesUploadAndReopenWithTranslation"),
             ("VideoPlayerUITests", "testVideoTranslationAndLookupFollowTheCurrentSubtitle"),
+            ("VideoPlayerUITests", "testSameCueSeeksCancelDictionaryResumeIntent"),
+            ("ZoomPopupUITests", "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack"),
+            ("ZoomPopupUITests", "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit"),
             ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),
             ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),
             ("BookshelfNavigationUITests", "testBooksOpensThreePageWelcomeWithoutSetup"),
@@ -175,6 +181,9 @@ def main():
             required += (
                 ("BookshelfNavigationUITests", "testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount"),
                 ("VideoPlayerUITests", "testVideoTabOffersToAddAVideo"),
+                ("VideoPlayerUITests", "testBundledVideoResumesAfterMultipleWordLookupsWhileManuallyPaused"),
+                ("VideoPlayerUITests", "testBundledVideoShowsTheRightFrameOnSuccessivePausedSeeks"),
+                ("ZoomPopupUITests", "testWelcomeMangaReopensHighlightedWordAfterRotationAndPageTurns"),
             )
         if family == "iPhone Duo":
             required += tuple(("IPhoneDuoUITests", name) for name in (

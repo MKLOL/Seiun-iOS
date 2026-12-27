@@ -54,6 +54,9 @@
 		FACE00000000000000000006 /* BookTranslationAvailabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000106 /* BookTranslationAvailabilityTests.swift */; };
 		FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */; };
 		FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000108 /* MangaReadabilityParityTests.swift */; };
+		5E10A1300000000000000008 /* VideoShowArtworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1300000000000000108 /* VideoShowArtworkTests.swift */; };
+		5E10A1200000000000000008 /* LocalVideoInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */; };
+		5E10A1100000000000000008 /* WelcomeMangaInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */; };
 		FACE00000000000000000009 /* PodcastTranscriptUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000109 /* PodcastTranscriptUITests.swift */; };
 		B1DE00000000000000000031 /* VideoPlayerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DE00000000000000000131 /* VideoPlayerUITests.swift */; };
 		FACE0000000000000000000A /* JapaneseFuriganaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE0000000000000000010A /* JapaneseFuriganaTests.swift */; };
@@ -138,6 +141,9 @@
 		FACE00000000000000000106 /* BookTranslationAvailabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookTranslationAvailabilityTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptHTTPTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000108 /* MangaReadabilityParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaReadabilityParityTests.swift; sourceTree = "<group>"; };
+		5E10A1300000000000000108 /* VideoShowArtworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoShowArtworkTests.swift; sourceTree = "<group>"; };
+		5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVideoInteractionTests.swift; sourceTree = "<group>"; };
+		5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeMangaInteractionTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000109 /* PodcastTranscriptUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptUITests.swift; sourceTree = "<group>"; };
 		B1DE00000000000000000131 /* VideoPlayerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerUITests.swift; sourceTree = "<group>"; };
 		FACE0000000000000000010A /* JapaneseFuriganaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JapaneseFuriganaTests.swift; sourceTree = "<group>"; };
@@ -347,6 +353,9 @@
 				FACE00000000000000000106 /* BookTranslationAvailabilityTests.swift */,
 				FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */,
 				FACE00000000000000000108 /* MangaReadabilityParityTests.swift */,
+				5E10A1300000000000000108 /* VideoShowArtworkTests.swift */,
+				5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */,
+				5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */,
 				FACE0000000000000000010C /* PodcastTranscriptAppearanceTests.swift */,
 				FACE0000000000000000010D /* SentenceTextViewTests.swift */,
 				FACE0000000000000000010B /* SentenceFontResolverTests.swift */,
@@ -633,6 +642,9 @@
 				FACE00000000000000000006 /* BookTranslationAvailabilityTests.swift in Sources */,
 				FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */,
 				FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */,
+				5E10A1300000000000000008 /* VideoShowArtworkTests.swift in Sources */,
+				5E10A1200000000000000008 /* LocalVideoInteractionTests.swift in Sources */,
+				5E10A1100000000000000008 /* WelcomeMangaInteractionTests.swift in Sources */,
 				FACE0000000000000000000C /* PodcastTranscriptAppearanceTests.swift in Sources */,
 				FACE0000000000000000000D /* SentenceTextViewTests.swift in Sources */,
 				FACE0000000000000000000B /* SentenceFontResolverTests.swift in Sources */,
