@@ -271,6 +271,14 @@ struct PopupWebView: UIViewRepresentable {
             self.parent = parent
             super.init()
             LostPageRecovery.observeBecomingVisible(self, selector: #selector(popupBecameVisible))
+            NotificationCenter.default.addObserver(self, selector: #selector(mobileDraftSaved(_:)),
+                                                   name: AnkiManager.mobileDraftSaved, object: nil)
+        }
+
+        @objc private func mobileDraftSaved(_ notification: Notification) {
+            guard active, hasContent, let draft = notification.object as? String else { return }
+            webView?.callAsyncJavaScript("window.confirmAnkiDraft?.(draft)", arguments: ["draft": draft],
+                                         in: nil, in: .page) { _ in }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

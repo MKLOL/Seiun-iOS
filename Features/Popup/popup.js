@@ -33,7 +33,12 @@ const COMPACT_GLOSSARIES_ANKI = `.yomitan-glossary ul[data-sc-content="glossary"
 
 // https://github.com/yomidevs/yomitan/blob/c0abb9e98a15aeb6b6f8f6e2d91fe5e54240b54a/ext/js/data/anki-note-data-creator.js#L177-L221
 
-async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText) {
+// In Split View the reader can stay active while AnkiMobile still has the draft open.
+// Only the x-success callback for this attempt confirms the save.
+const mobileDrafts = new Map();
+window.confirmAnkiDraft = id => mobileDrafts.get(id)?.();
+
+async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, mobileDraft = '') {
     const idx = entryIndex || 0;
     const furiganaPlain = constructFuriganaPlain(expression, reading);
     currentDictionaryMedia = new Map();
@@ -58,6 +63,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     const audio = recordings[idx] || '';
     
     return await webkit.messageHandlers.mineEntry.postMessage({
+        mobileDraft,
         expression,
         reading,
         matched,
@@ -185,15 +191,15 @@ function createEntryHeader(entry, idx) {
         mineButton.setAttribute('aria-label', 'Retry saving to Anki');
         header.after(saveWarning);
     };
-    const checkDuplicate = async afterHandoff => {
+    const checkDuplicate = async () => {
         let found = false;
         try {
             found = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
         } catch {} // A failed probe must not permanently disable the button.
-        if (afterHandoff && !found) unconfirmed();
-        else markAdded(Boolean(found));
+        markAdded(Boolean(found));
     };
 
+    let currentDraft;
     // Without a deck and a note type there is nowhere to add a card.
     const mineButton = window.canMine !== false && el('button', {
         className: 'mine-button',
@@ -206,13 +212,23 @@ function createEntryHeader(entry, idx) {
             if (mineButton.disabled) return;
             mineButton.disabled = true;
             saveWarning.remove();
+            mobileDrafts.delete(currentDraft);
+            const draft = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+            currentDraft = draft;
+            mobileDrafts.set(draft, () => {
+                mobileDrafts.delete(draft);
+                saveWarning.remove();
+                markAdded(true);
+            });
             let result;
             try {
-                result = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection);
-            } catch {
+                result = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection, draft);
+            } catch {} // Treat a missing reply the same as a failed handoff.
+            if (!mobileDrafts.has(draft)) return;
+            if (!result?.added && !result?.pending) {
+                mobileDrafts.delete(draft);
                 return unconfirmed();
             }
-            if (!result?.added && !result?.pending) return unconfirmed();
             const audioButton = buttonsContainer.querySelector('.audio-button');
             if (result?.lacksAudio && audioButton) {
                 showAudioError(audioButton);
@@ -226,15 +242,16 @@ function createEntryHeader(entry, idx) {
             if (result?.added) {
                 // AnkiConnect returned a note ID. An expression-only duplicate probe
                 // can disagree for first fields containing a reading or formatting.
-                markAdded(true);
+                mobileDrafts.get(draft)();
             } else {
-                setTimeout(() => checkDuplicate(true), 1000);
+                // Allow a retry after cancellation, but keep listening for a late save.
+                setTimeout(() => { if (mobileDrafts.has(draft)) unconfirmed(); }, 1000);
             }
         }
     });
     if (mineButton) {
         buttonsContainer.appendChild(mineButton);
-        checkDuplicate(false);
+        checkDuplicate();
     }
     
     header.appendChild(buttonsContainer);

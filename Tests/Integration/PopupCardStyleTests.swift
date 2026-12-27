@@ -220,15 +220,17 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         """)
     }
 
-    @MainActor func testMiningWaitsForAnkiMobileBeforeCheckingForConfirmation() async throws {
+    @MainActor func testMiningWaitsForTheMatchingAnkiMobileCallbackEvenAfterTimeout() async throws {
         try await checkPopup("""
         const entry = {expression: '猫', reading: 'ねこ', matched: '猫', rules: [], frequencies: [], pitches: [], glossaries: []};
         window.lookupEntries = [entry];
-        let check, checks = 0;
-        window.setTimeout = callback => { check = callback; };
+        window.allowDupes = true;
+        let timeout, checks = 0;
+        const drafts = [];
+        window.setTimeout = callback => { timeout = callback; };
         window.webkit = {messageHandlers: {
-            duplicateCheck: {postMessage: async () => ++checks > 1},
-            mineEntry: {postMessage: async () => ({added: false, pending: true})},
+            duplicateCheck: {postMessage: async () => { checks++; return true; }},
+            mineEntry: {postMessage: async note => { drafts.push(note.mobileDraft); return {pending: true}; }},
         }};
         const header = createEntryHeader(entry, 0);
         document.body.append(header);
@@ -237,9 +239,23 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         await button.onclick();
         if (!button.disabled || checks !== 1 || document.querySelector('[role=alert]'))
             throw new Error('Opening AnkiMobile should wait for a callback');
-        await check();
-        if (!button.disabled || button.textContent !== '✓' || checks !== 2)
-            throw new Error('Missed the AnkiMobile confirmation');
+        await timeout();
+        if (checks !== 1 || button.disabled || button.textContent !== '+' || !document.querySelector('[role=alert]'))
+            throw new Error('A previous copy cannot confirm a new draft');
+        await button.onclick();
+        if (!drafts[0] || !drafts[1] || drafts[0] === drafts[1]) throw new Error('Missing unique callback IDs');
+        window.confirmAnkiDraft(drafts[0]);
+        if (!button.disabled || button.textContent !== '+') throw new Error('Old callback confirmed a retry');
+        timeout();
+        window.confirmAnkiDraft(drafts[1]);
+        if (button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
+            throw new Error('A late AnkiMobile save should clear the warning');
+        window.allowDupes = false;
+        await button.onclick();
+        window.confirmAnkiDraft(drafts[2]);
+        timeout();
+        if (!button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
+            throw new Error('A timeout cannot undo a confirmed save');
         """)
     }
 

@@ -127,6 +127,26 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testAnkiMobileSuccessCarriesTheDraftEvenForAnExistingWord() async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.savedWords = ["猫"]
+        anki.fieldMappings = ["Expression": "{expression}"]
+        let draft = "1234-5678-9012-3456"
+        let url = try XCTUnwrap(anki.ankiMobileURL(content: ["expression": "猫", "mobileDraft": draft],
+            context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil), deck: "Japanese", noteType: "Lapis"))
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        let success = try XCTUnwrap(items.first { $0.name == "x-success" }?.value)
+        let callback = try XCTUnwrap(URL(string: success))
+        let confirmed = expectation(forNotification: AnkiManager.mobileDraftSaved, object: nil) {
+            $0.object as? String == draft
+        }
+        anki.confirmAnkiMobileNote(callback)
+        await fulfillment(of: [confirmed], timeout: 1)
+        anki.confirmAnkiMobileNote(try XCTUnwrap(URL(string: "seiun://ankiSuccess?expression=legacy")))
+        XCTAssertEqual(anki.savedWords, ["猫", "legacy"])
+    }
+
     @MainActor func testAnkiMobileWarnsWhenASentenceWouldBeDropped() {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared

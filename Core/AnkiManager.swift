@@ -67,6 +67,7 @@ class AnkiManager {
     private static let scheme = "seiun://"
     private static let fetchCallback = scheme + "ankiFetch"
     private static let successCallback = scheme + "ankiSuccess"
+    static let mobileDraftSaved = Notification.Name("seiun.ankiMobileDraftSaved")
     
     private static let pasteboardType = "net.ankimobile.json"
     private static let infoCallback = "anki://x-callback-url/infoForAdding"
@@ -300,6 +301,9 @@ class AnkiManager {
         let expression = content["expression"] ?? ""
         var successComponents = URLComponents(string: Self.successCallback)
         successComponents?.queryItems = [URLQueryItem(name: "expression", value: expression)]
+        if let draft = content["mobileDraft"], !draft.isEmpty {
+            successComponents?.queryItems?.append(URLQueryItem(name: "draft", value: draft))
+        }
         let successURL = successComponents?.url?.absoluteString ?? Self.successCallback
         queryItems.append(URLQueryItem(name: "x-success", value: successURL))
         
@@ -661,6 +665,16 @@ class AnkiManager {
         savedWords = words
     }
     
+    func confirmAnkiMobileNote(_ callback: URL) {
+        guard let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+              let expression = items.first(where: { $0.name == "expression" })?.value else { return }
+        addWord(expression)
+        // Older callbacks still update the duplicate list without claiming a newer draft.
+        if let draft = items.first(where: { $0.name == "draft" })?.value, !draft.isEmpty {
+            NotificationCenter.default.post(name: Self.mobileDraftSaved, object: draft)
+        }
+    }
+
     func addWord(_ word: String) {
         savedWords.insert(word)
         try? Self.saveWords(savedWords)
