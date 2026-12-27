@@ -654,6 +654,70 @@ nonisolated final class MangaOCRTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fallbackRoot.appendingPathComponent("images/001.png")), first)
     }
 
+    @MainActor func testMissingMokuroVolumeFolderCannotBorrowAnotherVolumesOnlyPage() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let source = try scans(in: root)
+        let books = root.appendingPathComponent("Books")
+        try files.moveItem(at: source.appendingPathComponent("pages"), to: source.appendingPathComponent("vol2"))
+        let sidecar = Data(#"{"pages":[{"img_path":"2.png","img_width":128,"img_height":256,"blocks":[]}]}"#.utf8)
+        for volume in ["vol1", "vol2"] {
+            try sidecar.write(to: source.appendingPathComponent(volume + ".mokuro"))
+        }
+        let worker = MokuroImportWorker()
+        do {
+            _ = try await worker.importBundle(from: source, booksDirectory: books)
+            XCTFail("The only matching page belongs to vol2, not vol1")
+        } catch MokuroImportError.missingImage(let path) {
+            XCTAssertEqual(path, "2.png")
+        }
+        XCTAssertFalse(files.fileExists(atPath: books.path))
+        // Once the unrelated sidecar is gone this is an ordinary, unambiguous scan folder.
+        try files.removeItem(at: source.appendingPathComponent("vol2.mokuro"))
+        let book = try await worker.importBundle(from: source, booksDirectory: books)
+        XCTAssertEqual(book.title, "vol1")
+    }
+
+    @MainActor func testCorrectedAndReorderedMokuroImportsKeepDistinctTextAndProgress() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let source = try scans(in: root)
+        let books = root.appendingPathComponent("Books")
+        let worker = MokuroImportWorker()
+        func load(_ text: String, order: [Int] = [2, 10]) async throws -> BookMetadata {
+            let pages = order.map { number -> [String: Any] in
+                ["img_path": "pages/\(number).png", "img_width": 128, "img_height": 256,
+                 "blocks": [["box": [1, 2, 40, 80], "lines": [number == 2 ? text : "次"]]]]
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["title": "Series", "pages": pages])
+            try data.write(to: source.appendingPathComponent("Series.mokuro"))
+            return try await worker.importBundle(from: source, booksDirectory: books)
+        }
+        func installed(_ book: BookMetadata) throws -> URL {
+            books.appendingPathComponent(try XCTUnwrap(book.folder))
+        }
+        let first = try await load("原文")
+        let bookmark = Bookmark(chapterIndex: 1, progress: 1, characterCount: 2, lastModified: nil)
+        try BookStorage.save(bookmark, inside: installed(first), as: FileNames.bookmark)
+        let corrected = try await load("訂正")
+        let reordered = try await load("訂正", order: [10, 2])
+        let repeated = try await load("訂正")
+        let repeatedOrder = try await load("訂正", order: [10, 2])
+        XCTAssertEqual(repeated.id, corrected.id)
+        XCTAssertEqual(repeatedOrder.id, reordered.id)
+        let copies = [first, corrected, reordered]
+        XCTAssertEqual(Set(copies.map(\.id)).count, 3)
+        XCTAssertEqual(Set(copies.compactMap { syncId(for: $0) }).count, 3)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: books.path).count, 3)
+        XCTAssertEqual(BookStorage.loadBookmark(root: try installed(first)), bookmark)
+        for (book, expected) in zip(copies, [["原文", "次"], ["訂正", "次"], ["次", "訂正"]]) {
+            let parsed = try MokuroBookParser().parse(bookRoot: installed(book))
+            XCTAssertEqual(parsed.pages.compactMap { $0.textBoxes.first?.lines.first }, expected)
+        }
+    }
+
     @MainActor func testScreenshotCropMatchesDisplayedPixelsForAllPhotoOrientations() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -94,8 +94,8 @@ nonisolated struct MokuroImporter {
     /// the Books directory, writing the canonical `mokuro.json`, `images/`, a downsampled
     /// `cover.jpg`, `metadata.json` (with `contentType = .mokuro` and `importedAt`), and
     /// `bookinfo.json` (with `characterCount = page count` so the bookshelf progress bar is
-    /// page-based). Returns the created book's metadata, or the existing metadata if a book
-    /// directory with the same sanitized title already exists.
+    /// page-based). Reuse an existing volume only when its scans, page order and text match
+    /// or it already has a higher-quality text layer for the same sequence of scans.
     @MainActor static func importBundle(from sourceURL: URL) throws -> BookMetadata {
         try importBundle(from: sourceURL, booksDirectory: BookStorage.getBooksDirectory())
     }
@@ -209,7 +209,7 @@ nonisolated struct MokuroImporter {
         var takenBasenames: Set<String> = []
         var rewrittenPages = pageObjects
         let imageRoots = imageFolder.map { [$0, sourceRoot] } ?? [sourceRoot]
-        var cachedSearchFiles: [URL]?
+        var fallbackIndex: PageImageIndex?
 
         for (idx, page) in pageObjects.enumerated() {
             try Task.checkCancellation()
@@ -217,7 +217,7 @@ nonisolated struct MokuroImporter {
                 throw MokuroImportError.missingImage("(page \(idx) has no img_path)")
             }
             guard let sourceImage = locatePageImage(imgPath, roots: imageRoots, searchRoot: imageFolder ?? staging,
-                                                    cachedFiles: &cachedSearchFiles) else {
+                                                    fallbackIndex: &fallbackIndex) else {
                 throw MokuroImportError.missingImage(imgPath)
             }
             let basename = uniqueBasename(sourceImage.lastPathComponent, taken: takenBasenames)
@@ -275,7 +275,9 @@ nonisolated struct MokuroImporter {
                        matchesWelcomeText(root: candidate, expected: rewrittenRoot) {
                         recovered = existing
                     }
-                } else if !existing.isLocalSample {
+                } else if !existing.isLocalSample,
+                          matchesImportedPages(root: candidate, expected: rewrittenPages,
+                                               compareText: previous.quality == incoming.quality) {
                     return existing
                 }
             }
@@ -395,6 +397,19 @@ nonisolated struct MokuroImporter {
         _ = try files.replaceItemAt(root, withItemAt: staged)
     }
 
+    /// Scan bytes alone cannot distinguish corrected OCR or a change of page order.
+    /// Compare the normalized page arrays, ignoring JSON key order and formatting.
+    private static func matchesImportedPages(root: URL, expected: [[String: Any]], compareText: Bool) -> Bool {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.mokuro), options: .mappedIfSafe),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pages = json["pages"] as? [[String: Any]], pages.count == expected.count else { return false }
+        if compareText { return (pages as NSArray).isEqual(to: expected) }
+        // Keep the better OCR already on disk when importing a lower-quality version.
+        return zip(pages, expected).allSatisfy { old, new in
+            old["img_path"] as? String == new["img_path"] as? String
+        }
+    }
+
     private static func matchesWelcomeText(root: URL, expected: [String: Any]) -> Bool {
         let url = root.appendingPathComponent(FileNames.mokuro)
         guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
@@ -451,10 +466,33 @@ nonisolated struct MokuroImporter {
         }
     }
 
+    /// Built only for nonstandard layouts. A unique page in another sidecar's
+    /// folder is still the wrong page if the selected volume's folder is missing.
+    private struct PageImageIndex {
+        let byName: [String: [URL]]
+        let volumePrefixes: [String]
+
+        init(root: URL) {
+            let files = allFiles(in: root)
+            byName = Dictionary(grouping: files, by: \.lastPathComponent)
+            volumePrefixes = files.filter { $0.pathExtension.lowercased() == mokuroExtension }
+                .map { $0.deletingPathExtension().path(percentEncoded: false).lowercased() + "/" }
+        }
+
+        func match(_ path: String) -> URL? {
+            guard let name = path.split(separator: "/").last, let files = byName[String(name)] else { return nil }
+            let tails = files.filter { $0.path(percentEncoded: false).hasSuffix("/" + path) }
+            let matches = tails.isEmpty ? files : tails
+            guard matches.count == 1, let file = matches.first else { return nil }
+            let candidate = file.path(percentEncoded: false).lowercased()
+            return volumePrefixes.contains(where: { candidate.hasPrefix($0) }) ? nil : file
+        }
+    }
+
     /// Try the matching volume folder first, then explicit paths relative to the sidecar.
     /// A fallback search must stay inside the known volume and identify a single file.
     private static func locatePageImage(_ imgPath: String, roots: [URL], searchRoot: URL,
-                                        cachedFiles: inout [URL]?) -> URL? {
+                                        fallbackIndex: inout PageImageIndex?) -> URL? {
         for root in roots {
             if let exact = resolveWithin(base: root, relativePath: imgPath), isFile(exact) {
                 return exact
@@ -468,15 +506,8 @@ nonisolated struct MokuroImporter {
         let trimmed = normalized.hasPrefix("/") ? String(normalized.drop { $0 == "/" }) : normalized
         guard !trimmed.isEmpty else { return nil }
 
-        if cachedFiles == nil { cachedFiles = allFiles(in: searchRoot) }
-        guard let files = cachedFiles else { return nil }
-        let suffix = "/\(trimmed)"
-        let tails = files.lazy.filter { $0.path(percentEncoded: false).hasSuffix(suffix) }.prefix(2)
-        if !tails.isEmpty { return tails.count == 1 ? tails.first : nil }
-
-        let basename = String(trimmed.split(separator: "/").last ?? Substring(trimmed))
-        let matches = files.lazy.filter { $0.lastPathComponent == basename }.prefix(2)
-        return matches.count == 1 ? matches.first : nil
+        if fallbackIndex == nil { fallbackIndex = PageImageIndex(root: searchRoot) }
+        return fallbackIndex?.match(trimmed)
     }
 
     /// Resolves `relativePath` against `base`, returning nil if it escapes `base`.
