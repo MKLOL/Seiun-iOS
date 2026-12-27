@@ -45,23 +45,30 @@ struct VideoLibraryView: View {
     /// A player cannot be put on screen over a picker, alert, or first-launch sheet; a finished import waits.
     private var canPresentPlayback: Bool { unlabelled.isEmpty && !showingBookSync && !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
 
-    private var movies: [LocalMovie] {
-        library.movies.filter {
-            search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
-                || $0.episodeInfo.show?.localizedCaseInsensitiveContains(search) == true
+    /// Keep shows on the shelf when browsing. A search result opens the matching episode
+    /// directly instead of opening its entire show and losing the filter.
+    static func results(_ movies: [LocalMovie], matching query: String) -> [LocalMovie] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return movies.filter { movie in
+            let info = movie.episodeInfo
+            if term.isEmpty { return info.showKey == nil }
+            return movie.title.localizedCaseInsensitiveContains(term)
+                || info.show?.localizedCaseInsensitiveContains(term) == true
+                || info.label?.localizedCaseInsensitiveContains(term) == true
         }
-            .sorted { lhs, rhs in
-                let leftDate = library.state(for: lhs).position.date
-                let rightDate = library.state(for: rhs).position.date
-                if leftDate != rightDate { return leftDate > rightDate }
-                return lhs.addedAt > rhs.addedAt
-            }
     }
 
     var body: some View {
+        let browsing = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rows = Self.results(library.movies, matching: search).sorted { lhs, rhs in
+            let leftDate = library.state(for: lhs).position.date
+            let rightDate = library.state(for: rhs).position.date
+            if leftDate != rightDate { return leftDate > rightDate }
+            return lhs.addedAt > rhs.addedAt
+        }
         NavigationStack {
             List {
-                let folders = VideoShowGroup.group(movies).filter { $0.name != nil }
+                let folders = browsing ? VideoShowGroup.group(library.movies).filter { $0.name != nil } : []
                 let pending = library.videoTransfers.jobs
                 if !pending.isEmpty {
                     Section("Transfers") {
@@ -86,7 +93,7 @@ struct VideoLibraryView: View {
                         }
                     }
                 }
-                ForEach(movies.filter { $0.episodeInfo.showKey == nil }) { movie in
+                ForEach(rows) { movie in
                     localRow(movie)
                 }
             }
@@ -120,7 +127,7 @@ struct VideoLibraryView: View {
                         Button("Play from a drive…") { beginImport(storage: .external) }
                             .accessibilityIdentifier("video-add-external")
                     }
-                } else if movies.isEmpty && library.videoTransfers.jobs.isEmpty {
+                } else if !browsing && rows.isEmpty && library.videoTransfers.jobs.isEmpty {
                     ContentUnavailableView.search(text: search)
                 }
             }
@@ -252,7 +259,11 @@ struct VideoLibraryView: View {
         let state = library.state(for: movie)
         return Button { selectedMovie = movie } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if let label = movie.episodeInfo.label {
+                let info = movie.episodeInfo
+                if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let show = info.show, !show.isEmpty {
+                    Text(show).font(.subheadline).lineLimit(1)
+                }
+                if let label = info.label {
                     Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 Text(movie.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)

@@ -21,6 +21,22 @@ nonisolated final class VideoShowArtworkTests: XCTestCase {
         return bytes as Data
     }
 
+    @MainActor func testSearchingAnEpisodeShowsOnlyMatchingRowsAndClearingRestoresTheShelf() {
+        let videos = [
+            LocalMovie(id: "1", title: "海へ", bookmark: Data(), addedAt: .now, show: "Field Notes", episode: 1),
+            LocalMovie(id: "2", title: "山へ", bookmark: Data(), addedAt: .now, show: "Field Notes", episode: 2),
+            LocalMovie(id: "3", title: "山の朝", bookmark: Data(), addedAt: .now, show: "")
+        ]
+        func hits(_ query: String) -> [String] { VideoLibraryView.results(videos, matching: query).map(\.id) }
+        XCTAssertEqual(hits(" 海へ "), ["1"])
+        XCTAssertEqual(hits("Episode 2"), ["2"])
+        XCTAssertEqual(hits("notes"), ["1", "2"])
+        XCTAssertEqual(hits("山"), ["2", "3"])
+        XCTAssertEqual(hits("missing"), [])
+        XCTAssertEqual(hits("   "), ["3"])
+        XCTAssertEqual(hits(""), ["3"])
+    }
+
     @MainActor func testAliasesShareOneSanitizedOfflineChoiceAndExplicitUpload() async throws {
         let session = ArtworkSession()
         defer { session.cleanUp() }
