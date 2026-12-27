@@ -335,7 +335,10 @@ struct ReaderView: View {
                                 guard let cached = viewModel.sentenceTranslation(id: id) else { return }
                                 aiController.ask(bubbleText: cached.sentenceText, sentenceId: id, book: viewModel.book)
                             },
-                            onImageTapped: { imageURL = $0 }
+                            onImageTapped: { imageURL = $0 },
+                            allowsKeyboardPaging: !viewModel.isLoading && viewModel.activeSheet == nil &&
+                                !viewModel.isLookingUp && viewModel.popups.isEmpty &&
+                                !showSentenceMode && imageURL == nil && !aiController.isPresented
                         )
                         .id(WebViewState(
                             verticalWriting: userConfig.verticalWriting,

@@ -586,6 +586,83 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         }
     }
 
+    @MainActor func testPagedEPUBArrowsFollowWritingDirectionAndSaveThePage() async throws {
+        let text = String(repeating: "<p>青い空に黄色と緑色の花火が開きます。</p>", count: 90)
+        for vertical in [true, false] {
+            let reader = try await OpenBook(chapters: [text], continuous: false, vertical: vertical, size: CGSize(width: 400, height: 640))
+            defer { reader.close() }
+            let page = try reader.page()
+            let before = try await reader.place()
+            let next = try XCTUnwrap(page.keyCommands?.first {
+                $0.input == (vertical ? UIKeyCommand.inputLeftArrow : UIKeyCommand.inputRightArrow) && $0.modifierFlags.isEmpty
+            })
+            XCTAssertFalse(next.allowsAutomaticMirroring)
+            XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(next.action), to: nil, from: next, for: nil))
+            try await reader.settle("the arrow to advance and save the page") {
+                try await reader.place() > before && reader.model.currentProgress > 0
+            }
+            let previous = try XCTUnwrap(page.keyCommands?.first {
+                $0.input == (vertical ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow) && $0.modifierFlags.isEmpty
+            })
+            XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(previous.action), to: nil, from: previous, for: nil))
+            try await reader.settle("the opposite arrow to return to the beginning") {
+                try await reader.place() == before && reader.model.currentProgress == 0
+            }
+            try await reader.setContinuous(true)
+            let scrolling = try reader.page()
+            XCTAssertFalse(scrolling.keyCommands?.contains { $0.action == next.action } == true)
+        }
+    }
+
+    @MainActor func testPagedEPUBArrowsCrossChaptersAndStayInTheResponderChain() async throws {
+        let chapters = ["<p>青い空。</p>", "<p>夏の海。</p>", "<p>白い砂。</p>"]
+        let reader = try await OpenBook(chapters: chapters, continuous: false, vertical: false, size: CGSize(width: 400, height: 640))
+        defer { reader.close() }
+        for target in [1, 2, 1, 0] {
+            let arrow = target > reader.model.index ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow
+            let page = try reader.page()
+            let command = try XCTUnwrap(page.keyCommands?.first { $0.input == arrow && $0.modifierFlags.isEmpty })
+            XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(command.action), to: nil, from: command, for: nil))
+            try await reader.settle("the next chapter to load") { reader.model.index == target }
+            try await reader.shown()
+        }
+    }
+
+    @MainActor func testPagedEPUBArrowsLeaveEditingAndPresentedContentAlone() async throws {
+        let text = "<input type=\"text\" />" + String(repeating: "<p>日本語の本を読みます。</p>", count: 90)
+        let reader = try await OpenBook(chapters: [text], continuous: false, vertical: true, size: CGSize(width: 400, height: 640))
+        defer { reader.close() }
+        let page = try XCTUnwrap(try reader.page() as? HoshiWKWebView)
+        let next = try XCTUnwrap(page.keyCommands?.first { $0.input == UIKeyCommand.inputLeftArrow })
+        @MainActor func active() -> Bool { page.keyCommands?.contains { $0.action == next.action } == true }
+        // UIKit can still dispatch an action from a command it cached before the focus changed.
+        _ = try await page.evaluateJavaScript("getSelection().selectAllChildren(document.querySelector('p'))")
+        try await reader.settle("arrows to stay with the text selection") { page.hasSelection && !active() }
+        _ = UIApplication.shared.sendAction(try XCTUnwrap(next.action), to: page, from: next, for: nil)
+        _ = try await page.evaluateJavaScript("getSelection().removeAllRanges()")
+        try await reader.settle("the selection to clear") { active() }
+        _ = try await page.evaluateJavaScript("document.querySelector('input').focus({preventScroll: true})")
+        try await reader.settle("arrows to stay with the input") { !active() }
+        _ = UIApplication.shared.sendAction(try XCTUnwrap(next.action), to: page, from: next, for: nil)
+        _ = try await page.evaluateJavaScript("document.activeElement.blur()")
+        try await reader.settle("the reader to accept arrows again") { active() }
+        reader.model.activeSheet = .chapters
+        try await reader.settle("the chapter picker to take the keyboard") {
+            guard let sheet = page.window?.rootViewController?.presentedViewController else { return false }
+            return !sheet.isBeingPresented && !active()
+        }
+        _ = UIApplication.shared.sendAction(try XCTUnwrap(next.action), to: page, from: next, for: nil)
+        reader.model.activeSheet = nil
+        try await reader.settle("the chapter picker to close") {
+            page.window?.rootViewController?.presentedViewController == nil && active()
+        }
+        XCTAssertEqual(reader.model.currentProgress, 0)
+        let top = try await page.evaluateJavaScript("document.body.scrollTop") as? Int
+        XCTAssertEqual(top, 0)
+        XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(next.action), to: nil, from: next, for: nil))
+        try await reader.settle("the keyboard to work after the sheet closes") { reader.model.currentProgress > 0 }
+    }
+
     /// Scrolling keeps the reading place inside a paragraph taller than the page when the reader
     /// is folded, unfolded, rotated or opened again. The page used to return to the paragraph's
     /// first line. A paragraph without kanji is a single text node; one with kanji is many, whose

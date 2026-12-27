@@ -96,6 +96,50 @@ final class HoshiWKWebView: WKWebView {
     var onHighlightCreated: ((HighlightColor, HighlightData) -> Void)?
     var hasSelection: Bool = false
     
+    /// Only the paginated reader installs this handler. Leave the continuous reader's
+    /// WebKit commands, text selection and any focused form controls alone.
+    var onPageArrow: ((String) -> Void)?
+    var editingBook = false
+
+    override var canBecomeFirstResponder: Bool { onPageArrow != nil || super.canBecomeFirstResponder }
+
+    private var acceptsPageKeys: Bool {
+        guard onPageArrow != nil, !hasSelection, !editingBook, alpha > 0, !isHidden,
+              let window, window.isKeyWindow else { return false }
+        // SwiftUI's native Menu has no sheet binding. Its button stays held until it closes.
+        func hasMenuOrEditor(_ view: UIView) -> Bool {
+            if (view as? UIButton)?.isHeld == true { return true }
+            if view.isFirstResponder && (view is UITextField || view is UITextView) { return true }
+            return view.subviews.contains(where: hasMenuOrEditor)
+        }
+        return !hasMenuOrEditor(window)
+    }
+
+    func requestPageFocus() {
+        // Reacquire the responder chain only after loading a chapter or dismissing a
+        // presentation. Ordinary layout updates must not keep taking focus away.
+        Task { @MainActor [weak self] in
+            guard let self, !isFirstResponder, acceptsPageKeys else { return }
+            becomeFirstResponder()
+        }
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard acceptsPageKeys else { return super.keyCommands }
+        let arrows = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow].map { input in
+            let key = UIKeyCommand(input: input, modifierFlags: [], action: #selector(pageArrow(_:)))
+            key.wantsPriorityOverSystemBehavior = true
+            key.allowsAutomaticMirroring = false
+            return key
+        }
+        return arrows + (super.keyCommands ?? [])
+    }
+
+    @objc private func pageArrow(_ key: UIKeyCommand) {
+        guard acceptsPageKeys, let input = key.input, key.modifierFlags.isEmpty else { return }
+        onPageArrow?(input)
+    }
+
     // https://stackoverflow.com/a/78488754
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
@@ -191,6 +235,7 @@ struct ReaderWebView: UIViewRepresentable {
     var onSentenceTranslate: (String) -> Void = { _ in }
     /// A picture in the chapter was tapped; the payload is its file.
     var onImageTapped: (URL) -> Void = { _ in }
+    var allowsKeyboardPaging = true
     let maxSelectionLength: Int = 16
     
     func makeCoordinator() -> Coordinator {
@@ -204,6 +249,7 @@ struct ReaderWebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "restoreCompleted")
         config.userContentController.add(context.coordinator, name: "openAgain")
         config.userContentController.add(context.coordinator, name: "selectionState")
+        config.userContentController.add(context.coordinator, name: "readerInputFocus")
         config.userContentController.add(context.coordinator, name: "sentenceTranslate")
         config.userContentController.add(context.coordinator, name: "imageTapped")
         config.defaultWebpagePreferences.preferredContentMode = .mobile
@@ -253,6 +299,18 @@ struct ReaderWebView: UIViewRepresentable {
     
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
+        if let page = webView as? HoshiWKWebView {
+            if allowsKeyboardPaging && !userConfig.continuousMode {
+                if page.onPageArrow == nil {
+                    page.onPageArrow = { [weak coordinator = context.coordinator] input in
+                        coordinator?.handlePageArrow(input)
+                    }
+                    page.requestPageFocus()
+                }
+            } else {
+                page.onPageArrow = nil
+            }
+        }
         
         if !bridge.pendingCommands.isEmpty {
             let commands = bridge.pendingCommands
@@ -326,6 +384,8 @@ struct ReaderWebView: UIViewRepresentable {
     
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.isDismantled = true
+        (webView as? HoshiWKWebView)?.onPageArrow = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "readerInputFocus")
         coordinator.selectionTask?.cancel()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -384,6 +444,10 @@ struct ReaderWebView: UIViewRepresentable {
                 }
                 return
             }
+            if message.name == "readerInputFocus" {
+                (message.webView as? HoshiWKWebView)?.editingBook = message.body as? Bool ?? false
+                return
+            }
             if message.name == "selectionState" {
                 if let hasSelection = message.body as? Bool, let hv = message.webView as? HoshiWKWebView {
                     hv.hasSelection = hasSelection
@@ -416,6 +480,7 @@ struct ReaderWebView: UIViewRepresentable {
                 UIView.animate(withDuration: parent.userConfig.disablePageTurnAnimation || !fadesIn ? 0 : 0.25) {
                     message.webView?.alpha = 1
                 }
+                (message.webView as? HoshiWKWebView)?.requestPageFocus()
                 parent.onRestoreCompleted()
                 isInPlace = true
                 if let cue { show(cue: cue) }
@@ -522,6 +587,8 @@ struct ReaderWebView: UIViewRepresentable {
         
         func load(_ url: URL, in webView: WKWebView) {
             hasDocument = false
+            (webView as? HoshiWKWebView)?.hasSelection = false
+            (webView as? HoshiWKWebView)?.editingBook = false
             isLost = false
             recovery.loadedAgain()
             isInPlace = false
@@ -804,6 +871,15 @@ struct ReaderWebView: UIViewRepresentable {
                 \(textColorOverrideJs)
                 
                 \(spacerJs)
+                // Inputs inside a book share the WKWebView responder chain.
+                function reportReaderInput() {
+                    const el = document.activeElement;
+                    window.webkit?.messageHandlers?.readerInputFocus?.postMessage(
+                        !!el && (el.isContentEditable || el.matches('input,textarea,select,iframe')));
+                }
+                document.addEventListener('focusin', reportReaderInput);
+                document.addEventListener('focusout', reportReaderInput);
+                reportReaderInput();
                 \(selectionJs)
                 \(readerJs)
                 \(ReaderTextStyle.textLayoutScript)
@@ -948,6 +1024,16 @@ struct ReaderWebView: UIViewRepresentable {
             """
         }
         
+        func handlePageArrow(_ input: String) {
+            guard !isDismantled, isInPlace, parent.allowsKeyboardPaging, !parent.userConfig.continuousMode else { return }
+            // The arrow points at the incoming page, opposite to the finger's swipe.
+            switch input {
+            case UIKeyCommand.inputLeftArrow: navigate(parent.userConfig.verticalWriting ? .forward : .backward)
+            case UIKeyCommand.inputRightArrow: navigate(parent.userConfig.verticalWriting ? .backward : .forward)
+            default: break
+            }
+        }
+
         @objc func handleSwipeLeft(_ gesture: UISwipeGestureRecognizer) {
             navigate(parent.userConfig.verticalWriting ? .backward : .forward)
         }
