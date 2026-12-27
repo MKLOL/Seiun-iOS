@@ -48,7 +48,7 @@ final class HttpSyncManager {
     private(set) var lastErrors: [String] = []
 
     private(set) var tokenRejected = false
-    private var readerPreferencesTask: Task<Void, Never>?
+    private(set) var readerPreferencesTask: Task<Void, Never>?
 
     private let settings: HttpSyncSettingsStore
     private let batchState: HttpSyncBatchState
@@ -119,6 +119,8 @@ final class HttpSyncManager {
         reconcileTask?.cancel()
         usageTask?.cancel()
         mapExchangeTask?.cancel()
+        readerPreferencesTask?.cancel()
+        aiSettingsPushTask?.cancel()
         guard !libraryFinished else { progress = nil; return }
         fullRetryAfter = Date().addingTimeInterval(60)
         lastStatus = "Sync cancelled. Interrupted downloads can resume next time."
@@ -748,11 +750,13 @@ final class HttpSyncManager {
 
     func onReaderPreferencesChanged() {
         readerPreferencesTask?.cancel()
+        guard settings.isConfigured else { return }
+        // An edit belongs to the connection it was made on, including across a quick reconnect.
+        let config = settings.currentConfig()
         readerPreferencesTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            guard let self, self.settings.isConfigured else { return }
-            let config = self.settings.currentConfig()
-            let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
+            guard let self, self.settings.currentConfig() == config else { return }
+            let transport = self.mapTransportFactory(config)
             _ = await HttpReaderPreferencesLane.shared.run(transport: transport) { self.settings.currentConfig() == config }
         }
     }
@@ -848,16 +852,18 @@ final class HttpSyncManager {
     /// Call after the translation model/prompt settings change. Debounced because prompt fields
     /// edit per keystroke. This deliberately bypasses the book-push circuit breaker: one failed
     /// bookmark must not suppress a later prompt/model save.
-    private var aiSettingsPushTask: Task<Void, Never>?
+    private(set) var aiSettingsPushTask: Task<Void, Never>?
     func onAiSettingsChanged() {
-        guard settings.enabled, settings.isConfigured, let aiSettings else { return }
         aiSettingsPushTask?.cancel()
-        aiSettingsPushTask = Task {
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, settings.enabled, settings.isConfigured else { return }
-            let config = settings.currentConfig()
-            let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
-            _ = await HttpSyncReconciler.syncAppSettings(transport: transport, settings: aiSettings)
+        guard settings.isConfigured, let aiSettings else { return }
+        let config = settings.currentConfig()
+        aiSettingsPushTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.settings.currentConfig() == config else { return }
+            let transport = self.mapTransportFactory(config)
+            _ = await HttpSyncReconciler.syncAppSettings(transport: transport, settings: aiSettings) {
+                self.settings.currentConfig() == config
+            }
         }
     }
 
@@ -945,9 +951,12 @@ final class HttpSyncManager {
         do {
             var remoteBlob: HttpSyncMetadataBlob?
             if let remote = try await transport.get(key: key) {
-                remoteBlob = try? decoder.decode(HttpSyncMetadataBlob.self, from: remote.body)
+                remoteBlob = try decoder.decode(HttpSyncMetadataBlob.self, from: remote.body)
             }
             if let remoteBlob {
+                // A local title can resolve to a different book format on this server.
+                // Let reconciliation surface the conflict before any metadata is changed.
+                guard remoteBlob.contentType == upload.contentType else { return false }
                 switch compareRevisioned(localRev: upload.localRev, remoteRev: remoteBlob.rev,
                                          localStamp: upload.shelfUpdatedAt ?? upload.deletedAt,
                                          remoteStamp: remoteBlob.shelfUpdatedAt ?? remoteBlob.deletedAt) {

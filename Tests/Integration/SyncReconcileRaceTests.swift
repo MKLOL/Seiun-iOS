@@ -601,11 +601,7 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertNotEqual(third, first, "a new import is tried")
     }
 
-    /// The app can be closed while it unpacks. Half a book in Books was never shown, never
-    /// removed, and made every later backup impossible to restore.
-    @MainActor func testASyncedNovelIsUnpackedOutOfSight() async throws {
-        let env = try prepare(), transport = ReconcileRaceKV(), id = "synced-novel"
-        let source = env.scratch.appendingPathComponent("source")
+    @MainActor private static func makeNovelFiles(at source: URL) throws {
         for (path, content) in [
             "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>",
             "content.opf": """
@@ -623,6 +619,116 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(content.utf8).write(to: file)
         }
+    }
+
+    @MainActor private static func makeNovel(_ id: String, at root: URL) throws {
+        try makeNovelFiles(at: root)
+        let novel = BookMetadata(title: id, cover: nil, folder: root.lastPathComponent, lastAccess: .distantPast,
+                                 contentType: .epub, importedAt: "2026-01-01T00:00:00Z", syncId: id)
+        try BookStorage.save(novel, inside: root, as: FileNames.metadata)
+    }
+
+    @MainActor func testCrossFormatIDCollisionPreservesBothArchivesAndSyncsOtherBooks() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), codec = HttpSyncPayloadCodec()
+        let localNovel = env.books.appendingPathComponent("novel")
+        try Self.makeNovel("novel", at: localNovel)
+        let chapter = localNovel.appendingPathComponent("one.xhtml")
+        let chapterBytes = try Data(contentsOf: chapter)
+        let remoteManga = env.scratch.appendingPathComponent("remote-manga")
+        _ = try makeBook("novel", root: remoteManga)
+        _ = try await publish("novel", root: remoteManga, transport: transport)
+        await transport.seed(SyncKeys.metadata("novel"), body: try metadata("novel", shelf: "Manga"))
+        // An older client already published both manifests under this ID.
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: "novel", bookRoot: localNovel,
+                                             originalName: "novel", format: .epub)
+
+        let localManga = env.books.appendingPathComponent("manga")
+        _ = try makeBook("manga", root: localManga)
+        codec.markPayloadContentDirty(bookRoot: localManga)
+        let remoteNovel = env.scratch.appendingPathComponent("remote-novel")
+        try Self.makeNovelFiles(at: remoteNovel)
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: "manga", bookRoot: remoteNovel,
+                                             originalName: "manga", format: .epub)
+        // No remote metadata yet. The EPUB manifest alone must protect this copy.
+        _ = try makeBook("unrelated", root: env.books.appendingPathComponent("unrelated"))
+        let before = try await transport.list(prefix: "books/", since: nil, cursor: nil, limit: nil)
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        for id in ["novel", "manga"] {
+            XCTAssertTrue(result.errors.contains { $0.contains("EPUB") && $0.contains("“\(id)”") }, "\(result.errors)")
+        }
+        XCTAssertEqual(try Data(contentsOf: chapter), chapterBytes)
+        XCTAssertEqual(ContentType.detect(bookDir: localNovel), .epub)
+        XCTAssertEqual(ContentType.detect(bookDir: localManga), .mokuro)
+        XCTAssertTrue(codec.hasPayloadContentDirty(bookRoot: localManga))
+        XCTAssertEqual(result.downloadedPayloads, 0)
+        XCTAssertEqual(result.uploadedPayloads, 1, "the unrelated book still uploads")
+        let after = try await transport.list(prefix: "books/", since: nil, cursor: nil, limit: nil)
+        let protected = after.keys.filter { !$0.key.hasPrefix("books/unrelated/") }
+        XCTAssertEqual(protected.map(\.key), before.keys.map(\.key))
+        XCTAssertEqual(protected.map(\.etag), before.keys.map(\.etag))
+    }
+
+    @MainActor func testCrossFormatTombstonesCannotDeleteEitherBook() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), deleted = "2026-05-01T00:00:00Z"
+        let root = env.books.appendingPathComponent("local")
+        try Self.makeNovel("local", at: root)
+        await transport.seed(SyncKeys.metadata("local"), body: try metadata("local", deleted: deleted))
+        HttpSyncDeletedBookStore.record(account: "a", syncId: "remote", title: "remote",
+                                        contentType: .epub, deletedAt: deleted)
+        await transport.seed(SyncKeys.metadata("remote"), body: try metadata("remote"))
+        let result = await HttpSyncReconciler(transport: transport, account: "a", cloudBooks: env.cloud)
+            .syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors.filter { $0.contains("EPUB") }.count, 2, "\(result.errors)")
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.contentType, .epub)
+        let remote = try await remoteMetadata("remote", transport)
+        XCTAssertEqual(remote.contentType, .mokuro)
+        XCTAssertNil(remote.deletedAt)
+        XCTAssertEqual(HttpSyncDeletedBookStore.all(account: "a")["remote"]?.deletedAt, deleted)
+        XCTAssertEqual(result.uploadedMetadata, 0)
+    }
+
+    @MainActor func testFormatChangeDuringDownloadPreservesTheNewBookAtTheSamePath() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "reused"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let remote = env.scratch.appendingPathComponent("server")
+        _ = try makeBook(id, root: remote, version: "new")
+        _ = try await publish(id, root: remote, transport: transport)
+        await transport.beforeDownload(SyncKeys.payloadZip(id)) {
+            try FileManager.default.moveItem(at: root, to: env.scratch.appendingPathComponent("former"))
+            try Self.makeNovel(id, at: root)
+        }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.contains { $0.contains("EPUB") }, "\(result.errors)")
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.contentType, .epub)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("one.xhtml").path))
+        XCTAssertEqual(result.downloadedPayloads + result.uploadedPayloads + result.uploadedMetadata, 0)
+    }
+
+    @MainActor func testFormatChangeDuringMetadataUploadDoesNotPublishTheWrongArchive() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "upload-reused"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        await transport.beforePut(SyncKeys.metadata(id)) {
+            try FileManager.default.moveItem(at: root, to: env.scratch.appendingPathComponent("former"))
+            try Self.makeNovel(id, at: root)
+        }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.contentType, .epub)
+        XCTAssertTrue(result.errors.contains { $0.contains("EPUB") }, "\(result.errors)")
+        XCTAssertEqual(result.uploadedPayloads, 0)
+        let manifest = try await transport.get(key: SyncKeys.payloadManifest(id))
+        let archive = try await transport.get(key: SyncKeys.payloadZip(id))
+        XCTAssertNil(manifest)
+        XCTAssertNil(archive)
+    }
+
+    /// The app can be closed while it unpacks. Half a book in Books was never shown, never
+    /// removed, and made every later backup impossible to restore.
+    @MainActor func testASyncedNovelIsUnpackedOutOfSight() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "synced-novel"
+        let source = env.scratch.appendingPathComponent("source")
+        try Self.makeNovelFiles(at: source)
         let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id)
         _ = try await HttpSyncPayloadCodec().uploadIfChanged(transport: transport, syncId: id, bookRoot: source, originalName: "Novel", format: .epub)
         let published = try await HttpSyncPayloadCodec().fetchManifest(transport: transport, keys: keys)
@@ -730,6 +836,7 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         let staging = env.scratch.appendingPathComponent("staging"), root = staging.appendingPathComponent(id)
         let page = root.appendingPathComponent("images/1.jpg")
         _ = try makeBook(id, root: root)
+        try Data(#"{"pages":[{"img_path":"images/1.jpg"}]}"#.utf8).write(to: root.appendingPathComponent(FileNames.mokuro))
         try FileManager.default.createDirectory(at: page.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([1]).write(to: page)
         _ = try await publish(id, root: root, transport: transport)

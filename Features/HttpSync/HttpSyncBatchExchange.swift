@@ -106,6 +106,9 @@ nonisolated private struct HttpSyncCachedMapState: Codable, Equatable, Sendable 
 }
 
 nonisolated private struct HttpSyncPendingBookmark: Codable, Equatable, Sendable {
+    // Older entries have no provable owner. Retain them in place. For installed
+    // books the library scan still recovers the saved bookmark on upgrade.
+    let scope: String?
     let key: String
     let mutationId: String
     let bodyBase64: String
@@ -181,6 +184,7 @@ final class HttpSyncBatchState {
 
     private let cacheFilename = ".http_sync_exchange_cache.json"
     private let pendingFilename = ".http_sync_pending_bookmarks.json"
+    private let pendingScope: @MainActor () -> String?
     private let encoder: JSONEncoder = {
         let value = JSONEncoder()
         value.outputFormatting = [.sortedKeys]
@@ -203,7 +207,12 @@ final class HttpSyncBatchState {
     private let scanLibrary: @Sendable (URL) async -> HttpSyncLocalLibrary
 
     init(booksDirectory: URL? = nil, positions: ReadingPositionRepository = .shared,
+         pendingScope: @escaping @MainActor () -> String? = {
+             let settings = HttpSyncSettingsStore.shared
+             return settings.isConfigured ? HttpSyncBatchState.scope(settings.currentConfig()) : nil
+         },
          scanLibrary: (@Sendable (URL) async -> HttpSyncLocalLibrary)? = nil) {
+        self.pendingScope = pendingScope
         self.booksDirectory = booksDirectory
         self.positions = positions
         self.scanLibrary = scanLibrary ?? { directory in
@@ -215,7 +224,7 @@ final class HttpSyncBatchState {
     }
 
     func queueBookmark(book: BookMetadata) {
-        guard let id = syncId(for: book), let folder = book.folder,
+        guard let scope = pendingScope(), let id = syncId(for: book), let folder = book.folder,
               let books = libraryDirectory() else { return }
         let root = books.appendingPathComponent(folder)
         guard let bookmark = BookStorage.loadBookmark(root: root) else { return }
@@ -224,20 +233,24 @@ final class HttpSyncBatchState {
         var blob = bookmark.toBlob()
         blob.rev = rev
         guard let body = try? encoder.encode(blob) else { return }
-        var pending = loadPending()
-        pending.removeAll { $0.key == key }
+        guard var pending = allPending() else { return }
+        pending.removeAll { $0.scope == scope && $0.key == key }
         pending.append(HttpSyncPendingBookmark(
-            key: key, mutationId: UUID().uuidString, bodyBase64: body.base64EncodedString()
+            scope: scope, key: key, mutationId: UUID().uuidString, bodyBase64: body.base64EncodedString()
         ))
         savePending(pending.sorted { $0.key < $1.key })
     }
 
-    var hasPending: Bool { !loadPending().isEmpty }
+    var hasPending: Bool {
+        guard let scope = pendingScope() else { return false }
+        return !loadPending(scope: scope).isEmpty
+    }
 
     /// Stable identity of the exact bookmark outbox snapshot. Close-flush uses this to detect a
     /// page turn that arrived while it was joining an already-running map exchange.
     var pendingGeneration: String? {
-        let pending = loadPending().sorted { $0.key < $1.key }
+        guard let scope = pendingScope() else { return nil }
+        let pending = loadPending(scope: scope).sorted { $0.key < $1.key }
         guard !pending.isEmpty else { return nil }
         return pending.map { "\($0.key):\($0.mutationId)" }.joined(separator: "|")
     }
@@ -373,7 +386,7 @@ final class HttpSyncBatchState {
             before.legacyEtags.filter { httpNeedsFullReconcile($0.key) } != listedLegacyFingerprint
         guard let booksDirectory = libraryDirectory() else { throw HttpSyncError("The library folder is unavailable.") }
         // A scan suspends while readers can save again. Acknowledge only this earlier snapshot.
-        let captured = loadPending()
+        let captured = loadPending(scope: scope)
         let library = await scanLibrary(booksDirectory)
         try ensureCurrent(stillCurrent)
         let localBooks = library.metadata
@@ -407,8 +420,7 @@ final class HttpSyncBatchState {
             shards[deviceKey] = owned
             uploaded = pending.count
         }
-        let completed = Dictionary(uniqueKeysWithValues: captured.map { ($0.key, $0.mutationId) })
-        savePending(loadPending().filter { completed[$0.key] != $0.mutationId })
+        acknowledge(captured, scope: scope)
         var latest = loadState(scope: scope)
         for key in ambiguous.union(samples) { latest.ownedBookmarks[key] = nil }
         let acknowledgedLegacy = legacyChangedBeforeWrites
@@ -471,7 +483,7 @@ final class HttpSyncBatchState {
     ) async throws -> HttpSyncMapChanges {
         try ensureCurrent(stillCurrent)
         let before = loadState(scope: scope)
-        let captured = loadPending()
+        let captured = loadPending(scope: scope)
         guard let directory = libraryDirectory() else { throw HttpSyncError("The library folder is unavailable.") }
         let library = await scanLibrary(directory)
         try ensureCurrent(stillCurrent)
@@ -529,8 +541,7 @@ final class HttpSyncBatchState {
             legacyEtags: acknowledgedLegacyEtags,
             initialized: true
         ))
-        let completed = Dictionary(uniqueKeysWithValues: captured.map { ($0.key, $0.mutationId) })
-        savePending(loadPending().filter { completed[$0.key] != $0.mutationId })
+        acknowledge(captured, scope: scope)
         return HttpSyncMapChanges(uploadedBookmarks: local.count, downloadedBookmarks: applied)
     }
 
@@ -682,8 +693,21 @@ final class HttpSyncBatchState {
         stateFile.save(state, to: url, encoder: encoder)
     }
 
-    private func loadPending() -> [HttpSyncPendingBookmark] {
-        fileURL(pendingFilename).flatMap { pendingFile.load($0, decoder: decoder) } ?? []
+    private func allPending() -> [HttpSyncPendingBookmark]? {
+        guard let url = fileURL(pendingFilename) else { return nil }
+        if let rows = pendingFile.load(url, decoder: decoder) { return rows }
+        // A temporarily unreadable outbox must not be overwritten on the next turn.
+        return FileManager.default.fileExists(atPath: url.path) ? nil : []
+    }
+
+    private func loadPending(scope: String) -> [HttpSyncPendingBookmark] {
+        allPending()?.filter { $0.scope == scope } ?? []
+    }
+
+    private func acknowledge(_ captured: [HttpSyncPendingBookmark], scope: String) {
+        guard !captured.isEmpty, let rows = allPending() else { return }
+        let completed = Set(captured.map(\.mutationId))
+        savePending(rows.filter { $0.scope != scope || !completed.contains($0.mutationId) })
     }
 
     private func savePending(_ pending: [HttpSyncPendingBookmark]) {

@@ -245,7 +245,9 @@ class LastTenRegressionTests(unittest.TestCase):
             reconcile.index("syncAppSettings"),
             reconcile.index("reconciler.syncOnce"),
         )
-        self.assertIn("guard settings.enabled, settings.isConfigured, let aiSettings", settings_push)
+        # enabled is now a read-only alias for the configured connection.
+        self.assertIn("var enabled: Bool { isConfigured }", read("Features/HttpSync/HttpSyncSettingsStore.swift"))
+        self.assertIn("guard settings.isConfigured, let aiSettings", settings_push)
         self.assertNotIn("autoPushReady", settings_push)
         self.assertNotIn("notePushOutcome", settings_push)
 
@@ -1041,9 +1043,12 @@ assertEqual(
         self.assertIn("showActionButtons: Bool = true", html)
         # The welcome manga's offline lesson remains available with the toolbar hidden.
         self.assertIn("let lesson = welcomeManga && page.textBoxes.contains", html)
-        self.assertIn("let actionButtons = (showActionButtons || lesson) ? actionButtonsHtml(", html)
-        self.assertIn("showTranslation: showTranslationButton && !welcomeManga", html)
-        self.assertIn("showCopy: showActionButtons, lesson: lesson", html)
+        self.assertIn('Toggle("Show Copy button"', settings)
+        self.assertIn("showCopyButton: !canTranslate || userConfig.mangaShowCopyButton", view_model)
+        self.assertIn("showCopyButton: config.showCopyButton", cache)
+        self.assertIn("let translate = showActionButtons && showTranslationButton && !welcomeManga", html)
+        self.assertIn("let actionButtons = (showTranslationButton || showCopyButton || lesson) ? actionButtonsHtml(", html)
+        self.assertIn("showTranslation: showTranslationButton, showCopy: showCopyButton, lesson: lesson", html)
         self.assertIn("\\(actionButtons)", html)
 
     def test_docs_do_not_reference_removed_eink_mode(self):

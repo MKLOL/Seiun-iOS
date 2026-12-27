@@ -30,7 +30,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
     @MainActor func testBundledMangaBookmarkStaysLocalEvenWhenAReaderImportsTheSameTitle() async throws {
         let (directory, _) = try fixture()
         let kv = BookmarkRaceKV()
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
         let title = "Seiun Welcome"
         var sample = BookMetadata(title: title, cover: nil, folder: "Seiun Welcome (Sample)",
                                   lastAccess: .now, contentType: .mokuro)
@@ -55,7 +55,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         let (directory, other) = try fixture(), kv = BookmarkRaceKV()
         let store = ReadingPositionRepository(directory: directory.appendingPathComponent(".journals"),
                                               device: ReadingDevice(id: "fixture", name: "Fixture"))
-        let exchange = HttpSyncBatchState(booksDirectory: directory, positions: store)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, positions: store, pendingScope: { "account" })
         var legacy = try legacyVolume("Seiun Welcome", page: 1, in: directory)
         let root = directory.appendingPathComponent(try XCTUnwrap(legacy.folder))
         _ = try await exchange.publishMaps(transport: kv, scope: "account")
@@ -91,7 +91,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         let (directory, other) = try fixture(), kv = BookmarkRaceKV()
         let journals = directory.appendingPathComponent(".journals")
         let store = ReadingPositionRepository(directory: journals, device: ReadingDevice(id: "fixture", name: "Fixture"))
-        let exchange = HttpSyncBatchState(booksDirectory: directory, positions: store)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, positions: store, pendingScope: { "account" })
         let first = try legacyVolume("青い空 1", page: 11, in: directory)
         _ = try await exchange.publishMaps(transport: kv, scope: "account")
         let singleton = try await kv.uploadedEntries()
@@ -116,7 +116,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         try BookStorage.save(migrated, inside: directory.appendingPathComponent(first.folder!), as: FileNames.metadata)
         exchange.queueBookmark(book: first)
         let reopened = ReadingPositionRepository(directory: journals, device: store.device)
-        let fresh = HttpSyncBatchState(booksDirectory: directory, positions: reopened)
+        let fresh = HttpSyncBatchState(booksDirectory: directory, positions: reopened, pendingScope: { "account" })
         _ = try await fresh.publishMaps(transport: kv, scope: "account")
         let republished = try await kv.uploadedEntries()
         XCTAssertNil(republished["1"])
@@ -156,7 +156,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
 
     @MainActor func testSaveDuringSuspendedScanStaysPendingUntilItsExactPageIsUploaded() async throws {
         let (directory, book) = try fixture(), gate = BookmarkRaceGate(), kv = BookmarkRaceKV()
-        let exchange = HttpSyncBatchState(booksDirectory: directory, scanLibrary: { directory in
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" }, scanLibrary: { directory in
             let snapshot = await HttpSyncLocalLibrary.scan(booksDirectory: directory)
             await gate.pauseOnce()
             return snapshot
@@ -176,13 +176,13 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertFalse(exchange.hasPending)
         let final = try await kv.uploadedPage()
         XCTAssertEqual(final, 2)
-        let reopened = HttpSyncBatchState(booksDirectory: directory)
+        let reopened = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
         XCTAssertFalse(reopened.hasPending)
     }
 
     @MainActor func testMissingBookmarkETagIsNeverAnEmptyCachedShard() async throws {
         let (directory, book) = try fixture(), kv = BookmarkRaceKV()
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
         _ = try await exchange.publishMaps(transport: kv, scope: "account")
         let writes = await kv.writes
         let ownKey = try XCTUnwrap(writes.last)
@@ -202,9 +202,9 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
     @MainActor func testAccountSwitchDuringRemoteMapGetCannotApplyOrAcknowledgeOldAccount() async throws {
         let (directory, book) = try fixture(), gate = BookmarkRaceGate(), kv = BookmarkRaceKV()
         try save(1, book: book, directory: directory)
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "old" })
         exchange.queueBookmark(book: book)
-        let pending = exchange.pendingGeneration
+        let pending = try XCTUnwrap(exchange.pendingGeneration)
         await kv.suspendGet(gate)
         var current = true
         let running = Task { try await exchange.syncMaps(transport: kv, scope: "old", stillCurrent: { current }) }
@@ -219,15 +219,15 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertTrue(writes.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(".http_sync_exchange_cache.json").path))
         _ = try await exchange.syncMaps(transport: BookmarkRaceKV(), scope: "new")
-        XCTAssertFalse(exchange.hasPending)
+        XCTAssertEqual(exchange.pendingGeneration, pending, "A different account cannot acknowledge this edit.")
     }
 
     @MainActor func testAccountSwitchDuringUploadLeavesOutboxUnacknowledged() async throws {
         let (directory, book) = try fixture(), gate = BookmarkRaceGate(), kv = BookmarkRaceKV()
         try save(1, book: book, directory: directory)
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "old" })
         exchange.queueBookmark(book: book)
-        let pending = exchange.pendingGeneration
+        let pending = try XCTUnwrap(exchange.pendingGeneration)
         await kv.suspendPut(gate)
         var current = true
         let running = Task { try await exchange.syncMaps(transport: kv, scope: "old", stillCurrent: { current }) }
@@ -240,6 +240,152 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(".http_sync_exchange_cache.json").path))
     }
 
+    @MainActor func testUninstalledBookCannotSeedASecondAccountsReadingHistory() async throws {
+        let (directory, book) = try fixture()
+        let root = directory.appendingPathComponent(try XCTUnwrap(book.folder))
+        let store = ReadingPositionRepository(directory: directory.appendingPathComponent(".journals"),
+                                              device: ReadingDevice(id: "fixture", name: "Fixture"))
+        let session = store.open(bookId: "race", root: root)
+        let event = try XCTUnwrap(session.navigate(bookmark: Bookmark(chapterIndex: 3, progress: 0.25,
+            characterCount: 15, lastModified: .now)))
+        XCTAssertNotNil(store.record(root: root, event: event))
+        let lane = HttpReadingPositionLane(store: store, booksDirectory: directory)
+        let original = await lane.run(transport: BookmarkRaceKV(), listing: [:], scope: "first")
+        XCTAssertTrue(original.published.contains("race"))
+        try FileManager.default.removeItem(at: root)
+        let other = await lane.run(transport: BookmarkRaceKV(), listing: [:], scope: "second")
+        XCTAssertTrue(other.errors.isEmpty)
+        XCTAssertFalse(other.published.contains("race"))
+        XCTAssertNotNil(store.export(bookId: "race"), "Local recovery must remain possible.")
+    }
+
+    @MainActor func testDeletedBookOutboxStaysWithItsAccountAcrossRelaunchAndBootstrap() async throws {
+        let (directory, book) = try fixture()
+        let original = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "first" })
+        try save(7, book: book, directory: directory)
+        original.queueBookmark(book: book)
+        let pending = try XCTUnwrap(original.pendingGeneration)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(try XCTUnwrap(book.folder)))
+
+        let other = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "second" })
+        XCTAssertFalse(other.hasPending)
+        let existing = BookmarkRaceKV()
+        _ = try await other.syncMaps(transport: existing, scope: "second")
+        let incremental = try await existing.uploadedEntries()
+        XCTAssertNil(incremental["race"])
+        let fresh = BookmarkRaceKV()
+        _ = try await other.publishMaps(transport: fresh, scope: "second")
+        let full = try await fresh.uploadedEntries()
+        XCTAssertNil(full["race"])
+
+        let reconnected = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "first" })
+        XCTAssertEqual(reconnected.pendingGeneration, pending)
+        let own = BookmarkRaceKV()
+        _ = try await reconnected.syncMaps(transport: own, scope: "first")
+        let page = try await own.uploadedPage()
+        XCTAssertEqual(page, 7)
+        XCTAssertFalse(reconnected.hasPending)
+    }
+
+    @MainActor func testTwoAccountsCanQueueTheSameBookIndependently() async throws {
+        let (directory, book) = try fixture()
+        let first = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "first" })
+        let second = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "second" })
+        try save(3, book: book, directory: directory)
+        first.queueBookmark(book: book)
+        let original = try XCTUnwrap(first.pendingGeneration)
+        try save(8, book: book, directory: directory)
+        second.queueBookmark(book: book)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(try XCTUnwrap(book.folder)))
+
+        let other = BookmarkRaceKV()
+        _ = try await second.publishMaps(transport: other, scope: "second")
+        let secondPage = try await other.uploadedPage()
+        XCTAssertEqual(secondPage, 8)
+        XCTAssertFalse(second.hasPending)
+        XCTAssertEqual(first.pendingGeneration, original)
+
+        let own = BookmarkRaceKV()
+        _ = try await first.syncMaps(transport: own, scope: "first")
+        let firstPage = try await own.uploadedPage()
+        XCTAssertEqual(firstPage, 3)
+        XCTAssertFalse(first.hasPending)
+    }
+
+    @MainActor func testUpgradeRetainsUnownedQueueAndSyncsInstalledOfflineBookmarks() async throws {
+        let (directory, book) = try fixture(), kv = BookmarkRaceKV()
+        let file = directory.appendingPathComponent(".http_sync_pending_bookmarks.json")
+        let legacy = Bookmark(chapterIndex: 9, progress: 0, characterCount: 9, lastModified: .now).toBlob()
+        let rows = [["key": SyncKeys.bookmark("removed"), "mutationId": "older-build",
+                     "bodyBase64": try JSONEncoder().encode(legacy).base64EncodedString()]]
+        try JSONEncoder().encode(rows).write(to: file)
+        try save(4, book: book, directory: directory)
+        let disconnected = HttpSyncBatchState(booksDirectory: directory, pendingScope: { nil })
+        disconnected.queueBookmark(book: book)
+        XCTAssertFalse(disconnected.hasPending)
+
+        let connected = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "first" })
+        XCTAssertFalse(connected.hasPending)
+        _ = try await connected.syncMaps(transport: kv, scope: "first")
+        let incremental = try await kv.uploadedEntries()
+        XCTAssertEqual(incremental["race"]?.value?.chapterIndex, 4)
+        XCTAssertNil(incremental["removed"])
+        try save(5, book: book, directory: directory)
+        connected.queueBookmark(book: book)
+        XCTAssertTrue(connected.hasPending)
+        _ = try await connected.publishMaps(transport: kv, scope: "first")
+        let full = try await kv.uploadedEntries()
+        XCTAssertEqual(full["race"]?.value?.chapterIndex, 5)
+        XCTAssertNil(full["removed"])
+        XCTAssertFalse(connected.hasPending)
+        XCTAssertEqual(try JSONDecoder().decode([[String: String]].self, from: Data(contentsOf: file)), rows)
+    }
+
+    @MainActor func testQueuedSettingsCannotFollowAnAccountSwitch() async throws {
+        let suite = "AccountEdit.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let settings = HttpSyncSettingsStore(defaults: defaults)
+        settings.baseURL = "http://localhost:57111"
+        defer { settings.token = ""; defaults.removePersistentDomain(forName: suite) }
+        let kv = BookmarkRaceKV()
+        var connections = 0
+        let manager = HttpSyncManager(settings: settings, aiSettings: PromptEdit(), mapTransportFactory: { _ in
+            connections += 1
+            return kv
+        })
+        settings.token = "first-fixture"
+        XCTAssertTrue(settings.isConfigured)
+        manager.onReaderPreferencesChanged()
+        manager.onAiSettingsChanged()
+        try settings.disconnect()
+        settings.token = "second-fixture"
+        await manager.readerPreferencesTask?.value
+        await manager.aiSettingsPushTask?.value
+        XCTAssertEqual(connections, 0, "An edit must never start a transfer on the next connection.")
+    }
+
+    @MainActor func testDisconnectDuringPromptDownloadPreventsDelayedUpload() async throws {
+        let suite = "AccountEdit.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let settings = HttpSyncSettingsStore(defaults: defaults)
+        settings.baseURL = "http://localhost:57112"
+        defer { settings.token = ""; defaults.removePersistentDomain(forName: suite) }
+        let kv = BookmarkRaceKV(), gate = BookmarkRaceGate()
+        await kv.suspendGet(gate)
+        let manager = HttpSyncManager(settings: settings, aiSettings: PromptEdit(), mapTransportFactory: { _ in kv })
+        settings.token = "first-fixture"
+        manager.onAiSettingsChanged()
+        for _ in 0..<500 {
+            if await kv.requestCounts().gets > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let counts = await kv.requestCounts()
+        XCTAssertEqual(counts.gets, 1)
+        try settings.disconnect()
+        await gate.release()
+        await manager.aiSettingsPushTask?.value
+        let writes = await kv.writes
+        XCTAssertTrue(writes.isEmpty, "The old account is no longer connected.")
+    }
+
     @MainActor func testReaderOpenFinishesAfterMapsWhileCloseStillWaitsForHistory() async throws {
         let (directory, book) = try fixture(), history = BookmarkRaceGate(), kv = BookmarkRaceKV()
         let suite = "ReaderOpenMaps.\(UUID())", defaults = UserDefaults(suiteName: suite)!
@@ -248,7 +394,9 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         settings.baseURL = "http://localhost"
         settings.token = "reader-open-fixture"
         XCTAssertTrue(settings.isConfigured)
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: {
+            HttpSyncBatchState.scope(settings.currentConfig())
+        })
         try save(1, book: book, directory: directory)
         exchange.queueBookmark(book: book)
         var historyRuns = 0
@@ -279,7 +427,9 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         settings.baseURL = "http://localhost"
         settings.token = "reader-close-fixture"
         XCTAssertTrue(settings.isConfigured)
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: {
+            HttpSyncBatchState.scope(settings.currentConfig())
+        })
         try save(1, book: book, directory: directory)
         exchange.queueBookmark(book: book)
         var historyRuns = 0
@@ -315,7 +465,9 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
             lastModified: Date(timeIntervalSince1970: 1_800_000_005)).toBlob()
         try await kv.setRemoteBookmark(remote)
         await kv.suspendGet(maps)
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: {
+            HttpSyncBatchState.scope(settings.currentConfig())
+        })
         let manager = HttpSyncManager(settings: settings, batchState: exchange, mapTransportFactory: { _ in kv },
             positionHistoryExchange: { _, _, _, _ in }, pollCompanionLanes: false)
         manager.suspendPolling()
@@ -347,7 +499,9 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         settings.token = "reader-join-map-fixture"
         XCTAssertTrue(settings.isConfigured)
         try save(1, book: book, directory: directory)
-        let exchange = HttpSyncBatchState(booksDirectory: directory)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: {
+            HttpSyncBatchState.scope(settings.currentConfig())
+        })
         exchange.queueBookmark(book: book)
         var historyRuns = 0
         let manager = HttpSyncManager(settings: settings, batchState: exchange, mapTransportFactory: { _ in kv },
@@ -368,6 +522,13 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         await history.release()
         await manager.flushBookmarkSync()
     }
+}
+
+@MainActor private final class PromptEdit: AiSettingsSyncing {
+    func currentBlob() -> HttpSyncAiChatSettingsBlob? {
+        .init(model: "model", promptText: "edit", imagePromptText: "", lastModified: "2026-12-19T12:00:00Z")
+    }
+    func applyFromSync(model: String, promptText: String, imagePromptText: String, remoteLastEditedAt: String) -> Bool { false }
 }
 
 private actor BookmarkRaceGate {

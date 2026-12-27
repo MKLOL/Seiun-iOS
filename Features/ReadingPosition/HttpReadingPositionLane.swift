@@ -180,6 +180,13 @@ final class HttpReadingPositionLane {
         }.sorted(by: activeFirst)
         let ownBefore = store.ownHistories()
         var blocked = store.ambiguousKeys(excluding: roots.keys).union(retiredSamples)
+        // The journal outlives its local book. A different server must not receive
+        // that history merely because its own listing is empty. Keep the bytes for
+        // recovery, and let the original scope finish already established writes.
+        for book in ownBefore.keys where roots[book] == nil {
+            let key = ReadingPositionProtocol.prefix + book + "/" + device + ".json"
+            if index.published[key] == nil { blocked.insert(book) }
+        }
         // Restore this device's published journal before overwriting it, including after a
         // local journal has been set aside. Unknown other writers cannot block local events.
         for (meta, book, writer) in entries where writer == device && !blocked.contains(book) {
