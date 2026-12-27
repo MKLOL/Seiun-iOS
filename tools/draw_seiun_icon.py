@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["numpy>=1.24", "Pillow>=10"]
+# dependencies = ["numpy>=1.24", "Pillow>=10", "skia-python>=144.0"]
 # ///
 """Draw Seiun (星雲) entirely in Python. No image inputs, fonts or project files.
 
-    python3 -m pip install numpy Pillow
+    python3 -m pip install numpy Pillow skia-python
     python3 draw_seiun_icon.py                   # app assets and scalable SVGs
     python3 draw_seiun_icon.py --svg             # vector files only
-    python3 draw_seiun_icon.py --size 8192       # custom square PNG
+    python3 draw_seiun_icon.py --size 8192       # original procedural PNG
 
-Or with uv: uv run draw_seiun_icon.py
+The app PNGs are rendered from the SVGs in Python using Skia. Both --svg
+and --size work with just Pillow and NumPy. Or use uv run draw_seiun_icon.py.
 Pass an optional output folder to change the default, Seiun-Icon.
 """
 
@@ -642,9 +643,33 @@ def export_vectors(out, sky):
     # Keep a separate group so the type and balloon can be edited together.
     for name, transform in [
         ("Seiun.svg", ""),
+        # The farthest tip is 524.4 units from center. In a 72dp Android
+        # viewport, 0.89 keeps it just inside the 33dp safe radius.
+        ("Seiun-Android.svg", ' transform="translate(512 512) scale(.89) translate(-512 -512)"'),
         ("Seiun-Round.svg", ' transform="translate(512 512) scale(.95) translate(-512 -512)"'),
     ]:
         icon.save(out / name, [f'<g id="mark"{transform}>', *mark.content, "</g>"])
+
+
+def render_svg(path):
+    """Rasterize the actual vector master at 3x before making the platform PNGs."""
+    import skia
+
+    dom = skia.SVGDOM.MakeFromStream(skia.MemoryStream(path.read_bytes()))
+    if dom is None:
+        raise ValueError(f"Invalid icon SVG: {path}")
+    surface = skia.Surface(SIZE, SIZE)
+    canvas = surface.getCanvas()
+    canvas.clear(skia.ColorTRANSPARENT)
+    canvas.scale(SIZE / 1024, SIZE / 1024)
+    dom.render(canvas)
+    pixels = surface.makeImageSnapshot().toarray(
+        colorType=skia.ColorType.kRGBA_8888_ColorType,
+        alphaType=skia.AlphaType.kUnpremul_AlphaType,
+    )
+    if pixels[:, :, 3].min() != 255:
+        raise ValueError(f"App icon must be opaque: {path}")
+    return Image.fromarray(pixels).convert("RGB")
 
 
 def save_square(img, path, size):
@@ -657,16 +682,17 @@ def save_square(img, path, size):
 def export(out, *, svg_only=False, size=None):
     if size is not None and size <= 0:
         raise ValueError("Size must be positive")
-    master = nebula(max(SIZE, size or SIZE))
-    if size is None:
-        export_vectors(out, master)
-        if svg_only:
-            return
-    stars(master)
-    balloon(master)
     if size is not None:
+        master = nebula(max(SIZE, size))
+        stars(master)
+        balloon(master)
         save_square(master, out / f"Seiun-{size}.png", size)
         return
+
+    export_vectors(out, nebula())
+    if svg_only:
+        return
+    master = render_svg(out / "Seiun.svg")
     save_square(master, out / "Seiun.png", SIZE)
     catalog = out / "ios/Assets.xcassets"
     save_square(master, catalog / "AppIcon.appiconset/Seiun1024.png", 1024)
@@ -676,11 +702,12 @@ def export(out, *, svg_only=False, size=None):
     # Continue the sky into the outer area so shifting the icon reveals no seam.
     android = out / "android"
     save_square(master, android / "docs/icon-source/seiun.png", 1254)
+    adaptive = render_svg(out / "Seiun-Android.svg")
     pad = SIZE // 4
     full = Image.new("RGB", (SIZE + 2 * pad, SIZE + 2 * pad))
-    full.paste(master, (pad, pad))
+    full.paste(adaptive, (pad, pad))
     for x, u in [(0, 0), (pad + SIZE, SIZE - 1)]:
-        side = master.crop((u, 0, u + 1, SIZE)).resize((pad, SIZE))
+        side = adaptive.crop((u, 0, u + 1, SIZE)).resize((pad, SIZE))
         full.paste(side, (x, pad))
     for y, v in [(0, pad), (pad + SIZE, pad + SIZE - 1)]:
         strip = full.crop((0, v, full.width, v + 1)).resize((full.width, pad))
@@ -709,9 +736,11 @@ if __name__ == "__main__":
     mode.add_argument(
         "--svg",
         action="store_true",
-        help="Export the scalable icon, round-safe icon and transparent mark only",
+        help="Export the scalable icons and transparent mark only",
     )
-    mode.add_argument("--size", type=int, metavar="PIXELS", help="Render a single PNG at a custom size")
+    mode.add_argument(
+        "--size", type=int, metavar="PIXELS", help="Render the original procedural PNG at a custom size"
+    )
     args = parser.parse_args()
     if args.size is not None and args.size <= 0:
         parser.error("Size must be positive")
