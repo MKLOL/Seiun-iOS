@@ -309,6 +309,21 @@ nonisolated struct HttpSyncPayloadCodec {
             let forceReplacement = hasPayloadContentDirty(bookRoot: bookRoot) &&
                 remoteManifest.contentSha256 != contentSha
             if hasPayloadContentDirty(bookRoot: bookRoot), remoteManifest.contentSha256 == contentSha {
+                if !listedSplit {
+                    // An interrupted replacement can leave the old manifest over a new ZIP.
+                    // Check only the exact key's metadata before acknowledging a reimport.
+                    var zip: HttpSyncKvKeyMeta?
+                    try await transport.listAll(prefix: standard.zip, since: nil) { meta in
+                        if meta.key == standard.zip { zip = meta }
+                    }
+                    guard let zip, zip.etag == remoteManifest.sha256,
+                          let size = zip.size, Int64(size) == remoteManifest.sizeBytes else {
+                        throw HttpSyncError("The book archive is incomplete. Sync again from the device that uploaded it.")
+                    }
+                    guard cachedPayloadSha(bookRoot: bookRoot) == contentSha else {
+                        throw HttpSyncError("This book changed during sync. Sync again.")
+                    }
+                }
                 try? FileManager.default.removeItem(
                     at: bookRoot.appendingPathComponent(".payload.content.local_dirty")
                 )

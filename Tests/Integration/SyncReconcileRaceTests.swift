@@ -143,6 +143,14 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         _ = try await codec.downloadAndUnpack(transport: transport, syncId: id, keys: keys,
                                                expectedFormat: .epub, targetDir: destination)
         XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("chapter.xhtml")), contents)
+
+        // A split archive has no standalone ZIP to probe when the same book is imported again.
+        codec.markPayloadContentDirty(bookRoot: source)
+        await transport.failListing()
+        let uploaded = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                                       originalName: id, format: .epub, listedSplit: true)
+        XCTAssertFalse(uploaded)
+        XCTAssertFalse(codec.hasPayloadContentDirty(bookRoot: source))
     }
 
     @MainActor func testOrdinaryBooksUseOnlyLegacyKeysAndConflictingManifestsAreNotApplied() async throws {
@@ -159,6 +167,97 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         let downloads = await transport.downloadedKeys()
         XCTAssertTrue(downloads.isEmpty)
         XCTAssertTrue(try BookStorage.loadAllBooks().isEmpty)
+    }
+
+    @MainActor func testDirtyMatchingContentRequiresTheExactSingleZipBeforeAcknowledgement() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "dirty-matching"
+        let source = env.scratch.appendingPathComponent(id), codec = HttpSyncPayloadCodec()
+        _ = try makeBook(id, root: source)
+        let manifest = try await publish(id, root: source, transport: transport)
+        let keys = HttpSyncPayloadKeys.forFormat(.mokuro, syncId: id)
+        let originalZip = try await transport.get(key: keys.zip)
+        let originalManifest = try await transport.get(key: keys.manifest)
+        let bytes = try XCTUnwrap(originalZip?.body), note = try XCTUnwrap(originalManifest?.body)
+        let wrongSize = HttpSyncPayloadManifest(sha256: manifest.sha256, sizeBytes: manifest.sizeBytes + 1,
+                                                originalName: id, format: .mokuro, contentSha256: manifest.contentSha256)
+        // A replacement can stop after writing the ZIP. Reimporting the original book then
+        // matches the old manifest, even though that book can no longer be downloaded.
+        codec.markPayloadContentDirty(bookRoot: source)
+        await transport.seed(keys.zip + ".other", body: bytes)
+        let broken: [(Data?, Data)] = [
+            (Data(repeating: 0, count: bytes.count), note),
+            (bytes, try JSONEncoder().encode(wrongSize)),
+            (nil, note)
+        ]
+        for (zip, body) in broken {
+            if let zip { await transport.seed(keys.zip, body: zip) }
+            else { try await transport.delete(key: keys.zip) }
+            await transport.seed(keys.manifest, body: body)
+            do {
+                _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                                    originalName: id, format: .mokuro)
+                XCTFail("Acknowledged an archive that cannot be restored.")
+            } catch is HttpSyncError {}
+            XCTAssertTrue(codec.hasPayloadContentDirty(bookRoot: source))
+            let currentZip = try await transport.get(key: keys.zip)
+            let currentManifest = try await transport.get(key: keys.manifest)
+            XCTAssertEqual(currentZip?.body, zip)
+            XCTAssertEqual(currentManifest?.body, body)
+        }
+        await transport.seed(keys.zip, body: bytes)
+        let uploaded = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                                       originalName: id, format: .mokuro)
+        XCTAssertFalse(uploaded)
+        XCTAssertFalse(codec.hasPayloadContentDirty(bookRoot: source))
+        await transport.failListing() // A clean book does not need the extra probe.
+        let unchanged = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                                        originalName: id, format: .mokuro)
+        XCTAssertFalse(unchanged)
+        let downloads = await transport.downloadedKeys()
+        XCTAssertTrue(downloads.isEmpty)
+    }
+
+    @MainActor func testInterruptedSingleZipReplacementRetriesAndRestoresTheNewBook() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "interrupted-replacement"
+        let original = env.scratch.appendingPathComponent("original")
+        let source = env.scratch.appendingPathComponent("replacement")
+        let target = env.scratch.appendingPathComponent("restored")
+        let keys = HttpSyncPayloadKeys.forFormat(.mokuro, syncId: id)
+        _ = try makeBook(id, root: original)
+        let previous = try await publish(id, root: original, transport: transport)
+        _ = try makeBook(id, root: source, version: "new")
+        let expected = try Data(contentsOf: source.appendingPathComponent(FileNames.mokuro))
+        let codec = HttpSyncPayloadCodec()
+        codec.markPayloadContentDirty(bookRoot: source)
+        await transport.beforePut(keys.manifest) { throw CancellationError() }
+        do {
+            _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                                originalName: id, format: .mokuro)
+            XCTFail("The manifest write should have been interrupted.")
+        } catch is CancellationError {}
+        let current = try await codec.fetchManifest(transport: transport, keys: keys)
+        let zip = try await transport.get(key: keys.zip)
+        XCTAssertEqual(current, previous)
+        XCTAssertNotEqual(try XCTUnwrap(zip).etag, previous.sha256)
+        do {
+            _ = try await codec.downloadAndUnpack(transport: transport, syncId: id, keys: keys,
+                                                   expectedFormat: .mokuro, targetDir: target)
+            XCTFail("Restored an archive that did not match its manifest.")
+        } catch is HttpSyncError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        let retry = HttpSyncPayloadCodec()
+        XCTAssertTrue(retry.hasPayloadContentDirty(bookRoot: source))
+        XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent(FileNames.mokuro)), expected)
+        let uploaded = try await retry.uploadIfChanged(transport: transport, syncId: id, bookRoot: source,
+                                                       originalName: id, format: .mokuro)
+        XCTAssertTrue(uploaded)
+        XCTAssertFalse(retry.hasPayloadContentDirty(bookRoot: source))
+        let restored = try await retry.downloadAndUnpack(transport: transport, syncId: id, keys: keys,
+                                                         expectedFormat: .mokuro, targetDir: target)
+        XCTAssertNotEqual(restored.contentSha256, previous.contentSha256)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(FileNames.mokuro)), expected)
+        let inventory = try await transport.list(prefix: nil, since: nil, cursor: nil, limit: nil)
+        XCTAssertEqual(Set(inventory.keys.map(\.key)), [keys.zip, keys.manifest])
     }
 
     @MainActor func testChangingAccountBetweenPartsDoesNotPublishABook() async throws {
