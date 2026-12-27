@@ -251,6 +251,24 @@ nonisolated struct BookReadingSummary: Identifiable, Sendable {
     }
 }
 
+/// Keep per-day histories and device records out of SwiftUI's book list and navigation links.
+nonisolated struct BookReadingListItem: Identifiable, Equatable, Sendable {
+    let book: BookMetadata
+    let seconds: Double
+    let characters: Int
+    let pages: Int
+    let lastRead: Date?
+    var id: UUID { book.id }
+
+    init(_ summary: BookReadingSummary) {
+        book = summary.book
+        seconds = summary.seconds
+        characters = summary.characters
+        pages = summary.pages
+        lastRead = summary.days.last { $0.seconds > 0 }?.date
+    }
+}
+
 nonisolated struct DailyReading: Identifiable, Sendable {
     let date: Date
     var seconds: Double = 0
@@ -379,6 +397,7 @@ nonisolated enum StatisticsMath {
     init(loadSnapshot: (@Sendable (URL, Int, Calendar) async -> StatisticsOverviewSnapshot)? = nil) {
         customLoader = loadSnapshot
     }
+    var bookRows: [BookReadingListItem] { snapshot?.bookRows ?? books.map(BookReadingListItem.init) }
     var days: [DailyReading] { snapshot?.days ?? StatisticsMath.combine(books.flatMap(\.days)) }
     var devices: [DeviceReadingSummary] { snapshot?.devices ?? StatisticsMath.combineDevices(books.flatMap(\.devices)) }
 
@@ -409,12 +428,13 @@ nonisolated enum StatisticsMath {
         return result
     }
     /// Coalesce a shard's per-book notifications while retaining each reader's root notification.
-    func scheduleReload(resetHour: Int = ReadingDay.resetHour) {
+    func scheduleReload(resetHour: Int = ReadingDay.resetHour, beforeReload: @escaping @MainActor () -> Void = {}) {
         scheduled?.cancel()
         reloadGeneration += 1 // Invalidate an already-running snapshot immediately.
         scheduled = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard let self else { return }
+            beforeReload()
             await self.reload(resetHour: resetHour)
         }
     }

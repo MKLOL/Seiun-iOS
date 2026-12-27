@@ -100,6 +100,10 @@ nonisolated final class StatisticsPerformanceTests: XCTestCase {
         await model.reload(resetHour: 3, directory: directory)
         XCTAssertTrue(model.loaded)
         XCTAssertEqual(model.books.count, 1)
+        let first = try XCTUnwrap(model.bookRows.first)
+        XCTAssertEqual(first.id, model.books.first?.id)
+        XCTAssertEqual(first.lastRead, model.days.last?.date)
+        XCTAssertEqual(first.seconds, 300)
         XCTAssertEqual(model.days.map(\.seconds), [300])
         XCTAssertEqual(model.devices.map(\.seconds), [300])
         XCTAssertEqual(model.days.map(\.seconds), [300])
@@ -107,6 +111,8 @@ nonisolated final class StatisticsPerformanceTests: XCTestCase {
         await model.reload(resetHour: 3, directory: directory)
         XCTAssertEqual(model.days.map(\.seconds), [600])
         XCTAssertEqual(model.books.first?.days.map(\.seconds), [600])
+        XCTAssertEqual(model.bookRows.first?.id, first.id)
+        XCTAssertEqual(model.bookRows.first?.seconds, 600)
     }
     @MainActor func testOnlyEditedSourceDatesRebuildAndHistoricalSyncInvalidatesTheStreakPrefix() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("statistics-cache-" + UUID().uuidString)
@@ -234,8 +240,10 @@ nonisolated final class StatisticsPerformanceTests: XCTestCase {
             started.fulfill()
             return StatisticsOverviewSnapshot(books: [])
         }
-        for _ in 0..<80 { model.scheduleReload() }
+        var dayRefreshes = 0
+        for _ in 0..<80 { model.scheduleReload { dayRefreshes += 1 } }
         await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(dayRefreshes, 1)
     }
 }
 

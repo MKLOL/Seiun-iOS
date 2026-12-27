@@ -89,6 +89,7 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
     }
 
     private(set) var books: [BookReadingSummary]
+    private(set) var bookRows: [BookReadingListItem]
     private(set) var days: [DailyReading]
     private(set) var streakDays: [DailyReading]
     private(set) var devices: [DeviceReadingSummary]
@@ -105,6 +106,7 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
 
     init(books: [BookReadingSummary]) {
         self.books = books
+        bookRows = books.map(BookReadingListItem.init)
         streakDays = StatisticsMath.combine(books.flatMap(\.streakDays))
         days = streakDays.filter(\.hasActivity)
         devices = StatisticsMath.combineDevices(books.flatMap(\.devices))
@@ -236,6 +238,7 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
         snapshot.cachedBooks = nextBooks
         snapshot.books = nextBooks.values.map(\.summary).filter { $0.seconds > 0 || $0.characters > 0 || $0.pages > 0 }
             .sorted { $0.seconds == $1.seconds ? $0.id.uuidString < $1.id.uuidString : $0.seconds > $1.seconds }
+        snapshot.bookRows = snapshot.books.map(BookReadingListItem.init)
         snapshot.streakDays = snapshot.aggregate.days
         if !dirty.isEmpty { snapshot.days = snapshot.streakDays.filter(\.hasActivity) }
         snapshot.devices = StatisticsMath.combineDevices(snapshot.books.flatMap(\.devices))

@@ -46,8 +46,11 @@ struct StatisticsOverviewView: View {
         }
     }
     private func refresh() {
-        readingDate = ReadingDay.today(at: .now, resetHour: resetHour)
-        model.scheduleReload(resetHour: resetHour)
+        // A single import can notify once for every book. Refresh the day once with its snapshot.
+        model.scheduleReload(resetHour: resetHour) { [day = $readingDate, resetHour] in
+            let today = ReadingDay.today(at: .now, resetHour: resetHour)
+            if day.wrappedValue != today { day.wrappedValue = today }
+        }
     }
     @ViewBuilder private var overviewSections: some View {
         @Bindable var config = userConfig
@@ -61,7 +64,8 @@ struct StatisticsOverviewView: View {
         if model.loaded {
             StreakSections(days: days, readingDate: readingDate, resetHour: resetHour, calendar: calendar)
         }
-        if model.books.isEmpty {
+        let rows = model.bookRows
+        if rows.isEmpty {
             if model.loaded {
                 Section {
                     ContentUnavailableView("No Reading Yet", systemImage: "books.vertical",
@@ -70,14 +74,14 @@ struct StatisticsOverviewView: View {
             }
         } else {
             Section("All time") {
-                LabeledContent("Reading time", value: StatisticsMath.readingTime(model.books.reduce(0.0) { StatisticsNumbers.adding($0, $1.seconds) }))
-                LabeledContent("Characters", value: model.books.reduce(0) { StatisticsNumbers.adding($0, $1.characters) }.formatted())
+                LabeledContent("Reading time", value: StatisticsMath.readingTime(rows.reduce(0.0) { StatisticsNumbers.adding($0, $1.seconds) }))
+                LabeledContent("Characters", value: rows.reduce(0) { StatisticsNumbers.adding($0, $1.characters) }.formatted())
             }
             Section("Last 16 weeks") { ReadingHeatmap(days: model.days) }
             Section("Time by weekday") { WeekdayReadingChart(days: model.days) }
             DeviceReadingSection(devices: model.devices, showBookCount: true)
             Section("Books") {
-                ForEach(model.books) { item in
+                ForEach(rows) { item in
                     NavigationLink {
                         BookStatisticsDetailView(bookId: item.id)
                     } label: {
@@ -230,13 +234,12 @@ private struct StreakSections: View {
 }
 
 private struct BookReadingRow: View {
-    let item: BookReadingSummary
+    let item: BookReadingListItem
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let last = item.days.last { $0.seconds > 0 }?.date
         let details = [item.pages > 0 ? StatisticsFormat.count(item.pages, "page read", "pages read") : nil,
                        StatisticsFormat.count(item.characters, "character read", "characters read"),
-                       last.map { "Last read \(StatisticsFormat.date($0))" },
+                       item.lastRead.map { "Last read \(StatisticsFormat.date($0))" },
                        item.book.folder == nil ? "Not on this device" : nil].compactMap { $0 }
         HStack(spacing: 12) {
             // At accessibility sizes the title and figures need the cover's width more than it does.
