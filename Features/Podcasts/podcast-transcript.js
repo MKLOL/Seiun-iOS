@@ -153,6 +153,7 @@ window.hoshiTranscript = {
         window.hoshiSelection.clearSelection();
     },
     _lastWidth: 0,
+    _lastHeight: 0,
     _lastAnchor: null,
     _recordAnchor() {
         const anchor = this.visibleAnchor();
@@ -163,13 +164,19 @@ window.hoshiTranscript = {
         }
     },
     handleResize() {
-        const width = window.innerWidth;
-        if (width <= 0 || Math.abs(width - this._lastWidth) <= 1) return;
-        this._lastWidth = width;
-        this.clearSelection();
+        const width = window.innerWidth, height = window.innerHeight;
+        if (width <= 0 || height <= 0) return;
+        const reflow = Math.abs(width - this._lastWidth) > 1;
+        if (!reflow && Math.abs(height - this._lastHeight) <= 1) return;
+        this._lastHeight = height;
+        if (reflow) {
+            this._lastWidth = width;
+            this.clearSelection();
+        }
+        // Near the end, shortening the window alone can put the active row below the viewport.
         if (this.state.following && this.state.current != null) {
             this.revealCurrent();
-        } else if (this._lastAnchor) {
+        } else if (reflow && this._lastAnchor) {
             this.restoreAnchor(this._lastAnchor);
         }
         this._recordAnchor();
@@ -177,6 +184,7 @@ window.hoshiTranscript = {
 };
 
 window.hoshiTranscript._lastWidth = window.innerWidth;
+window.hoshiTranscript._lastHeight = window.innerHeight;
 window.addEventListener('scroll', () => window.hoshiTranscript._recordAnchor(), { passive: true });
 window.addEventListener('resize', () => window.hoshiTranscript.handleResize());
 if (typeof ResizeObserver !== 'undefined') {

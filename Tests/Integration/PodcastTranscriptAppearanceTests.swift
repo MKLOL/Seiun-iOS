@@ -262,6 +262,41 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         XCTAssertTrue(browser.plays.isEmpty)
     }
 
+    @MainActor func testHeightOnlyResizeKeepsTheLastPlayingLineVisibleWithoutMovingIndependentReading() async throws {
+        let browser = try TranscriptTestBrowser(width: 900, height: 920, lineCount: 6)
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true'")
+        browser.current = 5; browser.following = true; browser.update()
+        let visible = """
+            (() => {
+                const row = document.querySelector('#podcast-line-5.current[aria-current="time"]');
+                if (!row) return false;
+                const r = row.getBoundingClientRect();
+                return r.top >= 0 && r.top + 44 <= innerHeight;
+            })()
+            """
+        try await browser.waitFor("innerHeight === 920 && " + visible)
+        // Wait for WebKit's initial frame and font reflow. Resizing during setup can hide the bug.
+        _ = try await web.callAsyncJavaScript("""
+            await document.fonts.ready;
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            """, arguments: [:], in: nil, contentWorld: .page)
+        // At the end of the transcript, the page cannot scroll past the bottom to center the row.
+        // Make only the window shorter; a width-only resize handler leaves it below the viewport.
+        browser.height = 280; browser.update()
+        try await browser.waitFor("innerHeight === 280 && " + visible)
+        XCTAssertTrue(browser.webView === web)
+
+        browser.following = false; browser.update()
+        try await browser.waitFor("!window.hoshiTranscript.state.following")
+        _ = try await web.evaluateJavaScript("window.scrollTo(0, 100)")
+        try await browser.waitFor("Math.abs(window.scrollY - 100) < 2")
+        browser.height = 400; browser.update()
+        try await browser.waitFor("innerHeight === 400")
+        try await assertJavaScript(web, "Math.abs(window.scrollY - 100) < 2", "A taller window must not resume following.")
+    }
+
     @MainActor func testFollowingKeepsMarkerVisibleAcrossTranslationAndFontReflow() async throws {
         let browser = try TranscriptTestBrowser(width: 240, height: 340,
             translation: String(repeating: "A long line of translated text. ", count: 50))
@@ -357,7 +392,7 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
     private weak var previous: UIWindow?
     private var host: UIHostingController<AnyView>!
     private let width: CGFloat
-    private let height: CGFloat
+    var height: CGFloat
     var plays: [Int] = []
     var selections: [(Int, SelectionData)] = []
     var current: Int?
@@ -367,7 +402,7 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
     var scrollEvents = 0
     private(set) var webView: WKWebView?
 
-    init(width: CGFloat = 300, height: CGFloat = 700, translation: String? = nil) throws {
+    init(width: CGFloat = 300, height: CGFloat = 700, translation: String? = nil, lineCount: Int = 3) throws {
         self.width = width
         self.height = height
         savedDefaults = ["selectedFont", "fontSize", "readerHideFurigana", "layoutAdvanced", "lineHeight", "characterSpacing"]
@@ -375,8 +410,9 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         config = UserConfig()
         config.selectedFont = "Hiragino Mincho ProN"; config.fontSize = 26
         config.readerHideFurigana = false; config.layoutAdvanced = false
-        transcript = PodcastTranscript(episode: String(repeating: "a", count: 64), duration: 30,
-            lines: [Self.firstLine, Self.unicodeLine, Self.longLine].enumerated().map { (index, text) -> PodcastTranscriptLine in
+        let texts = [Self.firstLine, Self.unicodeLine, Self.longLine] + Array(repeating: Self.firstLine, count: max(0, lineCount - 3))
+        transcript = PodcastTranscript(episode: String(repeating: "a", count: 64), duration: Double(texts.count * 10),
+            lines: texts.enumerated().map { (index, text) -> PodcastTranscriptLine in
                 let start = Double(index * 10)
                 return PodcastTranscriptLine(start: start, end: start + 8, text: text, english: index == 1 ? translation : nil)
             })
