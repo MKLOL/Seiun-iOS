@@ -45,12 +45,20 @@ class AnkiManager {
     /// A card needs a deck and a note type, which come from Anki.
     var canAddNotes: Bool { selectedDeck != nil && selectedNoteType != nil }
 
-    var needsAudio: Bool {
-        fieldMappings.values.contains { $0.contains(Handlebars.audio.rawValue) }
+    /// Switching models hides fields without discarding their templates. Only the chosen
+    /// model's fields may trigger requests for media or be sent to Anki.
+    private func mappings(for noteType: String?) -> [String: String] {
+        guard !availableNoteTypes.isEmpty else { return fieldMappings }
+        guard let model = availableNoteTypes.first(where: { $0.name == noteType }) else { return [:] }
+        return fieldMappings.filter { model.fields.contains($0.key) }
     }
-    
+
+    var needsAudio: Bool {
+        mappings(for: selectedNoteType).values.contains { $0.contains(Handlebars.audio.rawValue) }
+    }
+
     var needsSasayakiAudio: Bool {
-        fieldMappings.values.contains { $0.contains(Handlebars.sasayakiAudio.rawValue) }
+        mappings(for: selectedNoteType).values.contains { $0.contains(Handlebars.sasayakiAudio.rawValue) }
     }
 
     /// Handlebars for sounds as this app fills them in. Templates may already have Anki's own tag around them.
@@ -60,8 +68,12 @@ class AnkiManager {
         }
     }
 
-    var useAnkiConnect: Bool = false
-    var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
+    var useAnkiConnect: Bool = false {
+        didSet { if !useAnkiConnect { isAnkiConnectReachable = false } }
+    }
+    var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false) {
+        didSet { if oldValue?.url != ankiConnectConfig?.url { isAnkiConnectReachable = false } }
+    }
     var isAnkiConnectReachable = false
     
     private static let scheme = "seiun://"
@@ -81,7 +93,7 @@ class AnkiManager {
     private init() {
         load()
         loadWords()
-        if ankiConnectConfig?.url != nil {
+        if useAnkiConnect, ankiConnectConfig?.url != nil {
             Task { await pingAnkiConnect() }
         }
     }
@@ -104,12 +116,14 @@ class AnkiManager {
     }
     
     func pingAnkiConnect() async {
+        guard useAnkiConnect, let address = ankiConnectConfig?.url, !address.isEmpty else { return }
         do {
             _ = try await ankiConnectRequest(action: "version")
+            guard useAnkiConnect, ankiConnectConfig?.url == address else { return }
             isAnkiConnectReachable = true
             save()
         } catch {
-            isAnkiConnectReachable = false
+            if ankiConnectConfig?.url == address { isAnkiConnectReachable = false }
         }
     }
     
@@ -202,7 +216,7 @@ class AnkiManager {
     }
 
     private func hasStandaloneField(_ placeholder: Handlebars) -> Bool {
-        fieldMappings.values.contains {
+        mappings(for: selectedNoteType).values.contains {
             Self.untaggedSounds($0).trimmingCharacters(in: .whitespacesAndNewlines) == placeholder.rawValue
         }
     }
@@ -268,7 +282,7 @@ class AnkiManager {
             }
         }
         
-        for (field, mapping) in fieldMappings {
+        for (field, mapping) in mappings(for: noteType) {
             let fieldContent = Self.untaggedSounds(mapping)
             var template = fieldContent.trimmingCharacters(in: .whitespacesAndNewlines)
             if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue {
@@ -348,6 +362,10 @@ class AnkiManager {
             singleGlossaries = [:]
         }
         
+        // Freeze the chosen model before the first suspension, including its audio requirements.
+        let fieldsToExport = mappings(for: noteType)
+        let needsAudio = self.needsAudio
+        let needsSasayakiAudio = self.needsSasayakiAudio
         var wordSound: String?, sentenceSound: String?
         do {
             if needsAudio, let audio = await Self.downloadWordAudio(content["audio"]) {
@@ -365,7 +383,7 @@ class AnkiManager {
         var fields: [String: String] = [:]
         var pictureFields: [String] = []
         
-        for (field, fieldContent) in fieldMappings {
+        for (field, fieldContent) in fieldsToExport {
             if fieldContent == Handlebars.bookCover.rawValue {
                 pictureFields.append(field)
             } else {
@@ -415,6 +433,7 @@ class AnkiManager {
         if let json = content["dictionaryMedia"],
            let dictionaryMedia = try? JSONDecoder().decode([DictionaryMedia].self, from: Data(json.utf8)) {
             for media in dictionaryMedia {
+                guard !media.filename.isEmpty, fields.values.contains(where: { $0.contains(media.filename) }) else { continue }
                 let mediaData = LookupEngine.shared.getMediaFile(dictName: media.dictionary, mediaPath: media.path)
                 let ext = URL(fileURLWithPath: media.path).pathExtension
                 let filename = ext.isEmpty ? "sui_dict_\(mediaData.sha1)" : "sui_dict_\(mediaData.sha1).\(ext)"

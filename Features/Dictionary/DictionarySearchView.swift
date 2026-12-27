@@ -129,6 +129,8 @@ struct DictionarySearchView: View {
                     .allowsHitTesting(false)
             }
         }
+        // Typed searches and their stacked definitions stay local until the reader taps Add.
+        .environment(\.localAnkiDuplicateChecks, true)
         .ignoresSafeArea()
         .overlay { if content.isEmpty { emptyPage } }
         .safeAreaInset(edge: .top) {

@@ -111,6 +111,71 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testChangingAnkiModelOnlyExportsItsFieldsAndPreservesOtherMappings() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let mappings = ["Expression": "{expression}", "Audio": "{audio}",
+                        "Clip": "{sasayaki-audio}", "Sentence": "{sentence}"]
+        try await withAnki(mappings, server: server) {
+            let anki = AnkiManager.shared
+            anki.availableNoteTypes.append(AnkiNoteType(name: "Basic", fields: ["Expression"]))
+            anki.selectedNoteType = "Basic"
+            XCTAssertFalse(anki.needsAudio)
+            XCTAssertFalse(anki.needsSasayakiAudio)
+            XCTAssertFalse(anki.ankiMobileLacksAudio(wordLink: nil, hasSentence: true))
+
+            let link = "\(server.base)/word?id=1"
+            let context = MiningContext(sentence: "猫が眠る", documentTitle: nil, coverURL: nil)
+            let url = try XCTUnwrap(anki.ankiMobileURL(content: ["expression": "猫", "audio": link],
+                                                      context: context, deck: "Japanese", noteType: "Basic"))
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(items.filter { $0.name.hasPrefix("fld") }, [URLQueryItem(name: "fldExpression", value: "猫")])
+
+            let card = await add("猫", clip: Data("clip".utf8), audio: link)
+            XCTAssertTrue(card.added)
+            XCTAssertFalse(card.lacksAudio)
+            XCTAssertFalse(server.paths.contains { $0.hasPrefix("/word") })
+            XCTAssertTrue(server.requests("storeMediaFile").isEmpty)
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            XCTAssertEqual(note["fields"] as? [String: String], ["Expression": "猫"])
+
+            anki.selectedNoteType = "Lapis"
+            XCTAssertEqual(anki.fieldMappings, mappings)
+            XCTAssertTrue(anki.needsAudio)
+            XCTAssertTrue(anki.needsSasayakiAudio)
+        }
+    }
+
+    @MainActor func testUnusedDictionaryMediaCannotBlockAnkiConnectExport() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let unused = ["dictionary": "Other glossary", "path": "missing.png", "filename": "unused.png"]
+            let media = String(decoding: try JSONSerialization.data(withJSONObject: [unused]), as: UTF8.self)
+            let card = await AnkiManager.shared.addNote(content: ["expression": "猫", "dictionaryMedia": media],
+                context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil))
+            XCTAssertTrue(card.added)
+            XCTAssertTrue(server.requests("storeMediaFile").isEmpty)
+            XCTAssertEqual(server.requests("addNote").count, 1)
+        }
+    }
+
+    @MainActor func testDisabledAnkiConnectDoesNotProbeTheSavedAddress() async throws {
+        let server = try await StandIn.start(.ankiHangsUp)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let anki = AnkiManager.shared
+            anki.isAnkiConnectReachable = true
+            anki.ankiConnectConfig?.url = "\(server.base)/anki-other"
+            XCTAssertFalse(anki.isAnkiConnectReachable)
+            anki.isAnkiConnectReachable = true
+            anki.useAnkiConnect = false
+            XCTAssertFalse(anki.isAnkiConnectReachable)
+            await anki.pingAnkiConnect()
+            XCTAssertTrue(server.paths.isEmpty)
+        }
+    }
+
     @MainActor func testOnlyAnOpenedAnkiMobileURLWaitsForConfirmation() async {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
@@ -196,8 +261,19 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 
     // MARK: - The real popup
 
+    @MainActor func testDictionaryDoesNotSendSearchResultsToAnkiBeforeAdding() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let page = try await addFromPopup("猫", reading: "ねこ", server: server, localChecks: true)
+            XCTAssertTrue(server.requests("canAddNotesWithErrorDetail").isEmpty)
+            XCTAssertEqual(server.requests("addNote").count, 1)
+            XCTAssertEqual(page.mine, "✓")
+        }
+    }
+
     /// Taps + on the word and returns the two buttons as they are right after the card was added.
-    @MainActor private func addFromPopup(_ word: String, reading: String, server: StandIn) async throws -> (audio: String, mine: String) {
+    @MainActor private func addFromPopup(_ word: String, reading: String, server: StandIn, localChecks: Bool = false) async throws -> (audio: String, mine: String) {
         let sources = String(decoding: try JSONEncoder().encode(["\(server.base)/source?term={term}&reading={reading}"]), as: UTF8.self)
         let content = """
         <script>
@@ -217,7 +293,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         })
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: popup)
+        window.rootViewController = UIHostingController(rootView: popup.environment(\.localAnkiDuplicateChecks, localChecks))
         window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
         func findWebView(_ view: UIView) -> WKWebView? {
@@ -249,6 +325,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     @MainActor private struct Settings {
         let deck = AnkiManager.shared.selectedDeck, type = AnkiManager.shared.selectedNoteType
         let mappings = AnkiManager.shared.fieldMappings, connect = AnkiManager.shared.useAnkiConnect
+        let reachable = AnkiManager.shared.isAnkiConnectReachable
         let config = AnkiManager.shared.ankiConnectConfig, types = AnkiManager.shared.availableNoteTypes
         let words = AnkiManager.shared.savedWords, dupes = AnkiManager.shared.allowDupes
         let wordsFile = try? Data(contentsOf: BookStorage.getAppDirectory().appendingPathComponent("anki_words.json"))
@@ -257,6 +334,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let anki = AnkiManager.shared
             anki.selectedDeck = deck; anki.selectedNoteType = type; anki.fieldMappings = mappings; anki.useAnkiConnect = connect
             anki.ankiConnectConfig = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
+            anki.isAnkiConnectReachable = reachable
             guard let file = try? BookStorage.getAppDirectory().appendingPathComponent("anki_words.json") else { return }
             if let wordsFile { try? wordsFile.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
         }
@@ -266,7 +344,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
         anki.selectedDeck = "Japanese"; anki.selectedNoteType = "Lapis"; anki.fieldMappings = mappings
-        anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: ["Expression", "Audio"])]
+        let fields = ["Expression"] + mappings.keys.filter { $0 != "Expression" }.sorted()
+        anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: fields)]
         anki.useAnkiConnect = true; anki.savedWords = []; anki.allowDupes = false
         anki.ankiConnectConfig = AnkiConnectConfig(url: "\(server.base)/anki", timeout: 5, duplicateScope: .collection, forceSync: false)
         try await body()

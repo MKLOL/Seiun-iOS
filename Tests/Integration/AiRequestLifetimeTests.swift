@@ -59,6 +59,15 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         registry.update(second, state: .result(reply()), backend: "Test")
     }
 
+    @MainActor func testCustomModelEditsCannotReassignAProviderKey() {
+        let google = "gemini-example"
+        XCTAssertNil(AiSettingsView.keyProvider(for: "", savedModel: google))
+        XCTAssertNil(AiSettingsView.keyProvider(for: "   ", savedModel: google))
+        XCTAssertNil(AiSettingsView.keyProvider(for: "gpt-5", savedModel: google))
+        XCTAssertEqual(AiSettingsView.keyProvider(for: " \(google) ", savedModel: google), ChatModelCatalog.google)
+        XCTAssertEqual(AiSettingsView.keyProvider(for: "gpt-5", savedModel: "gpt-5"), ChatModelCatalog.openAI)
+    }
+
     @MainActor func testConsentIsLocalToProviderAndClearedWhenRemovingKey() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -105,6 +105,10 @@ class ImageHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var localAnkiDuplicateChecks = false
+}
+
 struct PopupWebView: UIViewRepresentable {
     static let pool = SuiPopupWebViewPool(makeView: {
         let config = WKWebViewConfiguration()
@@ -223,6 +227,7 @@ struct PopupWebView: UIViewRepresentable {
     
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.localAnkiDuplicateChecks = context.environment.localAnkiDuplicateChecks
         webView.pageZoom = cardStyle.normalized.scale ?? 1
         if context.coordinator.fontScale != cardStyle.normalized.fontScale {
             context.coordinator.fontScale = cardStyle.normalized.fontScale
@@ -260,6 +265,7 @@ struct PopupWebView: UIViewRepresentable {
         var active = true
         var hasContent = false
         var parent: PopupWebView
+        var localAnkiDuplicateChecks = false
         weak var webView: WKWebView?
         var lastHTML: String?
         var fontScale: Double?
@@ -312,6 +318,7 @@ struct PopupWebView: UIViewRepresentable {
                 return (["added": card.added, "pending": card.status == .pending, "lacksAudio": card.lacksAudio], nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
+                if localAnkiDuplicateChecks { return (AnkiManager.shared.savedWords.contains(word), nil) }
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)
             }
             if message.name == "lookupRedirect", let query = message.body as? String {

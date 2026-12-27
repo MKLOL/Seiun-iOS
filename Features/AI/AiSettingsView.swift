@@ -18,6 +18,7 @@ struct AiSettingsView: View {
     @State private var store = AiChatSettingsStore.shared
 
     @State private var apiKey = ""
+    @State private var loadedKeyProvider: ChatProvider?
     @State private var saveFailed = false
     /// The picker selection — a known model id, or `customTag` when entering a custom id.
     @State private var selectedModelId = ""
@@ -33,7 +34,18 @@ struct AiSettingsView: View {
 
     private var isCustom: Bool { selectedModelId == Self.customTag }
     private var effectiveModelId: String { isCustom ? customModel : selectedModelId }
-    private var provider: ChatProvider { ChatModelCatalog.provider(forModelId: effectiveModelId) }
+    static func keyProvider(for selection: String, savedModel: String) -> ChatProvider? {
+        let model = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty, model == savedModel else { return nil }
+        return ChatModelCatalog.provider(forModelId: model)
+    }
+
+    // While a custom ID is being cleared or synced, the key still belongs to the previous provider.
+    private var provider: ChatProvider { store.currentProvider }
+    private var canEditKey: Bool {
+        guard let loadedKeyProvider else { return false }
+        return Self.keyProvider(for: effectiveModelId, savedModel: store.model) == loadedKeyProvider
+    }
     private var keyPlaceholder: String {
         switch provider.id {
         case "anthropic": return "sk-ant-…"
@@ -73,6 +85,7 @@ struct AiSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("Enable \(provider.displayName) translations") {
+                    guard canEditKey else { return }
                     if store.setApiKey(apiKey, for: provider) {
                         store.setSharingAllowed(true, for: provider)
                         saveFailed = false
@@ -82,6 +95,7 @@ struct AiSettingsView: View {
                           || (store.permitsRequests(to: provider) && apiKey == store.apiKey(for: provider)))
                 if !store.apiKey(for: provider).isEmpty {
                     Button("Remove key", role: .destructive) {
+                        guard canEditKey else { return }
                         if store.setApiKey("", for: provider) { apiKey = ""; saveFailed = false }
                         else { saveFailed = true }
                     }
@@ -92,6 +106,7 @@ struct AiSettingsView: View {
             } footer: {
                 Text("Enabling translations allows Seiun to send the text or panel image you select and your prompt to \(provider.displayName) when you request a translation. The provider may charge your account. Your key stays in this device’s Keychain. Remove it to turn off sharing.")
             }
+            .disabled(!canEditKey)
 
             Section {
                 TextEditor(text: Binding(
@@ -172,6 +187,7 @@ struct AiSettingsView: View {
 
     /// Reloads the key field to the currently-selected provider's stored key.
     private func reloadKey() {
+        loadedKeyProvider = provider
         apiKey = store.apiKey(for: provider)
         saveFailed = false
     }
