@@ -3,6 +3,37 @@ import XCTest
 /// Exercise the real shell with the private library tabs and sync enabled, including the iPad mini's
 /// shared top row. No toolbar overflow or long menu button should hide routine navigation.
 final class BookshelfNavigationUITests: XCTestCase {
+    @MainActor func testCreditsAndBookSyncAccountLinks() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
+        let sync = app.buttons["settings-book-sync"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 10))
+        if !sync.isHittable { app.swipeUp() }
+        sync.tap()
+        for identifier in ["book-sync-account", "book-sync-delete"] {
+            XCTAssertTrue(app.descendants(matching: .any)[identifier].firstMatch.waitForExistence(timeout: 5))
+        }
+        let instructions = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Delete my account")).firstMatch
+        XCTAssertTrue(instructions.waitForExistence(timeout: 5))
+        capture(app, "seiun-book-sync")
+        app.navigationBars.buttons.firstMatch.tap()
+        let about = app.buttons["About"]
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
+        if !about.isHittable { app.swipeUp() }
+        about.tap()
+        let original = app.staticTexts["credits-hoshi"]
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        XCTAssertTrue(original.label.contains("Manh-Hao Steffen Pham"))
+        let samples = app.staticTexts["credits-samples"]
+        XCTAssertTrue(samples.waitForExistence(timeout: 5))
+        XCTAssertEqual(samples.label, "Thanks to Ioana-Maria Tamas for the drawing in the test video and app. Test video and test manga made by Dragos Ristache. Audio by @voiceover_miho on fiverr.")
+        capture(app, "seiun-credits")
+    }
+
     @MainActor func testMangaTextEnlargementPresetsAndLivePreview() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -12,6 +12,19 @@
 		<!-- Opt-in usage reports group device details, library counts, preferences and
 		     active days by a persistent installation UUID. Collection types shared by
 		     both services include both purposes. Neither service uses ad tracking. -->
+		<!-- Book Sync registration on dragos.games links email to the library account. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeEmailAddress</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeUserID</string>

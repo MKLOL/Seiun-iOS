@@ -200,6 +200,11 @@ struct BookshelfView: View {
                         } label: {
                             Label("EPUB", systemImage: "book")
                         }.accessibilityIdentifier("settings-epub")
+                        NavigationLink {
+                            HttpSyncSettingsView()
+                        } label: {
+                            Label("Book Sync", systemImage: "arrow.triangle.2.circlepath")
+                        }.accessibilityIdentifier("settings-book-sync")
                         Button {
                             showAdvanced = true
                         } label: {

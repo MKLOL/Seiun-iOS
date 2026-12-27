@@ -159,9 +159,17 @@ struct PrivacyPolicyView: View {
                 Text("If you connect a private library, its books, progress, preferences, reading activity and translation history can sync to the library server at dragos.games. History can include selected text and cropped images. Disconnect in private library settings to remove the token from this device and stop future transfers. Downloaded books remain in your library.")
                 Text("If you enable a translation provider, it receives the selected text or cropped image and your prompt when you request a translation. Provider keys are kept in the device Keychain. You can remove a key in provider settings.")
             }
+            Section("Book Sync accounts") {
+                Text("An optional account at dragos.games stores your email, username, password hash and sign-up date. The administrator can see your email, username, storage use, last sync and library token. The token gives access to your library.")
+                Text("To remove an account you created, sign in and choose Delete my account. Your online library is deleted with it. Backups may retain data until replaced. Local files stay on your device.")
+                Link("Delete my account on dragos.games", destination: BookSyncWebsite.account)
+            }
             Section("Usage reporting and diagnostics") {
                 Text("Optional usage reporting sends a random installation identifier, app and device details and aggregate settings and counts to dragos.games. Reports exclude titles and reading text. The server expires inactive installation records and old activity after 400 days. Turn reporting off in Advanced to stop sending and clear the local identifier.")
                 Text("Diagnostics stay on your device unless you share them. Seiun does not use advertising or cross-app tracking.")
+            }
+            Section {
+                Link("Full privacy policy", destination: URL(string: "https://dragos.games/sui-manga/privacy")!)
             }
             Section("Privacy contact") {
                 Text("Email ristachedragos@gmail.com for privacy questions or to request deletion of hosted data. Leave tokens and API keys out of the message.")

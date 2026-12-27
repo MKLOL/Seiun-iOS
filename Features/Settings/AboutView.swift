@@ -42,6 +42,13 @@ struct AboutView: View {
                 }
             }
 
+            Section("Credits") {
+                Text("Thanks to Manh-Hao Steffen Pham (Manhhao), the original author of Hoshi Reader.")
+                    .accessibilityIdentifier("credits-hoshi")
+                Text(verbatim: "Thanks to Ioana-Maria Tamas for the drawing in the test video and app. Test video and test manga made by Dragos Ristache. Audio by @voiceover_miho on fiverr.")
+                    .accessibilityIdentifier("credits-samples")
+            }
+
             Section("License") {
                 LicenseRow(
                     name: "Seiun",

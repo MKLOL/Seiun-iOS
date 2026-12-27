@@ -113,11 +113,16 @@ Seiun needs an iPhone or iPad with iOS 18 or later. It is not on the App Store. 
 4. To save words, open **Settings → Anki** and connect AnkiMobile. For the word's sound, add an audio
    source in **Settings → Advanced → Audio** and put `{audio}` in a field of its own.
 
-Two more things are optional, both under **Settings → About → Private access**:
+Two more features are optional in Settings.
 
-- **Translation provider:** enter your own API key for OpenAI, Anthropic, Google, DeepSeek, Qwen or Kimi
+- Under **About → Private access → Translation provider**, enter your own API key for OpenAI, Anthropic, Google, DeepSeek, Qwen or Kimi
   to translate manga text and images. Seiun asks for your permission before it sends anything.
-- **Private library:** with an access token for a Book Sync library, your books, reading positions,
+- **Book Sync** links to [account creation and deletion](https://dragos.games/book-sync?tab=sync).
+  Accounts you create include 500 MB. Sign in on the site, copy your library token and paste it
+  into Seiun. Keep it private. Generating a replacement invalidates the old token on every device.
+  Choose **Disconnect this device** to stop syncing here. To delete the account and library,
+  sign in on the site, check your username and choose **Delete my account**.
+  With an access token for a Book Sync library, your books, reading positions,
   statistics and settings stay the same on all your devices, including Android. You can also upload
   videos, back up recordings and, if the library offers them, listen to podcast lessons.
 

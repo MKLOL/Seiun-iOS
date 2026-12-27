@@ -132,9 +132,18 @@ nonisolated struct VideoProgressJournal: Codable {
                     try library.mergeProgress(latest, id: movie, account: account)
                     if waitForUpload { try await upload(library, id: movie, config: config) }
                     else { flush(library, id: movie) }
-                } catch { failed = true }
+                } catch {
+                    // A bad record affects one movie. A revoked token or a lost
+                    // connection affects the whole queue, including pending writes.
+                    if httpSyncIsCutOff(error) { throw error }
+                    failed = true
+                }
             }
-        } catch { failed = true }
+        } catch {
+            if Task.isCancelled || self.config != config { return [] }
+            HttpSyncSettingsStore.shared.rejectIfUnauthorized((error as? HttpSyncError)?.statusCode, for: config)
+            failed = true
+        }
         return failed ? ["Could not sync video playback positions."] : []
     }
 

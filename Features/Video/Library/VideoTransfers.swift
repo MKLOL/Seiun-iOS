@@ -256,8 +256,13 @@ import ViewerCore
                     await library.progressSync.refresh(library, id: job.movieID)
                 }
             } catch {
-                if current() { failures[job.movieID] = message(error, config) }
-                else if connection() != config { connect(library) }
+                if current() {
+                    if case .upload = job.action, let explanation = Self.uploadStorageIssue(error) {
+                        failures[job.movieID] = explanation
+                    } else {
+                        failures[job.movieID] = message(error, config)
+                    }
+                } else if connection() != config { connect(library) }
             }
             guard jobs.first?.id == job.id else { return }
             jobs.removeFirst()
@@ -265,6 +270,11 @@ import ViewerCore
             try? persist(library)
             startNext(library)
         }
+    }
+
+    static func uploadStorageIssue(_ error: Error) -> String? {
+        guard (error as? HttpSyncError)?.statusCode == 507 else { return nil }
+        return "Book Sync is out of space. Completed parts still use storage. Free space on dragos.games and upload again to resume, or remove unused parts in the KV store tab."
     }
 
     private func message(_ error: Error, _ config: HttpSyncConfig) -> String {

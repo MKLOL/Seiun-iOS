@@ -7,6 +7,10 @@
 //
 import SwiftUI
 
+enum BookSyncWebsite {
+    static let account = URL(string: "https://dragos.games/book-sync?tab=sync")!
+}
+
 struct HttpSyncSettingsView: View {
     @State private var store = HttpSyncSettingsStore.shared
     @State private var manager = HttpSyncManager.shared
@@ -49,6 +53,24 @@ struct HttpSyncSettingsView: View {
                     .disabled(tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connectionTask != nil)
                 } footer: {
                     Text("Connect to the private library on dragos.games. Books, reading activity, preferences and translation history, including saved image crops, can sync with other devices using this token.")
+                }
+            }
+            Section {
+                if !store.isConfigured {
+                    Link("Create an account or get a token", destination: BookSyncWebsite.account)
+                        .accessibilityIdentifier("book-sync-account")
+                }
+                Link("Manage or delete account", destination: BookSyncWebsite.account)
+                    .accessibilityIdentifier("book-sync-delete")
+            } header: {
+                Text("Book Sync account")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !store.isConfigured {
+                        Text("New accounts include 500 MB. Sign in on dragos.games and paste your token above. Anyone with the token can access your library.")
+                    }
+                    Text("Disconnecting leaves your library online. To delete an account you created, sign in on the website, check the username and choose Delete my account.")
+                        .accessibilityIdentifier("book-sync-deletion-info")
                 }
             }
             if let accessError { Text(accessError).foregroundStyle(.red) }

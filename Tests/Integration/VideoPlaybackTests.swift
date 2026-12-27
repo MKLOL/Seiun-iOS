@@ -1038,6 +1038,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(VideoShowGroup.group([film, tenth, ninth]).map(\.id), ["harbour", ""])
     }
 
+    @MainActor func testBookSyncExplainsPartialUploadsOnlyOnStorageFailure() throws {
+        let problem = try XCTUnwrap(VideoTransfers.uploadStorageIssue(HttpSyncError("full", statusCode: 507)))
+        XCTAssertTrue(problem.contains("resume"))
+        XCTAssertTrue(problem.contains("KV store"))
+        XCTAssertNil(VideoTransfers.uploadStorageIssue(HttpSyncError("revoked", statusCode: 401)))
+        XCTAssertNil(VideoTransfers.uploadStorageIssue(URLError(.timedOut)))
+    }
+
     @MainActor func testBookSyncUploadOfASingleEpisodeSuggestsTheKnownShowAndNeverGuessesStandalone() throws {
         defer { VideoNames.learn([BookSyncVideo](), from: .bookSync); VideoNames.learn([LocalMovie](), from: .device) }
         let movie = LocalMovie(id: ContentHash.text("copy"), title: "Harbour 12", bookmark: Data(), addedAt: Date())
@@ -1239,7 +1247,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let cloud = MemoryVideoKV(), account = UUID().uuidString
         let store = BookSyncVideoStore(transport: cloud, account: account)
         var rows = [String: String]()
-        let entries = (1...250).map { catalogueEntry("日本語 \"E\($0)\"", show: "日本語", season: 1, episode: $0) }
+        let entries = (1...250).map { (number: Int) in catalogueEntry("日本語 \"E\(number)\"", show: "日本語", season: 1, episode: number) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         for item in entries {
@@ -1827,6 +1835,8 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     private(set) var readKeys = [String]()
     var readCount: Int { readKeys.count }
     private var brokenReads = Set<String>()
+    private var revoked = false
+    func revokeAccess() { revoked = true }
     private var sizes = [String: Int]()
     func failRead(_ key: String) { brokenReads.insert(key) }
     func recoverReads() { brokenReads.removeAll() }
@@ -1855,6 +1865,7 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     }
     func get(key: String) async throws -> HttpSyncKvFetched? {
         readKeys.append(key)
+        if revoked { throw HttpSyncError("Unauthorized", statusCode: 401) }
         if brokenReads.contains(key) { throw URLError(.badServerResponse) }
         return bodies[key].map { .init(body: $0, contentType: "", lastModified: "", etag: "sha256:" + ContentHash.data($0)) }
     }
@@ -1926,6 +1937,25 @@ nonisolated final class VideoPositionSyncTests: XCTestCase {
     }
     private func seed(_ kv: MemoryVideoKV, _ writer: Character, _ point: VideoProgress) async throws {
         _ = try await kv.put(key: key(writer), contentType: "application/json", body: JSONEncoder().encode(point))
+    }
+
+    @MainActor func testRevokedAccessStopsVideoProgressReadsForEveryMovie() async throws {
+        let account = Account(), kv = MemoryVideoKV(), root = try folder()
+        let other = String(repeating: "b", count: 64)
+        try Data().write(to: root.appendingPathComponent("Media/\(other).mkv"))
+        let library = make(root, account, kv)
+        let config = try XCTUnwrap(account.current)
+        XCTAssertEqual(library.movies.count, 2)
+        let point = VideoProgress(positionMs: 5000, durationMs: 10000, updatedAtMs: 1000)
+        for movie in [id, other] {
+            let path = VideoProgress.prefix + movie + "/" + String(repeating: "c", count: 32) + ".json"
+            _ = try await kv.put(key: path, contentType: "application/json", body: JSONEncoder().encode(point))
+        }
+        await kv.revokeAccess()
+        let failures = await library.progressSync.reconcile(library, config: config)
+        let reads = await kv.readCount
+        XCTAssertFalse(failures.isEmpty)
+        XCTAssertEqual(reads, 1)
     }
 
     @MainActor func testFirstOpenUsesNewestValidRemoteWithoutEchoAndCachesIt() async throws {

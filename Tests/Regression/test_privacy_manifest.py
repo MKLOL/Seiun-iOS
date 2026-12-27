@@ -13,7 +13,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
             policy = plistlib.load(stream)
         categories = {row["NSPrivacyCollectedDataType"]: row for row in policy["NSPrivacyCollectedDataTypes"]}
         flows = {
-            "AppFunctionality": ["UserID", "DeviceID", "OtherUserContent", "AudioData", "PhotosorVideos",
+            "AppFunctionality": ["EmailAddress", "UserID", "DeviceID", "OtherUserContent", "AudioData", "PhotosorVideos",
                                  "SearchHistory", "ProductInteraction", "OtherUsageData"],
             "Analytics": ["DeviceID", "ProductInteraction", "OtherUsageData", "OtherDiagnosticData"],
         }
@@ -66,3 +66,19 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         self.assertNotIn("onLongPressGesture", about, "Keep Private access as a visible row without hidden Version gestures.")
         for package in ("Textual", "swiftui-math", "swift-concurrency-extras", "VLCKit"):
             self.assertIn(package, about, f"{package} attribution missing from AboutView.swift")
+
+    def test_credits_acknowledge_the_original_reader_and_the_sample_creators(self):
+        about = (ROOT / "Features/Settings/AboutView.swift").read_text()
+        self.assertIn('Section("Credits")', about)
+        self.assertIn("Thanks to Manh-Hao Steffen Pham", about)
+        self.assertIn("Thanks to Ioana-Maria Tamas for the drawing in the test video and app. "
+                      "Test video and test manga made by Dragos Ristache. Audio by @voiceover_miho on fiverr.", about)
+
+    def test_account_management_is_available_without_a_working_library_token(self):
+        settings = (ROOT / "Features/HttpSync/HttpSyncSettingsView.swift").read_text()
+        privacy = (ROOT / "Features/Settings/FirstLaunchSetupView.swift").read_text()
+        self.assertIn("https://dragos.games/book-sync?tab=sync", settings)
+        self.assertIn("Delete my account", settings)
+        self.assertIn("500 MB", settings)
+        self.assertIn("Delete my account", privacy)
+        self.assertIn("https://dragos.games/sui-manga/privacy", privacy)
