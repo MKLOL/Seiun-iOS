@@ -60,7 +60,8 @@ def call(base: str, method: str, path: str, body: bytes | None = None, content_t
         with urllib.request.urlopen(request, timeout=10) as response:
             return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as error:
-        return error.code, dict(error.headers), error.read()
+        with error:
+            return error.code, dict(error.headers), error.read()
 
 
 def call_json(base: str, method: str, path: str, payload: dict | None = None, token: str | None = TOKEN):
