@@ -17,6 +17,7 @@ struct DictionarySearchView: View {
     /// Identifies the page that shows the current results. A page loads its HTML once, so it
     /// must be replaced in the same update that sets its content, never before the lookup.
     @State private var resultsPage = 0
+    @State private var renderedSettings: ResultSettings?
     @State private var content: String = ""
     @State private var dictionaryStyles: [String: String] = [:]
     @State private var lookupEntries: [[String: Any]] = []
@@ -142,6 +143,7 @@ struct DictionarySearchView: View {
             searchFocused = true
         }
         .onDisappear { closePopups() }
+        .onChange(of: resultSettings) { _, settings in refreshResultIfNeeded(settings) }
         // A dictionary was installed or turned on: the word may be in it.
         .onChange(of: DictionaryManager.shared.canLookUpWords) { _, ready in
             if ready, content.isEmpty, !lastQuery.isEmpty { Task { await runLookup() } }
@@ -154,6 +156,7 @@ struct DictionarySearchView: View {
             }
         }
         .onAppear {
+            refreshResultIfNeeded(resultSettings)
             if !didInitialQuery && !initialQuery.isEmpty {
                 query = initialQuery
                 Task { await runLookup() }
@@ -222,13 +225,15 @@ struct DictionarySearchView: View {
             return
         }
         
-        constructHtml(results: results, styles: snapshot.styles)
+        dictionaryStyles = snapshot.styles
+        lookupEntries = results.map { PopupView.entryDict(from: $0) }
         lastQuery = trimmed
-        resultsPage += 1
+        renderResult(resultSettings, refreshing: false)
     }
     
     private func showNothing(for query: String) {
         content = ""
+        renderedSettings = nil
         lookupEntries = []
         dictionaryStyles = [:]
         lastQuery = query
@@ -301,17 +306,44 @@ struct DictionarySearchView: View {
         }
     }
     
-    private func constructHtml(results: [LookupResult], styles: [String: String]) {
-        dictionaryStyles = styles
+    /// The web view reads these options only when it loads. Include the destination even if
+    /// the buttons look identical, since a checkmark belongs to the previous destination.
+    private struct ResultSettings: Equatable {
+        let deck, noteType, endpoint: String?
+        let duplicateScope: DuplicateScope?
+        let checkAllModels: Bool
+        let fieldMappings: [String: String]
+        let canMine, useAnkiConnect, needsAudio, allowDupes, embedMedia, compactGlossaries: Bool
+        let audioSources: [String]
+        let audioEnableAutoplay: Bool
+        let audioPlaybackMode: String
+    }
 
-        // Reuse the shared entry builder so the inline `[String: Any]` literals (which were large
-        // enough to risk type-checker timeouts) live in one already-fast place.
-        lookupEntries = results.map { PopupView.entryDict(from: $0) }
-        
+    private var resultSettings: ResultSettings {
+        let anki = AnkiManager.shared
+        let connection = anki.useAnkiConnect ? anki.ankiConnectConfig : nil
+        return ResultSettings(
+            deck: anki.selectedDeck, noteType: anki.selectedNoteType, endpoint: connection?.url,
+            duplicateScope: connection?.duplicateScope, checkAllModels: connection?.checkAllModels ?? false,
+            fieldMappings: anki.fieldMappings, canMine: anki.canAddNotes, useAnkiConnect: anki.useAnkiConnect,
+            needsAudio: anki.needsAudio, allowDupes: anki.allowDupes, embedMedia: anki.embedMedia,
+            compactGlossaries: anki.compactGlossaries, audioSources: userConfig.enabledAudioSources,
+            audioEnableAutoplay: userConfig.audioEnableAutoplay, audioPlaybackMode: userConfig.audioPlaybackMode.rawValue
+        )
+    }
+
+    private func refreshResultIfNeeded(_ settings: ResultSettings) {
+        guard !lookupEntries.isEmpty, settings != renderedSettings else { return }
+        if !popups.isEmpty { closePopups() }
+        // Preserve the submitted word even if the search field contains a newer, unsent edit.
+        renderResult(settings, refreshing: true)
+    }
+
+    private func renderResult(_ settings: ResultSettings, refreshing: Bool) {
         let collapsedDictionaries = userConfig.collapseMode == .custom
         ? ((try? JSONEncoder().encode(DictionaryManager.shared.collapsedDictionaries))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[]") : "[]"
-        let audioSources = (try? JSONEncoder().encode(userConfig.enabledAudioSources))
+        let audioSources = (try? JSONEncoder().encode(settings.audioSources))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let customCSS = (try? JSONSerialization.data(withJSONObject: userConfig.customCSS, options: .fragmentsAllowed))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
@@ -320,7 +352,6 @@ struct DictionarySearchView: View {
         // type-checks trivially. Mixed Bool/String/enum interpolations inside one big literal are
         // exactly the kind of expression that can trip "unable to type-check in reasonable time" and
         // cascade into spurious CHoshiDicts `String(...)` interop errors elsewhere in the file.
-        let anki = AnkiManager.shared
         let collapseMode: String = userConfig.collapseMode.rawValue
         let expandFirstDictionary: Bool = userConfig.expandFirstDictionary
         let compactGlossaries: Bool = userConfig.compactGlossaries
@@ -328,15 +359,6 @@ struct DictionarySearchView: View {
         let harmonicFrequency: Bool = userConfig.harmonicFrequency
         let deduplicatePitchAccents: Bool = userConfig.deduplicatePitchAccents
         let compactPitchAccents: Bool = userConfig.compactPitchAccents
-        let audioEnableAutoplay: Bool = userConfig.audioEnableAutoplay
-        let audioPlaybackMode: String = userConfig.audioPlaybackMode.rawValue
-        let needsAudio: Bool = anki.needsAudio
-        let allowDupes: Bool = anki.allowDupes
-        let canMine: Bool = anki.canAddNotes
-        let useAnkiConnect: Bool = anki.useAnkiConnect
-        let embedMedia: Bool = anki.embedMedia
-        let compactGlossariesAnki: Bool = anki.compactGlossaries
-
         content = """
         <style>.overlay { padding-bottom: 90px; }</style>
         <script>
@@ -348,20 +370,23 @@ struct DictionarySearchView: View {
             window.harmonicFrequency = \(harmonicFrequency);
             window.deduplicatePitchAccents = \(deduplicatePitchAccents);
             window.compactPitchAccents = \(compactPitchAccents);
+            window.refreshingResult = \(refreshing);
             window.audioSources = \(audioSources);
-            window.audioEnableAutoplay = \(audioEnableAutoplay);
-            window.audioPlaybackMode = "\(audioPlaybackMode)";
-            window.needsAudio = \(needsAudio);
-            window.allowDupes = \(allowDupes);
-            window.canMine = \(canMine);
-            window.useAnkiConnect = \(useAnkiConnect);
-            window.embedMedia = \(embedMedia);
-            window.compactGlossariesAnki = \(compactGlossariesAnki);
+            window.audioEnableAutoplay = \(settings.audioEnableAutoplay);
+            window.audioPlaybackMode = "\(settings.audioPlaybackMode)";
+            window.needsAudio = \(settings.needsAudio);
+            window.allowDupes = \(settings.allowDupes);
+            window.canMine = \(settings.canMine);
+            window.useAnkiConnect = \(settings.useAnkiConnect);
+            window.embedMedia = \(settings.embedMedia);
+            window.compactGlossariesAnki = \(settings.compactGlossaries);
             window.customCSS = \(customCSS);
         </script>
         <div style="height: 50px;"></div>
         <div id="entries-container" style="min-height: 100vh;"></div>
         """
+        renderedSettings = settings
+        resultsPage += 1
     }
 }
 

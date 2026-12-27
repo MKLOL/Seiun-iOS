@@ -318,7 +318,12 @@ struct PopupWebView: UIViewRepresentable {
                 return (["added": card.added, "pending": card.status == .pending, "lacksAudio": card.lacksAudio], nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
-                if localAnkiDuplicateChecks { return (AnkiManager.shared.savedWords.contains(word), nil) }
+                if localAnkiDuplicateChecks {
+                    // Imported words and past saves don't establish a duplicate in the current
+                    // AnkiConnect profile, deck or model. Let Anki check on the explicit Add.
+                    let anki = AnkiManager.shared
+                    return (!anki.useAnkiConnect && anki.savedWords.contains(word), nil)
+                }
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)
             }
             if message.name == "lookupRedirect", let query = message.body as? String {

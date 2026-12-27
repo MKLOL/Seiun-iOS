@@ -488,8 +488,9 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(shown()).isEnabled, false, "its place and choice were kept too")
     }
 
-    /// A reader who searches first and gets a dictionary then was still told that nothing was found.
-    @MainActor func testASearchThatFoundNothingIsRepeatedOnceADictionaryIsThere() async throws {
+    @MainActor private func withSearchPage(
+        settings: UserConfig, check: @MainActor (UIWindow, @MainActor () throws -> Void) async throws -> Void
+    ) async throws {
         let fm = FileManager.default, manager = DictionaryManager.shared
         let root = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries"), config = root.appendingPathComponent("config.json")
         let previous = try? Data(contentsOf: config)
@@ -509,30 +510,102 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let before = scene.windows.first(where: \.isKeyWindow), window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: NavigationStack { DictionarySearchView(initialQuery: "猫", initialAutofocus: false) }.environment(UserConfig()))
+        window.rootViewController = UIHostingController(rootView: NavigationStack { DictionarySearchView(initialQuery: "猫", initialAutofocus: false) }.environment(settings))
         window.makeKeyAndVisible()
         defer { window.isHidden = true; before?.makeKeyAndVisible() }
-        func pages(in view: UIView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(pages(in:)) }
-        func shows(_ word: String) async -> Bool {
-            for page in pages(in: window) where (try? await page.evaluateJavaScript("document.body.innerText.includes('\(word)')")) as? Bool == true { return true }
-            return false
+        try await check(window) {
+            try fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: staging.appendingPathComponent(title), to: installed)
+            // As the import does once the files are in place.
+            manager.loadDictionaries()
+            manager.rebuildLookupQuery()
+            XCTAssertTrue(manager.canLookUpWords)
         }
-        try await Task.sleep(for: .seconds(1))
-        let early = await shows("cat")
-        XCTAssertFalse(early)
+    }
 
-        try fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: staging.appendingPathComponent(title), to: installed)
-        // As the import does once the files are in place.
-        manager.loadDictionaries()
-        manager.rebuildLookupQuery()
-        XCTAssertTrue(manager.canLookUpWords)
-        var found = false
-        for _ in 0..<100 where !found {
-            try await Task.sleep(for: .milliseconds(100))
-            found = await shows("cat")
+    /// A reader who searches first and gets a dictionary then was still told that nothing was found.
+    @MainActor func testASearchThatFoundNothingIsRepeatedOnceADictionaryIsThere() async throws {
+        try await withSearchPage(settings: UserConfig()) { window, install in
+            @MainActor func pages(in view: UIView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(pages(in:)) }
+            @MainActor func shows(_ word: String) async -> Bool {
+                for page in pages(in: window) where (try? await page.evaluateJavaScript("document.body.innerText.includes('\(word)')")) as? Bool == true { return true }
+                return false
+            }
+            try await Task.sleep(for: .seconds(1))
+            let early = await shows("cat")
+            XCTAssertFalse(early)
+
+            try install()
+            var found = false
+            for _ in 0..<100 where !found {
+                try await Task.sleep(for: .milliseconds(100))
+                found = await shows("cat")
+            }
+            XCTAssertTrue(found, "the search was not repeated")
         }
-        XCTAssertTrue(found, "the search was not repeated")
+    }
+
+    @MainActor func testDictionaryRefreshesAnkiAndAudioForTheVisibleResult() async throws {
+        let anki = AnkiManager.shared, settings = UserConfig()
+        let mode = anki.useAnkiConnect, reachable = anki.isAnkiConnectReachable
+        let deck = anki.selectedDeck, type = anki.selectedNoteType, models = anki.availableNoteTypes
+        let mappings = anki.fieldMappings, words = anki.savedWords, dupes = anki.allowDupes
+        let sources = settings.audioSources, autoplay = settings.audioEnableAutoplay
+        defer {
+            anki.useAnkiConnect = mode
+            anki.isAnkiConnectReachable = reachable
+            anki.selectedDeck = deck
+            anki.selectedNoteType = type
+            anki.availableNoteTypes = models
+            anki.fieldMappings = mappings
+            anki.savedWords = words
+            anki.allowDupes = dupes
+            settings.audioSources = sources
+            settings.audioEnableAutoplay = autoplay
+        }
+        anki.useAnkiConnect = false
+        anki.selectedDeck = nil
+        anki.selectedNoteType = "Basic"
+        anki.availableNoteTypes = [.init(name: "Basic", fields: ["Front", "Back"])]
+        anki.fieldMappings = ["Front": "{expression}"]
+        anki.savedWords = ["猫"]
+        anki.allowDupes = false
+        settings.audioSources = []
+        settings.audioEnableAutoplay = false
+
+        try await withSearchPage(settings: settings) { window, install in
+            try install()
+            @MainActor func page(_ view: UIView) -> WKWebView? {
+                if let web = view as? WKWebView { return web }
+                return view.subviews.lazy.compactMap { page($0) }.first
+            }
+            @MainActor func expect(_ condition: String, line: UInt = #line) async throws {
+                let script = """
+                (() => {
+                    const mine = document.querySelector('.mine-button'), audio = document.querySelector('.audio-button');
+                    return document.body.innerText.includes('cat') && (\(condition));
+                })()
+                """
+                for _ in 0..<100 {
+                    if let web = page(window), (try? await web.evaluateJavaScript(script)) as? Bool == true { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail("Existing dictionary result did not reflect settings: \(condition)", line: line)
+            }
+            try await expect("!mine && !audio")
+            anki.selectedDeck = "Default"
+            try await expect("mine?.disabled && mine.classList.contains('duplicate')")
+            anki.useAnkiConnect = true
+            try await expect("window.useAnkiConnect && !mine")
+            anki.isAnkiConnectReachable = true
+            try await expect("window.useAnkiConnect && mine?.disabled === false && !window.needsAudio")
+            anki.fieldMappings["Back"] = "{audio}"
+            try await expect("window.needsAudio && !audio")
+            settings.audioSources = [UserConfig.localAudioSource]
+            try await expect("audio && mine?.disabled === false")
+            anki.selectedDeck = nil
+            try await expect("!mine && audio")
+        }
     }
 
     func testNativeUpdatePublishesCompletedDictionaryAndPreservesOldFilesOnFailure() throws {

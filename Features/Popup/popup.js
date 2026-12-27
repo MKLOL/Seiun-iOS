@@ -432,6 +432,8 @@ window.renderPopup = function() {
     const entries = window.lookupEntries;
     if (!entries?.length) return;
     const generation = ++renderGeneration;
+    // Redrawing a typed result after Settings should be silent. Redirects are new lookups.
+    const autoplay = window.audioEnableAutoplay && !(generation === 1 && window.refreshingResult);
 
     pendingSections = (function* () {
         for (const [idx, entry] of entries.entries()) {
@@ -442,7 +444,7 @@ window.renderPopup = function() {
             const entryDiv = el('div', { className: 'entry' });
             entryDiv.appendChild(createEntryHeader(entry, idx));
 
-            if (window.audioEnableAutoplay && window.audioSources?.length && idx === 0) {
+            if (autoplay && window.audioSources?.length && idx === 0) {
                 setTimeout(() => {
                     const audioButton = entryDiv.querySelector('.audio-button');
                     if (generation === renderGeneration && audioButton?.isConnected) {
