@@ -81,6 +81,8 @@ actor MokuroImportWorker {
 }
 
 nonisolated struct MokuroImporter {
+    enum Mode { case ordinary, welcome, recoverWelcome }
+
     /// Hidden folders in Books that hold a volume until it is complete.
     static let stagingPrefix = ".MokuroImport-"
     /// The `.mokuro` JSON file extension.
@@ -101,11 +103,11 @@ nonisolated struct MokuroImporter {
     /// Filesystem-only entry point. Resolve app storage on the caller's actor, then perform
     /// expensive archive/image work without touching the main-actor BookStorage caches.
     static func importBundle(from sourceURL: URL, booksDirectory: URL,
-                             bundledWelcome: Bool = false) throws -> BookMetadata {
+                             mode: Mode = .ordinary) throws -> BookMetadata {
         let staged = try StagedVolume(sourceURL)
         defer { staged.close() }
         guard let sidecar = staged.sidecar else { throw MokuroImportError.noMokuroFile }
-        return try staged.publish(sidecar: sidecar, books: booksDirectory, bundledWelcome: bundledWelcome)
+        return try staged.publish(sidecar: sidecar, books: booksDirectory, mode: mode)
     }
 
     /// Keep security-scoped access and a single extraction alive while the reader
@@ -145,7 +147,7 @@ nonisolated struct MokuroImporter {
         }
 
         func publish(sidecar: URL, books: URL,
-                     bundledWelcome: Bool = false) throws -> BookMetadata {
+                     mode: Mode = .ordinary) throws -> BookMetadata {
             let data: Data
             do { data = try Data(contentsOf: sidecar) }
             catch { throw MokuroImportError.unreadable(error) }
@@ -155,7 +157,7 @@ nonisolated struct MokuroImporter {
             let external = temporary && parent == source.deletingLastPathComponent()
             return try assembleBook(staging: root, sourceRoot: external ? root : parent, rawData: data,
                                     fallbackName: sidecar.deletingPathExtension().lastPathComponent,
-                                    booksDirectory: books, bundledWelcome: bundledWelcome)
+                                    booksDirectory: books, mode: mode)
         }
 
         func close() {
@@ -168,7 +170,7 @@ nonisolated struct MokuroImporter {
 
     fileprivate static func assembleBook(staging: URL, sourceRoot: URL, rawData: Data, fallbackName: String,
                                           booksDirectory: URL,
-                                          bundledWelcome: Bool = false) throws -> BookMetadata {
+                                          mode: Mode = .ordinary) throws -> BookMetadata {
         try Task.checkCancellation()
         let fileManager = FileManager.default
         // Decode a typed model for the reader and preserve unknown fields in the rewritten JSON.
@@ -218,6 +220,11 @@ nonisolated struct MokuroImporter {
             rewrittenPages[idx]["img_path"] = "\(imagesDir)/\(basename)"
         }
 
+        var rewrittenRoot = rootObject
+        rewrittenRoot["pages"] = rewrittenPages
+        let bundledWelcome = mode != .ordinary
+        var recovered: BookMetadata?
+
         // A higher-quality text layer deserves its own volume without overwriting
         // bookmarks, translations or the sync identity of the existing one. Check every
         // book, so an upgrade only creates one additional copy and a volume that sync
@@ -244,12 +251,23 @@ nonisolated struct MokuroImporter {
                 }
                 guard sameScans else { continue }
                 if bundledWelcome {
+                    guard existing.folder == candidate.lastPathComponent else { continue }
                     if WelcomeManga.matches(id: existing.id, root: candidate) { return existing }
+                    // A Books backup carries the flag but not the device's receipt. Only
+                    // adopt a copy whose scans AND complete text layer match our archive.
+                    // Prefer the current verified installation if it occurs later in the scan.
+                    if existing.isBundledSample == true, existing.id != WelcomeManga.registeredID,
+                       matchesWelcomeText(root: candidate, expected: rewrittenRoot) {
+                        recovered = existing
+                    }
                 } else if !existing.isLocalSample {
                     return existing
                 }
             }
         }
+        if let recovered { return recovered }
+        // A restore can race a deletion. Never create a volume from a recovery request.
+        guard mode != .recoverWelcome else { throw CocoaError(.fileReadNoSuchFile) }
         // A folder whose sync ID another book holds is taken as well: the two would share a
         // reading position, and deleting either would delete both.
         var folderName = safeTitle
@@ -278,8 +296,6 @@ nonisolated struct MokuroImporter {
             }
 
             // Write the rewritten, unknown-field-preserving mokuro.json.
-            var rewrittenRoot = rootObject
-            rewrittenRoot["pages"] = rewrittenPages
             let rewrittenData = try JSONSerialization.data(
                 withJSONObject: rewrittenRoot,
                 options: [.prettyPrinted]
@@ -327,6 +343,19 @@ nonisolated struct MokuroImporter {
             try? fileManager.removeItem(at: targetRoot)
             throw error
         }
+    }
+
+    private static func matchesWelcomeText(root: URL, expected: [String: Any]) -> Bool {
+        let url = root.appendingPathComponent(FileNames.mokuro)
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              info.isRegularFile == true, let size = info.fileSize, size < 4_000_000,
+              let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let actual = try? JSONSerialization.data(withJSONObject: json, options: .sortedKeys),
+              let bundled = try? JSONSerialization.data(withJSONObject: expected, options: .sortedKeys) else {
+            return false
+        }
+        return actual == bundled
     }
 
     private struct TextSource: Decodable {

@@ -122,6 +122,88 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
         XCTAssertNil(syncId(for: restored))
     }
 
+    @MainActor func testRestoredWelcomeReusesVerifiedPagesAndBookmarkWithoutAdoptingFilesCopies() async throws {
+        let defaults = UserDefaults.standard
+        let key = "seiun.welcomeManga.installation"
+        let prior = defaults.object(forKey: key)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.set(prior, forKey: key)
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let manga = try XCTUnwrap(NSDataAsset(name: "SeiunWelcome")?.data)
+        let glossary = try XCTUnwrap(NSDataAsset(name: "SeiunWelcomeGlossary")?.data)
+        let books = temp.appendingPathComponent("Books")
+        func install(recoverOnly: Bool = false) async throws -> BookMetadata {
+            try await TutorialManga.install(manga: manga, glossary: glossary, books: books,
+                                            dictionaries: temp.appendingPathComponent("Term"),
+                                            registerTutorial: true, recoverOnly: recoverOnly)
+        }
+        let sample = try await install()
+        let root = books.appendingPathComponent(try XCTUnwrap(sample.folder))
+        let bookmark = Bookmark(chapterIndex: 2, progress: 1, characterCount: 3, lastModified: nil)
+        try BookStorage.save(bookmark, inside: root, as: FileNames.bookmark)
+
+        // A process exit between folder publication and registration.
+        defaults.removeObject(forKey: key)
+        let resumed = try await install()
+        XCTAssertEqual(resumed.id, sample.id)
+        XCTAssertTrue(WelcomeManga.matches(id: sample.id, root: root))
+
+        // Restoring Books on a different device leaves that device's unrelated receipt.
+        WelcomeManga.register(id: UUID(), root: root)
+        let restored = try await install(recoverOnly: true)
+        XCTAssertEqual(restored.id, sample.id)
+        XCTAssertTrue(WelcomeManga.matches(id: sample.id, root: root))
+        XCTAssertEqual(BookStorage.loadBookmark(root: root), bookmark)
+        let skipped = await FirstLaunchSetup().addWelcomeIfNeeded(restoredIDs: [sample.id])
+        XCTAssertFalse(skipped)
+
+        // Neither a changed text layer nor a regular copy with identical scans may be adopted.
+        let archive = temp.appendingPathComponent("Seiun Welcome.cbz")
+        try manga.write(to: archive)
+        let ordinary = try await MokuroImportWorker.shared.importBundle(from: archive, booksDirectory: books)
+        let text = root.appendingPathComponent(FileNames.mokuro)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: text)) as? [String: Any])
+        json["extra"] = "changed"
+        try JSONSerialization.data(withJSONObject: json).write(to: text)
+        defaults.removeObject(forKey: key)
+        do {
+            _ = try await install(recoverOnly: true)
+            XCTFail("Only the unmodified, flagged sample may be recovered.")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        }
+        XCTAssertNil(WelcomeManga.registeredID)
+        XCTAssertNotNil(syncId(for: ordinary))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: books.path).count, 2)
+    }
+
+    @MainActor func testOlderTutorialReceiptsStayLocalAfterReplayWithoutClaimingUserBooks() throws {
+        try withSetup { defaults, root in
+            let old = UUID(), cat = UUID()
+            func receipt(_ id: UUID) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["id": id.uuidString, "digests": []] as [String: Any])
+            }
+            defaults.set(try receipt(old), forKey: "seiun.welcomeManga.installation")
+            defaults.set(try receipt(cat), forKey: "seiun.bookmarkCat.installation")
+            let images = root.appendingPathComponent(FileNames.mokuroImages)
+            try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: root.appendingPathComponent(FileNames.mokuro))
+            for index in 1...3 {
+                try Data([UInt8(index)]).write(to: images.appendingPathComponent("page-\(index).jpg"))
+            }
+            let current = UUID()
+            WelcomeManga.register(id: current, root: root, defaults: defaults)
+            XCTAssertTrue(WelcomeManga.matches(id: current, root: root, defaults: defaults))
+            XCTAssertFalse(WelcomeManga.matches(id: old, root: root, defaults: defaults))
+            XCTAssertTrue(WelcomeManga.isLocalSample(id: old, title: "Seiun Welcome", defaults: defaults))
+            XCTAssertTrue(WelcomeManga.isLocalSample(id: cat, title: "The Bookmark Cat", defaults: defaults))
+            XCTAssertFalse(WelcomeManga.isLocalSample(id: UUID(), title: "Seiun Welcome", defaults: defaults))
+            XCTAssertFalse(WelcomeManga.isLocalSample(id: UUID(), title: "The Bookmark Cat", defaults: defaults))
+        }
+    }
+
     @MainActor func testBundledTutorialImportsThreeSelectablePagesAndOfflineGlossary() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -41,7 +41,7 @@ nonisolated struct BookMetadata: Codable, Identifiable, Hashable, Sendable {
 
     // Earlier tutorial installs only recorded the UUID on this device.
     var isLocalSample: Bool {
-        isBundledSample == true || (title == "Seiun Welcome" && id == WelcomeManga.registeredID)
+        isBundledSample == true || WelcomeManga.isLocalSample(id: id, title: title)
     }
 
     init(id: UUID = UUID(), title: String?, cover: String?, folder: String?, lastAccess: Date,

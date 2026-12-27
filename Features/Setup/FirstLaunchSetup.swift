@@ -44,20 +44,23 @@ final class FirstLaunchSetup {
 
     /// Registration outlives the book, including copies deleted before automatic setup.
     /// Share the explicit install's lock, but never present a reader from this path.
-    func addWelcomeIfNeeded() async -> Bool {
-        guard !isBlockingPresentation, WelcomeManga.registeredID == nil else { return false }
-        return await openSample() != nil
+    func addWelcomeIfNeeded(restoredIDs: Set<UUID> = []) async -> Bool {
+        guard !isBlockingPresentation else { return false }
+        if let registered = WelcomeManga.registeredID {
+            guard !restoredIDs.isEmpty, !restoredIDs.contains(registered) else { return false }
+        }
+        return await openSample(recoverOnly: !restoredIDs.isEmpty) != nil
     }
 
-    func openSample() async -> BookMetadata? {
+    func openSample(recoverOnly: Bool = false) async -> BookMetadata? {
         guard !isOpening else { return nil }
         isOpening = true
         errorMessage = nil
         defer { isOpening = false }
         do {
-            return try await TutorialManga.install()
+            return try await TutorialManga.install(recoverOnly: recoverOnly)
         } catch {
-            errorMessage = error.localizedDescription
+            if !recoverOnly { errorMessage = error.localizedDescription }
             return nil
         }
     }
@@ -66,7 +69,7 @@ final class FirstLaunchSetup {
 @MainActor enum TutorialManga {
     nonisolated static let glossaryTitle = "Seiun Welcome Glossary"
 
-    static func install() async throws -> BookMetadata {
+    static func install(recoverOnly: Bool = false) async throws -> BookMetadata {
         guard let manga = NSDataAsset(name: "SeiunWelcome"),
               let glossary = NSDataAsset(name: "SeiunWelcomeGlossary") else {
             throw CocoaError(.fileNoSuchFile)
@@ -74,14 +77,14 @@ final class FirstLaunchSetup {
         let library = try BookStorage.getBooksDirectory()
         let dictionaries = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries/Term", isDirectory: true)
         let book = try await install(manga: manga.data, glossary: glossary.data, books: library,
-                                     dictionaries: dictionaries, registerTutorial: true)
+                                     dictionaries: dictionaries, registerTutorial: true, recoverOnly: recoverOnly)
         DictionaryManager.shared.loadDictionaries()
         DictionaryManager.shared.rebuildLookupQuery()
         return book
     }
 
     nonisolated static func install(manga: Data, glossary: Data, books: URL, dictionaries: URL,
-                                    registerTutorial: Bool = false) async throws -> BookMetadata {
+                                    registerTutorial: Bool = false, recoverOnly: Bool = false) async throws -> BookMetadata {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
@@ -96,8 +99,9 @@ final class FirstLaunchSetup {
         }
         // Publish and register last, so a failed glossary import can retry next time.
         if registerTutorial, NSDataAsset(name: "SeiunWelcome")?.data == manga {
-            return try await MokuroImportWorker.shared.installWelcomeManga(from: comic, books: books)
+            return try await MokuroImportWorker.shared.installWelcomeManga(from: comic, books: books, recoverOnly: recoverOnly)
         }
+        guard !recoverOnly else { throw CocoaError(.fileReadCorruptFile) }
         return try await MokuroImportWorker.shared.importBundle(from: comic, booksDirectory: books)
     }
 }
@@ -105,9 +109,10 @@ final class FirstLaunchSetup {
 private extension MokuroImportWorker {
     // A copy imported through Files stays an ordinary book, even if every image matches.
     // Replays reuse the verified tutorial, or install it alongside that copy.
-    func installWelcomeManga(from url: URL, books: URL) throws -> BookMetadata {
+    func installWelcomeManga(from url: URL, books: URL, recoverOnly: Bool) throws -> BookMetadata {
         try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        let book = try MokuroImporter.importBundle(from: url, booksDirectory: books, bundledWelcome: true)
+        let book = try MokuroImporter.importBundle(from: url, booksDirectory: books,
+                                                  mode: recoverOnly ? .recoverWelcome : .welcome)
         if let folder = book.folder, book.id != WelcomeManga.registeredID {
             WelcomeManga.register(id: book.id, root: books.appendingPathComponent(folder))
         }
@@ -133,6 +138,26 @@ nonisolated enum WelcomeManga {
     private struct Installation: Codable {
         let id: UUID
         let digests: [Data]
+        // Before the on-disk flag, only this device knew which book was local.
+        // Keep that first ID when a replay or Books restore changes the current one.
+        let originalID: UUID?
+    }
+
+    private static func receipt(_ defaults: UserDefaults, key: String) -> Installation? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(Installation.self, from: data)
+    }
+
+    static func isLocalSample(id: UUID, title: String?, defaults: UserDefaults = .standard) -> Bool {
+        switch title {
+        case "Seiun Welcome":
+            guard let saved = receipt(defaults, key: key) else { return false }
+            return id == saved.id || id == saved.originalID
+        case "The Bookmark Cat":
+            return id == receipt(defaults, key: "seiun.bookmarkCat.installation")?.id
+        default:
+            return false
+        }
     }
 
     /// Keep the identity on this device, outside the book and any imported JSON. Only the
@@ -150,19 +175,19 @@ nonisolated enum WelcomeManga {
     }
 
     static func register(id: UUID, root: URL, defaults: UserDefaults = .standard) {
+        let previous = receipt(defaults, key: key)
         guard let digests = digests(root: root),
-              let data = try? JSONEncoder().encode(Installation(id: id, digests: digests)) else { return }
+              let data = try? JSONEncoder().encode(Installation(id: id, digests: digests,
+                                                               originalID: previous?.originalID ?? previous?.id ?? id)) else { return }
         defaults.set(data, forKey: key)
     }
 
     static var registeredID: UUID? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return (try? JSONDecoder().decode(Installation.self, from: data))?.id
+        receipt(.standard, key: key)?.id
     }
 
     static func matches(id: UUID, root: URL, defaults: UserDefaults = .standard) -> Bool {
-        guard let data = defaults.data(forKey: key),
-              let recorded = try? JSONDecoder().decode(Installation.self, from: data),
+        guard let recorded = receipt(defaults, key: key),
               recorded.id == id else { return false }
         return digests(root: root) == recorded.digests
     }

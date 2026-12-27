@@ -38,6 +38,13 @@ struct BookshelfView: View {
     @Binding var pendingLookup: String?
     @Binding var pendingTab: Int?
     @Binding var pendingTutorialBook: BookMetadata?
+
+    // A Books restore replaces the library without changing the device's defaults.
+    // Ignore unrelated shelf changes and wait for the welcome sheet to dismiss.
+    private var welcomeSampleIDs: Set<UUID>? {
+        guard !FirstLaunchSetup.shared.isBlockingPresentation else { return nil }
+        return Set(viewModel.books.compactMap { $0.isBundledSample == true ? $0.id : nil })
+    }
     
     // An image-only archive suspends until the shelf can present its OCR prompt. Wait for
     // welcome and any sample reader to finish dismissing before starting an Open In request.
@@ -109,8 +116,9 @@ struct BookshelfView: View {
                     .onAppear {
                         viewModel.loadBooks()
                     }
-                    .task(id: FirstLaunchSetup.shared.isBlockingPresentation) {
-                        if await FirstLaunchSetup.shared.addWelcomeIfNeeded() {
+                    .task(id: welcomeSampleIDs) {
+                        if let ids = welcomeSampleIDs,
+                           await FirstLaunchSetup.shared.addWelcomeIfNeeded(restoredIDs: ids) {
                             viewModel.loadBooks()
                         }
                     }
