@@ -154,6 +154,41 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertTrue(reopened.ambiguousKeys(excluding: ["1"]).isEmpty, "an active server ID must remain usable")
     }
 
+    @MainActor func testPositionScanGetsFreshStampsAndBooksWithoutMapPayloads() async throws {
+        let (directory, book) = try fixture()
+        let root = directory.appendingPathComponent(try XCTUnwrap(book.folder))
+        let file = root.appendingPathComponent(FileNames.bookmark)
+        let codec = HttpSyncPayloadCodec(), digest = "sha256:" + String(repeating: "a", count: 64)
+        try save(1, book: book, directory: directory)
+        try codec.rememberPayloadSha(bookRoot: root, sha: digest)
+        codec.markPayloadContentDirty(bookRoot: root)
+
+        let maps = await HttpSyncLocalLibrary.scan(booksDirectory: directory)
+        let mapped = try XCTUnwrap(maps.books.first)
+        XCTAssertEqual(mapped.bookmark?.chapterIndex, 1)
+        XCTAssertEqual(mapped.payloadSha, digest)
+        XCTAssertTrue(mapped.payloadDirty)
+        XCTAssertNil(mapped.bookmarkModified)
+
+        // A bookmark replacement and a new book can arrive while the maps are exchanged.
+        try save(2, book: book, directory: directory)
+        let modified = Date(timeIntervalSince1970: 1_730_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        _ = try legacyVolume("New volume", page: 3, in: directory)
+        let positions = await HttpSyncLocalLibrary.scan(booksDirectory: directory, purpose: .positions)
+        XCTAssertEqual(positions.books.count, 2)
+        let scanned = try XCTUnwrap(positions.books.first { $0.metadata.syncId == "race" })
+        XCTAssertEqual(scanned.bookmarkModified, modified)
+        XCTAssertNil(scanned.bookmark)
+        XCTAssertNil(scanned.payloadSha)
+        XCTAssertFalse(scanned.payloadDirty)
+
+        try FileManager.default.removeItem(at: file)
+        let removed = await HttpSyncLocalLibrary.scan(booksDirectory: directory, purpose: .positions)
+        let remaining = try XCTUnwrap(removed.books.first { $0.metadata.syncId == "race" })
+        XCTAssertNil(remaining.bookmarkModified)
+    }
+
     @MainActor func testSaveDuringSuspendedScanStaysPendingUntilItsExactPageIsUploaded() async throws {
         let (directory, book) = try fixture(), gate = BookmarkRaceGate(), kv = BookmarkRaceKV()
         let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" }, scanLibrary: { directory in

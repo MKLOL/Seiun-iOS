@@ -45,7 +45,7 @@ final class HttpReadingPositionLane {
         var samples = Set<String>()
         if let directory = booksDirectory ?? (try? BookStorage.getBooksDirectory()) {
             // Read off the main thread: this runs on every five-second foreground poll.
-            let library = await HttpSyncLocalLibrary.scan(booksDirectory: directory, positions: store)
+            let library = await HttpSyncLocalLibrary.scan(booksDirectory: directory, positions: store, purpose: .positions)
             guard stillCurrent(), !Task.isCancelled else { return Outcome() }
             samples = library.retiredSampleIDs
             do { try store.quarantineCollisions(library.retired) }

@@ -28,7 +28,8 @@ struct HttpSyncLocalLibrary {
  struct Book { let metadata: BookMetadata; let root: URL?; let bookmarkModified: Date? }
  let books: [Book]
  var retired: Set<String> = []
- static func scan(booksDirectory: URL, positions: ReadingPositionRepository? = nil) async -> HttpSyncLocalLibrary { .init(books: []) }
+ enum Purpose { case maps, positions }
+ static func scan(booksDirectory: URL, positions: ReadingPositionRepository? = nil, purpose: Purpose = .maps) async -> HttpSyncLocalLibrary { .init(books: []) }
 }
 extension Sequence where Element == UInt8 { var lowercaseHex: String { map { String(format: "%02x", $0) }.joined() } }
 extension Notification.Name { static let httpSyncBookmarkApplied = Notification.Name("bookmark-applied") }

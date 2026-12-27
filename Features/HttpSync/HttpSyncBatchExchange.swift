@@ -11,10 +11,9 @@ import UIKit
 
 nonisolated let httpSyncMapPrefix = "sync/maps/"
 nonisolated let httpSyncBooksMapKey = "sync/maps/books.json"
-// Read-only migration key used by early development builds.
-/// The library's sync-relevant files, read off the main thread. The five-second foreground poll
-/// needs every book's metadata, bookmark, payload hash and dirty marker; reading those there
-/// made scrolling stall every poll in large libraries.
+
+/// Each pass reads current metadata off the main thread. Map reconciliation can change
+/// bookmarks before history runs, and imports or deletions can finish between passes.
 nonisolated struct HttpSyncLocalLibrary: Sendable {
     struct Book: Sendable {
         var metadata: BookMetadata
@@ -36,7 +35,10 @@ nonisolated struct HttpSyncLocalLibrary: Sendable {
         return ids.subtracting(books.compactMap { syncId(for: $0.metadata) })
     }
 
-    @concurrent static func scan(booksDirectory: URL, positions: ReadingPositionRepository? = nil) async -> HttpSyncLocalLibrary {
+    enum Purpose { case maps, positions }
+
+    @concurrent static func scan(booksDirectory: URL, positions: ReadingPositionRepository? = nil,
+                                 purpose: Purpose = .maps) async -> HttpSyncLocalLibrary {
         let decoder = JSONDecoder(), codec = HttpSyncPayloadCodec()
         let folders = (try? FileManager.default.contentsOfDirectory(
             at: booksDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
@@ -46,13 +48,20 @@ nonisolated struct HttpSyncLocalLibrary: Sendable {
                   let metadata = try? decoder.decode(BookMetadata.self, from: data) else { continue }
             let root = metadata.folder.map { booksDirectory.appendingPathComponent($0) }
             let bookmarkFile = root?.appendingPathComponent(FileNames.bookmark)
-            let bookmark = bookmarkFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? decoder.decode(Bookmark.self, from: $0) }
-            let bookmarkModified = bookmarkFile.flatMap {
-                (try? FileManager.default.attributesOfItem(atPath: $0.path(percentEncoded: false)))?[.modificationDate] as? Date
+            switch purpose {
+            case .maps:
+                let bookmark = bookmarkFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? decoder.decode(Bookmark.self, from: $0) }
+                books.append(Book(metadata: metadata, root: root, bookmark: bookmark, bookmarkModified: nil,
+                                  payloadSha: root.flatMap { codec.cachedPayloadSha(bookRoot: $0) },
+                                  payloadDirty: root.map { codec.hasPayloadContentDirty(bookRoot: $0) } ?? false))
+            case .positions:
+                // Only changed stamps cause the history lane to open a book's bookmark.
+                let modified = bookmarkFile.flatMap {
+                    (try? FileManager.default.attributesOfItem(atPath: $0.path(percentEncoded: false)))?[.modificationDate] as? Date
+                }
+                books.append(Book(metadata: metadata, root: root, bookmark: nil, bookmarkModified: modified,
+                                  payloadSha: nil, payloadDirty: false))
             }
-            books.append(Book(metadata: metadata, root: root, bookmark: bookmark, bookmarkModified: bookmarkModified,
-                              payloadSha: root.flatMap { codec.cachedPayloadSha(bookRoot: $0) },
-                              payloadDirty: root.map { codec.hasPayloadContentDirty(bookRoot: $0) } ?? false))
         }
         // A poll can run before or during the first shelf load. Read the marker
         // on the main actor *after* the files so a half-written split is recoverable.
