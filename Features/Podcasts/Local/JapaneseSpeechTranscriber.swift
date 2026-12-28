@@ -39,6 +39,13 @@ nonisolated protocol PodcastTranscribing: Sendable {
     /// True when no download is needed before the first transcription.
     func isModelInstalled() async -> Bool
     func transcribe(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription
+    func transcribeVideo(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription
+}
+
+extension PodcastTranscribing {
+    func transcribeVideo(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription {
+        try await transcribe(audio: audio, progress: progress)
+    }
 }
 
 /// SpeechAnalyzer's file initializer can fail at EOF on exact-length AAC exports on iOS 26.
@@ -49,8 +56,11 @@ actor SpeechFileInput {
     private let file: ExtAudioFileRef
     private let format: AVAudioFormat
     private var silence = SpeechSilence()
+    private var remainingFrames: Int64?
+    private let trackActivity: Bool
+    var audibleSeconds: Set<Int> { silence.audibleSeconds }
 
-    init(url: URL, format: AVAudioFormat) throws {
+    init(url: URL, format: AVAudioFormat, trackActivity: Bool = false) throws {
         var opened: ExtAudioFileRef?
         guard ExtAudioFileOpenURL(url as CFURL, &opened) == noErr, let opened else {
             throw SpeechTranscriptionError.unreadableAudio
@@ -63,13 +73,26 @@ actor SpeechFileInput {
         }
         self.file = opened
         self.format = format
+        self.trackActivity = trackActivity
     }
 
     isolated deinit { ExtAudioFileDispose(file) }
 
+    /// Seek in source frames. The buffer limit uses the recognizer's sample rate.
+    func select(_ window: Range<Double>, sourceRate: Double) throws {
+        let start = (window.lowerBound * sourceRate).rounded()
+        let length = ((window.upperBound - window.lowerBound) * format.sampleRate).rounded()
+        guard sourceRate.isFinite, sourceRate > 0, start >= 0, length > 0,
+              let firstFrame = Int64(exactly: start), let frameCount = Int64(exactly: length),
+              ExtAudioFileSeek(file, firstFrame) == noErr
+        else { throw SpeechTranscriptionError.unreadableAudio }
+        remainingFrames = frameCount
+    }
+
     func next() throws -> AnalyzerInput? {
         try Task.checkCancellation()
-        var frames: AVAudioFrameCount = 8192
+        var frames = AVAudioFrameCount(min(8192, remainingFrames ?? 8192))
+        guard frames > 0 else { return nil }
         guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
             throw SpeechTranscriptionError.unreadableAudio
         }
@@ -79,7 +102,8 @@ actor SpeechFileInput {
         }
         guard frames > 0 else { return nil }
         pcm.frameLength = frames
-        silence.observe(pcm)
+        if let remainingFrames { self.remainingFrames = remainingFrames - Int64(frames) }
+        silence.observe(pcm, trackActivity: trackActivity)
         return AnalyzerInput(buffer: pcm)
     }
 
@@ -94,8 +118,9 @@ nonisolated struct SpeechSilence {
     private var frames = 0
     private var lastSound = 0
     private var pauses: ArraySlice<Range<Double>> = []
+    private(set) var audibleSeconds = Set<Int>()
 
-    mutating func observe(_ buffer: AVAudioPCMBuffer) {
+    mutating func observe(_ buffer: AVAudioPCMBuffer, trackActivity: Bool = false) {
         let rate = buffer.format.sampleRate
         guard buffer.format.channelCount == 1, rate > 0 else { return }
         // A 10 ms window is quiet only when every sample is below about −50 dBFS.
@@ -112,6 +137,7 @@ nonisolated struct SpeechSilence {
                 audible = (offset..<end).contains { abs(floats[$0]) > 0.00316 }
             } else { return }
             guard audible else { continue }
+            if trackActivity { audibleSeconds.insert(Int(Double(frames + offset) / rate)) }
             if Double(frames + offset - lastSound) >= rate * 0.35 {
                 pauses.append(Double(lastSound) / rate ..< Double(frames + offset) / rate)
             }
@@ -154,7 +180,18 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
 
     func transcribe(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription {
         guard #available(iOS 26, *) else { throw SpeechTranscriptionError.unsupportedSystem }
-        return try await Self.run(audio: audio, progress: progress)
+        return try await Self.run(audio: audio, video: false, progress: progress).speech
+    }
+
+    @concurrent func transcribeVideo(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription {
+        guard #available(iOS 26, *) else { throw SpeechTranscriptionError.unsupportedSystem }
+        let initial = try await Self.run(audio: audio, video: true) { stage in
+            if case .transcribing(let fraction) = stage { progress(.transcribing(0.90 * fraction)) }
+            else { progress(stage) }
+        }
+        return try await VideoSpeechRefinement.refine(initial.speech, audible: initial.audible, progress: progress) { window in
+            try await Self.run(audio: audio, video: true, window: window, progress: { _ in }).speech.lines
+        }
     }
 
     @available(iOS 26, *)
@@ -171,22 +208,25 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
 
     /// Decoding and collecting an hour of speech must not occupy the main actor.
     @available(iOS 26, *)
-    @concurrent private static func run(audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws -> SpeechTranscription {
+    @concurrent private static func run(audio: URL, video: Bool, window: Range<Double>? = nil,
+                                         progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void) async throws
+        -> (speech: SpeechTranscription, audible: Set<Int>) {
         // The newer model is preferred; devices that cannot run it use the dictation model.
         if SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: japanese) {
-            return try await collect(transcriber(locale), audio: audio, progress: progress) { $0.text }
+            return try await collect(transcriber(locale), audio: audio, video: video, window: window, progress: progress) { $0.text }
         }
         if let locale = await DictationTranscriber.supportedLocale(equivalentTo: japanese) {
-            return try await collect(dictation(locale), audio: audio, progress: progress) { $0.text }
+            return try await collect(dictation(locale), audio: audio, video: video, window: window, progress: progress) { $0.text }
         }
         throw SpeechTranscriptionError.languageUnavailable
     }
 
     @available(iOS 26, *)
     private static func collect<Module: SpeechModule>(
-        _ module: Module, audio: URL, progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void,
+        _ module: Module, audio: URL, video: Bool, window: Range<Double>?,
+        progress: @escaping @Sendable (SpeechTranscriptionStage) -> Void,
         text: @escaping @Sendable (Module.Result) -> AttributedString
-    ) async throws -> SpeechTranscription {
+    ) async throws -> (speech: SpeechTranscription, audible: Set<Int>) {
         try await installModel(for: module, progress: progress)
         // Some simulators report an installed model with no usable audio format.
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
@@ -198,7 +238,8 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         let rate = file.fileFormat.sampleRate
         let duration = rate > 0 ? Double(file.length) / rate : 0
         progress(.transcribing(0))
-        let reader = try SpeechFileInput(url: audio, format: format)
+        let reader = try SpeechFileInput(url: audio, format: format, trackActivity: video && window == nil)
+        if let window { try await reader.select(window, sourceRate: rate) }
         let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { try await reader.next() })
         let analyzer = SpeechAnalyzer(inputSequence: input, modules: [module])
         var lines: [PodcastTranscriptLine] = []
@@ -208,7 +249,9 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
                 for try await result in module.results {
                     let pieces = tokens(in: text(result), fallback: result.range)
                     let pauses = await reader.pauses(through: result.range.end.seconds)
-                    for var line in SpeechLineSegmenter.lines(from: pieces, pauses: pauses) {
+                    let captions = video ? SpeechLineSegmenter.videoLines(from: pieces, pauses: pauses)
+                                         : SpeechLineSegmenter.lines(from: pieces, pauses: pauses)
+                    for var line in captions {
                         // Passages arrive in order; keep that true of the lines for the highlighter.
                         line.start = max(line.start, lines.last?.start ?? 0)
                         line.end = max(line.end, line.start)
@@ -230,7 +273,7 @@ nonisolated struct AppleJapaneseTranscriber: PodcastTranscribing {
         }
         try Task.checkCancellation()
         guard !lines.isEmpty else { throw SpeechTranscriptionError.noSpeech }
-        return SpeechTranscription(lines: lines, duration: max(duration, lines.last?.end ?? 0))
+        return (SpeechTranscription(lines: lines, duration: max(duration, lines.last?.end ?? 0)), await reader.audibleSeconds)
     }
 
     @available(iOS 26, *)

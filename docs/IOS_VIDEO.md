@@ -30,6 +30,9 @@ reader already has one.
   Declining leaves playback available. Choose **Generate Japanese subtitles** in Subtitle Settings
   to try later. First use can require a language model download. Native audio extraction falls
   back to VLC for containers such as MKV and WebM. Recognition makes a timed Japanese track.
+  New video captions break at pauses, punctuation and Japanese word boundaries when
+  timing allows. Seiun checks some gaps for missed speech before saving the track.
+  It leaves existing subtitles, the video's saved delay and podcast transcripts alone.
   Use **Prepare translations** for English or import a translated SRT separately.
 - Add a folder: every video in it is added, and a subtitle file with the same name as a video is
   attached to it.
@@ -343,6 +346,18 @@ at most 10 ms of shift, 30 ms of duration error and correlation of at least 0.85
 Use a new temporary directory for each run. Keep all video and audio outside Git.
 
 ### Measuring Japanese speech on an iPhone
+
+The first pass tracks which seconds contain sound. For gaps of 6–30 seconds
+between recognized lines, Seiun can retry the same local audio with up to six
+seconds of context on either side. It retries at most six gaps, processing at
+most 20% of the running time or three minutes of audio, whichever is shorter.
+Only non-overlapping lines inside the gap are eligible. A failed retry keeps
+the first result, and cancellation still stops the job.
+
+The generated SRT shifts lines up to 0.3 seconds later to compensate for early
+starts. Short replies, adjacent captions and the end of the recording constrain
+the shift. When evaluating a change, compare the same reference starts across
+both versions, since splitting a line can introduce an extra match.
 
 Use a paired iPhone with iOS 26 or later and local videos with one Japanese
 audio track. Remove embedded subtitles from the test copies first. Keep the

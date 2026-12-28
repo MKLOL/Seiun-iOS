@@ -22,7 +22,7 @@ import VLCKit
         let selection = Int(store.state(for: current).audioTrack.value)
         let audio = try await VideoSpeechAudio.prepare(current, root: store.root, folder: folder, selection: selection)
         try Task.checkCancellation()
-        let speech = try await transcriber.transcribe(audio: audio, progress: progress)
+        let speech = try await transcriber.transcribeVideo(audio: audio, progress: progress)
         let subtitles = folder.appendingPathComponent("Japanese.srt")
         try await Self.write(speech, to: subtitles)
         try Task.checkCancellation()

@@ -159,6 +159,125 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(SpeechLineSegmenter.lines(from: [TimedSpeechToken(text: "あ", start: .nan, end: 1)]).isEmpty)
     }
 
+    func testVideoSpeechBreaksAtCommaAndKeepsClosingMarksTogether() {
+        let first = "「明日の朝はいつもより早く起きて、"
+        let last = "遠くの町までみんなで一緒に出かけてみよう。」"
+        let tokens = Self.characters(first + last, from: 13)
+        XCTAssertEqual(SpeechLineSegmenter.lines(from: tokens).map(\.text), [first + last])
+        let video = SpeechLineSegmenter.videoLines(from: tokens)
+        XCTAssertEqual(video.map(\.text), [first, last])
+        XCTAssertEqual(video.first?.end, tokens[first.count - 1].end)
+        XCTAssertEqual(video.last?.start, tokens[first.count].start)
+    }
+
+    func testVideoSpeechSplitsSlowSpeechAtPauseWithoutSplittingTimedRuns() {
+        let tokens = [TimedSpeechToken(text: "今度の", start: 0, end: 1.1),
+                      TimedSpeechToken(text: "日曜日に", start: 1.1, end: 3.3),
+                      TimedSpeechToken(text: "みんなで", start: 3.8, end: 5.1),
+                      TimedSpeechToken(text: "会いましょう。", start: 5.1, end: 7.9)]
+        let video = SpeechLineSegmenter.videoLines(from: tokens)
+        XCTAssertEqual(video.map(\.text), ["今度の日曜日に", "みんなで会いましょう。"])
+        XCTAssertEqual(video.map(\.start), [0, 3.8])
+        XCTAssertEqual(video.map(\.end), [3.3, 7.9])
+        XCTAssertEqual(SpeechLineSegmenter.lines(from: tokens).count, 1)
+    }
+
+    func testVideoSpeechWrapsVeryLongRunsWithoutLosingTextOrLeavingTinyTails() {
+        for length in [36, 37, 38, 76, 91, 181] {
+            let text = String(repeating: "あ", count: length)
+            let tokens = Self.characters(text, from: 20)
+            let video = SpeechLineSegmenter.videoLines(from: tokens)
+            XCTAssertEqual(video.map(\.text).joined(), text)
+            XCTAssertTrue(video.allSatisfy { (6...36).contains($0.text.count) })
+            XCTAssertEqual(video.first?.start, tokens.first?.start)
+            XCTAssertEqual(video.last?.end, tokens.last?.end)
+            if length == 36 { XCTAssertEqual(video.count, 1) }
+        }
+    }
+
+    func testVideoSpeechBreakCannotOverlapAnEarlierLongRun() {
+        let tokens = [TimedSpeechToken(text: "今度の", start: 0, end: 4.5),
+                      TimedSpeechToken(text: "日曜日は、", start: 1, end: 3),
+                      TimedSpeechToken(text: "みんなで", start: 4, end: 5),
+                      TimedSpeechToken(text: "会いましょう。", start: 5, end: 8)]
+        let lines = SpeechLineSegmenter.videoLines(from: tokens)
+        XCTAssertEqual(lines.map(\.text).joined(), tokens.map(\.text).joined())
+        XCTAssertEqual(lines.map(\.start), [0, 5])
+        XCTAssertEqual(lines.map(\.end), [5, 8])
+    }
+
+    func testVideoSpeechDelayPreservesShortRepliesAndTheEndOfTheMovie() {
+        let original: [PodcastTranscriptLine] = [
+            .init(start: 0, end: 2, text: "最初です。"),
+            .init(start: 4, end: 6, text: "次です。"),
+            .init(start: 6, end: 6.3, text: "はい。"),
+            .init(start: 8, end: 10, text: "最後です。")
+        ]
+        let result = VideoSpeechRefinement.timed(original, duration: 10)
+        XCTAssertEqual(result.map(\.text), original.map(\.text))
+        XCTAssertEqual(result[0].start, 0.30, accuracy: 0.001)
+        XCTAssertEqual(result[1].end, result[2].start, accuracy: 0.001)
+        XCTAssertLessThan(result[2].start, original[2].end)
+        XCTAssertEqual(result.last, original.last)
+        for (before, after) in zip(original, result) {
+            XCTAssertEqual(before.end - before.start, after.end - after.start, accuracy: 0.001)
+        }
+    }
+
+    func testVideoSpeechOnlyRetriesBoundedAudibleGapsInTheMiddle() {
+        let lines = (0...30).map { index in
+            let start = Double(index) * 10
+            return PodcastTranscriptLine(start: start, end: start + 2, text: "字幕")
+        }
+        let speech = SpeechTranscription(lines: lines, duration: 320)
+        XCTAssertTrue(VideoSpeechRefinement.gaps(in: speech, audible: []).isEmpty)
+        XCTAssertTrue(VideoSpeechRefinement.gaps(in: speech, audible: [2, 5, 10]).isEmpty)
+        let busy = Set(0...320)
+        let gaps = VideoSpeechRefinement.gaps(in: speech, audible: busy)
+        XCTAssertFalse(gaps.isEmpty)
+        XCTAssertLessThanOrEqual(gaps.count, 6)
+        XCTAssertLessThanOrEqual(gaps.reduce(0.0) { $0 + $1.window.upperBound - $1.window.lowerBound }, 64)
+        let covered = SpeechTranscription(lines: [
+            .init(start: 2, end: 19, text: "続きます"), .init(start: 4, end: 5, text: "短い"),
+            .init(start: 21, end: 23, text: "次"), .init(start: 70, end: 74, text: "最後")
+        ], duration: 300)
+        XCTAssertTrue(VideoSpeechRefinement.gaps(in: covered, audible: busy).isEmpty)
+    }
+
+    func testVideoSpeechRecoveryRejectsDuplicateAndOverlappingContext() async throws {
+        let speech = SpeechTranscription(lines: [
+            .init(start: 8, end: 10, text: "おはよう。"), .init(start: 20, end: 22, text: "またね。")
+        ], duration: 140)
+        let result = try await VideoSpeechRefinement.refine(speech, audible: [12, 13], progress: { _ in }) { window in
+            XCTAssertEqual(window, 4..<26)
+            return [.init(start: 5, end: 7, text: "前と重なる"), .init(start: 7, end: 8, text: "おはよう！"),
+                    .init(start: 7, end: 8, text: "おはよう元気？"),
+                    .init(start: 8, end: 10, text: "元気ですか？"), .init(start: 9, end: 11, text: "重なる"),
+                    .init(start: 11, end: 12, text: "元気ですか。"), .init(start: 13, end: 14, text: "またね！"),
+                    .init(start: 14, end: 15, text: "それじゃまたね！"),
+                    .init(start: 15, end: 17, text: "後と重なる"), .init(start: .nan, end: 18, text: "無効")]
+        }
+        XCTAssertEqual(result.lines.map(\.text), ["おはよう。", "元気ですか？", "またね。"])
+        XCTAssertEqual(result.lines[1].start, 12.3, accuracy: 0.001)
+        XCTAssertEqual(result.lines[1].end, 14.3, accuracy: 0.001)
+    }
+
+    func testVideoSpeechSecondPassFailurePreservesFirstPassButHonorsCancellation() async throws {
+        let speech = SpeechTranscription(lines: [
+            .init(start: 8, end: 10, text: "前。"), .init(start: 20, end: 22, text: "後。")
+        ], duration: 140)
+        let result = try await VideoSpeechRefinement.refine(speech, audible: [12, 16], progress: { _ in }) { _ in
+            throw SpeechTranscriptionError.noSpeech
+        }
+        XCTAssertEqual(result.lines.map(\.text), speech.lines.map(\.text))
+        do {
+            _ = try await VideoSpeechRefinement.refine(speech, audible: [12, 16], progress: { _ in }) { _ in
+                throw CancellationError()
+            }
+            XCTFail("The retry swallowed cancellation")
+        } catch is CancellationError {}
+    }
+
     @MainActor func testWelcomeRecordingIsLocalAndStaysDeleted() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -585,6 +704,8 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(queue.completed, 1)
         XCTAssertTrue(queue.isIdle)
         XCTAssertEqual(try store.track(for: movie)?.cues.first?.text, "手動")
+        XCTAssertEqual(try store.track(for: movie)?.cues.first?.start, 0.1)
+        XCTAssertEqual(try store.track(for: movie)?.cues.first?.end, 2.5)
         let silent = try XCTUnwrap(store.movies.first(where: { $0.title == "Clip" }))
         queue.startVideo(silent, store: store)
         queue.cancelVideo(silent.id)
@@ -739,6 +860,33 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(seconds.allSatisfy { $0 > 0 && $0 < 1 })
         XCTAssertLessThan(try XCTUnwrap(seconds.last), try XCTUnwrap(seconds.first))
         XCTAssertEqual(seconds.reduce(0, +), 10, accuracy: 0.01)
+    }
+
+    func testVideoSpeechRetryReadsOnlySelectedPCMAtDifferentOutputRate() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Speech input requires iOS 26.") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let output = try AVAudioFile(forWriting: url, settings: source.settings)
+        let second = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 48_000))
+        second.frameLength = second.frameCapacity
+        for index in 0..<6 {
+            try XCTUnwrap(second.floatChannelData)[0].update(repeating: index == 3 ? 0.4 : 0, count: 48_000)
+            try output.write(from: second)
+        }
+        output.close()
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false))
+        let reader = try SpeechFileInput(url: url, format: format, trackActivity: true)
+        try await reader.select(2..<4.25, sourceRate: 48_000)
+        var seconds = 0.0
+        while let input = try await reader.next() {
+            if #available(iOS 27, *) { seconds += input.bufferDuration.seconds }
+            else { seconds += Double(input.buffer.frameLength) / format.sampleRate }
+            XCTAssertLessThan(seconds, 3)
+        }
+        XCTAssertEqual(seconds, 2.25, accuracy: 0.001)
+        let active = await reader.audibleSeconds
+        XCTAssertTrue(active.contains(1))
     }
 
     func testSpeechInputRejectsInvalidAudio() throws {
