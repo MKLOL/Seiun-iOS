@@ -1119,6 +1119,79 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(fields["scrollTop"] as? Double, 0)
     }
 
+    @MainActor func testVerticalHighlightCoversTheLastGlyphAndBlendsWrappedColumnsOnce() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 800, imageHeight: 1600,
+            textBoxes: [MokuroTextBox(left: 180, top: 250, width: 250, height: 420,
+                fontSize: 47, vertical: true, lines: ["ク．．．患者の", "まだ治まって", "なかったよ"])])
+        let html = MangaPageHtml.build(page: page, backgroundCssColor: "#fff",
+            selectionScript: try String(contentsOf: url, encoding: .utf8), scanNonJapaneseText: false,
+            viewportCssWidth: 320, viewportCssHeight: 640, enlargeSmallText: false, showFurigana: false)
+        try await load(html, in: browser)
+
+        // WebKit's range metrics after Japanese punctuation can differ from the
+        // actual printed cells. Do not use another Range as the expected position.
+        for font in ["Hiragino Mincho ProN", "Hiragino Sans"] {
+            let result = try await browser.web.callAsyncJavaScript("""
+                const manga = window.hoshiManga, selection = window.hoshiSelection;
+                manga.clearRevealed();
+                const box = document.querySelector('.ocr-box'), p = box.querySelector('p');
+                p.lang = 'ja'; p.style.fontFamily = font;
+                manga.prepareReveal(box); box.classList.add('revealed');
+                const em = parseFloat(getComputedStyle(p).fontSize), origin = p.getBoundingClientRect();
+                const lines = () => manga.renderedTextRects(box).map(r => [r.x, r.y, r.width, r.height]);
+                const before = JSON.stringify(lines());
+                const hit = selection.getCharacterInContainerAtPoint(box, origin.right - em/2, origin.top + 5.9*em);
+                if (!hit || hit.node.textContent[hit.offset] !== '者') return false;
+                manga.selectBaseHit(hit, 16);
+                if (!selection.highlightSelection(2, undefined, '患')) return false;
+                const marks = p.querySelectorAll('.manga-word-highlight span');
+                const first = marks[0].getBoundingClientRect(), last = marks[marks.length-1].getBoundingClientRect();
+                return JSON.stringify(lines()) === before &&
+                       Math.abs(first.top - origin.top - 4*em) <= 1 &&
+                       Math.abs(last.bottom - origin.top - 6*em) <= 1;
+            """, arguments: ["font": font], contentWorld: .page)
+            XCTAssertEqual(result as? Bool, true, font)
+        }
+
+        let matched = try await browser.web.callAsyncJavaScript("""
+            const manga = window.hoshiManga;
+            manga.clearRevealed();
+            const box = document.querySelector('.ocr-box'), p = box.querySelector('p');
+            p.style.lineHeight = '1'; // force the font's adjacent line boxes to overlap
+            manga.prepareReveal(box); box.classList.add('revealed');
+            const node = p.firstChild;
+            manga.selectBaseHit({node, offset:node.textContent.indexOf('治')}, 16);
+            if (!window.hoshiSelection.highlightSelection(8)) return '';
+            const marks = p.querySelectorAll('.manga-word-highlight span');
+            if (marks.length !== 2) return '';
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return [...CSS.highlights.get('hoshi-selection')].map(range => range.toString()).join('');
+        """, contentWorld: .page)
+        XCTAssertEqual(matched as? String, "治まってなかった")
+
+        // A yellow (#ffd400) strip drawn twice with multiply becomes #ffb000.
+        let options = WKSnapshotConfiguration()
+        options.rect = CGRect(x: 70, y: 98, width: 110, height: 170)
+        let snapshot = try await browser.web.takeSnapshot(configuration: options)
+        let image = try XCTUnwrap(snapshot.cgImage)
+        let context = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        var yellow = 0, doubled = 0
+        for i in stride(from: 0, to: image.width * image.height * 4, by: 4) {
+            guard pixels[i] >= 250, pixels[i + 2] < 5 else { continue }
+            if (207...217).contains(pixels[i + 1]) { yellow += 1 }
+            if (171...181).contains(pixels[i + 1]) { doubled += 1 }
+        }
+        XCTAssertGreaterThan(yellow, 100)
+        XCTAssertEqual(doubled, 0)
+    }
+
     @MainActor func testMangaWordHighlightSurvivesRubyParagraphScrolling() async throws {
         let viewport = CGSize(width: 744, height: 1133)
         let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 744, imageHeight: 1133,

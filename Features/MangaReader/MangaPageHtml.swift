@@ -352,18 +352,26 @@ nonisolated enum MangaPageHtml {
         .ocr-box.vertical {
           writing-mode: vertical-rl;
           text-orientation: upright;
+          /* WebKit subtracts pair kerning from vertical range and hit-test
+             positions after punctuation even when it paints full-width cells. */
+          font-kerning: none;
         }
         .ocr-box p {
           position: relative;
           margin: 0;
         }
-        .manga-word-highlight { display: contents; }
-        .manga-word-highlight span {
+        /* Adjacent glyph runs can overlap at a column break. Blend the whole
+           selection once so the shared strip stays the same yellow. */
+        .manga-word-highlight {
           position: absolute;
+          inset: 0;
           z-index: 1;
           pointer-events: none;
-          background: #ffd400;
           mix-blend-mode: multiply;
+        }
+        .manga-word-highlight span {
+          position: absolute;
+          background: #ffd400;
         }
         /* Align the short columns with the print, keeping the reader’s lookup typeface. */
         .welcome-page .ocr-box.vertical { text-align: center; }
@@ -1034,6 +1042,8 @@ nonisolated enum MangaPageHtml {
           if (document.createRange) {
             var range = document.createRange();
             range.selectNodeContents(text);
+            // The paint layer must not change hit testing or move the action buttons.
+            if (this.wordHighlight?.parentNode === text) range.setEndBefore(this.wordHighlight);
             var clientRects = range.getClientRects();
             for (var i = 0; i < clientRects.length; i++) {
               addRect(clientRects[i]);
