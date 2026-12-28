@@ -1396,6 +1396,8 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         let view = UUID()
         playback.setStudyVisible(true, view: view)
         playback.prepareOriginal(episode)
+        for _ in 0..<200 where playback.currentStudyCue == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(playback.currentStudyCue?.id, transcript.studyCue(0)?.id)
         let original = try XCTUnwrap(tracker.currentID)
         let cue = try XCTUnwrap(transcript.studyCue(0))
         let popup = try XCTUnwrap(PodcastPopupStudy(playback: playback, cue: cue))
@@ -1420,6 +1422,7 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         tracker.setViewingStatistics(false)
         playback.recordStudyEvent(.translationView, source: "english")
         playback.play(episode)
+        XCTAssertNil(playback.currentStudyCue, "A generated lesson must not inherit the original recording’s timeline")
         playback.pause()
         popup(.cardSent, "mobile")
         let lesson = try XCTUnwrap(tracker.currentID)
@@ -1442,6 +1445,102 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         let url = try await tracker.study.episodes.export()
         let export = try String(contentsOf: url, encoding: .utf8)
         for raw in [text, id, account, config.token, config.baseURL] { XCTAssertFalse(export.contains(raw)) }
+    }
+
+    @MainActor func testPodcastStatisticsPickUpTranscriptSavedDuringPlayback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("transcribing.wav")
+        try Self.silentWAV(seconds: 20).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("Library"))
+        let added = try await library.importAudio(from: source)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
+        let tracker = PodcastStudy(root: root.appendingPathComponent("Study"), defaults: defaults)
+        let playback = PodcastPlayback(store: library, study: tracker)
+        defer { playback.stop() }
+        playback.resumeOriginal(added.episode)
+        for _ in 0..<400 where playback.position < 0.4 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(playback.audioIsAdvancing)
+        XCTAssertNil(playback.currentStudyCue)
+        let session = try XCTUnwrap(playback.studyItem?.session)
+        let transcript = PodcastTranscript(episode: added.id, duration: 20, lines: [
+            .init(start: 0, end: 20, text: "Current line")
+        ])
+        try library.saveTranscript(transcript, id: added.id)
+        XCTAssertEqual(playback.currentStudyCue?.id, transcript.studyCue(0)?.id)
+        for _ in 0..<100 where tracker.study.lifetime.cues == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tracker.study.lifetime.cues, 1)
+        playback.pause()
+        var replacement = transcript
+        replacement.lines[0].end = 18
+        try library.saveTranscript(replacement, id: added.id)
+        XCTAssertEqual(playback.currentStudyCue?.id, replacement.studyCue(0)?.id)
+        XCTAssertThrowsError(try library.saveTranscript(PodcastTranscript(), id: added.id))
+        XCTAssertEqual(playback.currentStudyCue?.id, replacement.studyCue(0)?.id)
+        XCTAssertEqual(playback.studyItem?.session, session)
+        XCTAssertFalse(playback.playing)
+    }
+
+    @MainActor func testPodcastLibraryPlaybackTracksUnopenedTranscriptAndPauseSources() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("library-play.wav")
+        try Self.silentWAV(seconds: 20).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("Library"))
+        let added = try await library.importAudio(from: source)
+        let transcript = PodcastTranscript(episode: added.id, duration: 20, lines: [
+            .init(start: 0, end: 5, text: "First private line"),
+            .init(start: 5, end: 20, text: "Second private line")
+        ])
+        try library.saveTranscript(transcript, id: added.id)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
+        let tracker = PodcastStudy(root: root.appendingPathComponent("Study"), defaults: defaults)
+        let playback = PodcastPlayback(store: library, study: tracker)
+        defer { playback.stop() }
+        let controls = UUID()
+        playback.setStudyVisible(true, view: controls)
+        playback.resumeOriginal(added.episode)
+        for _ in 0..<400 where tracker.study.lifetime.cues == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tracker.study.lifetime.cues, 1)
+        XCTAssertEqual(playback.currentStudyCue?.id, transcript.studyCue(0)?.id)
+        playback.setStudyVisible(false, view: controls)
+        playback.seek(to: 8)
+        for _ in 0..<400 where tracker.study.lifetime.cues < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tracker.study.lifetime.cues, 2)
+        XCTAssertEqual(playback.currentStudyCue?.id, transcript.studyCue(1)?.id)
+        playback.pause()
+        playback.setStudyVisible(true, view: controls)
+        playback.toggle()
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        for _ in 0..<100 where playback.playing { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(playback.playing)
+        playback.toggle()
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil,
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        for _ in 0..<100 where playback.playing { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(playback.playing)
+        playback.toggle()
+        let handoff = UUID()
+        LongFormAudioCoordinator.shared.begin(owner: handoff) {}
+        LongFormAudioCoordinator.shared.end(owner: handoff)
+        XCTAssertFalse(playback.playing)
+        playback.stop()
+        XCTAssertNil(playback.currentStudyCue)
+        let results = try await tracker.study.episodes.summaries()
+        XCTAssertEqual(results.first?.metrics.cues, 2)
+        XCTAssertEqual(results.first?.metrics.pauses, 4)
+        let url = try await tracker.study.episodes.export()
+        let export = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(export.contains("private line"))
+        let sources = try export.split(separator: "\n").compactMap { line -> String? in
+            let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            guard let data = row?["data"] as? [String: Any], data["kind"] as? String == "pauseRequest" else { return nil }
+            return data["source"] as? String
+        }
+        XCTAssertEqual(sources, ["transport", "interruption", "routeLoss", "otherMedia"])
     }
 
     @MainActor func testPodcastStatisticsTrackBackgroundAudioAndFreezeAtCompletion() async throws {

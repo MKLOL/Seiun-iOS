@@ -13,17 +13,21 @@ import ViewerCore
     @ObservationIgnored let study: PodcastStudy
     @ObservationIgnored private(set) var studyItem: PodcastStudyItem?
     @ObservationIgnored private var visibleControls = Set<UUID>()
-    @ObservationIgnored private var studyTranscript: PodcastTranscript?
+    @ObservationIgnored private var studyTimingLoad: Task<Void, Never>?
+    @ObservationIgnored private var studyTimings: [PodcastStudyTiming] = [] {
+        didSet { studyLine = nil; studyCue = nil }
+    }
     @ObservationIgnored private var studyLine: Int?
     @ObservationIgnored private var studyCue: SubtitleCue?
     var studyVisible: Bool { !visibleControls.isEmpty }
     var studyEnded: Bool { ended || error != nil }
     var audioIsAdvancing: Bool { !seeking && player?.timeControlStatus == .playing }
     var currentStudyCue: SubtitleCue? {
-        guard let studyTranscript, original, let index = studyTranscript.line(at: position) else { return nil }
+        guard original, let index = PodcastTranscript.line(at: position, count: studyTimings.count,
+                                                          start: { studyTimings[$0].start }) else { return nil }
         if studyLine != index {
             studyLine = index
-            studyCue = studyTranscript.studyCue(index)
+            studyCue = studyTimings[index].cue(at: index)
         }
         return studyCue
     }
@@ -33,10 +37,28 @@ import ViewerCore
         study.sample(self)
     }
 
-    func setStudyTranscript(_ transcript: PodcastTranscript?) {
-        studyTranscript = transcript
-        studyLine = nil
-        studyCue = nil
+    func setStudyTranscript(_ transcript: PodcastTranscript, refresh: Bool = true) {
+        guard original, transcript.episode == episode?.id, refresh || studyTimings.isEmpty else { return }
+        studyTimingLoad?.cancel()
+        studyTimingLoad = nil
+        studyTimings = transcript.lines.map(PodcastStudyTiming.init)
+    }
+
+    /// Playback started from the library can continue without opening Read Along.
+    /// Load the times off the playback path and discard late results after a switch.
+    private func loadStudyTimings(_ id: String) {
+        guard let url = store.transcriptURL(id), let session = studyItem?.session else { return }
+        studyTimingLoad = Task.detached(priority: .utility) { [weak self] in
+            guard let timings = PodcastStudyTiming.read(url, episodeID: id) else { return }
+            await self?.acceptStudyTimings(timings, for: session)
+        }
+    }
+
+    private func acceptStudyTimings(_ timings: [PodcastStudyTiming], for session: UUID) {
+        guard !Task.isCancelled, studyItem?.session == session, original, store.enabled, account == store.account else { return }
+        studyTimingLoad = nil
+        studyTimings = timings
+        if playing { study.sample(self) }
     }
 
     func recordStudyEvent(_ event: MediaEpisodeEvent, cue: SubtitleCue? = nil, source: String, value: Double? = nil) {
@@ -112,12 +134,15 @@ import ViewerCore
             error = store.missingMediaMessage(original: original)
             store.mediaChanged(); return
         }
-        let openedTranscript = original && self.episode?.id == episode.id && self.account == account ? studyTranscript : nil
+        let timings = original && isCurrent(episode, account: account, original: true) ? studyTimings : []
         stop()
         self.episode = episode; self.account = account; self.original = original; error = nil
         studyItem = PodcastStudyItem(episode, account: account, original: original, library: store)
-        setStudyTranscript(openedTranscript)
-        if autoplay { LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() } }
+        studyTimings = timings
+        if original { (store as? LocalPodcastLibrary)?.transcriptPlayback = self }
+        // The reader supplies its already decoded transcript immediately after preparation.
+        if original, timings.isEmpty, transcriptDuration == nil { loadStudyTimings(episode.id) }
+        if autoplay { LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause(source: "otherMedia") } }
         // Transcript times are measured on the decoded original, which may be variable bit
         // rate; estimated timing would let the highlighted line drift from the sound.
         let item = original
@@ -192,16 +217,21 @@ import ViewerCore
                 guard let self, self.player === player else { return }
                 if type == .began {
                     let resume = self.playing
-                    self.pause(); self.resumeAfterInterruption = resume
+                    self.pause(source: "interruption"); self.resumeAfterInterruption = resume
                 } else if type == .ended {
                     let resume = self.resumeAfterInterruption && AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
                     self.resumeAfterInterruption = false
-                    if resume, !LongFormAudioCoordinator.shared.isActive { self.toggle() }
+                    if resume, !LongFormAudioCoordinator.shared.isActive { self.toggle(source: "interruption") }
                 }
             }
         }
         routeChanged = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { Task { @MainActor in self?.pause() } }
+            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                Task { @MainActor in
+                    guard let self, self.player === player else { return }
+                    self.pause(source: "routeLoss")
+                }
+            }
         }
         nowPlayingSession = MPNowPlayingSession(players: [player])
         if autoplay { nowPlayingSession?.becomeActiveIfPossible() }
@@ -225,13 +255,14 @@ import ViewerCore
         }
         updateNowPlaying()
     }
-    func toggle() {
-        if playing { pause() } else {
+    func toggle() { toggle(source: "transport") }
+    private func toggle(source: String) {
+        if playing { pause(source: source) } else {
             if let episode, error != nil || ended { load(episode, original: original, autoplay: true); return }
             guard let player, store.enabled, store.account == account else { return }
-            LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
+            LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause(source: "otherMedia") }
             nowPlayingSession?.becomeActiveIfPossible()
-            recordStudyEvent(.playRequest, source: "transport")
+            recordStudyEvent(.playRequest, source: source)
             playing = true; error = nil; updateNowPlaying()
             study.sample(self)
             playbackGeneration &+= 1
@@ -289,7 +320,12 @@ import ViewerCore
         study.finish(self, reason: .close)
         audioStatus = nil
         studyItem = nil
-        setStudyTranscript(nil)
+        if let local = suppliedStore as? LocalPodcastLibrary, local.transcriptPlayback === self {
+            local.transcriptPlayback = nil
+        }
+        studyTimingLoad?.cancel()
+        studyTimingLoad = nil
+        studyTimings = []
         savePosition(); player?.pause()
         if let ticker { player?.removeTimeObserver(ticker) }; ticker = nil
         observer = nil
@@ -325,10 +361,10 @@ import ViewerCore
     }
     private func installCommands() {
         guard let center = nowPlayingSession?.remoteCommandCenter else { return }
-        commands.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.playing == false { self?.toggle() } }; return .success }))
-        commands.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }))
+        commands.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.playing == false { self?.toggle(source: "remote") } }; return .success }))
+        commands.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause(source: "remote") }; return .success }))
         // Some headsets send only the combined command.
-        commands.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }))
+        commands.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle(source: "remote") }; return .success }))
         for (command, delta) in [(center.skipForwardCommand, 15.0), (center.skipBackwardCommand, -15.0)] {
             command.preferredIntervals = [15]
             commands.append((command, command.addTarget { [weak self] _ in Task { @MainActor in guard let self else { return }; self.seek(to: self.position + delta) }; return .success }))

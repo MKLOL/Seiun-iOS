@@ -106,21 +106,16 @@ struct PodcastTranscriptView: View {
             let decoded = store.transcript(episode.id)
             transcript = decoded
             loaded = true
-            if let decoded { preparePlayback(decoded) }
+            if let decoded { preparePlayback(decoded, refresh: true) }
         }
         .onChange(of: store.enabled) { _, enabled in if !enabled { lookup.dismiss(); transcript = nil; dismiss() } }
-        .onDisappear {
-            dismissLookup()
-            if playback.isCurrent(episode, account: store.account, original: true) {
-                playback.setStudyTranscript(nil)
-            }
-        }
+        .onDisappear { dismissLookup() }
     }
 
-    private func preparePlayback(_ transcript: PodcastTranscript) {
+    private func preparePlayback(_ transcript: PodcastTranscript, refresh: Bool = false) {
         playback.prepareOriginal(episode, transcriptDuration: transcript.duration)
         if playback.isCurrent(episode, account: store.account, original: true) {
-            playback.setStudyTranscript(transcript)
+            playback.setStudyTranscript(transcript, refresh: refresh)
         }
     }
 
@@ -174,11 +169,12 @@ struct PodcastTranscriptView: View {
                 let replay = transcript.lines[index].start < playback.position
                 record(.subtitleJump, source: replay ? "transcriptReplay" : "transcript", line: index)
                 playback.playOriginal(episode, from: transcript.lines[index].start)
+            }, onWordTap: { index, offset in
+                record(.wordTap, source: "transcript", line: index, value: offset.map(Double.init))
             }, onSelect: { index, selection in
                 let positioned = SelectionData(text: selection.text, sentence: selection.sentence,
                     rect: selection.rect.offsetBy(dx: transcriptFrame.minX, dy: transcriptFrame.minY),
                     precedingText: selection.precedingText)
-                record(.wordTap, source: "transcript", line: index, value: Double(selection.precedingText.utf16.count))
                 let result = await lookup.select(positioned, line: index, config: config, pause: playback.pauseForTranscript)
                 if !Task.isCancelled && (result != nil || lookup.missingWord) {
                     record(.lookupResult, source: "transcript", line: index, value: result == nil ? 0 : 1)

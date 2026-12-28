@@ -389,7 +389,6 @@ struct VideoPlayerView: View {
         for line in page.opened where line.markdown != nil {
             playback.recordVideoEvent(.translationView, cue: line.cue, source: "opening")
         }
-        if page.opened.contains(where: { $0.markdown != nil }) { playback.recordVideoTranslation() }
     }
 
     private func finishTranslation(_ page: VideoTranslationPage, replay cue: SubtitleCue? = nil) {
@@ -452,7 +451,6 @@ struct VideoPlayerView: View {
         // Pause before dispatching the lookup task so the clock cannot advance to another
         // cue while waiting for it to start. Switching words keeps the original intent.
         if !lookupActive { popupResume = VideoPopupResume(pausing: playback) }
-        playback.recordVideoLookup()
         lookupID = UUID()
         Diagnostics.record("study.lookup_pressed", ["movie": .id(movie.id)])
         selectedCueID = cue.id

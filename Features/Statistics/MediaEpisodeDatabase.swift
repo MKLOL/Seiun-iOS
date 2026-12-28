@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Compression
 import Foundation
 import SQLite3
 
@@ -16,8 +17,25 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
     private var backlog: [Batch] = []
     private var dropped = false
 
+    // Set before this process can create an export. Never remove another live
+    // sheet's file, even if the user reopens the same library during a share.
+    private static let launched = Date()
+
     init(root: URL, kind: MediaStudyKind) {
         folder = root.appendingPathComponent(kind.folderName, isDirectory: true)
+        let cutoff = Self.launched
+        queue.async { [folder] in
+            let files = FileManager.default
+            let prefix = "Seiun-\(kind.name)-"
+            let exports = try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])
+            for url in exports ?? [] where url.pathExtension == "jsonl" {
+                let name = url.deletingPathExtension().lastPathComponent
+                guard name.hasPrefix(prefix), UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
+                      let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                      values.isRegularFile == true, let modified = values.contentModificationDate, modified < cutoff else { continue }
+                try? files.removeItem(at: url)
+            }
+        }
     }
 
     func enqueue(_ session: MediaSessionSummary, events: [MediaEpisodeAction],
@@ -74,7 +92,7 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
         try await read { db in
             guard let day = calendar.dateInterval(of: .day, for: date) else { return [] }
             var result: [UsageSpan] = []
-            try db.eachSession { session in
+            try db.eachSession(playingSince: day.start.addingTimeInterval(-3600)) { session in
                 for hour in session.hours ?? [] where hour.seconds.isFinite && hour.seconds > 0 {
                     let start = max(day.start, hour.start)
                     let end = min(day.end, hour.start.addingTimeInterval(min(hour.seconds, 3600)))
@@ -93,6 +111,17 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             var sessions: [MediaSessionSummary] = []
             try db.eachSession(movieID: id) { sessions.append($0) }
             return sessions.reversed()
+        }
+    }
+
+    /// Read the database file size once when opening History Options. The
+    /// temporary uncompressed share file is intentionally separate.
+    func storageBytes() async throws -> Int64 {
+        let url = folder.appendingPathComponent("episodes.sqlite")
+        return try await read { _ in
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let size = attributes[.size] as? NSNumber else { throw Failure.database }
+            return size.int64Value
         }
     }
 
@@ -120,7 +149,7 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
         var errorDescription: String? {
             switch self {
             case .database: "Seiun couldn’t open or update episode history on this device."
-            case .incomplete: "Some video activity couldn’t be saved. Refresh to see the available history."
+            case .incomplete: "Some episode activity couldn’t be saved. Refresh to see the available history."
             }
         }
     }
@@ -154,11 +183,36 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             sqlite3_busy_timeout(handle, 1500)
             encoder.dateEncodingStrategy = .millisecondsSince1970
             decoder.dateDecodingStrategy = .millisecondsSince1970
-            try execute("""
-                CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, movie TEXT NOT NULL, data BLOB NOT NULL);
-                CREATE INDEX IF NOT EXISTS byMovie ON sessions(movie);
-                CREATE TABLE IF NOT EXISTS actions (data BLOB NOT NULL);
-                """)
+            // Version zero stored a JSON object per action. Keep those rows in
+            // place, in the same order. No rewritten copy or large migration.
+            if try version() == 0 {
+                try execute("BEGIN IMMEDIATE")
+                do {
+                    if try version() == 0 {
+                        try execute("""
+                            CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, movie TEXT NOT NULL, data BLOB NOT NULL);
+                            CREATE INDEX IF NOT EXISTS byMovie ON sessions(movie);
+                            CREATE TABLE IF NOT EXISTS actions (data BLOB NOT NULL);
+                            ALTER TABLE actions ADD COLUMN expandedBytes INTEGER;
+                            ALTER TABLE sessions ADD COLUMN lastHour REAL;
+                            CREATE INDEX byHour ON sessions(lastHour);
+                            PRAGMA user_version=1;
+                            """)
+                    }
+                    try execute("COMMIT")
+                } catch {
+                    try? execute("ROLLBACK")
+                    throw error
+                }
+            }
+            guard try version() == 1 else { throw Failure.database }
+        }
+
+        private func version() throws -> Int32 {
+            let query = try statement("PRAGMA user_version")
+            defer { sqlite3_finalize(query) }
+            guard sqlite3_step(query) == SQLITE_ROW else { throw Failure.database }
+            return sqlite3_column_int(query, 0)
         }
 
         deinit { sqlite3_close(handle) }
@@ -177,8 +231,61 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             guard sqlite3_bind_text(statement, index, text, -1, Self.copyBytes) == SQLITE_OK else { throw Failure.database }
         }
 
-        private func insert<T: Encodable>(_ row: T, with statement: OpaquePointer, at index: Int32) throws {
-            let data = try encoder.encode(row)
+        // A row is one checkpoint (or part of one), never an unbounded session.
+        // Compress the final JSONL bytes once, away from the playback thread.
+        // expandedBytes NULL = legacy object, 0 = plain lines, positive = zlib.
+        private static let blockLimit = 64 * 1024
+        private static let eventPrefix = Data("{\"type\":\"event\",\"data\":".utf8)
+        private static let suffix = Data("}\n".utf8)
+
+        private func writeEvents(_ events: [MediaEpisodeAction], with stmt: OpaquePointer) throws {
+            guard !events.isEmpty else { return }
+            var block = Data()
+            for item in events {
+                let bytes = try encoder.encode(item)
+                let count = Self.eventPrefix.count + bytes.count + Self.suffix.count
+                guard count <= Self.blockLimit else { throw Failure.database }
+                if block.count + count > Self.blockLimit {
+                    try writeBlock(block, with: stmt)
+                    block.removeAll(keepingCapacity: true)
+                }
+                block.append(Self.eventPrefix)
+                block.append(bytes)
+                block.append(Self.suffix)
+            }
+            try writeBlock(block, with: stmt)
+        }
+
+        private func writeBlock(_ data: Data, with stmt: OpaquePointer) throws {
+            // If the result would be larger, keep the original bytes.
+            var compressed = Data(count: data.count - 1)
+            let count = compressed.withUnsafeMutableBytes { dest in
+                data.withUnsafeBytes { src in
+                    compression_encode_buffer(dest.bindMemory(to: UInt8.self).baseAddress!, dest.count,
+                                              src.bindMemory(to: UInt8.self).baseAddress!, src.count, nil, COMPRESSION_ZLIB)
+                }
+            }
+            compressed.count = count
+            guard sqlite3_bind_int(stmt, 2, count > 0 ? Int32(data.count) : 0) == SQLITE_OK else { throw Failure.database }
+            try insertBytes(count > 0 ? compressed : data, with: stmt, at: 1)
+        }
+
+        private func expand(_ bytes: Data, to size: Int) throws -> Data {
+            guard (1...Self.blockLimit).contains(size) else { throw Failure.database }
+            // One extra byte lets us detect a truncated output buffer.
+            var result = Data(count: size + 1)
+            let count = result.withUnsafeMutableBytes { dest in
+                bytes.withUnsafeBytes { src in
+                    compression_decode_buffer(dest.bindMemory(to: UInt8.self).baseAddress!, dest.count,
+                                              src.bindMemory(to: UInt8.self).baseAddress!, src.count, nil, COMPRESSION_ZLIB)
+                }
+            }
+            guard count == size else { throw Failure.database }
+            result.count = size
+            return result
+        }
+
+        private func insertBytes(_ data: Data, with statement: OpaquePointer, at index: Int32) throws {
             let result = data.withUnsafeBytes {
                 sqlite3_bind_blob64(statement, index, $0.baseAddress, UInt64($0.count), Self.copyBytes)
             }
@@ -188,19 +295,21 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
 
         func write(_ batches: [Batch]) throws {
             let summary = try statement("""
-                INSERT INTO sessions(id, movie, data) VALUES(?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET data=excluded.data
+                INSERT INTO sessions(id, movie, data, lastHour) VALUES(?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET data=excluded.data, lastHour=excluded.lastHour
                 """)
             defer { sqlite3_finalize(summary) }
-            let action = try statement("INSERT INTO actions(data) VALUES(?)")
+            let action = try statement("INSERT INTO actions(data, expandedBytes) VALUES(?, ?)")
             defer { sqlite3_finalize(action) }
             try execute("BEGIN IMMEDIATE")
             do {
                 for batch in batches {
                     try bind(batch.session.id, to: summary, at: 1)
                     try bind(batch.session.movieID, to: summary, at: 2)
-                    try insert(batch.session, with: summary, at: 3)
-                    for item in batch.events { try insert(item, with: action, at: 1) }
+                    let latest = batch.session.hours?.map(\.start).max() ?? .distantPast
+                    guard sqlite3_bind_double(summary, 4, latest.timeIntervalSince1970) == SQLITE_OK else { throw Failure.database }
+                    try insertBytes(encoder.encode(batch.session), with: summary, at: 3)
+                    try writeEvents(batch.events, with: action)
                 }
                 try execute("COMMIT")
             } catch {
@@ -209,23 +318,36 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             }
         }
 
-        private func rows(_ sql: String, movieID: String? = nil, _ body: (Data) throws -> Void) throws {
+        private func rows(_ sql: String, movieID: String? = nil, since: Date? = nil, _ body: (Data, Int?) throws -> Void) throws {
             let query = try statement(sql)
             defer { sqlite3_finalize(query) }
             if let movieID { try bind(movieID, to: query, at: 1) }
+            if let since, sqlite3_bind_double(query, 1, since.timeIntervalSince1970) != SQLITE_OK { throw Failure.database }
+            let hasSize = sqlite3_column_count(query) > 1
             while true {
                 let result = sqlite3_step(query)
                 if result == SQLITE_DONE { break }
                 guard result == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { throw Failure.database }
                 let size = Int(sqlite3_column_bytes(query, 0))
                 guard (1...1_048_576).contains(size) else { throw Failure.database }
-                try body(Data(bytes: bytes, count: size))
+                var length: Int?
+                if hasSize && sqlite3_column_type(query, 1) != SQLITE_NULL {
+                    let value = Int(sqlite3_column_int64(query, 1))
+                    guard sqlite3_column_type(query, 1) == SQLITE_INTEGER,
+                          (0...Self.blockLimit).contains(value) else { throw Failure.database }
+                    length = value
+                }
+                try body(Data(bytes: bytes, count: size), length)
             }
         }
 
-        func eachSession(movieID: String? = nil, _ body: (MediaSessionSummary) -> Void) throws {
-            let filter = movieID == nil ? "" : " WHERE movie = ?"
-            try rows("SELECT data FROM sessions" + filter + " ORDER BY rowid", movieID: movieID) { bytes in
+        func eachSession(movieID: String? = nil, playingSince: Date? = nil, _ body: (MediaSessionSummary) -> Void) throws {
+            // NULL marks pre-index sessions. Keep their existing hourly data visible.
+            let filter = playingSince != nil ? " WHERE lastHour >= ? OR lastHour IS NULL"
+                : movieID == nil ? "" : " WHERE movie = ?"
+            // Ordering by rowid here would force a full scan for today's timeline.
+            let order = playingSince == nil ? " ORDER BY rowid" : ""
+            try rows("SELECT data FROM sessions" + filter + order, movieID: movieID, since: playingSince) { bytes, _ in
                 let row = try decoder.decode(MediaSessionSummary.self, from: bytes)
                 guard row.metrics.valid, (0...1e12).contains(row.position), (0...1e12).contains(row.duration),
                       (0...1e12).contains(row.startPosition) else { throw Failure.database }
@@ -240,7 +362,8 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             // the journal so Clear History also removes abandoned copies.
             let url = folder
                 .appendingPathComponent("Seiun-\(folder.lastPathComponent == MediaStudyKind.podcast.folderName ? "Podcast" : "Video")-\(UUID().uuidString).jsonl")
-            let header = #"{"type":"format","version":1,"dates":"unixMilliseconds","times":"seconds"}"# + "\n"
+            let medium = folder.lastPathComponent == MediaStudyKind.podcast.folderName ? "podcast" : "video"
+            let header = #"{"type":"format","version":1,"medium":"\#(medium)","dates":"unixMilliseconds","times":"seconds"}"# + "\n"
             try Data(header.utf8).write(to: url, options: [.atomic, .completeFileProtection])
             do {
                 let file = try FileHandle(forWritingTo: url)
@@ -248,15 +371,36 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
                 try file.seekToEnd()
                 try execute("BEGIN")
                 defer { try? execute("ROLLBACK") }
-                for (table, key) in [("sessions", "session"), ("actions", "event")] {
-                    let prefix = Data("{\"type\":\"\(key)\",\"data\":".utf8)
-                    let suffix = Data("}\n".utf8)
-                    try rows("SELECT data FROM \(table) ORDER BY rowid") { bytes in
-                        try file.write(contentsOf: prefix)
-                        try file.write(contentsOf: bytes)
-                        try file.write(contentsOf: suffix)
+                // Batch file writes too. An export may span years of activity.
+                var buffer = Data()
+                func emit(_ bytes: Data) throws {
+                    buffer.append(bytes)
+                    if buffer.count >= Self.blockLimit {
+                        try file.write(contentsOf: buffer)
+                        buffer.removeAll(keepingCapacity: true)
                     }
                 }
+                let sessionPrefix = Data("{\"type\":\"session\",\"data\":".utf8)
+                try rows("SELECT data FROM sessions ORDER BY rowid") { bytes, _ in
+                    guard try JSONSerialization.jsonObject(with: bytes) is [String: Any] else { throw Failure.database }
+                    try emit(sessionPrefix)
+                    try emit(bytes)
+                    try emit(Self.suffix)
+                }
+                try rows("SELECT data, expandedBytes FROM actions ORDER BY rowid") { bytes, size in
+                    if let size {
+                        let block = try size == 0 ? bytes : expand(bytes, to: size)
+                        guard block.count <= Self.blockLimit, block.starts(with: Self.eventPrefix),
+                              block.suffix(Self.suffix.count) == Self.suffix else { throw Failure.database }
+                        try emit(block)
+                    } else {
+                        guard try JSONSerialization.jsonObject(with: bytes) is [String: Any] else { throw Failure.database }
+                        try emit(Self.eventPrefix)
+                        try emit(bytes)
+                        try emit(Self.suffix)
+                    }
+                }
+                if !buffer.isEmpty { try file.write(contentsOf: buffer) }
                 try file.synchronize()
                 return url
             } catch {

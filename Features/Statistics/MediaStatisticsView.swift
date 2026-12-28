@@ -88,23 +88,31 @@ private struct MediaStatisticsView: View {
             }
         }
         .task(id: [tab, reload]) {
-            snapshot = .now
-            guard tab == 0 else { spans = []; timelineFailure = nil; return }
+            if tab != 0 { spans = []; timelineFailure = nil }
+            guard tab != 2 else { return }
+            var previous: MediaStudyCounts?
             repeat {
-                do {
-                    let result = try await study.episodes.playbackSpans(on: snapshot)
-                    guard !Task.isCancelled else { return }
-                    spans = result
-                    timelineFailure = nil
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    timelineFailure = (error as? LocalizedError)?.errorDescription ?? "Couldn’t load the timeline."
-                    return
+                // Podcasts can keep playing in this sheet. While idle, avoid
+                // redrawing the charts or reading the journal every 30 seconds.
+                let totals = study.lifetime
+                if previous != totals || !Calendar.current.isDateInToday(snapshot) {
+                    previous = totals
+                    snapshot = .now
+                    if tab == 0 {
+                        do {
+                            let result = try await study.episodes.playbackSpans(on: snapshot)
+                            guard !Task.isCancelled else { return }
+                            spans = result
+                            timelineFailure = nil
+                        } catch {
+                            guard !Task.isCancelled else { return }
+                            timelineFailure = (error as? LocalizedError)?.errorDescription ?? "Couldn’t load the timeline."
+                            return
+                        }
+                    }
                 }
-                // Audio can continue while this sheet is visible. The video panel pauses playback.
                 guard kind == .podcast else { return }
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                snapshot = .now
+                do { try await Task.sleep(for: .seconds(30), tolerance: .seconds(3)) } catch { return }
             } while !Task.isCancelled
         }
     }
@@ -118,7 +126,7 @@ private struct MediaStatisticsView: View {
             StatisticsTodaySummary(date: today, title: "\(activity) time", seconds: recent.watched,
                 detail: "\(StatisticsMath.readingTime(recent.studied)) focused study")
             StatisticsMetricGrid(tiles: [
-                ("Word taps", recent.lookups), ("Translations", recent.translations), (kind.lines, recent.cues)
+                ("Word taps", recent.lookups), ("Translation views", recent.translations), (kind.lines, recent.cues)
             ])
             if let timelineFailure {
                 Text(timelineFailure).foregroundStyle(.secondary)
@@ -148,7 +156,7 @@ private struct MediaStatisticsView: View {
             LabeledContent("\(activity) time", value: StatisticsMath.readingTime(counts.watched))
             LabeledContent("Focused study", value: StatisticsMath.readingTime(counts.studied))
             LabeledContent("Word taps", value: counts.lookups.formatted())
-            LabeledContent("Translation actions", value: counts.translations.formatted())
+            LabeledContent("Translation views", value: counts.translations.formatted())
             LabeledContent(kind.lines, value: counts.cues.formatted())
         } header: {
             Text(title)
@@ -165,7 +173,7 @@ private struct MediaStatisticsView: View {
         StatisticsDurationTrend(title: "Focused study", points: series(values.mapValues(\.studied)),
             empty: "No study time in the last \(days) days.")
         StatisticsTrendChart(title: "Word taps", points: series(values.mapValues { Double($0.lookups) }))
-        StatisticsTrendChart(title: "Translation actions", points: series(values.mapValues { Double($0.translations) }))
+        StatisticsTrendChart(title: "Translation views", points: series(values.mapValues { Double($0.translations) }))
         StatisticsTrendChart(title: kind.lines, points: series(values.mapValues { Double($0.cues) }))
         totals(study.recent(days: days, now: snapshot), title: "Last \(days) days")
     }

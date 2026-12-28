@@ -375,6 +375,7 @@ nonisolated struct MediaEpisodeAction: Codable, Sendable {
     }
     func summaries() async throws -> [MediaEpisodeSummary] { try await snapshot().summaries() }
     func sessions(for id: String) async throws -> [MediaSessionSummary] { try await snapshot().sessions(for: id) }
+    func storageBytes() async throws -> Int64 { try await snapshot().storageBytes() }
     func export() async throws -> URL { try await snapshot().export() }
     func clear() async throws {
         guard let database else { return }

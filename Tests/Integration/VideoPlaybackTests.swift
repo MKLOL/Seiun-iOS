@@ -1,4 +1,5 @@
 import AVFoundation
+import SQLite3
 import SwiftUI
 import XCTest
 import UIKit
@@ -3004,6 +3005,132 @@ extension VideoPlaybackTests {
         }
     }
 
+    func testEpisodeUpgradeKeepsLegacyRowsAndOnlyRemovesAbandonedExports() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("VideoActivity")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stale = folder.appendingPathComponent("Seiun-Video-\(UUID().uuidString).jsonl")
+        let other = folder.appendingPathComponent("Seiun-Video-mine.jsonl")
+        for url in [stale, other] {
+            try Data("test".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+        }
+        let now = Calendar.current.startOfDay(for: .now)
+        let legacy = MediaSessionSummary(id: "old", movieID: "legacy", title: "Episode 1", show: nil,
+            season: nil, episode: nil, started: now, ended: now.addingTimeInterval(5),
+            startPosition: 0, position: 5, duration: 120, metrics: .init(watched: 5),
+            hours: [MediaPlaybackHour(start: now, seconds: 5)])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        let summary = String(decoding: try encoder.encode(legacy), as: UTF8.self)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(folder.appendingPathComponent("episodes.sqlite").path, &handle), SQLITE_OK)
+        let setup = """
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, movie TEXT NOT NULL, data BLOB NOT NULL);
+            CREATE TABLE actions (data BLOB NOT NULL);
+            INSERT INTO sessions VALUES('old', 'legacy', '\(summary)');
+            INSERT INTO actions VALUES('{"sessionID":"old","kind":"start"}');
+            """
+        let created = sqlite3_exec(handle, setup, nil, nil, nil)
+        sqlite3_close(handle)
+        XCTAssertEqual(created, SQLITE_OK)
+        let db = MediaEpisodeDatabase(root: root, kind: .video)
+        let earlier = try await db.playbackSpans(on: now, calendar: .current)
+        XCTAssertEqual(earlier.map(\.seconds), [5])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+        let first = try await db.export()
+        let reopened = MediaEpisodeDatabase(root: root, kind: .video)
+        // The same session may generate multiple blocks when many lines overlap.
+        let events = (0..<600).map { i in
+            MediaEpisodeAction(sessionID: legacy.id, at: now, kind: .cue, position: 5, rate: 1,
+                watched: 5, paused: 0, focused: 5, source: nil, value: Double(i), cueID: nil, cueStart: nil, cueEnd: nil)
+        }
+        reopened.enqueue(legacy, events: events)
+        let second = try await reopened.export()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.path), "Another live share must survive reopening")
+        let lines = try String(contentsOf: second, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 603)
+        XCTAssertTrue(lines[0].contains(#""medium":"video""#))
+        XCTAssertTrue(lines[2].contains(#""kind":"start""#))
+        let values = try lines.dropFirst(3).map { line in
+            let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            return try XCTUnwrap((row?["data"] as? [String: Any])?["value"] as? Int)
+        }
+        XCTAssertEqual(values, Array(0..<600))
+    }
+
+    /// Exercise real SQLite checkpoint writes, close/reopen, then stream the export.
+    /// Opt into a longer storage benchmark without slowing every release check.
+    func testEpisodeJournalStorageAndLosslessExport() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let longRun = ProcessInfo.processInfo.environment["SEIUN_STATISTICS_STRESS"] == "1"
+        let episodes = longRun ? 100 : 4
+        let db = MediaEpisodeDatabase(root: root, kind: .video)
+        let date = Date(timeIntervalSince1970: 1_720_000_000)
+        let actions: [MediaEpisodeEvent] = [.cue, .input, .wordTap, .lookupResult, .pauseRequest,
+                                             .translationView, .cardAttempt, .cardSent, .playRequest, .cue]
+        for episode in 0..<episodes {
+            let start = date.addingTimeInterval(Double(episode) * 1800)
+            var summary = MediaSessionSummary(id: UUID().uuidString, movieID: "movie-\(episode)",
+                title: "Test episode \(episode)", show: "Test series", season: 1, episode: episode,
+                started: start, ended: start, startPosition: 0, position: 0, duration: 1500)
+            for batch in 0..<100 {
+                let position = Double(batch) * 13.351
+                let cue = SubtitleCue(start: position, end: position + 4.84, text: "Fixture \(episode), \(batch)")
+                var events: [MediaEpisodeAction] = []
+                for (i, kind) in actions.enumerated() {
+                    let t = Double(batch * 15) + Double(i) * 1.458349291
+                    let line = i == 0 || i == 2 || i == 3 || i == 5 || i == 6 || i == 9
+                    let value = kind == .wordTap ? Double(batch) : nil
+                    summary.metrics.count(kind, source: nil, value: value)
+                    events.append(MediaEpisodeAction(sessionID: summary.id, at: start.addingTimeInterval(t),
+                        kind: kind, position: position + Double(i) * 1.025, rate: 1.25, watched: t * 0.6,
+                        paused: t * 0.4, focused: t, source: i == 1 ? "touch" : nil, value: value,
+                        cueID: line ? cue.id : nil, cueStart: line ? cue.start : nil, cueEnd: line ? cue.end : nil))
+                }
+                summary.position = position
+                summary.ended = start.addingTimeInterval(Double(batch + 1) * 15)
+                db.enqueue(summary, events: events)
+            }
+            // A queue barrier also bounds the test producer's memory.
+            let soFar = try await db.sessions(for: summary.movieID)
+            XCTAssertEqual(soFar.first?.metrics, summary.metrics)
+        }
+        let reopened = MediaEpisodeDatabase(root: root, kind: .video)
+        let summaries = try await reopened.summaries()
+        XCTAssertEqual(summaries.count, episodes)
+        let url = try await reopened.export()
+        let file = url.deletingLastPathComponent().appendingPathComponent("episodes.sqlite")
+        let size = try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let reportedSize = try await reopened.storageBytes()
+        XCTAssertEqual(reportedSize, Int64(size), "History Options must exclude the temporary export")
+        let exportSize = try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        print("Media storage: \(episodes * 1000) events, \(episodes) episodes, SQLite \(size) bytes, JSONL \(exportSize) bytes")
+        XCTAssertLessThan(size * 2, exportSize, "The journal must stay compact for a tap-heavy history")
+        let raw = try Data(contentsOf: url, options: .mappedIfSafe)
+        XCTAssertEqual(raw.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }, 1 + episodes + episodes * 1000)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        struct Event: Decodable { let data: MediaEpisodeAction }
+        var index = 0
+        for line in raw.split(separator: 10).dropFirst(1 + episodes) {
+            let item = try decoder.decode(Event.self, from: line).data
+            guard actions[index % 10] == item.kind, item.position == Double((index / 10) % 100) * 13.351 + Double(index % 10) * 1.025
+            else { return XCTFail("Event order or value changed at \(index)") }
+            index += 1
+        }
+        XCTAssertEqual(index, episodes * 1000)
+        let last = try XCTUnwrap(raw.dropLast().lastIndex(of: 10))
+        let event = try decoder.decode(Event.self, from: raw[(last + 1)...]).data
+        XCTAssertEqual(event.kind, .cue)
+        XCTAssertEqual(event.cueStart, 99 * 13.351)
+        let latest = try await reopened.sessions(for: "movie-\(episodes - 1)")
+        XCTAssertEqual(event.sessionID, latest.first?.id)
+    }
+
     @MainActor func testEpisodeActivitySurvivesReactivationRecoveryAndStudyingTheLastLine() async throws {
         let (player, movie, _) = try await playing(seconds: 15, source: Self.localMovie)
         let history = player.videoStudy.episodes
@@ -3031,13 +3158,31 @@ extension VideoPlaybackTests {
         let ended = try await history.summaries()
         let first = try XCTUnwrap(ended.first?.firstCompletionElapsed)
         player.recordVideoEvent(.wordTap)
-        player.recordVideoEvent(.translationView)
+        player.recordVideoEvent(.translationView, source: "archive")
+        player.recordVideoEvent(.translationView, source: "opening")
+        player.recordVideoEvent(.translationView, source: "opening")
+        XCTAssertEqual(player.videoStudy.lifetime.translations, 3)
+        XCTAssertEqual(player.videoStudy.lifetime.lookups, 2)
         player.close()
         let totals = try await history.summaries()
         XCTAssertEqual(totals.first?.firstCompletionElapsed, first)
         XCTAssertEqual(totals.first?.metrics.completions, 1)
         XCTAssertEqual(totals.first?.metrics.wordTaps, 2)
-        XCTAssertEqual(totals.first?.metrics.translations, 1)
+        XCTAssertEqual(totals.first?.metrics.translations, 3)
+    }
+
+    @MainActor func testMediaPausedFocusEarnsOnlyItsActualSecondsAcrossMidnight() {
+        let midnight = Calendar.current.startOfDay(for: .now)
+        var date = midnight.addingTimeInterval(-10)
+        let study = MediaStudy(kind: .podcast, wallClock: { date })
+        study.sample(playing: false, cues: [], time: 4, now: 0)
+        date = midnight.addingTimeInterval(120)
+        study.finish(now: 130)
+        XCTAssertEqual(study.lifetime.studied, 15)
+        XCTAssertEqual(study.lifetime.watched, 0)
+        XCTAssertEqual(study.dailyCounts[midnight]?.studied, 5)
+        let yesterday = Calendar.current.startOfDay(for: midnight.addingTimeInterval(-1))
+        XCTAssertEqual(study.dailyCounts[yesterday]?.studied, 10)
     }
 
     @MainActor func testMediaWaitingIsNotFocusedAndTrendsDoNotOverflow() {

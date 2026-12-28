@@ -124,6 +124,36 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         _ = try await web.evaluateJavaScript("document.querySelector('#podcast-time-1').click()")
         try await browser.waitUntil { browser.plays == [1] }
         XCTAssertEqual(browser.selections.count, 1, "A timestamp starts playback without selecting its digits.")
+        XCTAssertEqual(browser.wordTaps.count, 1)
+        XCTAssertEqual(browser.wordTaps.first?.offset, 5, "The emoji and decomposed kana each occupy two UTF-16 units.")
+    }
+
+    @MainActor func testRapidTranscriptTapsRecordEveryBaseTextOffsetBeforeLookupCancellation() async throws {
+        let browser = try TranscriptTestBrowser()
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        try await browser.waitFor("document.querySelector('#podcast-text-1 ruby rt') != null")
+        // Send three selections in the same WebKit task. A newer tap may replace
+        // an outstanding dictionary lookup, but every tap belongs in the journal.
+        try await assertJavaScript(web, """
+            (() => {
+                const engine = window.hoshiSelection, p = document.getElementById('podcast-text-1');
+                for (const glyph of ['本', '読', '日']) {
+                    const walker = engine.createWalker(p);
+                    let hit;
+                    for (let node; node = walker.nextNode();) {
+                        const offset = node.textContent.indexOf(glyph);
+                        if (offset >= 0) { hit = {node, offset}; break; }
+                    }
+                    if (!hit || !engine.selectText(0, 0, 16, hit)) return false;
+                }
+                return true;
+            })()
+            """, "The three base glyphs should all be selectable.")
+        try await browser.waitUntil { browser.selections.last?.1.text.hasPrefix("日本語") == true }
+        XCTAssertEqual(browser.wordTaps.map { $0.line }, [1, 1, 1])
+        let original = TranscriptTestBrowser.unicodeLine as NSString
+        XCTAssertEqual(browser.wordTaps.compactMap { $0.offset }, ["本", "読", "日"].map { original.range(of: $0).location })
     }
 
     @MainActor func testLateFuriganaWaitsForTheCurrentLookupAndIgnoresAnOlderMiss() async throws {
@@ -434,6 +464,7 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
     private let width: CGFloat
     var height: CGFloat
     var plays: [Int] = []
+    var wordTaps: [(line: Int, offset: Int?)] = []
     var selections: [(Int, SelectionData)] = []
     var current: Int?
     var colorScheme = ColorScheme.light
@@ -466,6 +497,7 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
     private func content() -> AnyView {
         AnyView(PodcastTranscriptWebView(transcript: transcript, config: config, current: current, showEnglish: showEnglish,
             following: following, selectionRevision: 0, onPlay: { [weak self] in self?.plays.append($0) },
+            onWordTap: { [weak self] line, offset in self?.wordTaps.append((line, offset)) },
             onSelect: { [weak self] index, selection in self?.selections.append((index, selection)); return 1 },
             onScroll: { [weak self] in self?.scrollEvents += 1 }, onTapOutside: {})
             .environment(\.colorScheme, colorScheme)

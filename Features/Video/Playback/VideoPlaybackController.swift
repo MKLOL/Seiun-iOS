@@ -253,6 +253,11 @@ final class VideoPlaybackController: NSObject {
 
     func recordVideoEvent(_ kind: MediaEpisodeEvent, cue: SubtitleCue? = nil, source: String? = nil, value: Double? = nil) {
         guard trackingVideoStudy || kind == .cardSent || kind == .cardFailure else { return }
+        // The dashboard and episode journal must agree, including archive views
+        // and overlapping lines. Aggregates work even with detailed recording off.
+        if kind == .wordTap || kind == .translationView {
+            videoStudy.activity(lookup: kind == .wordTap, translation: kind == .translationView)
+        }
         // The final subtitle can still be studied after the decoder stops. Start a
         // separate session on intentional study, never just for closing the player.
         if reachedEnd, let movie, !videoStudy.episodes.hasSession,
@@ -277,12 +282,6 @@ final class VideoPlaybackController: NSObject {
     }
     func noteVideoStudyActivity() {
         if trackingVideoStudy { videoStudy.activity() }
-    }
-    func recordVideoLookup() {
-        if trackingVideoStudy { videoStudy.activity(lookup: true) }
-    }
-    func recordVideoTranslation() {
-        if trackingVideoStudy { videoStudy.activity(translation: true) }
     }
     func setVideoStudyActive(_ active: Bool) {
         guard videoStudyActive != active else { return }
@@ -996,6 +995,7 @@ final class VideoPlaybackController: NSObject {
                 error = "This video does not support seeking. Playback will continue from its current position."
             }
         }
+        var outputHeld = false
         // The clock matters only while playing or landing a seek; a settled pause never adopts it.
         if !quiet {
             if waitingForFirstPicture() { return }
@@ -1004,7 +1004,7 @@ final class VideoPlaybackController: NSObject {
                 switch outputProgress.sample(frames: displayedPictures, buffers: playedAudioBuffers,
                                              at: ProcessInfo.processInfo.systemUptime) {
                 case .advance: observeClock()
-                case .hold: break
+                case .hold: outputHeld = true
                 case .recover:
                     recoverStalledOutput()
                     return
@@ -1029,7 +1029,7 @@ final class VideoPlaybackController: NSObject {
         let signature = "\(state.rawValue)|\(isPlaying)|\(isOpening)|\(hasVideo)|\(videoSize)"
         let now = ProcessInfo.processInfo.systemUptime
         if trackingVideoStudy && hasStarted {
-            let watching = isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil
+            let watching = !outputHeld && isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil
             videoStudy.sample(playing: watching, cues: displayedCues, time: time - delay,
                               waiting: wantsPlayback && !watching, now: now)
             sampleEpisode(playing: watching)

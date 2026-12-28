@@ -533,7 +533,7 @@ window.hoshiSelection = {
         const sentence = this.getSentence(hit.node, hit.offset, mangaContext);
         const normalizedOffset = window.hoshiReader ? this.getNormalizedOffset(hit.node, hit.offset) : null;
         const rect = this.getSelectionRect(x, y);
-        webkit.messageHandlers.textSelected.postMessage({
+        const message = {
             documentIdentity: window.hoshiMangaDocumentIdentity ?? null,
             selectionId: this.selection.id,
             text,
@@ -552,7 +552,17 @@ window.hoshiSelection = {
             mangaGlyphRect: this.lastMangaGlyphRect ?? null,
             mangaLookupOnRight: this.lastMangaLookupOnRight ?? null,
             normalizedOffset
-        });
+        };
+        if (window.hoshiTranscript && container.id?.startsWith('podcast-text-')) {
+            // Dictionary context is intentionally short. Count the full UTF-16
+            // prefix of this transcript line, skipping the readings in ruby.
+            message.lineOffset = hit.offset;
+            walker.currentNode = hit.node;
+            for (let prior; (prior = walker.previousNode());) {
+                message.lineOffset += prior.textContent.length;
+            }
+        }
+        webkit.messageHandlers.textSelected.postMessage(message);
         
         return text;
     },

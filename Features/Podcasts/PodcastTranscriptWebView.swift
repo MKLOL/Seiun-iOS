@@ -10,6 +10,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
     let following: Bool
     let selectionRevision: Int
     var onPlay: (Int) -> Void
+    var onWordTap: (Int, Int?) -> Void
     var onSelect: (Int, SelectionData) async -> Int?
     var onScroll: () -> Void
     var onTapOutside: () -> Void
@@ -297,6 +298,11 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                       let text = body["text"] as? String, let sentence = body["sentence"] as? String,
                       let rect = body["rect"] as? [String: CGFloat],
                       let x = rect["x"], let y = rect["y"], let width = rect["width"], let height = rect["height"] {
+                // Record every tap before the next message can cancel the lookup task.
+                let offset = (body["lineOffset"] as? Int).flatMap {
+                    (0..<parent.transcript.lines[index].text.utf16.count).contains($0) ? $0 : nil
+                }
+                parent.onWordTap(index, offset)
                 selectionTask?.cancel()
                 selectionEpoch += 1
                 let request = selectionEpoch

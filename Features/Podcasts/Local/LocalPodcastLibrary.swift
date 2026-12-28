@@ -53,6 +53,9 @@ nonisolated enum LocalPodcastError: LocalizedError {
     @ObservationIgnored private var cachedPositions: [String: Double]?
     /// Set if an existing positions.json could not be read so later saves do not wipe it.
     @ObservationIgnored private var positionsBlocked = false
+    /// A recording can be playing when transcription or a restore finishes.
+    /// Pass its validated timing to the player without another disk read.
+    @ObservationIgnored weak var transcriptPlayback: PodcastPlayback?
 
     init(root: URL? = nil) {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -128,7 +131,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
     private func directory(_ id: String) -> URL? {
         PodcastRules.validID(id) ? root.appendingPathComponent(id, isDirectory: true) : nil
     }
-    private func transcriptURL(_ id: String) -> URL? { directory(id)?.appendingPathComponent("transcript.json") }
+    func transcriptURL(_ id: String) -> URL? { directory(id)?.appendingPathComponent("transcript.json") }
     func audioURL(_ id: String) -> URL? {
         guard let episode = episodes.first(where: { $0.id == id }) else { return nil }
         return directory(id)?.appendingPathComponent("audio." + episode.fileExtension)
@@ -263,6 +266,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
             guard data.count <= PodcastTranscript.maximumBytes else { throw LocalPodcastError.storage }
             try data.write(to: url, options: .atomic)
         } catch { throw LocalPodcastError.storage }
+        transcriptPlayback?.setStudyTranscript(valid)
         revision += 1
     }
 
@@ -341,12 +345,12 @@ nonisolated enum LocalPodcastError: LocalizedError {
     /// transcript leaves the one on this device alone.
     func applyBackup(_ meta: RecordingBackupMeta, transcript: Data?) throws {
         guard !writesBlocked, meta.isUsable, let index = episodes.firstIndex(where: { $0.id == meta.id }) else { throw LocalPodcastError.storage }
-        let validatedTranscript: (url: URL, data: Data)?
+        let validatedTranscript: (url: URL, data: Data, document: PodcastTranscript)?
         if let transcript {
-            guard PodcastTranscript.parse(data: transcript, episodeID: meta.id) != nil, let url = transcriptURL(meta.id) else {
+            guard let document = PodcastTranscript.parse(data: transcript, episodeID: meta.id), let url = transcriptURL(meta.id) else {
                 throw LocalPodcastError.storage
             }
-            validatedTranscript = (url, transcript)
+            validatedTranscript = (url, transcript, document)
         } else {
             validatedTranscript = nil
         }
@@ -356,6 +360,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
             try saveIndex()
             if let validatedTranscript {
                 try validatedTranscript.data.write(to: validatedTranscript.url, options: .atomic)
+                transcriptPlayback?.setStudyTranscript(validatedTranscript.document)
             }
         } catch {
             episodes[index].title = previousTitle

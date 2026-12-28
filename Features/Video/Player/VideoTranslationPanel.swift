@@ -226,7 +226,6 @@ struct VideoTranslationPanel: View {
                                                          cue: line.cue, playback: playback) { text in
                                     newTranslations[line.id] = text
                                     playback.recordVideoEvent(.translationView, cue: line.cue, source: "generated")
-                                    playback.recordVideoTranslation()
                                 }
                             }
                         }
@@ -273,11 +272,11 @@ struct VideoTranslationPanel: View {
         // Returning to the paused picture restores every overlapping subtitle.
         // Count readable translations once per selection, never on SwiftUI redraws.
         let visible = target == page.openingIndex ? page.opened : [line]
-        for item in visible where item.markdown != nil || newTranslations[item.id] != nil {
+        let readable = visible.filter { $0.markdown != nil || newTranslations[$0.id] != nil }
+        if readable.isEmpty { playback.noteVideoStudyActivity() }
+        for item in readable {
             playback.recordVideoEvent(.translationView, cue: item.cue, source: source)
         }
-        if line.markdown != nil || newTranslations[line.id] != nil { playback.recordVideoTranslation() }
-        else { playback.noteVideoStudyActivity() }
     }
 }
 

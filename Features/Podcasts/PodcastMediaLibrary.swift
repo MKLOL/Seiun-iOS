@@ -14,6 +14,7 @@ import Foundation
     func mediaChanged()
     func audioURL(account: String, id: String, original: Bool) -> URL?
     func hasMedia(_ id: String, original: Bool) -> Bool
+    func transcriptURL(_ id: String) -> URL?
     func transcript(_ id: String) -> PodcastTranscript?
     func position(account: String, id: String, original: Bool) -> Double
     func savePosition(_ value: Double, account: String, id: String, original: Bool)
@@ -22,6 +23,10 @@ import Foundation
 
 extension PodcastStore: PodcastMediaLibrary {
     func mediaChanged() { revision += 1 }
+    func transcriptURL(_ id: String) -> URL? {
+        guard enabled, let account else { return nil }
+        return files.transcript(account: account, id: id)
+    }
     func audioURL(account: String, id: String, original: Bool) -> URL? {
         original ? files.originalAudio(account: account, id: id) : files.audio(account: account, id: id)
     }

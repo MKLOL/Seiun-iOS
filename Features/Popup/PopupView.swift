@@ -466,6 +466,16 @@ struct PopupView: View {
         let podcastEvent = podcastStudyEvent
         podcastEvent?(.cardAttempt, channel)
         source?.record(.cardAttempt, source: channel)
+        // The popup can change while the frame or audio is being prepared.
+        // Keep failed preparations distinguishable from failed Anki handoffs.
+        var attemptedHandoff = false
+        defer {
+            if !attemptedHandoff {
+                let reason = Task.isCancelled ? "cancelled" : "preparation"
+                source?.record(.cardFailure, source: reason)
+                podcastEvent?(.cardFailure, reason)
+            }
+        }
         let video = await source?.prepare(includePicture: AnkiManager.shared.needsVideoPicture)
         guard source == nil || video != nil else { return MinedCard() }
         var sasayakiAudioData: Data?, lacksSentence = false
@@ -479,6 +489,7 @@ struct PopupView: View {
         guard !Task.isCancelled, source?.isCurrent != false,
               destination == AnkiManager.shared.popupSettings else { return MinedCard() }
         
+        attemptedHandoff = true
         var card = await AnkiManager.shared.addNote(
             content: content,
             context: MiningContext(

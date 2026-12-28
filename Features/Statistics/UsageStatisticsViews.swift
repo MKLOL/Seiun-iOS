@@ -193,7 +193,11 @@ private struct StatisticsTimeline: View {
         let dayStart = Date(timeIntervalSince1970: Double(reset) * 3600)
         let dayEnd = dayStart.addingTimeInterval(24 * 3600)
         let byHour = minutesByHour(reset: reset)
-        let peak = max(60, (byHour.values.map { $0.values.reduce(0, +) }.max() ?? 0))
+        // A few seconds on a full hour scale can be smaller than a pixel.
+        // Aim for a tenth of the plot for short sessions, with a one-minute
+        // minimum. Ordinary sessions keep the full hour scale.
+        let busiest = byHour.values.map { $0.values.reduce(0, +) }.max() ?? 0
+        let peak = max(busiest, min(60, max(1, StatisticsMath.axisTop(busiest * 10))))
         let slices = (0..<24).flatMap { hour -> [Slice] in
             let start = dayStart.addingTimeInterval(Double(hour) * 3600)
             let end = start.addingTimeInterval(3600)
@@ -273,13 +277,17 @@ private struct StatisticsTimeline: View {
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
                 AxisGridLine()
-                AxisValueLabel { Text(Self.minuteTick(Int(value.as(Double.self) ?? 0))) }
+                AxisValueLabel { Text(Self.minuteTick(value.as(Double.self) ?? 0)) }
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(height: min(height, 180))
     }
-    private static func minuteTick(_ minutes: Int) -> String { minutes == 0 ? "0" : "\(minutes)m" }
+    private static func minuteTick(_ minutes: Double) -> String {
+        if minutes == 0 { return "0" }
+        if minutes < 1 { return "\(Int((minutes * 60).rounded()))s" }
+        return "\(minutes.formatted(.number.precision(.fractionLength(0...1))))m"
+    }
 }
 
 struct StatisticsLegendLabelStyle: LabelStyle {

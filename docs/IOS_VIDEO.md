@@ -92,9 +92,17 @@ and streak records. Use **Set exact goal** to choose any value from 1 to 600 min
 **Episodes → History Options** lets you disable recording, clear history or prepare a JSON Lines export.
 Each action applies only to the current medium. Podcast and video histories remain separate.
 Recording starts enabled. The journal stays on the device, outside Book Sync and device backups.
-Clearing it preserves watch positions and Overview totals. Copies you share are independent.
+History Options shows the size of the episode database. Clearing it preserves watch positions and
+Overview totals. Copies you share are independent.
 
-Read the file one line at a time. The first record names format version 1. Dates use Unix
+Seiun stores new events in lossless compressed batches, with at most 64 KiB of uncompressed
+JSON Lines per block. It keeps older records in place. The journal grows with use and keeps
+individual events until you clear it. The exported file is uncompressed and needs extra space.
+Seiun removes the temporary copy when you leave History Options, or when the journal next
+opens after an interrupted export.
+
+Read the file one line at a time. The first record names format version 1 and the `medium` (`video` or `podcast`).
+Earlier exports may omit this field. Dates use Unix
 milliseconds. Durations, cue times and playback positions are in seconds. Other records have
 a `type` and a `data` object.
 
@@ -110,10 +118,15 @@ playback seconds per clock hour. Each `start` is the hour boundary.
 Events follow capture order. To measure a pause, take the difference in cumulative `paused`
 at its start and end. Subtracting wall timestamps would include time away from the app.
 Use `input` for touch or key activity and `wordTap` for subtitle taps. These can describe the
-same gesture. A word tap stores a character offset. `lookupResult` has value 1 on a match.
+same gesture. For `wordTap`, `value` is the zero-based UTF-16 offset in the original cue or the
+transcript line's base text. Earlier podcast captures used the length of the short dictionary
+context instead. A rapid tap may have no lookup result if another tap superseded it.
+`lookupResult` has value 1 on a match.
 Use `translationView` for lines consulted and sum `translationSaved.value` for lines written,
 including partial batches. The separate `translationResult` event describes the whole request.
-For seeks, `position` is the origin and `value` is the destination.
+For seeks, `position` is the origin and `value` is the destination. A podcast `pauseRequest`
+can distinguish `transport`, `transcript`, `remote`, `interruption`, `routeLoss` and `otherMedia`
+in its `source`. The displayed pause count includes automatic pauses.
 
 The journal contains titles, timestamps and cue identifiers. It omits subtitle text, words,
 key contents, touch coordinates, file paths, account details and media.

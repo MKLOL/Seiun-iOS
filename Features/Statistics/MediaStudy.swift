@@ -175,7 +175,7 @@ nonisolated enum MediaStudyKind: String, Sendable {
             "history": totals.goalHistory ?? "", "day": ReadingDay.key(now, calendar: .current),
             "old": goalMinutes, "new": next, "stamp": stamp
         ]) as? String else {
-            warning = "The daily listening goal couldn’t be changed."
+            warning = "The daily goal couldn’t be changed."
             return
         }
         totals.goalMinutes = next
@@ -186,22 +186,25 @@ nonisolated enum MediaStudyKind: String, Sendable {
         save()
     }
 
-    private func add(_ delta: MediaStudyCounts, now: TimeInterval) {
+    private func add(_ delta: MediaStudyCounts, now: TimeInterval, endedAgo: TimeInterval = 0) {
         guard delta != MediaStudyCounts() else { return }
-        let date = wallClock()
+        let date = wallClock().addingTimeInterval(-endedAgo)
         if day?.contains(date) != true || day?.end == date {
             day = Calendar.current.dateInterval(of: .day, for: date)
         }
         let key = day?.start ?? Calendar.current.startOfDay(for: date)
         totals.lifetime.add(delta)
-        // A poll landing just after midnight may have earned the last fraction
-        // of yesterday's goal. Split that real playback interval at the boundary.
+        // Split the earned interval at midnight, including paused study that
+        // stopped earning time before the next callback.
         let elapsedToday = max(0, date.timeIntervalSince(key))
-        if delta.watched > elapsedToday {
-            let prior = delta.watched - elapsedToday
+        if delta.studied > elapsedToday {
+            let prior = MediaStudyCounts(watched: max(0, delta.watched - elapsedToday),
+                                         studied: delta.studied - elapsedToday)
             let yesterday = Calendar.current.startOfDay(for: key.addingTimeInterval(-1))
-            record(MediaStudyCounts(watched: prior, studied: prior), on: yesterday)
-            if elapsedToday > 0 { record(MediaStudyCounts(watched: elapsedToday, studied: elapsedToday), on: key) }
+            record(prior, on: yesterday)
+            if elapsedToday > 0 {
+                record(MediaStudyCounts(watched: min(delta.watched, elapsedToday), studied: elapsedToday), on: key)
+            }
         } else {
             record(delta, on: key)
         }
@@ -224,8 +227,9 @@ nonisolated enum MediaStudyKind: String, Sendable {
 
     private func settle(at now: TimeInterval) {
         guard let lastTick, now > lastTick else { return }
-        let seconds = wasPlaying ? min(1, now - lastTick) : max(0, min(now, lastActive + 15) - lastTick)
-        add(MediaStudyCounts(watched: wasPlaying ? seconds : 0, studied: seconds), now: now)
+        let end = wasPlaying ? now : min(now, lastActive + 15)
+        let seconds = wasPlaying ? min(1, now - lastTick) : max(0, end - lastTick)
+        add(MediaStudyCounts(watched: wasPlaying ? seconds : 0, studied: seconds), now: now, endedAgo: now - end)
     }
 
     func sample(playing: Bool, cues: [SubtitleCue], time: Double, waiting: Bool = false,

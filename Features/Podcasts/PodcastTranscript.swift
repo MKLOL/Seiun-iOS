@@ -66,12 +66,16 @@ nonisolated struct PodcastTranscript: Codable, Equatable, Sendable {
     }
     /// Keep the preceding line highlighted during pauses; repeated starts choose the last line.
     func line(at seconds: Double) -> Int? {
+        Self.line(at: seconds, count: lines.count) { lines[$0].start }
+    }
+    /// The player can use the reader's lookup with only the times retained.
+    static func line(at seconds: Double, count: Int, start: (Int) -> Double) -> Int? {
         guard seconds.isFinite else { return nil }
-        var low = 0, high = lines.count - 1
+        var low = 0, high = count - 1
         var found: Int?
         while low <= high {
             let middle = (low + high) / 2
-            if lines[middle].start <= seconds { found = middle; low = middle + 1 }
+            if start(middle) <= seconds { found = middle; low = middle + 1 }
             else { high = middle - 1 }
         }
         return found

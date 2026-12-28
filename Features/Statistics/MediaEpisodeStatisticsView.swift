@@ -8,14 +8,21 @@ private func mediaElapsed(_ seconds: Double) -> String {
 }
 
 private extension MediaEpisodeSummary {
+    /// The database returns newest first. Accumulate in playback order so the
+    /// first finish still stops at the first completion, even after a rewatch.
+    init?(newestFirst sessions: [MediaSessionSummary]) {
+        guard let first = sessions.last else { return nil }
+        self.init(first)
+        for session in sessions.reversed() { include(session) }
+    }
+
     var episodeLabel: String {
         let label = VideoEpisode(show: show, season: season, episode: episode).label
         return [show, label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
-/// Read a snapshot once per visit. Looking at statistics pauses the episode
-/// clock, so the list and the drill-down describe the same point in time.
+/// Podcast playback can continue while viewing statistics.
 struct MediaEpisodeStatisticsView: View {
     let study: MediaStudy
     let currentID: String?
@@ -68,13 +75,25 @@ struct MediaEpisodeStatisticsView: View {
         }
         .task(id: retry) {
             recording = study.episodes.enabled
-            guard rows == nil else { return }
             failure = nil
             do {
-                let result = try await study.episodes.summaries()
-                if !Task.isCancelled { rows = result }
+                if rows == nil {
+                    let result = try await study.episodes.summaries()
+                    if !Task.isCancelled { rows = result }
+                } else if let currentID {
+                    // Returning from a detail or History Options only requires
+                    // a refresh of the current episode. Keep the list in place.
+                    let sessions = try await study.episodes.sessions(for: currentID)
+                    guard !Task.isCancelled, let current = MediaEpisodeSummary(newestFirst: sessions) else { return }
+                    if let index = rows?.firstIndex(where: { $0.id == currentID }) {
+                        rows?[index] = current
+                    } else {
+                        rows?.insert(current, at: 0)
+                    }
+                }
             } catch {
                 if !Task.isCancelled {
+                    rows = nil
                     failure = (error as? LocalizedError)?.errorDescription
                         ?? "Your playback totals are still available in Overview."
                 }
@@ -105,7 +124,9 @@ struct MediaEpisodeStatisticsView: View {
                 }
             }
             if !matches.isEmpty {
-                Text("Total time includes playback and pauses while the player is open in the foreground. Episode history stays on this device. Use History Options to export or clear it.")
+                Text(study.kind == .podcast
+                     ? "Total time includes background listening. Pauses count only while the player is visible. Use History Options to export or clear the history on this device."
+                     : "Total time includes playback and pauses while the player is open in the foreground. Episode history stays on this device. Use History Options to export or clear it.")
                     .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
         }
@@ -119,7 +140,7 @@ struct MediaEpisodeStatisticsView: View {
     private func link(_ row: MediaEpisodeSummary, identifier: String) -> some View {
         let metrics = row.metrics
         return NavigationLink {
-            MediaEpisodeDetail(study: study, episode: row, close: close)
+            MediaEpisodeDetail(study: study, selection: row, close: close)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
                 if !row.episodeLabel.isEmpty {
@@ -145,7 +166,7 @@ struct MediaEpisodeStatisticsView: View {
                     .accessibilityLabel("Paused \(mediaElapsed(metrics.paused))")
                 }
                 .font(.subheadline.weight(.medium)).monospacedDigit()
-                Text("\(StatisticsFormat.count(metrics.wordTaps, "word tap", "word taps")) · \(StatisticsFormat.count(metrics.translations, "translation", "translations"))")
+                Text("\(StatisticsFormat.count(metrics.wordTaps, "word tap", "word taps")) · \(StatisticsFormat.count(metrics.translations, "translation view", "translation views"))")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .padding(.vertical, 4)
@@ -176,10 +197,12 @@ private struct MediaTimeBar: View {
 
 private struct MediaEpisodeDetail: View {
     let study: MediaStudy
-    let episode: MediaEpisodeSummary
+    let selection: MediaEpisodeSummary
     let close: () -> Void
+    @State private var refreshed: MediaEpisodeSummary?
     @State private var sessions: [MediaSessionSummary]?
     @State private var failed = false
+    private var episode: MediaEpisodeSummary { refreshed ?? selection }
 
     var body: some View {
         List {
@@ -251,10 +274,15 @@ private struct MediaEpisodeDetail: View {
                 Button("Done", action: close).accessibilityIdentifier("\(study.kind.rawValue)-statistics-done")
             }
         }
-        .task(id: episode.id) {
+        .task(id: selection.id) {
             do {
-                let result = try await study.episodes.sessions(for: episode.id)
-                if !Task.isCancelled { sessions = result }
+                let result = try await study.episodes.sessions(for: selection.id)
+                guard !Task.isCancelled else { return }
+                // Use one snapshot for the totals, progress and session rows.
+                // Audio may have continued since the list was first opened.
+                refreshed = MediaEpisodeSummary(newestFirst: result)
+                sessions = result
+                failed = false
             } catch {
                 if !Task.isCancelled { failed = true }
             }
@@ -309,6 +337,7 @@ private struct MediaHistoryOptions: View {
     @State private var clearing = false
     @State private var preparing = false
     @State private var exportURL: URL?
+    @State private var storedBytes: Int64?
     @State private var status: String?
 
     var body: some View {
@@ -317,6 +346,10 @@ private struct MediaHistoryOptions: View {
                 Toggle("Record episode activity", isOn: $recording)
                     .accessibilityIdentifier("\(study.kind.rawValue)-episode-tracking")
                     .onChange(of: recording) { _, enabled in study.episodes.enabled = enabled }
+                if let storedBytes {
+                    LabeledContent("Episode history", value: ByteCountFormatter.string(fromByteCount: storedBytes, countStyle: .file))
+                        .accessibilityIdentifier("\(study.kind.rawValue)-episode-storage")
+                }
             } footer: {
                 Text("Seiun stores \(study.kind.rawValue) episode titles, timestamps, playback positions and study actions on this device. Turning recording off preserves existing history. Overview totals and streaks continue separately.")
             }
@@ -374,11 +407,16 @@ private struct MediaHistoryOptions: View {
             }
         }
         .task(id: clearing) {
-            guard clearing else { return }
+            guard clearing else {
+                let size = try? await study.episodes.storageBytes()
+                if !Task.isCancelled { storedBytes = size }
+                return
+            }
             defer { clearing = false }
             do {
                 try await study.episodes.clear()
                 removeExport()
+                storedBytes = nil
                 cleared()
                 status = "Episode history cleared."
             } catch {

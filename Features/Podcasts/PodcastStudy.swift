@@ -138,11 +138,36 @@ nonisolated struct PodcastPopupStudy: Equatable, Sendable {
     }
 }
 
+/// Keep timing after the transcript closes without retaining Japanese text,
+/// English, or reading annotations in the audio player.
+nonisolated struct PodcastStudyTiming: Sendable {
+    let start: Double
+    let end: Double
+
+    init(_ line: PodcastTranscriptLine) {
+        start = line.start
+        end = line.end
+    }
+
+    static func read(_ url: URL, episodeID: String) -> [Self]? {
+        guard !Task.isCancelled,
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= PodcastTranscript.maximumBytes,
+              let data = try? Data(contentsOf: url), !Task.isCancelled,
+              let transcript = PodcastTranscript.parse(data: data, episodeID: episodeID),
+              !Task.isCancelled else { return nil }
+        return transcript.lines.map(Self.init)
+    }
+
+    func cue(at index: Int) -> SubtitleCue {
+        SubtitleCue(start: start, end: end, text: "", ordinal: index)
+    }
+}
+
 extension PodcastTranscript {
     /// The journal only needs the line's position in the timeline.
     func studyCue(_ index: Int) -> SubtitleCue? {
         guard lines.indices.contains(index) else { return nil }
-        let line = lines[index]
-        return SubtitleCue(start: line.start, end: line.end, text: "", ordinal: index)
+        return PodcastStudyTiming(lines[index]).cue(at: index)
     }
 }

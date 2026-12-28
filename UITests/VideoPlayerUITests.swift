@@ -309,6 +309,8 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(episode.label.contains("Test Clip"), episode.label)
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-history-")).count, 0)
         app.buttons["video-episode-history-options"].tap()
+        let size = app.descendants(matching: .any)["video-episode-storage"].firstMatch
+        XCTAssertTrue(size.waitForExistence(timeout: 5))
         let prepare = app.buttons["video-episode-export"]
         XCTAssertTrue(prepare.waitForExistence(timeout: 5))
         prepare.tap()
