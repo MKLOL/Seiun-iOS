@@ -986,6 +986,59 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(HttpSyncRevisionStore.bumpForLocalEdit("other"), 5)
     }
 
+    @MainActor func testInvalidMangaTranslationsPreserveGoodFileAndRemainRetryable() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "manga-translation-guard"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        _ = try await publish(id, root: root, transport: transport)
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id))
+        let reconciler = HttpSyncReconciler(transport: transport, cloudBooks: env.cloud)
+        let key = SyncKeys.pretranslations(id), target = root.appendingPathComponent(FileNames.pretranslations)
+        let store = PretranslationStore.shared
+        defer { store.invalidate(root: root) }
+
+        func blob(version: Int? = 1, syncId: String?, text: String = "猫", translation: String = "Cat") throws -> Data {
+            var body: [String: Any] = ["entries": [
+                "p0b0": ["text": text, "hash": "", "translation": translation, "explanation": ""],
+                "p0b1": ["text": "犬", "hash": "", "translation": "", "explanation": ""]
+            ]]
+            if let version { body["version"] = version }
+            if let syncId { body["syncId"] = syncId }
+            return try JSONSerialization.data(withJSONObject: body)
+        }
+
+        // A partially translated book still has usable offline bubbles.
+        let original = try blob(syncId: id)
+        await transport.seed(key, body: original)
+        let first = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(first.downloadedPretranslations, 1, "\(first.errors)")
+        XCTAssertEqual(store.lookup(blockId: "p0b0", bubbleText: "猫", folder: id)?.translation, "Cat")
+
+        for invalid in try [
+            blob(version: -1, syncId: id), blob(version: 0, syncId: id), blob(version: 2, syncId: id),
+            blob(syncId: "another-book"), blob(syncId: id, text: " \n"), blob(syncId: id, translation: " \n")
+        ] {
+            await transport.seed(key, body: invalid)
+            let rejected = await reconciler.syncOnce(sinceCursor: nil)
+            XCTAssertEqual(rejected.downloadedPretranslations, 0)
+            XCTAssertTrue(rejected.errors.contains { $0.contains(key) }, "\(rejected.errors)")
+            XCTAssertEqual(try Data(contentsOf: target), original)
+        }
+        // The same rejected ETag must still be pending on the next pass.
+        let before = await transport.gets(key)
+        _ = await reconciler.syncOnce(sinceCursor: nil)
+        let after = await transport.gets(key)
+        XCTAssertGreaterThan(after, before)
+        XCTAssertEqual(try Data(contentsOf: target), original)
+
+        let legacy = try blob(version: nil, syncId: nil, translation: "A cat")
+        await transport.seed(key, body: legacy)
+        let accepted = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(accepted.downloadedPretranslations, 1, "\(accepted.errors)")
+        XCTAssertEqual(try Data(contentsOf: target), legacy)
+        XCTAssertEqual(store.lookup(blockId: "p0b0", bubbleText: "猫", folder: id)?.translation, "A cat")
+    }
+
     @MainActor func testUnchangedFullReconcileDoesNotReportLibraryChange() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "unchanged"
         let root = env.books.appendingPathComponent(id)

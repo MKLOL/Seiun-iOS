@@ -63,6 +63,7 @@ nonisolated struct SentenceAnchor: Equatable, Encodable {
 
 nonisolated final class EpubTranslationStore: @unchecked Sendable {
     static let shared = EpubTranslationStore()
+    static let didChange = Notification.Name("SeiunSentenceTranslationsChanged")
 
     private let lock = NSLock()
 
@@ -88,6 +89,8 @@ nonisolated final class EpubTranslationStore: @unchecked Sendable {
 
     static func invalidate(root: URL) {
         shared.invalidate(root: root)
+        let folder = root.lastPathComponent
+        Task { @MainActor in NotificationCenter.default.post(name: didChange, object: folder) }
     }
 
     func invalidate(root: URL) {

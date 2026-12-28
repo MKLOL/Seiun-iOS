@@ -250,6 +250,19 @@ nonisolated struct HttpSyncPretranslationsBlob: Codable, Equatable {
     let generatedAt: String
     let entries: [String: HttpSyncPretranslationEntry]
 
+    /// Match the shelf's availability test before replacing a working offline copy.
+    /// Legacy files omit the book ID, and partially translated manga are usable.
+    func validationError(expectedSyncId: String) -> String? {
+        guard (1...Self.supportedVersion).contains(version) else { return "unsupported version \(version)" }
+        guard syncId.isEmpty || syncId == expectedSyncId else { return "syncId does not match the book" }
+        guard !entries.isEmpty else { return "no entries" }
+        guard entries.values.contains(where: {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !$0.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return "no usable translations" }
+        return nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case version, syncId, title, model, promptId, generatedAt, entries
     }

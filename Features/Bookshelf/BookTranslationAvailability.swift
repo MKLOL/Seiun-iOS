@@ -42,13 +42,8 @@ nonisolated final class BookTranslationAvailability: @unchecked Sendable {
             if let cached = cache[url], cached.0 == stamp { return cached.1 }
             let available = (try? read(url)).map { data in
                 if manga {
-                    guard let blob = try? JSONDecoder().decode(HttpSyncPretranslationsBlob.self, from: data),
-                          (1...HttpSyncPretranslationsBlob.supportedVersion).contains(blob.version),
-                          blob.syncId.isEmpty || blob.syncId == syncId else { return false }
-                    return blob.entries.values.contains {
-                        !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                        !$0.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    }
+                    guard let blob = try? JSONDecoder().decode(HttpSyncPretranslationsBlob.self, from: data) else { return false }
+                    return blob.validationError(expectedSyncId: syncId) == nil
                 }
                 guard let blob = try? JSONDecoder().decode(HttpSyncSentencesBlob.self, from: data) else { return false }
                 return blob.validationError(expectedSyncId: syncId, spineCount: blob.spineCount) == nil

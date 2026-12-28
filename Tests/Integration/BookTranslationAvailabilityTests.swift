@@ -67,6 +67,33 @@ nonisolated final class BookTranslationAvailabilityTests: XCTestCase {
         XCTAssertEqual(entry.response, saved.markdownResponse)
     }
 
+    @MainActor func testOpenEPUBReloadsTheSameSentenceAfterSyncReplacesItsTranslation() async throws {
+        let folder = UUID().uuidString
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            EpubTranslationStore.shared.invalidate(root: root)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = root.appendingPathComponent(FileNames.sentenceTranslations)
+        try epub(syncId: folder).write(to: file)
+        let source = SentenceTranslationSource(folder: folder, syncId: folder, spineCount: 1)
+        let sentence = ReaderSentence(spine: 0, start: 0, length: 5, text: "こんにちは", paragraph: 0)
+        XCTAssertTrue(source.preload())
+        XCTAssertEqual(source.translation(for: sentence)?.translation, "Hello")
+        let change = expectation(forNotification: EpubTranslationStore.didChange, object: nil) { notification in
+            notification.object as? String == folder
+        }
+        try epub(translation: "Good afternoon", syncId: folder).write(to: file, options: .atomic)
+        EpubTranslationStore.invalidate(root: root)
+        XCTAssertNil(source.translation(for: sentence))
+        await fulfillment(of: [change], timeout: 3)
+        XCTAssertTrue(source.preload())
+        XCTAssertEqual(source.translation(for: sentence)?.translation, "Good afternoon")
+        XCTAssertEqual(EpubTranslationStore.shared.anchors(folder: folder, expectedSyncId: folder,
+                                                           spineCount: 1, spine: 0).count, 1)
+    }
+
     func testMangaAndShelfCollectionRequireUsableMatchingTranslations() throws {
         let root = try root(), id = UUID(), file = root.appendingPathComponent("pretranslations.json")
         try Data("{}".utf8).write(to: root.appendingPathComponent("mokuro.json"))

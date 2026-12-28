@@ -31,6 +31,10 @@ nonisolated struct SentenceTranslationSource: Sendable {
     let syncId: String
     let spineCount: Int
 
+    func preload() -> Bool {
+        EpubTranslationStore.shared.preload(folder: folder, expectedSyncId: syncId, spineCount: spineCount)
+    }
+
     func translation(for sentence: ReaderSentence) -> SentenceTranslation? {
         let hash = EpubTranslationStore.textHash(EpubTranslationStore.normalize(sentence.text))
         return EpubTranslationStore.shared.lookup(

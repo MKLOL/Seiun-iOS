@@ -817,6 +817,11 @@ class ReaderViewModel {
         }
     }
 
+    func refreshSentenceTranslations(folder: String) {
+        guard folder == book.folder, !hasFinished, !sentenceModeActive else { return }
+        preloadSentenceTranslationsAndReloadIfNeeded()
+    }
+
     private func preloadSentenceTranslationsAndReloadIfNeeded() {
         guard showSentenceTranslations,
               let folder = book.folder,

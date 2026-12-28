@@ -775,6 +775,9 @@ struct ReaderView: View {
                   note.userInfo?["origin"] as? UUID != viewModel.statisticsOrigin else { return }
             viewModel.reloadStatistics()
         }
+        .onReceive(NotificationCenter.default.publisher(for: EpubTranslationStore.didChange)) { note in
+            if let folder = note.object as? String { viewModel.refreshSentenceTranslations(folder: folder) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .httpSyncBookmarkApplied)) { note in
             // A playing audiobook drives this device's position; another device's must not move it.
             guard note.userInfo?["syncId"] as? String == syncId(for: viewModel.book), !viewModel.audiobookDrivesPosition else { return }

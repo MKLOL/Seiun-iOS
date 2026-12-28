@@ -34,6 +34,7 @@ struct SentenceReaderView: View {
     @State private var state: LoadState = .loading
     @State private var position: SentencePosition?
     @State private var translations: SentenceTranslationSource?
+    @State private var translationRevision = 0
     @State private var translation: SentenceTranslation?
     @State private var translationExpanded = false
     @State private var bookFinished = false
@@ -71,7 +72,13 @@ struct SentenceReaderView: View {
             .consumesOutsideLookupTouches(isActive: isLookingUp || popups.contains(where: \.showPopup), dismiss: dismissPopups)
         }
         .onDisappear { closePopups(); readerModel?.persistReadingTime() }
-        .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: EpubTranslationStore.didChange)) { note in
+            if let folder = note.object as? String, folder == book.folder { translationRevision += 1 }
+        }
+        .task(id: translationRevision) {
+            if case .loading = state { await load() }
+            else { await refreshTranslations() }
+        }
         .onChange(of: position) { _, new in
             translationExpanded = false
             dismissPopups()
@@ -297,6 +304,16 @@ struct SentenceReaderView: View {
 
     private var bookKey: String { book.folder ?? book.id.uuidString }
 
+    /// Refresh only the translations. Re-segmenting here could reset the reader's place.
+    private func refreshTranslations() async {
+        guard let folder = book.folder, let id = syncId(for: book) else { return }
+        let source = SentenceTranslationSource(folder: folder, syncId: id, spineCount: document.spine.items.count)
+        let loaded = await Task.detached(priority: .userInitiated) { source.preload() }.value
+        guard !Task.isCancelled, case .ready(let current) = state else { return }
+        translations = loaded ? source : nil
+        translation = position.flatMap { current.sentence(at: $0) }.flatMap { translations?.translation(for: $0) }
+    }
+
     private func load() async {
         guard case .loading = state else { return }
         let sources = SentenceReaderLoader.chapterSources(document: document)
@@ -313,13 +330,9 @@ struct SentenceReaderView: View {
             let segmented = SentenceReaderLoader.segment(sources: sources)
             guard !Task.isCancelled else { return nil }
             var source: SentenceTranslationSource?
-            if let folder, let bookSyncId,
-               EpubTranslationStore.shared.preload(
-                   folder: folder,
-                   expectedSyncId: bookSyncId,
-                   spineCount: spineCount
-               ) {
-                source = SentenceTranslationSource(folder: folder, syncId: bookSyncId, spineCount: spineCount)
+            if let folder, let bookSyncId {
+                let candidate = SentenceTranslationSource(folder: folder, syncId: bookSyncId, spineCount: spineCount)
+                if candidate.preload() { source = candidate }
             }
             let saved = SentenceReaderPositionStore.load(bookKey: key)
             let start = SentenceNavigation.initialPosition(

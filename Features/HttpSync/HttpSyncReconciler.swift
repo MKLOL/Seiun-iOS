@@ -963,7 +963,7 @@ struct HttpSyncReconciler {
         case .chat:
             if try await applyChatEntryFromRemote(root: root, meta: meta) { result.downloadedChatEntries += 1 }
         case .pretranslations:
-            if try await applyPretranslationsFromRemote(root: root, meta: meta) { result.downloadedPretranslations += 1 }
+            if try await applyPretranslationsFromRemote(root: root, syncId: parsed.syncId, meta: meta) { result.downloadedPretranslations += 1 }
         case .sentences:
             if try await applySentenceTranslationsFromRemote(root: root, syncId: parsed.syncId, meta: meta) { result.downloadedPretranslations += 1 }
         default: break
@@ -1127,7 +1127,11 @@ struct HttpSyncReconciler {
     /// raw body avoids a decode/re-encode round-trip on a file that can hold thousands of entries;
     /// it is validated by decoding into the blob type first so a truncated download can't replace
     /// a good local cache.
-    private func applyPretranslationsFromRemote(root: URL, meta: HttpSyncKvKeyMeta) async throws -> Bool {
+    private func applyPretranslationsFromRemote(
+        root: URL,
+        syncId expectedSyncId: String,
+        meta: HttpSyncKvKeyMeta
+    ) async throws -> Bool {
         // Not a manga book: this key can never apply here, so returning false (→ markHandled) is
         // correct and stops it being re-listed forever.
         guard ContentType.detect(bookDir: root) == .mokuro else { return false }
@@ -1147,16 +1151,10 @@ struct HttpSyncReconciler {
         } catch {
             throw HttpSyncError("Offline translations at \(meta.key): malformed JSON.")
         }
-        // Every field decodes leniently, so "valid JSON" alone is far too weak a check: an `{}`
-        // body, or a proxy error page returned with HTTP 200, would decode to an empty blob and
-        // overwrite a perfectly good local cache. Require the payload to actually carry entries
-        // and to be a version this build understands.
-        guard blob.version <= HttpSyncPretranslationsBlob.supportedVersion else {
-            throw HttpSyncError("Offline translations at \(meta.key): unsupported version \(blob.version).")
+        if let violation = blob.validationError(expectedSyncId: expectedSyncId) {
+            throw HttpSyncError("Offline translations at \(meta.key): \(violation).")
         }
-        guard !blob.entries.isEmpty else {
-            throw HttpSyncError("Offline translations at \(meta.key): no entries.")
-        }
+        try checkCurrent()
         try fetched.body.write(to: target, options: .atomic)
         PretranslationStore.invalidate(root: root)
         return true
