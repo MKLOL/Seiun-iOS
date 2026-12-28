@@ -180,15 +180,14 @@ struct AboutView: View {
             
             Section("Attribution") {
                 LicenseRow(
-                    name: "Hoshi Reader Android",
+                    name: "Reader contributions",
                     license: "GPLv3",
-                    text: "Android reader by HuangAntimony."
+                    text: "Hoshi Reader by HuangAntimony."
                 )
                 LicenseRow(
-                    name: "Ankiconnect Android",
+                    name: "AnkiConnect",
                     license: "GPLv3",
-                    url: "https://github.com/KamWithK/AnkiconnectAndroid",
-                    text: nil
+                    text: "AnkiConnect integration by KamWithK."
                 )
                 LicenseRow(
                     name: "Yomitan",

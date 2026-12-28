@@ -84,7 +84,10 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
 
         about = (ROOT / "Features/Settings/AboutView.swift").read_text()
         self.assertIn("https://github.com/MKLOL/Seiun-iOS", about)
-        for dependency in ("Hoshi Reader", "Hoshi Reader Android", "hoshidicts"):
+        self.assertNotIn("android", about.lower())
+        for author in ("HuangAntimony", "KamWithK"):
+            self.assertIn(author, about)
+        for dependency in ("Hoshi Reader", "AnkiConnect", "hoshidicts"):
             self.assertIn(f'name: "{dependency}"', about)
         for path in ("Features/Settings/AboutView.swift", "Features/HttpSync/HttpSyncSettingsView.swift",
                      "README.md", "docs/APP_STORE_CHECKLIST.md"):
