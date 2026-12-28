@@ -210,7 +210,25 @@ class IosSyncIntegration(unittest.TestCase):
                 "MangaReadabilityParityTests": [
                     "testTallEdgeColumnsKeepSavedTranslationAndCopyReachableAtFitAndZoom",
                 ],
+                "PopupCardStyleTests": [
+                    "testLinkCallbacksStartingInReverseOrderKeepTheNewestTap",
+                    "testNestedLookupPaintsAtomicallyAndResumesInterruptedHistory",
+                ],
+                "MangaOCRTests": [
+                    "testMangaCropBoundsFullPageDecodeEvenForTinySelections",
+                    "testMangaCropRejectsOutOfRangeCoordinatesBeforeArithmetic",
+                    "testScreenshotCropMatchesDisplayedPixelsForAllPhotoOrientations",
+                ],
+                "SentenceReadingParityTests": [
+                    "testAudiobookRejectsOversizedFilesAndChapterLengthCardClips",
+                    "testMalformedAudiobookCuesDoNotHideFollowingValidBlocks",
+                ],
+                "StatisticsDayParityTests": [
+                    "testEditingOutOfRangeRestoredGoalKeepsHistoryUsable",
+                ],
                 "SyncReconcileRaceTests": [
+                    "testRestoredDuplicateCloudBooksPreserveNewestRequestsAndInstalledState",
+                    "testTheLargestServerRevisionDoesNotCrashTheNextEdit",
                     "testBooksRestoreDropsCachedLessonsEvenWhenFoldersAndSpinesMatch",
                     "testDeletedBooksDoNotLendOfflineLessonsToReusedFolders",
                 ],
@@ -240,6 +258,8 @@ class IosSyncIntegration(unittest.TestCase):
                     "testSentenceModeExportsOnlyTheTappedChaptersAudiobookCue",
                 ],
                 "ReaderLifetimeTests": [
+                    "testEPUBIllustrationPreviewBoundsPixelsOrientsAndPreservesOriginal",
+                    "testEPUBBookInfoChecksRestoredRangesAndKeepsReadableFallback",
                     "testStaleEPUBBookmarkRecoversOnOpenAndNeverReplacesAReadableChapter",
                     "testMissingEPUBSpineFilesSkipToRealPagesOrOfferClose",
                     "testRapidEPUBLookupsRejectRemovedParentsAndPreserveAudioPause",
@@ -247,12 +267,15 @@ class IosSyncIntegration(unittest.TestCase):
                     "testNativeDefinitionCallbacksIgnoreRemovedAndHiddenParents",
                 ],
                 "DictionaryRankingParityTests": [
+                    "testStaleDictionaryEditsCannotMoveOrDeleteReplacementRows",
                     "testRapidMangaLookupsDiscardRemovedCardsAndStaleHighlights",
                 ],
                 "DictionaryDownloadTests": [
+                    "testFirstLaunchRequiresValidStarterDictionariesAndKeepsAppleIndex",
                     "testDictionaryRefreshesAnkiAndAudioForTheVisibleResult",
                 ],
                 "AnkiAudioTests": [
+                    "testAnkiBackupStreamsMultipleBlocksAndRejectsOverlappingAndTruncatedImports",
                     "testCustomFirstFieldDoesNotDisableADifferentCardOrAllowRealDuplicates",
                     "testConnectCachesOnlyTheFirstFieldSentBeforeMappingsChanged",
                     "testDelayedMobileCallbacksUseTheFirstFieldOfEachDraft",
