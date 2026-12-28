@@ -30,8 +30,17 @@ struct VideoUITestFixture: View {
     /// Reuse the same timing for the Japanese and translated sidecars. The player
     /// opens the third cue for these tests, so the fourth must stay out of Recents.
     private static func historySRT(english: Bool) -> String {
+        let arrival = """
+        The train is here.
+        | Word | Reading | Romaji | Meaning |
+        |---|---|---|---|
+        | 電車 | でんしゃ | densha | train, especially a local electric train |
+        | が | が | ga | subject |
+        | 来た | きた | kita | arrived, the past tense of 来る |
+        が marks the subject.
+        """
         let lines = [
-            ("00:00:00,100 --> 00:00:03,000", "電車が来た。", "The train is here."),
+            ("00:00:00,100 --> 00:00:03,000", "電車が来た。", arrival),
             ("00:00:03,000 --> 00:00:08,000", "切符がある。", "I have my ticket."),
             ("00:00:08,000 --> 00:00:12,000", "出発の時間だ。", "Time to leave."),
             ("00:00:12,000 --> 00:00:15,000", "駅に着いた。", "We have arrived.")

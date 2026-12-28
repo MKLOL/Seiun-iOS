@@ -3465,3 +3465,95 @@ extension VideoPlaybackTests {
         XCTAssertNil(view.keyCommands)
     }
 }
+
+extension VideoPlaybackTests {
+    /// A one-character particle between wrapped definitions used to get two solid bars.
+    @MainActor func testStudyTableWithUnevenRowsAtPhoneAndTabletWidths() async throws {
+        let markdown = """
+        I walked through the park on my way home.
+        | Word | Reading | Romaji | Meaning |
+        |---|---|---|---|
+        | ちょっと | ちょっと | chotto | for a little while, casually |
+        | 国立公園 | こくりつこうえん | kokuritsu kōen | national park, a protected area with walking trails |
+        | を | を | o | route taken |
+        | 歩いて帰る | あるいてかえる | aruite kaeru | walk home instead of taking the bus |
+        | だけ | だけ | dake | only |
+        **Grammar:** を marks the route taken.
+        """
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let parent = UIViewController()
+        window.rootViewController = parent
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for (width, scale): (CGFloat, Double) in [(340, 1), (488, 1), (730, 1), (488, 1.35)] {
+            let host = UIHostingController(rootView: VideoStudyNotes(markdown: markdown)
+                .modifier(CardFont(style: .body)).environment(\.cardFontScale, scale)
+                .frame(width: width, alignment: .leading)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(Color.black).environment(\.colorScheme, .dark))
+            parent.addChild(host)
+            parent.view.addSubview(host.view)
+            host.didMove(toParent: parent)
+            defer {
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+            host.view.frame = CGRect(x: 0, y: 0, width: width, height: 680)
+            host.view.layoutIfNeeded()
+            func tableScroll(_ view: UIView) -> UIScrollView? {
+                if let scroll = view as? UIScrollView { return scroll }
+                for child in view.subviews {
+                    if let scroll = tableScroll(child) { return scroll }
+                }
+                return nil
+            }
+            // Textual receives its viewport after the first SwiftUI layout pass.
+            var previous = CGSize.zero
+            var stable = 0
+            for _ in 0..<60 {
+                try await Task.sleep(for: .milliseconds(40))
+                guard let scroll = tableScroll(host.view), scroll.contentSize.height > 0 else { continue }
+                stable = previous == scroll.contentSize ? stable + 1 : 0
+                previous = scroll.contentSize
+                if stable == 3 { break }
+            }
+            let scroll = try XCTUnwrap(tableScroll(host.view))
+            XCTAssertEqual(stable, 3)
+            XCTAssertEqual(scroll.bounds.width, width, accuracy: 1)
+            if scale == 1 {
+                XCTAssertLessThanOrEqual(scroll.contentSize.width, width + 1)
+            } else {
+                let end = scroll.contentSize.width - width
+                XCTAssertGreaterThan(end, 0)
+                scroll.setContentOffset(CGPoint(x: end, y: 0), animated: false)
+                XCTAssertEqual(scroll.contentOffset.x, end, accuracy: 1)
+            }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let name = "Vocabulary-\(Int(width))-\(Int(scale * 100))"
+            let shot = XCTAttachment(image: image)
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+            let pixelsWide = Int(width), height = Int(image.size.height)
+            let context = try XCTUnwrap(CGContext(data: nil, width: pixelsWide, height: height,
+                bitsPerComponent: 8, bytesPerRow: pixelsWide, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            context.draw(try XCTUnwrap(image.cgImage), in: host.view.bounds)
+            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            var band = 0, longestBand = 0, textRows = 0
+            for y in 0..<height {
+                let row = UnsafeBufferPointer(start: pixels + y * pixelsWide, count: pixelsWide)
+                if row.contains(where: { $0 > 150 }) { textRows += 1 }
+                band = row.count(where: { $0 > 30 }) > pixelsWide * 4 / 5 ? band + 1 : 0
+                longestBand = max(longestBand, band)
+            }
+            XCTAssertGreaterThan(textRows, 80, "Missing table in \(name)")
+            XCTAssertLessThanOrEqual(longestBand, 1, "Thick row separators in \(name)")
+        }
+    }
+}

@@ -2,7 +2,6 @@
 // Adapted from JP Video Viewer's TranslationViews and TextKit subtitle header.
 
 import SwiftUI
-import Textual
 import ViewerCore
 
 /// A bounded snapshot of the paused track. Navigation never moves the playback clock
@@ -197,12 +196,8 @@ struct VideoTranslationPanel: View {
                             .accessibilityIdentifier("translation-japanese")
                         Divider()
                         if let markdown = line.markdown ?? newTranslations[line.id] {
-                            StructuredText(markdown, parser: VideoStudyNotesParser())
+                            VideoStudyNotes(markdown: markdown)
                                 .modifier(CardFont(style: .body))
-                                .textual.structuredTextStyle(
-                                    HoshiMarkdownStyle(useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize)
-                                )
-                                .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text("No translation saved for this subtitle.").foregroundStyle(.secondary)
                             if let track = playback.track, track.fingerprint == page.fingerprint {

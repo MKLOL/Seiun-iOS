@@ -2,7 +2,6 @@
 
 import CoreTransferable
 import SwiftUI
-import Textual
 import UniformTypeIdentifiers
 import ViewerCore
 
@@ -184,11 +183,7 @@ struct VideoTranslationHistory: View {
             }.font(.caption)
             Text(verbatim: row.model).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: row.japanese).font(.headline).textSelection(.enabled)
-            StructuredText(row.translation, parser: VideoStudyNotesParser())
-                .textual.structuredTextStyle(
-                    HoshiMarkdownStyle(useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize)
-                )
-                .fixedSize(horizontal: false, vertical: true)
+            VideoStudyNotes(markdown: row.translation)
             if let onSeek, movie?.id == row.movieID {
                 Button("Jump to subtitle", systemImage: "play.circle") {
                     onSeek(row.start)

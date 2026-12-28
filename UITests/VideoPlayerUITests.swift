@@ -85,7 +85,16 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(ticket.waitForExistence(timeout: 5))
         XCTAssertFalse(departure.exists)
         older.tap()
-        XCTAssertTrue(app.staticTexts["The train is here."].waitForExistence(timeout: 5))
+        let translation = app.staticTexts["The train is here."]
+        XCTAssertTrue(translation.waitForExistence(timeout: 5))
+        let meaning = app.staticTexts["Meaning"]
+        let note = app.staticTexts["が marks the subject."]
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.exists)
+        XCTAssertGreaterThan(translation.frame.minY, done.frame.maxY)
+        XCTAssertGreaterThan(meaning.frame.minY, translation.frame.maxY)
+        XCTAssertLessThanOrEqual(meaning.frame.maxX, app.scrollViews["translation-detail"].frame.maxX)
+        XCTAssertGreaterThan(note.frame.minY, app.staticTexts["kita"].frame.maxY)
         XCTAssertFalse(older.isEnabled)
         newer.tap()
         XCTAssertTrue(ticket.waitForExistence(timeout: 5))
