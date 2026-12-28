@@ -101,8 +101,11 @@ public struct SubtitleTrack: Sendable {
     }
 
     /// Positive delay means subtitles appear later: effective subtitle time = video - delay.
-    public func active(at videoTime: Double, delay: Double = 0, keepLast: Bool = false) -> [SubtitleCue] {
-        guard videoTime.isFinite, delay.isFinite else { return [] }
+    /// A display limit keeps the newest matching cues in playback order, including
+    /// ties when filling a gap. Other consumers can still retrieve the full set.
+    public func active(at videoTime: Double, delay: Double = 0, keepLast: Bool = false,
+                       limit: Int = .max) -> [SubtitleCue] {
+        guard videoTime.isFinite, delay.isFinite, limit > 0 else { return [] }
         let time = videoTime - delay
         var low = 0, high = cues.count
         while low < high {
@@ -110,7 +113,7 @@ public struct SubtitleTrack: Sendable {
             if cues[middle].start <= time { low = middle + 1 } else { high = middle }
         }
         var index = low - 1, found: [SubtitleCue] = []
-        while index >= 0 && maxEnds[index] > time {
+        while index >= 0, found.count < limit, maxEnds[index] > time {
             if cues[index].end > time { found.append(cues[index]) }
             index -= 1
         }
@@ -119,7 +122,7 @@ public struct SubtitleTrack: Sendable {
         if keepLast, found.isEmpty, low > 0 {
             let lastEnd = maxEnds[low - 1]
             index = low - 1
-            while index >= 0 && maxEnds[index] == lastEnd {
+            while index >= 0, found.count < limit, maxEnds[index] == lastEnd {
                 if cues[index].end == lastEnd { found.append(cues[index]) }
                 index -= 1
             }

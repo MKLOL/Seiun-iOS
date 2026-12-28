@@ -146,9 +146,9 @@ class SasayakiPlayer {
         guard hasMatch, !isPlaying else { return }
         isRestoring = true
         playback = BookStorage.loadSasayakiPlayback(root: rootURL) ?? SasayakiPlaybackData(lastPosition: 0)
-        currentTime = playback.lastPosition.isFinite ? max(0, playback.lastPosition) : 0
-        delay = playback.delay
-        rate = playback.rate
+        currentTime = (0..<36_000_000).contains(playback.lastPosition) ? playback.lastPosition : 0
+        delay = (-2...2).contains(playback.delay) ? playback.delay : 0
+        rate = (0.5...1.5).contains(playback.rate) ? playback.rate : 1
         lastUpdate = Int(min(currentTime, Double(Int.max / 2)).rounded(.down))
         isRestoring = false
         // A player that is already loaded would otherwise resume from its old place and save
@@ -332,30 +332,17 @@ class SasayakiPlayer {
         }
         
         let range = expandCue(cue, sentence: sentence)
-        let start = max(0, range.start + delay)
-        let end = max(start, range.end + delay)
-        // Export owns its URL lease and temporary file. Closing/reloading the reader cannot
-        // cancel mining, and simultaneous cards cannot remove each other's audio.
-        return await Task.detached(priority: .userInitiated) {
-            await Self.exportCueAudio(url: url, start: start, end: end)
-        }.value
-    }
-
-    nonisolated private static func exportCueAudio(url: URL, start: Double, end: Double) async -> Data? {
+        // Never export an entire chapter when a subtitle or a restored match
+        // has the wrong end time. Preserve valid sentence boundaries.
+        guard let clip = Self.miningClip(start: range.start + delay, end: range.end + delay) else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let asset = AVURLAsset(url: url)
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("sasayaki-\(UUID().uuidString).m4a")
-        defer { try? FileManager.default.removeItem(at: output) }
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else { return nil }
-        session.timeRange = CMTimeRange(
-            start: CMTime(seconds: start, preferredTimescale: 600),
-            end: CMTime(seconds: end, preferredTimescale: 600)
-        )
-        do {
-            try await session.export(to: output, as: .m4a)
-            return try Data(contentsOf: output)
-        } catch { return nil }
+        return await clip.record(recording: url)
+    }
+
+    nonisolated static func miningClip(start: Double, end: Double) -> SentenceAudioClip? {
+        guard start.isFinite, end.isFinite, end - max(0, start) <= 30 else { return nil }
+        return SentenceAudioClip(start: start, end: end)
     }
 
     private func expandCue(_ cue: SasayakiMatch, sentence: String) -> (start: Double, end: Double) {
@@ -449,9 +436,10 @@ class SasayakiPlayer {
     }
     
     private func seek(seconds: Double, startPlayback: Bool = false, updateCue: Bool = true, stopPlaybackTime: Double? = nil) {
-        guard let player else { return }
+        guard let player, seconds.isFinite, seconds < 36_000_000 else { return }
+        let seconds = max(0, seconds)
         ended = false
-        
+
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished else { return }
@@ -612,30 +600,34 @@ class SasayakiPlayer {
         }
     }
     
+    // MediaPlayer can deliver headset or lock screen events off the main queue.
+    // Read the event here and move only the requested action to the main actor.
     private func configureRemoteCommandCenter(_ center: MPRemoteCommandCenter) {
-        center.playCommand.addTarget { [weak self] _ in
+        center.playCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.startPlayback() }
             return .success
         }
-        center.pauseCommand.addTarget { [weak self] _ in
+        center.pauseCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.pausePlayback() }
             return .success
         }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        center.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.togglePlayback() }
             return .success
         }
-        center.previousTrackCommand.addTarget { [weak self] _ in
+        center.previousTrackCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.prevCue() }
             return .success
         }
-        center.nextTrackCommand.addTarget { [weak self] _ in
+        center.nextTrackCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.nextCue() }
             return .success
         }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in self?.seek(seconds: event.positionTime) }
+            let time = event.positionTime
+            guard time.isFinite else { return .commandFailed }
+            Task { @MainActor in self?.seek(seconds: time) }
             return .success
         }
     }

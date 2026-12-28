@@ -620,8 +620,8 @@ class BookshelfViewModel {
                     srtURL.stopAccessingSecurityScopedResource()
                 }
             }
-            let srtData = try Data(contentsOf: srtURL)
-            let cues = SasayakiParser.parseCues(from: srtData)
+            let srtData = try MediaImporter.subtitle(srtURL)
+            let cues = try SasayakiParser.parseCues(from: srtData)
             return try SasayakiMatcher.match(
                 rootURL: rootURL,
                 cues: cues,

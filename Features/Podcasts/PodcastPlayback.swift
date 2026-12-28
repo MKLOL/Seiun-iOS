@@ -359,19 +359,22 @@ import ViewerCore
         guard let episode else { return }
         nowPlayingSession?.nowPlayingInfoCenter.nowPlayingInfo = [MPMediaItemPropertyTitle: PodcastRules.display(episode.title) ?? "Podcast lesson", MPMediaItemPropertyPlaybackDuration: duration, MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0]
     }
+    // MediaPlayer can deliver headset or lock screen events off the main queue.
+    // Read the event here and move only the requested action to the main actor.
     private func installCommands() {
         guard let center = nowPlayingSession?.remoteCommandCenter else { return }
-        commands.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.playing == false { self?.toggle(source: "remote") } }; return .success }))
-        commands.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause(source: "remote") }; return .success }))
+        commands.append((center.playCommand, center.playCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in if self?.playing == false { self?.toggle(source: "remote") } }; return .success }))
+        commands.append((center.pauseCommand, center.pauseCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.pause(source: "remote") }; return .success }))
         // Some headsets send only the combined command.
-        commands.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle(source: "remote") }; return .success }))
+        commands.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.toggle(source: "remote") }; return .success }))
         for (command, delta) in [(center.skipForwardCommand, 15.0), (center.skipBackwardCommand, -15.0)] {
             command.preferredIntervals = [15]
-            commands.append((command, command.addTarget { [weak self] _ in Task { @MainActor in guard let self else { return }; self.seek(to: self.position + delta) }; return .success }))
+            commands.append((command, command.addTarget { @Sendable [weak self] _ in Task { @MainActor in guard let self else { return }; self.seek(to: self.position + delta) }; return .success }))
         }
-        commands.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        commands.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let time = event.positionTime
+            guard time.isFinite else { return .commandFailed }
             Task { @MainActor in self?.seek(to: time) }; return .success
         }))
     }

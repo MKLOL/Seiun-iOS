@@ -66,9 +66,19 @@ nonisolated enum MediaImporter {
         var result: Result<Data, Error>?, coordinationError: NSError?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
             result = Result {
+                let limit = 50_000_000
+                let oversized = NSError(domain: "HoshiVideo", code: 2, userInfo: [NSLocalizedDescriptionKey: "This subtitle file is too large. Choose a text subtitle file smaller than 50 MB."])
                 let size = try readableURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard size <= 50_000_000 else { throw NSError(domain: "HoshiVideo", code: 2, userInfo: [NSLocalizedDescriptionKey: "This subtitle file is too large. Choose a text subtitle file smaller than 50 MB."]) }
-                return try Data(contentsOf: readableURL)
+                guard size <= limit else { throw oversized }
+                // Provider metadata can be stale or absent. Bound the actual read too.
+                let handle = try FileHandle(forReadingFrom: readableURL)
+                defer { try? handle.close() }
+                var data = Data()
+                while let block = try handle.read(upToCount: min(256 * 1024, limit + 1 - data.count)), !block.isEmpty {
+                    guard data.count + block.count <= limit else { throw oversized }
+                    data.append(block)
+                }
+                return data
             }
         }
         if let coordinationError { throw coordinationError }

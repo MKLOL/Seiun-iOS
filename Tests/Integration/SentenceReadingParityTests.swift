@@ -68,7 +68,28 @@ nonisolated final class SentenceReadingParityTests: XCTestCase {
             .contains(NSRange(location: 0, length: 3)))
     }
 
-    @MainActor func testMalformedAudiobookCuesDoNotHideFollowingValidBlocks() {
+    func testAudiobookRejectsOversizedFilesAndChapterLengthCardClips() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".srt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data("1\n00:01:05,125 --> 00:01:06,500\n例\n".utf8)
+        try bytes.write(to: url)
+        let original = try MediaImporter.subtitle(url)
+        XCTAssertEqual(original, bytes)
+        let cue = try XCTUnwrap(SasayakiParser.parseCues(from: original).first)
+        XCTAssertEqual(cue.startTime, 65.125)
+        XCTAssertEqual(cue.endTime, 66.5)
+        let clip = try XCTUnwrap(SasayakiPlayer.miningClip(start: cue.startTime, end: cue.endTime))
+        XCTAssertEqual(clip.range.duration.seconds, 1.375, accuracy: 0.0001)
+        XCTAssertNil(SasayakiPlayer.miningClip(start: 0, end: 3600))
+        XCTAssertNil(SasayakiPlayer.miningClip(start: .nan, end: 2))
+        XCTAssertNil(SasayakiPlayer.miningClip(start: 1, end: .infinity))
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: 50_000_001)
+        try file.close()
+        XCTAssertThrowsError(try MediaImporter.subtitle(url))
+    }
+
+    @MainActor func testMalformedAudiobookCuesDoNotHideFollowingValidBlocks() throws {
         let source = """
         1
         nan:00:00,000 --> 00:00:01,000
@@ -79,10 +100,14 @@ nonisolated final class SentenceReadingParityTests: XCTestCase {
         invalid
 
         3
+        00:00:00,000 --> 1e308:00:00,000
+        invalid
+
+        4
         00:00:02,000 --> 00:00:03,000
         日本語
         """
-        let cues = SasayakiParser.parseCues(from: Data(source.utf8))
+        let cues = try SasayakiParser.parseCues(from: Data(source.utf8))
         XCTAssertEqual(cues.count, 1)
         XCTAssertEqual(cues.first?.text, "日本語")
     }

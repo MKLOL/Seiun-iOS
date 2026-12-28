@@ -426,11 +426,14 @@ final class VideoPlaybackController: NSObject {
         super.init()
     }
     var activeCues: [SubtitleCue] { track?.active(at: time, delay: delay) ?? [] }
-    /// Display extensions never change cue timing, translation keys, or listening statistics.
+    /// Each visible cue owns a WebKit view. A mistimed file can put thousands
+    /// of lines on one frame. Keep every cue accessible in the subtitle list.
+    static let maximumDisplayedCues = 8
     /// Stored so SwiftUI only re-renders when the active cue set actually changes, not at 10 Hz.
     private(set) var displayedCues: [SubtitleCue] = []
     private func syncDisplayedCues() {
-        let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle) ?? []
+        let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle,
+                                 limit: Self.maximumDisplayedCues) ?? []
         if displayedCues != next { displayedCues = next }
     }
     /// A foreground preview can supply a paused frame. A position received

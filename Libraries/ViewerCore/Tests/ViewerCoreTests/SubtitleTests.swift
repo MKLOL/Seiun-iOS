@@ -2,6 +2,24 @@ import XCTest
 @testable import ViewerCore
 
 final class SubtitleTests: XCTestCase {
+    func testDisplayLimitBoundsOverlappingCuesAndTiedEndingsWithoutTruncatingHistory() throws {
+        let simultaneous = (1...500).map { "\($0)\n00:00:01,000 --> 00:00:10,000\n字幕\($0)" }
+        let t = try track((simultaneous + [
+            "501\n00:00:02,000 --> 00:00:03,000\n短い",
+            "502\n00:00:12,000 --> 00:00:16,000\n一",
+            "503\n00:00:13,000 --> 00:00:17,000\n二"
+        ]).joined(separator: "\n\n"))
+        XCTAssertEqual(t.cues.count, 503)
+        let expected = Array(t.cues[492..<500])
+        XCTAssertEqual(t.active(at: 4, limit: 8), expected, "An expired cue must not take a slot")
+        XCTAssertEqual(t.active(at: 11, keepLast: true, limit: 8), expected)
+        XCTAssertTrue(t.active(at: 11, limit: 8).isEmpty)
+        XCTAssertTrue(t.active(at: 4, limit: 0).isEmpty)
+        XCTAssertEqual(t.active(at: 14, limit: 8), Array(t.cues.suffix(2)))
+        XCTAssertEqual(t.active(at: 4).count, 500)
+        XCTAssertEqual(t.active(at: 11, keepLast: true).count, 500)
+    }
+
     func testPreviousPlaybackCueStepsByLineAndReplaysMostRecentInGaps() throws {
         let t = try track("1\n00:00:01,000 --> 00:00:03,000\n一\n\n2\n00:00:08,000 --> 00:00:10,000\n二\n\n3\n00:00:15,000 --> 00:00:20,000\n三")
         XCTAssertNil(t.previousPlaybackCue(at: 0.9))

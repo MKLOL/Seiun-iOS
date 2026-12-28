@@ -379,7 +379,10 @@ struct VideoPlayerView: View {
         guard keyboardControlsEnabled, playback.movie?.id == movie.id, let track = playback.track,
               track.fingerprint == loadedTranslationTrack else { return }
         let active = playback.displayedCues
-        let visible = active.isEmpty ? track.active(at: playback.time, delay: playback.delay, keepLast: true) : active
+        let visible = active.isEmpty
+            ? track.active(at: playback.time, delay: playback.delay, keepLast: true,
+                           limit: VideoPlaybackController.maximumDisplayedCues)
+            : active
         guard let page = VideoTranslationPage(movieID: movie.id, track: track, visible: visible,
                                               translations: translatedLines, pausedAt: playback.time,
                                               delay: playback.delay) else { return }
