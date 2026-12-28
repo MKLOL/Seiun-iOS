@@ -11,6 +11,7 @@ import SwiftUI
 /// app's default policy of discarding external links.
 enum SeiunWebsite: String {
     case account = "https://dragos.games/book-sync?tab=sync"
+    case support = "https://dragos.games/seiun"
     case privacy = "https://dragos.games/seiun/privacy"
 
     func link(_ title: LocalizedStringKey) -> some View {

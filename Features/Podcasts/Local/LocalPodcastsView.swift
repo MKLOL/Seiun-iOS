@@ -227,6 +227,7 @@ struct LocalPodcastsView: View {
             if hasTranscript, transcriptions.isSupported, transcriptions.states[episode.id] == nil {
                 Button { transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
             }
+            BugReportMenuButton(area: .podcasts)
             Button(role: .destructive) { deleting = episode } label: { Label("Delete", systemImage: "trash") }
                 .disabled(!backups.canDeleteLocal(episode.id))
         } label: {

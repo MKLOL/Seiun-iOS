@@ -173,6 +173,7 @@ struct PrivacyPolicyView: View {
                 SeiunWebsite.privacy.link("Full privacy policy")
             }
             Section("Privacy contact") {
+                Text("Bug reports include your description, the selected area, app version, build, device type and system version. Seiun only includes a screenshot if you capture or choose one in the report. Review it before sharing.")
                 Text("Email ristachedragos@gmail.com for privacy questions or to request deletion of hosted data. Leave tokens and API keys out of the message.")
                     .textSelection(.enabled)
             }

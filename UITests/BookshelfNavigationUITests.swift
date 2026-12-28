@@ -3,6 +3,97 @@ import XCTest
 /// Exercise the real shell with the private library tabs and sync enabled, including the iPad mini's
 /// shared top row. No toolbar overflow or long menu button should hide routine navigation.
 final class BookshelfNavigationUITests: XCTestCase {
+    @MainActor func testReportFromMangaCanPreviewAndRemoveAnAppScreenshot() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 20))
+        fixture.tap()
+        let menu = app.buttons["manga-options-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 12))
+        menu.tap()
+        app.buttons["Report a Bug"].firstMatch.tap()
+        let capture = app.buttons["bug-report-capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        let preview = app.buttons["bug-report-preview"]
+        XCTAssertFalse(preview.exists)
+        let send = app.buttons["bug-report-email"]
+        XCTAssertEqual(send.label, "Open email draft")
+        capture.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(send.label, "Share report")
+        #endif
+        preview.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        app.buttons["bug-report-remove"].tap()
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(send.label, "Open email draft")
+        app.buttons["close-bug-report"].tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testBugReportHasEmailAndCopyOptionsWithoutAnAccount() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
+        let report = app.buttons["settings-report-bug"]
+        if !report.waitForExistence(timeout: 3) || !report.isHittable { app.swipeUp() }
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        report.tap()
+        XCTAssertTrue(app.buttons["bug-report-email"].waitForExistence(timeout: 5))
+        let picker = app.descendants(matching: .any)["bug-report-area"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["bug-report-shake-help"].exists)
+        XCTAssertTrue(app.buttons["bug-report-pick"].exists)
+        picker.tap()
+        app.buttons["Books & EPUB"].firstMatch.tap()
+        let address = app.buttons["bug-report-copy-address"]
+        if !address.isHittable { app.swipeUp() }
+        XCTAssertTrue(address.label.contains("ristachedragos@gmail.com"))
+        address.tap()
+        XCTAssertTrue(address.label.contains("copied"))
+        let template = app.buttons["bug-report-copy-template"]
+        if !template.isHittable { app.swipeUp() }
+        template.tap()
+        XCTAssertEqual(template.label, "Report template copied")
+        let support = app.descendants(matching: .any)["bug-report-support"].firstMatch
+        if !support.exists { app.swipeUp() }
+        XCTAssertTrue(support.exists)
+
+        #if targetEnvironment(simulator)
+        // Opt in only on a disposable simulator seeded with a test screenshot.
+        if ProcessInfo.processInfo.environment["SEIUN_REPORT_TEST_PHOTOS"] == "1" {
+            let pick = app.buttons["bug-report-pick"]
+            if !pick.isHittable { app.swipeDown() }
+            pick.tap()
+            let photo = app.images.matching(NSPredicate(format: "label MATCHES %@", "(Photo|Screenshot),.*")).firstMatch
+            XCTAssertTrue(photo.waitForExistence(timeout: 8))
+            photo.tap()
+            XCTAssertTrue(app.buttons["bug-report-preview"].waitForExistence(timeout: 10))
+            let share = app.buttons["bug-report-email"]
+            if !share.isHittable { app.swipeUp() }
+            XCTAssertEqual(share.label, "Share report")
+            share.tap()
+            let activities = app.otherElements["ActivityListView"]
+            XCTAssertTrue(activities.waitForExistence(timeout: 8))
+            XCTAssertTrue(activities.staticTexts["Save Image"].waitForExistence(timeout: 5))
+            activities.buttons["Close"].tap()
+            XCTAssertTrue(activities.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["bug-report-preview"].exists)
+        }
+        #endif
+    }
+
     @MainActor func testCreditsAndBookSyncAccountLinks() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

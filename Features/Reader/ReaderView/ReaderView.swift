@@ -487,6 +487,7 @@ struct ReaderView: View {
                             Label("Sasayaki", systemImage: "waveform")
                         }
                     }
+                    BugReportMenuButton(area: .books)
                 } label: {
                     CircleButton(systemName: "slider.horizontal.3")
                 }

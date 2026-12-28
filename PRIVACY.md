@@ -28,4 +28,8 @@ When you add a card, Seiun sends the fields you choose to AnkiMobile or to your 
 
 **Usage reporting.** Optional reporting starts disabled for new installations. When enabled, it sends a random installation identifier, app and OS versions, hardware family, screen size, language, library and dictionary counts, and selected reading and sync settings to dragos.games. Reports use the same random ID across reporting days and can be associated with that installation. They exclude book titles, text, words, names and credentials. The first report waits at least 20 hours. You may turn reporting off in Settings → Advanced to cancel future reports and discard the local identifier. The service’s retention window is 400 days for activity and for installation records since their last report.
 
+**Bug reports.** Shaking the device or taking a screenshot shows a shortcut. Seiun only captures the app screen when you tap **Capture app screen**. You can also select one saved image using the system picker. Check your screenshot for sensitive information before sharing. You can remove it or close the report without sending.
+
+The report includes the selected area, Seiun version and build, device type, system version, your description and any screenshot you include. It does not attach logs or library files. You decide whether to pass it to an email app or another sharing service. If you email support, the maintainer sees your email address and what you send.
+
 **Diagnostics.** Crash information, call stacks and reader reload events stay on the device unless you share a report yourself through Diagnostics. Seiun uses no advertising or cross-app tracking.

@@ -848,6 +848,7 @@ struct MangaReaderView: View {
                     )) {
                         Label("Two-page spread (landscape)", systemImage: "book.pages")
                     }
+                    BugReportMenuButton(area: .manga)
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.title3)

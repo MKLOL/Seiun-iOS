@@ -1,4 +1,5 @@
 import XCTest
+import ImageIO
 import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,6 +7,150 @@ import WebKit
 @testable import Sui_Manga
 
 nonisolated final class RuntimeRegressionTests: XCTestCase {
+    func testBugReportRejectsUnreadableAndExcessivelyWideScreenshots() throws {
+        XCTAssertThrowsError(try BugReportImage.sanitized(Data()))
+        XCTAssertThrowsError(try BugReportImage.sanitized(Data("unreadable".utf8)))
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 16_385, height: 4, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        let bytes = NSMutableData()
+        let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, try XCTUnwrap(bitmap.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(encoder))
+        XCTAssertThrowsError(try BugReportImage.sanitized(bytes as Data))
+    }
+
+    func testBugReportOrientsAndBoundsTheAttachmentWithoutSharingPhotoMetadata() throws {
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 3_200, height: 400, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 1_600, y: 0, width: 1_600, height: 400))
+        let bytes = NSMutableData()
+        let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil))
+        let metadata: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFImageDescription: "private caption"],
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLatitude: 1.0,
+                kCGImagePropertyGPSLongitudeRef: "E", kCGImagePropertyGPSLongitude: 2.0
+            ] as [CFString: Any]
+        ]
+        CGImageDestinationAddImage(encoder, try XCTUnwrap(bitmap.makeImage()), metadata as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(encoder))
+        let input = try XCTUnwrap(CGImageSourceCreateWithData(bytes as Data as CFData, nil))
+        let before = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(before[kCGImagePropertyGPSDictionary])
+        XCTAssertNotNil((bytes as Data).range(of: Data("private caption".utf8)))
+
+        let attachment = try BugReportImage.sanitized(bytes as Data)
+        let output = try XCTUnwrap(CGImageSourceCreateWithData(attachment.jpeg as CFData, nil))
+        XCTAssertEqual(try XCTUnwrap(CGImageSourceGetType(output)) as String, "public.jpeg")
+        let after = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(output, 0, nil) as? [CFString: Any])
+        XCTAssertNil(after[kCGImagePropertyGPSDictionary])
+        XCTAssertNil(attachment.jpeg.range(of: Data("private caption".utf8)))
+        XCTAssertEqual(after[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(output, 0, nil))
+        for image in [attachment.pixels, decoded] {
+            XCTAssertEqual(image.width, 320)
+            XCTAssertEqual(image.height, 2_560)
+            let bottom = try XCTUnwrap(image.cropping(to: CGRect(x: 40, y: 2_000, width: 64, height: 64)))
+            let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            sample.draw(bottom, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            XCTAssertGreaterThan(try XCTUnwrap(sample.data).load(as: UInt8.self), 200)
+        }
+    }
+
+    @MainActor func testInContextReportRespondsToShakeAndScreenshotWithoutStealingFocus() async throws {
+        let window = try XCTUnwrap(UIApplication.activeKeyWindow)
+        func prompts() -> [UIButton] {
+            window.subviews.compactMap { $0 as? UIButton }.filter { $0.accessibilityIdentifier == "bug-report-shortcut" }
+        }
+        defer { BugReportShortcut.shared.hide() }
+        window.motionEnded(.motionShake, with: nil)
+        XCTAssertEqual(prompts().count, 1)
+        XCTAssertEqual(prompts().first?.configuration?.title, "Report a Bug")
+        BugReportShortcut.shared.hide()
+        XCTAssertTrue(prompts().isEmpty)
+        NotificationCenter.default.post(name: UIApplication.userDidTakeScreenshotNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.userDidTakeScreenshotNotification, object: nil)
+        XCTAssertEqual(prompts().count, 1)
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertFalse(BugReportPresenter.shared.presented)
+        try XCTUnwrap(prompts().first).sendActions(for: .primaryActionTriggered)
+        XCTAssertTrue(prompts().isEmpty)
+        XCTAssertTrue(BugReportPresenter.shared.presented)
+        try await Task.sleep(for: .milliseconds(650))
+        window.motionEnded(.motionShake, with: nil)
+        XCTAssertTrue(prompts().isEmpty)
+        BugReportPresenter.shared.close()
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertFalse(BugReportPresenter.shared.presented)
+
+        // A reader can be closed by its own presenter, bypassing the report's Close button.
+        BugReportPresenter.shared.present(in: window)
+        try await Task.sleep(for: .milliseconds(650))
+        var top = try XCTUnwrap(window.rootViewController)
+        while let next = top.presentedViewController { top = next }
+        XCTAssertTrue(BugReportPresenter.shared.presented)
+        top.dismiss(animated: false)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(BugReportPresenter.shared.presented)
+        window.motionEnded(.motionShake, with: nil)
+        XCTAssertEqual(prompts().count, 1)
+    }
+
+    @MainActor func testReportCaptureUsesOnlyTheRequestedViewAndRefusesSecureInputs() throws {
+        let window = try XCTUnwrap(UIApplication.activeKeyWindow)
+        let view = UIView(frame: CGRect(x: 5, y: 10, width: 80, height: 40))
+        view.backgroundColor = .systemRed
+        let source = BugReportSource(view)
+        XCTAssertNil(source.capture())
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+        let data = try XCTUnwrap(source.capture())
+        let image = try BugReportImage.sanitized(data)
+        XCTAssertEqual(image.pixels.width, 2 * image.pixels.height)
+        let password = UITextField(frame: view.bounds)
+        password.isSecureTextEntry = true
+        view.addSubview(password)
+        XCTAssertNil(source.capture())
+    }
+
+    @MainActor func testEmailDescriptionCannotChangeBugReportRecipients() throws {
+        var draft = BugReportDraft.current
+        draft.description = "日本語 A+B &bcc=other@example.com#text\n?subject=wrong"
+        let url = try XCTUnwrap(draft.mailURL)
+        let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.path, BugReportDraft.recipient)
+        XCTAssertNil(parts.fragment)
+        XCTAssertEqual(parts.queryItems?.map(\.name), ["subject", "body"])
+        XCTAssertEqual(parts.queryItems?.last?.value?.replacingOccurrences(of: "\r\n", with: "\n"), draft.body)
+        XCTAssertTrue(url.absoluteString.contains("A%2BB"))
+    }
+
+    @MainActor func testSeiunBugReportUsesOnlyThePublishedRecipientAndVisibleDetails() throws {
+        for area in BugReportDraft.Area.allCases {
+            let draft = BugReportDraft(area: area, version: "1.2.0 (26)", device: "iPad · iPadOS 26.1")
+            let url = try XCTUnwrap(draft.mailURL)
+            let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(parts.scheme, "mailto")
+            XCTAssertNil(parts.host)
+            XCTAssertNil(parts.fragment)
+            XCTAssertEqual(parts.path, "ristachedragos@gmail.com")
+            let items = try XCTUnwrap(parts.queryItems)
+            XCTAssertEqual(items.map(\.name), ["subject", "body"])
+            XCTAssertEqual(items.first?.value, "Seiun bug report – \(area.rawValue) – 1.2.0 (26)")
+            let body = try XCTUnwrap(items.last?.value).replacingOccurrences(of: "\r\n", with: "\n")
+            XCTAssertEqual(body, draft.body)
+            XCTAssertEqual(body.components(separatedBy: "\n").filter { !$0.isEmpty }, [
+                "What happened?", "What did you expect?", "How can I reproduce it?",
+                "Seiun 1.2.0 (26) · \(area.rawValue)", "iPad · iPadOS 26.1"
+            ])
+        }
+        XCTAssertEqual(BugReportDraft.current.version, DiagnosticsReport.installedVersion)
+        XCTAssertEqual(SeiunWebsite.support.rawValue, "https://dragos.games/seiun")
+    }
+
     /// iPadOS searches the screen for something to give the keyboard focus after every change on it.
     /// Each search went through every book on the shelf, found none that takes it and dropped
     /// several frames while the shelf scrolled. The iPhone has no such search.

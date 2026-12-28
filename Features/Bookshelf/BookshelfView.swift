@@ -249,6 +249,13 @@ struct BookshelfView: View {
                             }
                             .foregroundStyle(.primary)
                             NavigationLink {
+                                BugReportView()
+                            } label: {
+                                Label("Report a Bug", systemImage: "ladybug")
+                            }
+                            .foregroundStyle(.primary)
+                            .accessibilityIdentifier("settings-report-bug")
+                            NavigationLink {
                                 DiagnosticsView()
                             } label: {
                                 Label("Diagnostics", systemImage: "stethoscope")

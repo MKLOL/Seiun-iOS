@@ -2,6 +2,49 @@ import XCTest
 import UIKit
 
 final class VideoPlayerUITests: XCTestCase {
+    @MainActor func testReportingFromThePlayerPausesAndAllowsManualResume() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        let movie = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"]
+        if let movie {
+            app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_FILES"] =
+                String(decoding: try JSONEncoder().encode([movie]), as: UTF8.self)
+        }
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        if movie == nil {
+            let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 60))
+            row.tap()
+        }
+        let surface = app.otherElements["video-surface"]
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 30))
+        XCTAssertTrue(wait(15) { (surface.value as? String)?.hasPrefix("Video rendered") == true && play.label == "Pause" })
+        let frame = surface.frame
+        app.buttons["video-player-options"].tap()
+        app.buttons["Report a Bug"].firstMatch.tap()
+        let close = app.buttons["close-bug-report"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["bug-report-capture"].exists)
+        close.tap()
+        XCTAssertTrue(wait { play.exists && play.label == "Play" })
+        let clock = app.staticTexts["video-time"]
+        let paused = clock.label
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Pause" && clock.label != paused })
+        if movie == nil {
+            assertClipAdvances(surface, in: app, frame: frame, "after reporting")
+        } else {
+            let picture = surface.screenshot().pngRepresentation
+            XCTAssertTrue(wait { surface.screenshot().pngRepresentation != picture })
+            assertSamePictureFrame(surface, frame, "after reporting")
+        }
+        play.tap()
+    }
+
     /// A generated clip plays in the player, a tapped subtitle word pauses it and opens the
     /// reader's dictionary card, and closing the card carries on from where it stopped.
     @MainActor func testVideoPlaysAndASubtitleWordOpensTheDictionary() throws {

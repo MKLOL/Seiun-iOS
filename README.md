@@ -162,7 +162,12 @@ at `http://127.0.0.1:8765/`. If you already use a different address, check it in
 
 ## Problems and ideas
 
-Found a bug or missing something? [Open an issue](https://github.com/MKLOL/Seiun-iOS/issues).
+To report a bug privately, shake your iPhone or iPad or take a screenshot, then tap **Report a Bug**
+at the top of the screen. You can also use **Settings → Report a Bug** or the options menu in a book
+or video. Describe the problem and optionally capture the app screen or choose a saved screenshot.
+Tap the preview to check it. Open the email draft or share the report through your email app and
+send it to ristachedragos@gmail.com. You can also [open a public issue](https://github.com/MKLOL/Seiun-iOS/issues).
+Leave out library tokens, API keys, passwords and private reading material.
 
 ## Privacy
 

@@ -26,6 +26,7 @@ struct SeiunApp: App {
     
     init() {
         if HoshiAutomation.isDeviceAcceptance { return }
+        BugReportShortcut.shared.start()
         DiagnosticsCollector.shared.start()
         HttpSyncBackgroundDownloads.shared.restore()
         RetiredDriveSync.removeLeftovers()

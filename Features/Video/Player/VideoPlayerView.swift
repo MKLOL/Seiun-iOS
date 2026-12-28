@@ -234,6 +234,9 @@ struct VideoPlayerView: View {
             seekFeedback = nil
         }
         .coordinateSpace(name: Self.coordinateSpace)
+        .onChange(of: BugReportPresenter.shared.presented) { _, reporting in
+            if reporting && playback.intendsToPlay { playback.pauseForStudy() }
+        }
         .overlay {
             GeometryReader { geometry in
                 ZStack {
@@ -277,7 +280,8 @@ struct VideoPlayerView: View {
     }
 
     private var keyboardControlsEnabled: Bool {
-        playback.error == nil && showingOptions == nil && !showingTranscript && !importingSubtitle && translationPage == nil
+        !BugReportPresenter.shared.presented && playback.error == nil && showingOptions == nil &&
+            !showingTranscript && !importingSubtitle && translationPage == nil
     }
 
     // MARK: Translations
@@ -927,6 +931,7 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
                     ForEach(audio) { track in Text(track.title).tag(track.id) }
                 }
             }.disabled(audio.isEmpty)
+            BugReportMenuButton(area: .video)
         } label: {
             Image(systemName: "ellipsis.circle").font(.title3)
                 .frame(width: VideoPlayerChrome.iconSize, height: VideoPlayerChrome.iconSize).videoTouchTarget()
