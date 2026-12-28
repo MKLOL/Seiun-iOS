@@ -18,7 +18,18 @@ class LocalFileServer {
     static let shared = LocalFileServer()
     
     // AnkiConnect needs 8765 on the same loopback interface when the iPad app runs on a Mac.
-    nonisolated static let port: UInt16 = 18765
+    nonisolated static let port: UInt16 = {
+        #if DEBUG && targetEnvironment(simulator)
+        // Simulators share the Mac's loopback interface. Give parallel hosted
+        // test runs separate ports, stable through a relaunch on each simulator.
+        if NSClassFromString("XCTestCase") != nil,
+           let device = ProcessInfo.processInfo.environment["SIMULATOR_UDID"],
+           let prefix = UInt16(device.prefix(4), radix: 16) {
+            return 20_000 + (prefix % 24_000)
+        }
+        #endif
+        return 18765
+    }()
     nonisolated static let localAudioPath = "Audio/android.db"
     static let localAudioURL = "http://localhost:\(port)/localaudio/get/?term={term}&reading={reading}"
     

@@ -1,5 +1,6 @@
 import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -141,38 +142,76 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], ["xcrun", "simctl", "shutdown", "owned-device"])
         self.assertEqual(run.call_args_list[1].args[0], ["xcrun", "simctl", "delete", "owned-device"])
 
+    def test_only_a_real_exact_xctest_pass_counts(self):
+        required = [("VideoPlayerUITests", "testPlayback")]
+        result = "Test Case '-[HoshiReaderUITests.VideoPlayerUITests testPlayback]' passed (1.205 seconds)."
+        success = "\n** TEST SUCCEEDED **\n"
+        self.assertTrue(gate.passed_cases(result + success, required))
+        self.assertFalse(gate.passed_cases(result, required))
+        for wrong in (
+            "diagnostic: " + result,
+            result.replace("HoshiReaderUITests", "OtherBundle"),
+            result.replace("VideoPlayerUITests", "VideoPlayerUITestsExtra"),
+            result.replace("testPlayback", "testPlaybackWithControls"),
+            result.replace("passed", "skipped") + " other tests passed",
+            result.replace("passed", "failed"),
+        ):
+            with self.subTest(wrong=wrong):
+                self.assertFalse(gate.passed_cases(wrong + success, required))
+
     def test_ui_gate_must_execute_its_named_case_and_pass(self):
-        import json
-        playback_only = "Test Case '-[HoshiReaderUITests.PodcastTranscriptUITests testTimestampPlaybackWordLookupEnglishAndFollowing]' passed\n** TEST SUCCEEDED **"
-        podcasts_only = playback_only + "\nTest Case '-[HoshiReaderUITests.PodcastTranscriptUITests testReaderAppearanceIsAvailableInsideTranscript]' passed"
-        statistics = podcasts_only + "\nTest Case '-[HoshiReaderUITests.StatisticsSyncUITests testSyncedActivityStreakControlsRetainedHistoryAndTrends]' passed"
-        cloud = statistics + "\nTest Case '-[HoshiReaderUITests.CloudMangaDownloadUITests testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage]' passed"
-        thin = cloud + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testUltraThinActionButtonsStayVisibleAndTappable]' passed"
-        success = thin + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testSelectionRectStaysNearZoomedMangaTap]' passed"
-        rapid_taps = "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testRapidRepeatedMangaWordTapsKeepLookupResponsive]' passed"
-        success += rapid_taps
-        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations]' passed"
-        without_import = success
-        without_low_lookup = success + "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions]' passed"
-        without_video = without_low_lookup + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide]' passed"
-        success = without_video + "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoPlaysAndASubtitleWordOpensTheDictionary]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.CloudMangaDownloadUITests testThreeVideoFilesUploadAndReopenWithTranslation]' passed"
-        without_translation = success
-        success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTranslationAndLookupFollowTheCurrentSubtitle]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testSameCueSeeksCancelDictionaryResumeIntent]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testMangaLinkImportRejectsUntrustedURLBeforeDownloading]' passed"
-        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden]' passed"
-        without_menu = success
-        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testBooksOpensThreePageWelcomeWithoutSetup]' passed"
-        without_credits = success
-        success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testCreditsAndBookSyncAccountLinks]' passed"
-        without_rapid_taps = success.replace(rapid_taps, "")
-        for log, status, expected in [(without_rapid_taps, 0, 1), (without_menu, 0, 1), (without_credits, 0, 1), (without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
-            with self.subTest(status=status, log=log), tempfile.TemporaryDirectory() as directory:
+        cases = {
+            "PodcastTranscriptUITests": [
+                "testTimestampPlaybackWordLookupEnglishAndFollowing",
+                "testReaderAppearanceIsAvailableInsideTranscript",
+            ],
+            "StatisticsSyncUITests": ["testSyncedActivityStreakControlsRetainedHistoryAndTrends"],
+            "CloudMangaDownloadUITests": [
+                "testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage",
+                "testThreeVideoFilesUploadAndReopenWithTranslation",
+            ],
+            "BookshelfNavigationUITests": [
+                "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations",
+                "testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions",
+                "testMangaLinkImportRejectsUntrustedURLBeforeDownloading",
+                "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden",
+                "testBooksOpensThreePageWelcomeWithoutSetup",
+                "testCreditsAndBookSyncAccountLinks",
+            ],
+            "VideoPlayerUITests": [
+                "testVideoPlaysAndASubtitleWordOpensTheDictionary",
+                "testVideoTranslationAndLookupFollowTheCurrentSubtitle",
+                "testSameCueSeeksCancelDictionaryResumeIntent",
+                "testTranslationHistoryBrowsesWithoutSeekingAndReplaysEarlierLine",
+                "testTranslationHistoryKeysStayInsideThePausedPanel",
+                "testTranslationToolsLeavePausedPlaybackInPlace",
+                "testWrappedSubtitleKeepsLookupClearOnRotation",
+                "testVideoAnkiReturnKeepsLookupAndPlayer",
+                "testReportingFromThePlayerPausesAndAllowsManualResume",
+            ],
+            "ZoomPopupUITests": [
+                "testUltraThinActionButtonsStayVisibleAndTappable",
+                "testSelectionRectStaysNearZoomedMangaTap",
+                "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",
+                "testRapidRepeatedMangaWordTapsKeepLookupResponsive",
+                "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault",
+                "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider",
+                "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack",
+                "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit",
+                "testMangaBackHasOneCircleAndKeepsItsTapTarget",
+                "testSwitchingMangaWordsMasksThePreviousDefinitionWhileLookingUp",
+            ],
+        }
+        passed = [
+            f"Test Case '-[HoshiReaderUITests.{suite} {method}]' passed (0.05 seconds)."
+            for suite, methods in cases.items() for method in methods
+        ]
+        success = "\n".join(passed + ["** TEST SUCCEEDED **"])
+        fixtures = [(success, 0, 0), (success, 65, 65), ("** TEST SUCCEEDED **", 0, 1)]
+        fixtures.extend((success.replace(line, ""), 0, 1) for line in passed)
+        for log, status, expected in fixtures:
+            with self.subTest(status=status, missing=set(passed) - set(log.splitlines())), \
+                 tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()):
                 calls = []
                 def run(command, **kwargs):
                     calls.append(command)
@@ -198,15 +237,11 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual(envs[4]["TEST_RUNNER_HOSHI_KV_BASE_URL"], "http://127.0.0.1:9")
                 self.assertIn("tools/sync-test-server", calls[0])
                 self.assertIn("Tests/Regression", calls[1])
-                self.assertIn("-only-testing:HoshiReaderUITests/PodcastTranscriptUITests", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/StatisticsSyncUITests", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/CloudMangaDownloadUITests", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/BookshelfNavigationUITests", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/VideoPlayerUITests", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide", calls[4])
-                self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testRapidRepeatedMangaWordTapsKeepLookupResponsive", calls[4])
+                for suite, methods in cases.items():
+                    selector = "-only-testing:HoshiReaderUITests/" + suite
+                    if selector not in calls[4]:
+                        for method in methods:
+                            self.assertIn(selector + "/" + method, calls[4])
                 self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", "owned-device"])
 
         fresh = "Test Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAutomaticWelcomeLibrariesAndMangaDeletion]' passed\n** TEST SUCCEEDED **"
@@ -220,7 +255,8 @@ class ReleaseGateTests(unittest.TestCase):
         for skip_fresh, media, expected in [(True, podcast + video + extra, 1), (False, podcast + extra, 1),
                                             (False, podcast + video, 1),
                                             (False, video + extra, 1), (False, podcast + video + extra, 0)]:
-            with self.subTest(skip_fresh=skip_fresh, media=media), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(skip_fresh=skip_fresh, media=media), \
+                 tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()):
                 calls = []
                 def run_bundled(command, **kwargs):
                     calls.append(command)

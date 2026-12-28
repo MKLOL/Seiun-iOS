@@ -5,6 +5,7 @@ import json
 import importlib.util
 from contextlib import contextmanager
 import os
+import re
 import shlex
 import shutil
 from pathlib import Path
@@ -34,10 +35,12 @@ def verify_welcome_assets(catalog):
 
 
 def passed_cases(output, required):
-    return "** TEST SUCCEEDED **" in output and all(
-        any(suite in line and method in line and "passed" in line for line in output.splitlines())
-        for suite, method in required
-    )
+    # A filtered run can succeed with zero tests. Match XCTest outcomes only, including
+    # the exact bundle, suite and method, so similarly named cases cannot fill the gap.
+    passed = set(re.findall(
+        r"^Test Case '-\[HoshiReaderUITests\.(\w+) (\w+)\]' passed(?:\s|$)", output, re.MULTILINE,
+    ))
+    return "** TEST SUCCEEDED **" in output.splitlines() and passed.issuperset(required)
 
 
 def require_dependencies():
@@ -121,21 +124,25 @@ def main():
             "-destination", f"platform=iOS Simulator,id={device}",
             "-derivedDataPath", env.get("HOSHI_DERIVED_DATA", str(ROOT / "build/DD-sim")),
         ] + shlex.split(env["HOSHI_XCODEBUILD_ARGS"])
+        manga_cases = (
+            ("ZoomPopupUITests", "testUltraThinActionButtonsStayVisibleAndTappable"),
+            ("ZoomPopupUITests", "testSelectionRectStaysNearZoomedMangaTap"),
+            ("ZoomPopupUITests", "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide"),
+            ("ZoomPopupUITests", "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault"),
+            ("ZoomPopupUITests", "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider"),
+            ("ZoomPopupUITests", "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack"),
+            ("ZoomPopupUITests", "testRapidRepeatedMangaWordTapsKeepLookupResponsive"),
+            ("ZoomPopupUITests", "testMangaBackHasOneCircleAndKeepsItsTapTarget"),
+            ("ZoomPopupUITests", "testSwitchingMangaWordsMasksThePreviousDefinitionWhileLookingUp"),
+            ("ZoomPopupUITests", "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit"),
+        )
         command = common + [
             "-only-testing:HoshiReaderUITests/PodcastTranscriptUITests",
             "-only-testing:HoshiReaderUITests/StatisticsSyncUITests",
             "-only-testing:HoshiReaderUITests/CloudMangaDownloadUITests",
             "-only-testing:HoshiReaderUITests/BookshelfNavigationUITests",
             "-only-testing:HoshiReaderUITests/VideoPlayerUITests",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testRapidRepeatedMangaWordTapsKeepLookupResponsive",
-            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit",
-        ]
+        ] + ["-only-testing:HoshiReaderUITests/" + "/".join(case) for case in manga_cases]
         if family == "iPhone Duo":
             command.append("-only-testing:HoshiReaderUITests/IPhoneDuoUITests")
         log = ROOT / "build/ios-parity-ui.log"
@@ -171,21 +178,28 @@ def main():
             ui_env = dict(env, TEST_RUNNER_HOSHI_KV_BASE_URL=base, TEST_RUNNER_HOSHI_KV_TOKEN=token)
             ui = subprocess.run(command, cwd=ROOT, env=ui_env, stdout=output, stderr=subprocess.STDOUT, check=False, timeout=1800)
         output = log.read_text()
-        required = (("PodcastTranscriptUITests", "testTimestampPlaybackWordLookupEnglishAndFollowing"), ("PodcastTranscriptUITests", "testReaderAppearanceIsAvailableInsideTranscript"), ("StatisticsSyncUITests", "testSyncedActivityStreakControlsRetainedHistoryAndTrends"), ("CloudMangaDownloadUITests", "testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage"), ("ZoomPopupUITests", "testUltraThinActionButtonsStayVisibleAndTappable"), ("ZoomPopupUITests", "testSelectionRectStaysNearZoomedMangaTap"), ("ZoomPopupUITests", "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide"), ("BookshelfNavigationUITests", "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations"), ("BookshelfNavigationUITests", "testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions"), ("VideoPlayerUITests", "testVideoPlaysAndASubtitleWordOpensTheDictionary"))
-        required += (
+        required = (
+            ("PodcastTranscriptUITests", "testTimestampPlaybackWordLookupEnglishAndFollowing"),
+            ("PodcastTranscriptUITests", "testReaderAppearanceIsAvailableInsideTranscript"),
+            ("StatisticsSyncUITests", "testSyncedActivityStreakControlsRetainedHistoryAndTrends"),
+            ("CloudMangaDownloadUITests", "testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage"),
+            ("BookshelfNavigationUITests", "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations"),
+            ("BookshelfNavigationUITests", "testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions"),
+            ("VideoPlayerUITests", "testVideoPlaysAndASubtitleWordOpensTheDictionary"),
             ("CloudMangaDownloadUITests", "testThreeVideoFilesUploadAndReopenWithTranslation"),
             ("VideoPlayerUITests", "testVideoTranslationAndLookupFollowTheCurrentSubtitle"),
             ("VideoPlayerUITests", "testSameCueSeeksCancelDictionaryResumeIntent"),
-            ("ZoomPopupUITests", "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault"),
-            ("ZoomPopupUITests", "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider"),
-            ("ZoomPopupUITests", "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack"),
-            ("ZoomPopupUITests", "testRapidRepeatedMangaWordTapsKeepLookupResponsive"),
-            ("ZoomPopupUITests", "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit"),
+            ("VideoPlayerUITests", "testTranslationHistoryBrowsesWithoutSeekingAndReplaysEarlierLine"),
+            ("VideoPlayerUITests", "testTranslationHistoryKeysStayInsideThePausedPanel"),
+            ("VideoPlayerUITests", "testTranslationToolsLeavePausedPlaybackInPlace"),
+            ("VideoPlayerUITests", "testWrappedSubtitleKeepsLookupClearOnRotation"),
+            ("VideoPlayerUITests", "testVideoAnkiReturnKeepsLookupAndPlayer"),
+            ("VideoPlayerUITests", "testReportingFromThePlayerPausesAndAllowsManualResume"),
             ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),
             ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),
             ("BookshelfNavigationUITests", "testBooksOpensThreePageWelcomeWithoutSetup"),
             ("BookshelfNavigationUITests", "testCreditsAndBookSyncAccountLinks"),
-        )
+        ) + manga_cases
         if bundled:
             required += (
                 ("BookshelfNavigationUITests", "testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount"),

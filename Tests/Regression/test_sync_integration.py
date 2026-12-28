@@ -166,7 +166,8 @@ class IosSyncIntegration(unittest.TestCase):
             else:
                 command.append(f"-skip-testing:{TEST_BUNDLE}/PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines")
             started = time.time()
-            log = ROOT / "build" / "ios-sync-integration.log"
+            # A second simulator may be running the same gate in its own build directory.
+            log = Path(os.environ.get("HOSHI_TEST_LOG_DIRECTORY", ROOT / "build")) / "ios-sync-integration.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             # This includes the entire cold Xcode build plus the hosted suite and its
             # large-library setup. Keep the same overall budget as the UI gate. Individual
@@ -183,14 +184,16 @@ class IosSyncIntegration(unittest.TestCase):
                 0, result.returncode,
                 f"xcodebuild test failed after {time.time() - started:.0f}s (full log: {log})\n{summary}",
             )
-            self.assertIn("** TEST SUCCEEDED **", stdout, summary)
-            executed = [line for line in interesting if "Test Case" in line and "passed" in line]
+            self.assertIn("** TEST SUCCEEDED **", stdout.splitlines(), summary)
+            executed = set(re.findall(
+                r"^Test Case '-\[HoshiReaderTests\.(\w+) (\w+)\]' passed(?:\s|$)", stdout, re.MULTILINE,
+            ))
             self.assertGreaterEqual(len(executed), 5, f"expected the sync scenarios to run, saw:\n{summary}")
             # Match XCTest outcomes. A passing case can legitimately exercise skipping onboarding.
             skipped = [line for line in interesting if re.search(r"^Test Case '.+' skipped(?:\s|$)", line, re.IGNORECASE)]
             self.assertFalse(skipped, f"scenarios must not skip:\n{summary}")
-            # Other feature tests also produce HTTP traffic. Require the critical production
-            # manager/download scenarios themselves so a target-membership regression fails.
+            # Require the exact critical scenarios across the entire hosted bundle. A missing
+            # target member or an unrelated test with a similar name must not pass the gate.
             required = {
                 "SyncIntegrationTests": [
                     "testFreshInstallSyncsEverythingAndroidPublished",
@@ -202,6 +205,14 @@ class IosSyncIntegration(unittest.TestCase):
                     "testUnchangedBookMapRecoversMissingReadingAndMangaHistoryWithoutPayloadDownloads",
                     "testValidMapsIgnoreCorruptObsoleteLegacyBookmarksDuringMetadataSync",
                     "testAndroidUsageKeysSyncWithoutPayloadReconcile",
+                    "testForegroundPollNeverStallsTheMainThreadWithALargeLibrary",
+                ],
+                "MangaReadabilityParityTests": [
+                    "testTallEdgeColumnsKeepSavedTranslationAndCopyReachableAtFitAndZoom",
+                ],
+                "SyncReconcileRaceTests": [
+                    "testBooksRestoreDropsCachedLessonsEvenWhenFoldersAndSpinesMatch",
+                    "testDeletedBooksDoNotLendOfflineLessonsToReusedFolders",
                 ],
                 "HttpSyncTransferTests": [
                     "testNativeBackgroundDownloadCancelsResumesAndPreservesExactBytes",
@@ -216,8 +227,47 @@ class IosSyncIntegration(unittest.TestCase):
                     "testSharedReaderSelectionExcludesRubyAndTimestampActions",
                     "testFollowingRevealsCurrentLineWithoutMovingIndependentReading",
                     "testDelayedFontLoadCannotRestoreAnAnchorAfterTheReaderScrolls",
+                    "testLateFuriganaWaitsForTheCurrentLookupAndIgnoresAnOlderMiss",
                 ],
-
+                "PodcastParityTests": [
+                    "testSentenceModeExportsOnlyTheTappedChaptersAudiobookCue",
+                ],
+                "ReaderLifetimeTests": [
+                    "testStaleEPUBBookmarkRecoversOnOpenAndNeverReplacesAReadableChapter",
+                    "testMissingEPUBSpineFilesSkipToRealPagesOrOfferClose",
+                    "testRapidEPUBLookupsRejectRemovedParentsAndPreserveAudioPause",
+                    "testEPUBAudiobookChapterTurnDropsOldCardsAndRejectsSelectionsDuringLoad",
+                    "testNativeDefinitionCallbacksIgnoreRemovedAndHiddenParents",
+                ],
+                "DictionaryRankingParityTests": [
+                    "testRapidMangaLookupsDiscardRemovedCardsAndStaleHighlights",
+                ],
+                "DictionaryDownloadTests": [
+                    "testDictionaryRefreshesAnkiAndAudioForTheVisibleResult",
+                ],
+                "AnkiAudioTests": [
+                    "testCustomFirstFieldDoesNotDisableADifferentCardOrAllowRealDuplicates",
+                    "testConnectCachesOnlyTheFirstFieldSentBeforeMappingsChanged",
+                    "testDelayedMobileCallbacksUseTheFirstFieldOfEachDraft",
+                    "testPopupReconnectOnlyUsesConfirmedAddressAndDoesNotReplaceMissingModel",
+                    "testPopupReconnectPreservesCustomFieldsAcrossSmallerLapisProfiles",
+                    "testOpenPopupFollowsDelayedDiscoveryAndReconnectNeverResendsAnUnconfirmedCard",
+                ],
+                "LocalVideoInteractionTests": [
+                    "testImportedVideosResumeAfterPausedSeeksAndRateChanges",
+                    "testSentenceAudioOnlyIncludesTheSelectedPodcastLine",
+                ],
+                "VideoPlaybackTests": [
+                    "testTranslationBrowserKeepsCompletedDialogueUnderALingeringSign",
+                    "testTranslationBrowserReplaysVisibleLineOlderThanHistoryWindow",
+                    "testTranslationCardUsesTabletWidthAndStaysInsidePhone",
+                    "testVideoAnkiCapturesOnlyThePausedCueAndDoesNotMovePlayer",
+                    "testVideoAnkiJPEGCropsDisplayedPixelsForAllOrientations",
+                    "testSnapshotWithMissingVideoOutputFailsWithoutCrashing",
+                    "testPendingBlackBarScanCannotOverrideANewerPresetOrSession",
+                    "testVideoAnkiHandoffIsOneShotAndPreservesOnlyHealthyPausedFrames",
+                    "testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo",
+                ],
                 "FeatureParityTests": [
                     "testBothEpubReadersPreserveSharedTypographyRubyAndBaseText",
                 ],
@@ -230,9 +280,8 @@ class IosSyncIntegration(unittest.TestCase):
             }
             for suite, methods in required.items():
                 for method in methods:
-                    self.assertTrue(any(suite in line and method in line for line in executed),
+                    self.assertTrue((suite, method) in executed,
                                     f"Critical scenario did not pass: {suite}/{method}\n{summary}")
-
 
             # The simulator really talked to this server with the production client.
             requests = json.loads(server.call("GET", "/_test/requests"))["requests"]
