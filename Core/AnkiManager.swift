@@ -301,7 +301,12 @@ class AnkiManager {
                                             selectedNoteType: selectedNoteType, mappings: fieldMappings)
         availableDecks = decks
         availableNoteTypes = noteTypes
-        selectedDeck = result.deck
+        // A renamed deck or a profile switch must not redirect cards to a
+        // different deck. Keep this pending choice across refresh and relaunch.
+        if let selectedDeck, !decks.contains(selectedDeck) {
+            mappingHistory.missingDeck = selectedDeck
+        }
+        selectedDeck = mappingHistory.missingDeck == nil ? result.deck : nil
         // A different profile can omit a model. Don't activate an archived
         // configuration for another model until the user chooses it.
         if mappingHistory.needsModelSelection || (selectedNoteType != nil && selectedNoteType != result.model) {
@@ -335,6 +340,7 @@ class AnkiManager {
 
     func selectDeck(_ deck: String?) {
         guard let deck, availableDecks.contains(deck) else { return }
+        mappingHistory.missingDeck = nil
         selectedDeck = deck
         if !mappingHistory.needsModelSelection, (selectedNoteType == nil || mappingHistory.automatic),
            let suggestedModel,

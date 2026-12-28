@@ -46,6 +46,7 @@ struct AnkiMappingHistory: Codable {
     var inactive: [String: [String: String]] = [:]
     var automatic = false
     var needsModelSelection = false
+    var missingDeck: String?
 
     /// Older settings kept templates for several models in one dictionary.
     /// Recover hidden templates without copying the active model into a new one.

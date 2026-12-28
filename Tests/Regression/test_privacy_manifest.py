@@ -94,6 +94,14 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex((ROOT / path).read_text(), r'(?i)https?://[^\s"<>)]*(?:hoshi|sui-manga)')
 
+    def test_anki_audio_and_automatic_duplicate_checks_are_disclosed(self):
+        privacy = (ROOT / "Features/Settings/FirstLaunchSetupView.swift").read_text()
+        connection = (ROOT / "Features/Settings/AnkiConnectView.swift").read_text()
+        self.assertNotIn("not sent anywhere unless you back", privacy)
+        self.assertIn("export a line of text and its audio to Anki", privacy)
+        for text in (privacy, connection):
+            self.assertIn("check for duplicates before you add a card", text)
+
     def test_account_management_is_available_without_a_working_library_token(self):
         settings = (ROOT / "Features/HttpSync/HttpSyncSettingsView.swift").read_text()
         privacy = (ROOT / "Features/Settings/FirstLaunchSetupView.swift").read_text()

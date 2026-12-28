@@ -58,6 +58,9 @@ struct AnkiView: View {
                 Section {
                     Picker("Deck", selection: Binding(
                         get: { ankiManager.selectedDeck }, set: { ankiManager.selectDeck($0) })) {
+                        if ankiManager.selectedDeck == nil {
+                            Text("Choose a deck").tag(nil as String?)
+                        }
                         ForEach(ankiManager.availableDecks, id: \.self) { deck in
                             Text(deck).tag(deck as String?)
                         }
@@ -82,8 +85,11 @@ struct AnkiView: View {
                         }
                     }
                 } header: {
-                    Text("Config");
+                    Text("Config")
                 } footer: {
+                    if let previous = ankiManager.mappingHistory.missingDeck {
+                        Text("Your previous deck, \(previous), was missing on refresh. Choose a deck to resume adding cards.")
+                    }
                     if !ankiManager.useAnkiConnect {
                         Text("Importing a .colpkg/.apkg backup from Anki will allow Seiun to check for duplicates immediately. It's recommended to do this periodically to reduce drift.")
                     }
@@ -183,7 +189,7 @@ struct AnkiView: View {
                 } header: {
                     Text("Fields")
                 } footer: {
-                    if !ankiManager.canAddNotes, let first = ankiManager.firstField {
+                    if ankiManager.selectedDeck != nil, !ankiManager.canAddNotes, let first = ankiManager.firstField {
                         Text("Set the first field (\(first)) to {expression} to enable the + button. Use {glossary} for the definition.")
                             .foregroundStyle(.red)
                     }

@@ -22,7 +22,7 @@ struct AnkiConnectView: View {
                 Toggle("Use AnkiConnect", isOn: $ankiManager.useAnkiConnect)
                     .onChange(of: ankiManager.useAnkiConnect) { _, _ in ankiManager.save() }
             } footer: {
-                Text("This will replace AnkiMobile callbacks with AnkiConnect requests.")
+                Text("AnkiConnect sends cards to your chosen server. It also sends words from dictionary popups to check for duplicates before you add a card. Use a server you trust.")
             }
             if ankiManager.useAnkiConnect {
                 Section {
@@ -99,7 +99,7 @@ struct MacAnkiSetup: View {
                 }
                 .disabled(anki.isConnecting)
                 .accessibilityIdentifier("anki-connect-this-mac")
-                Text("Choose a deck and note type. Cards go to the profile currently open in Anki on this Mac.")
+                Text("Choose a deck and note type. Seiun sends cards and checks for duplicate words in the profile open in Anki on this Mac.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {

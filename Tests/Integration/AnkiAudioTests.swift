@@ -808,6 +808,37 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         XCTAssertEqual(anki.fieldMappings, ["Expression": "{expression}", "SentenceAudio": "{sasayaki-audio}"])
     }
 
+    @MainActor func testMissingDeckRequiresExplicitChoiceAcrossRefreshAndRestart() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let fields = ["Expression": "{expression}", "Meaning": "custom"]
+        try await withAnki(fields, server: server) {
+            let anki = AnkiManager.shared
+            let models = anki.availableNoteTypes
+            anki.applyFetchedOptions(decks: ["Default", "Other"], noteTypes: models)
+            XCTAssertNil(anki.selectedDeck)
+            XCTAssertFalse(anki.canAddNotes)
+            XCTAssertEqual(anki.fieldMappings, fields)
+            anki.save()
+            let file = try BookStorage.getAppDirectory().appendingPathComponent("anki_config.json")
+            let config = try JSONDecoder().decode(AnkiConfig.self, from: Data(contentsOf: file))
+            anki.mappingHistory = try XCTUnwrap(config.mappingHistory)
+            XCTAssertEqual(anki.mappingHistory.missingDeck, "Japanese")
+            anki.applyFetchedOptions(decks: ["Other", "Default"], noteTypes: models)
+            let blocked = await self.add("空", clip: nil)
+            XCTAssertFalse(blocked.added)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
+            anki.selectDeck("Other")
+            XCTAssertTrue(anki.canAddNotes)
+            XCTAssertEqual(anki.fieldMappings, fields)
+            XCTAssertNil(anki.mappingHistory.missingDeck)
+            let saved = await self.add("空", clip: nil)
+            XCTAssertTrue(saved.added)
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            XCTAssertEqual(note["deckName"] as? String, "Other")
+        }
+    }
+
     @MainActor func testIncompleteCatalogAndUnexpectedReplacementCannotWipeOrActivateMappings() {
         let saved = Settings()
         defer { saved.restore() }
