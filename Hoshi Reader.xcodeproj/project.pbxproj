@@ -35,6 +35,8 @@
 		90D100000000000000000006 /* statistics_merge_android.json in Resources */ = {isa = PBXBuildFile; fileRef = 90D100000000000000000007 /* statistics_merge_android.json */; };
 		A70000000000000000000001 /* Textual in Frameworks */ = {isa = PBXBuildFile; productRef = A70000000000000000000003 /* Textual */; };
 		B1DE00000000000000000001 /* ViewerCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1DE00000000000000000003 /* ViewerCore */; };
+		B1DE00000000000000000021 /* VideoSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1DE00000000000000000023 /* VideoSnapshot */; };
+		B1DE00000000000000000024 /* VideoSnapshot in Embed Frameworks */ = {isa = PBXBuildFile; productRef = B1DE00000000000000000023 /* VideoSnapshot */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		B1DE00000000000000000011 /* VLCKit in Frameworks */ = {isa = PBXBuildFile; productRef = B1DE00000000000000000013 /* VLCKit */; };
 		B3E7A8FF06071C5FD895F987 /* SentenceReadingParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D128506B3FAFB12E351C99FE /* SentenceReadingParityTests.swift */; };
 		B92E41F755B2FAFDCA80AA7D /* AiRequestLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9466CAA7075C0723A644812 /* AiRequestLifetimeTests.swift */; };
@@ -94,6 +96,20 @@
 			remoteInfo = "Hoshi Reader";
 		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B1DE00000000000000000025 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				B1DE00000000000000000024 /* VideoSnapshot in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		FE1200010000000000000001 /* YomitanDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YomitanDownload.swift; path = apple/YomitanDownload.swift; sourceTree = HOSHI_CORE_SOURCE; };
@@ -264,6 +280,7 @@
 				482B74F22F4664CB00398222 /* SwiftUIIntrospect in Frameworks */,
 				48BC0BDF2F5C316B00EDAC3F /* CHoshiDicts in Frameworks */,
 				B1DE00000000000000000001 /* ViewerCore in Frameworks */,
+				B1DE00000000000000000021 /* VideoSnapshot in Frameworks */,
 				B1DE00000000000000000011 /* VLCKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -422,6 +439,7 @@
 				48107AB32F114021009E12D1 /* Sources */,
 				48107AB42F114021009E12D1 /* Frameworks */,
 				48107AB52F114021009E12D1 /* Resources */,
+				B1DE00000000000000000025 /* Embed Frameworks */,
 				CEAA871377614A338AFB5A12 /* Verify Japanese dictionary model */,
 			);
 			buildRules = (
@@ -438,6 +456,7 @@
 				48BC0BDE2F5C316B00EDAC3F /* CHoshiDicts */,
 				A70000000000000000000003 /* Textual */,
 				B1DE00000000000000000003 /* ViewerCore */,
+				B1DE00000000000000000023 /* VideoSnapshot */,
 				B1DE00000000000000000013 /* VLCKit */,
 			);
 			productName = "Seiun";
@@ -496,6 +515,7 @@
 				48BC0BDD2F5C316B00EDAC3F /* XCRemoteSwiftPackageReference "hoshidicts" */,
 				A70000000000000000000002 /* XCRemoteSwiftPackageReference "textual" */,
 				B1DE00000000000000000002 /* XCLocalSwiftPackageReference "ViewerCore" */,
+				B1DE00000000000000000022 /* XCLocalSwiftPackageReference "VideoSnapshot" */,
 				B1DE00000000000000000012 /* XCRemoteSwiftPackageReference "vlckit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -1047,6 +1067,11 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/ViewerCore;
 		};
+		B1DE00000000000000000022 /* XCLocalSwiftPackageReference "VideoSnapshot" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/VideoSnapshot;
+		};
+
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -1110,6 +1135,11 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = ViewerCore;
 		};
+		B1DE00000000000000000023 /* VideoSnapshot */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = VideoSnapshot;
+		};
+
 		B1DE00000000000000000013 /* VLCKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = B1DE00000000000000000012 /* XCRemoteSwiftPackageReference "vlckit" */;

@@ -357,7 +357,8 @@ struct VideoPlayerView: View {
         let active = playback.displayedCues
         let visible = active.isEmpty ? track.active(at: playback.time, delay: playback.delay, keepLast: true) : active
         guard let page = VideoTranslationPage(movieID: movie.id, track: track, visible: visible,
-                                              translations: translatedLines, pausedAt: playback.time) else { return }
+                                              translations: translatedLines, pausedAt: playback.time,
+                                              delay: playback.delay) else { return }
         pauseForPanel()
         translationPage = page
         if page.opened.contains(where: { $0.markdown != nil }) { playback.recordVideoTranslation() }
@@ -636,7 +637,10 @@ struct VideoPlayerView: View {
         .offset(x: layout.captionOffset)
         .frame(width: width)
         .overlay {
-            if canBrowse, let point = position ?? previousTranslationPosition {
+            // WebKit can finish sizing the cue while the modal is open. Restore
+            // the button at the measured position with a fresh hit target on
+            // dismissal. Keep the subtitle view and the decoder attached.
+            if translationPage == nil, canBrowse, let point = position ?? previousTranslationPosition {
                 translationButton
                     .offset(x: min(point.x, (width - VideoCaptionLayout.buttonSize) / 2),
                             y: height / 2 - min(point.y, maxHeight / 2))
@@ -851,7 +855,7 @@ struct VideoPlayerView: View {
                     .accessibilityIdentifier(identifier)
                 }
             }.disabled(!playback.hasVideo)
-            Button("Detect Black Bars", systemImage: "viewfinder") { Task { await playback.detectPictureCrop() } }
+            Button("Detect Black Bars", systemImage: "viewfinder") { playback.detectPictureCrop() }
                 .buttonStyle(.bordered).disabled(!playback.hasVideo)
             if let status = playback.pictureStatus { Text(status).font(.footnote).foregroundStyle(.secondary) }
             Toggle("Detect black bars on first play", isOn: $detectBarsAutomatically)

@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import ImageIO
 import SwiftUI
@@ -61,7 +62,7 @@ extension EnvironmentValues {
         }
         let player = playback.player
         guard isCurrent(), !Task.isCancelled, !playback.isOpening, player.state == .paused, player.hasVideoOut else { return nil }
-        let time = playback.time
+        let time = playback.time, geometry = playback.geometry, crop = playback.crop
         let size = player.videoSize
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
         let scale = min(1, 1280 / max(size.width, size.height))
@@ -74,13 +75,13 @@ extension EnvironmentValues {
                 try? FileManager.default.removeItem(at: path)
             }
         }
-        player.saveVideoSnapshot(at: path.path, withWidth: Int32(max(1, size.width * scale)),
-                                 andHeight: Int32(max(1, size.height * scale)))
+        guard playback.requestSnapshot(at: path, width: Int32(max(1, size.width * scale)),
+                                       height: Int32(max(1, size.height * scale))) else { return nil }
         for _ in 0..<60 {
             try? await Task.sleep(for: .milliseconds(50))
             guard isCurrent(), !Task.isCancelled, playback.player === player, abs(playback.time - time) <= 0.05 else { return nil }
             if FileManager.default.fileExists(atPath: path.path),
-               let jpeg = await Self.picture(at: path, crop: playback.crop) {
+               let jpeg = await Self.picture(at: path, crop: crop, geometry: geometry) {
                 guard isCurrent(), !Task.isCancelled, playback.player === player,
                       abs(playback.time - time) <= 0.05 else { return nil }
                 return jpeg
@@ -89,12 +90,30 @@ extension EnvironmentValues {
         return nil
     }
 
+    nonisolated private static let imageContext = CIContext(options: [.cacheIntermediates: false])
+
     /// Preserve the chosen crop, without applying transient player zoom. The VLC request
     /// bounds both dimensions. Wait for a complete PNG before decoding it off the main actor.
-    @concurrent static func picture(at url: URL, crop: PictureCrop) async -> Data? {
+    @concurrent static func picture(at url: URL, crop: PictureCrop, geometry: VideoDisplayGeometry? = nil) async -> Data? {
         guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               CGImageSourceGetStatus(source) == .statusComplete,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        // Crops are normalized in display space. Bake rotation, reflection and pixel aspect
+        // into the JPEG since Anki and the frame translation service consume plain pixels.
+        let pixels = CGSize(width: image.width, height: image.height)
+        if let geometry, geometry.size.width > 0, geometry.size.height > 0 {
+            let orientation = geometry.snapshotOrientation(for: pixels)
+            let scale = min(1, max(pixels.width, pixels.height) / max(geometry.size.width, geometry.size.height))
+            let target = CGSize(width: max(1, (geometry.size.width * scale).rounded()),
+                                height: max(1, (geometry.size.height * scale).rounded()))
+            if orientation != .up || pixels != target {
+                let upright = CIImage(cgImage: image).oriented(orientation)
+                let frame = upright.transformed(by: CGAffineTransform(scaleX: target.width / upright.extent.width,
+                                                                     y: target.height / upright.extent.height))
+                guard let displayed = imageContext.createCGImage(frame, from: CGRect(origin: .zero, size: target)) else { return nil }
+                image = displayed
+            }
+        }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let region = crop.rect(in: bounds.size).integral.intersection(bounds)
         guard region.width > 1, region.height > 1, let cropped = image.cropping(to: region) else { return nil }

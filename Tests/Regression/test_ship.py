@@ -51,6 +51,11 @@ if [[ "$1" == archive ]]; then
     done
     app="$archive/Products/Applications/Seiun.app"
     mkdir -p "$app"
+    for framework in VideoSnapshot VLCKit; do
+        [[ "$FAIL_STAGE" != "omit:$framework" ]] || continue
+        mkdir -p "$app/Frameworks/$framework.framework"
+        echo fixture > "$app/Frameworks/$framework.framework/$framework"
+    done
     for file in Features/Setup/Samples/*; do
         [[ -f "$file" ]] || continue
         case "${FAIL_STAGE:-}" in
@@ -167,6 +172,16 @@ echo "$2" >> calls
                     self.assertIn(sample.name, result.stdout)
                     self.assertEqual(self.calls(), ["archive 13"])
                     self.assertEqual(self.version.read_text(), self.original)
+
+    def test_missing_framework_stops_before_export(self):
+        for framework in ("VideoSnapshot", "VLCKit"):
+            with self.subTest(framework=framework):
+                (self.root / "calls").write_text("")
+                result = self.run_ship(fail="omit:" + framework)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(framework + ".framework", result.stdout)
+                self.assertEqual(self.calls(), ["archive 13"])
+                self.assertEqual(self.version.read_text(), self.original)
 
     def test_invalid_tutorial_catalog_stops_before_export(self):
         result = self.run_ship(fail="catalog")

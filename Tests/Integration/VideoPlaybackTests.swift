@@ -3120,11 +3120,72 @@ extension VideoPlaybackTests {
         XCTAssertEqual(page.opened.first?.markdown, "Earlier speaker")
         XCTAssertNil(page.opened.last?.markdown)
         XCTAssertEqual(page.recent.map(\.cue), Array(track.cues[5...40]))
+        XCTAssertEqual(page.openingIndex, 35)
+        XCTAssertEqual(page.currentLine(at: page.openingIndex).cue, active.last)
         XCTAssertEqual(page.stepped(from: 35, by: 1), 35)
         XCTAssertEqual(page.stepped(from: 35, by: -1), 34)
         XCTAssertEqual(page.stepped(from: 0, by: -1), 0)
         XCTAssertEqual(page.stepped(from: 0, by: 1), 1)
         XCTAssertNil(VideoTranslationPage(movieID: "movie", track: track, visible: [], translations: [:], pausedAt: 0))
+    }
+
+    @MainActor func testTranslationBrowserKeepsCompletedDialogueUnderALingeringSign() throws {
+        let srt = """
+        1
+        00:00:00,000 --> 00:00:20,000
+        東京駅
+
+        2
+        00:00:05,000 --> 00:00:07,000
+        行こう。
+
+        3
+        00:00:09,000 --> 00:00:11,000
+        待って。
+
+        4
+        00:00:23,000 --> 00:00:24,000
+        着いた。
+        """
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "sign.srt")
+        let sign = track.cues[0], spoken = track.cues[2]
+        // Positive and negative delays straddle the next start or the last spoken
+        // line on the raw clock. Keep the same rows as the displayed video.
+        let cases: [(Double, Double)] = [(12, 0), (12, -4), (21, 3)]
+        for (time, delay) in cases {
+            let paused = time + delay
+            let visible = track.active(at: paused, delay: delay, keepLast: true)
+            XCTAssertEqual(visible, [sign])
+            let page = try XCTUnwrap(VideoTranslationPage(movieID: "movie", track: track, visible: visible,
+                translations: [sign.id: "Tokyo Station", spoken.id: "Wait."], pausedAt: paused, delay: delay))
+            XCTAssertEqual(page.recent.map(\.cue), Array(track.cues.prefix(3)))
+            XCTAssertEqual(page.opened.map(\.cue), [sign])
+            XCTAssertEqual(page.currentLine(at: page.openingIndex).cue, sign, "Return must replay the visible sign")
+            XCTAssertEqual(page.stepped(from: page.openingIndex, by: 1), page.openingIndex)
+            let up = page.stepped(from: page.openingIndex, by: -1)
+            XCTAssertEqual(page.currentLine(at: up).cue, spoken)
+            XCTAssertEqual(page.currentLine(at: up).markdown, "Wait.")
+            XCTAssertEqual(page.videoTime(for: spoken), spoken.start + delay)
+            XCTAssertEqual(page.videoTime(for: sign), max(0, delay))
+            XCTAssertEqual(page.stepped(from: up, by: 1), page.openingIndex)
+            XCTAssertEqual(page.currentLine(at: page.stepped(from: up, by: -1)).cue, track.cues[1])
+        }
+    }
+
+    @MainActor func testTranslationBrowserReplaysVisibleLineOlderThanHistoryWindow() throws {
+        let sign = "1\n00:00:00,000 --> 00:00:59,000\n駅\n\n"
+        let dialogue = (1...44).map { i in
+            String(format: "%d\n00:00:%02d,000 --> 00:00:%02d,000\n台詞%d\n", i + 1, i, i + 1, i)
+        }.joined(separator: "\n")
+        let track = try SubtitleTrack(data: Data((sign + dialogue).utf8), filename: "long-sign.srt")
+        let visible = track.active(at: 47)
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "movie", track: track, visible: visible,
+            translations: [:], pausedAt: 47))
+        XCTAssertEqual(page.recent.map(\.cue), Array(track.cues.suffix(36)))
+        XCTAssertEqual(page.currentLine(at: page.openingIndex).cue, track.cues.first)
+        let latest = page.stepped(from: page.openingIndex, by: -1)
+        XCTAssertEqual(page.currentLine(at: latest).cue, track.cues.last)
+        XCTAssertEqual(page.stepped(from: latest, by: 1), page.openingIndex)
     }
 
     @MainActor func testTranslationCardUsesTabletWidthAndStaysInsidePhone() {
@@ -3288,6 +3349,100 @@ extension VideoPlaybackTests {
             userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
         resume.resume(playback)
         XCTAssertFalse(playback.intendsToPlay)
+    }
+
+    @MainActor func testPendingBlackBarScanCannotOverrideANewerPresetOrSession() async throws {
+        let (playback, movie, library) = try await playing(seconds: 9, source: Self.localMovie)
+        playback.pauseForStudy()
+        try await Self.wait(12, "paused output for bar detection") {
+            playback.player.state == .paused && playback.hasVideo && playback.player.hasVideoOut
+        }
+        let completed = try XCTUnwrap(playback.detectPictureCrop())
+        await completed.value
+        XCTAssertNotNil(playback.pictureStatus)
+        XCTAssertNotEqual(playback.pictureStatus, "Could not read a frame from the video.")
+
+        // Deliberately issue all three actions on one main-actor turn. The
+        // preset must win even when neither asynchronous request has run.
+        let first = try XCTUnwrap(playback.detectPictureCrop())
+        let second = try XCTUnwrap(playback.detectPictureCrop())
+        XCTAssertTrue(first.isCancelled)
+        let preset = PictureCrop.aspect(4.0 / 3.0, frame: playback.videoSize)
+        playback.setCrop(preset)
+        XCTAssertTrue(second.isCancelled)
+        await first.value
+        await second.value
+        XCTAssertEqual(playback.crop, preset)
+        XCTAssertEqual(library.state(for: movie).crop?.value, preset)
+        XCTAssertNil(playback.pictureStatus)
+
+        let closing = try XCTUnwrap(playback.detectPictureCrop())
+        playback.close()
+        await closing.value
+        XCTAssertTrue(closing.isCancelled)
+        XCTAssertNil(playback.pictureStatus)
+        XCTAssertEqual(library.state(for: movie).crop?.value, preset)
+    }
+
+    @MainActor func testSnapshotWithMissingVideoOutputFailsWithoutCrashing() {
+        let playback = VideoPlaybackController()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // A real idle VLC player can already report a video output.
+        XCTAssertNil(playback.player.media)
+        XCTAssertFalse(playback.hasVideo)
+        XCTAssertFalse(playback.requestSnapshot(at: url, width: 480, height: 0))
+        XCTAssertFalse(playback.requestSnapshot(at: url, width: 720, height: 480))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor func testVideoAnkiJPEGCropsDisplayedPixelsForAllOrientations() async throws {
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("corners.png")
+        let encoded = CGSize(width: 160, height: 80)
+        let topLeft = PictureCrop(x: 0, y: 0, width: 0.5, height: 0.5)
+        func writeCorners(_ size: CGSize, _ colors: [UIColor]) throws {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let frame = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                for (i, color) in colors.enumerated() {
+                    color.setFill()
+                    context.fill(CGRect(x: CGFloat(i % 2) * size.width / 2, y: CGFloat(i / 2) * size.height / 2,
+                                        width: size.width / 2, height: size.height / 2))
+                }
+            }
+            try XCTUnwrap(frame.pngData()).write(to: file)
+        }
+        func check(_ geometry: VideoDisplayGeometry, expectedRGB: [Bool], line: UInt = #line) async throws {
+            let jpeg = await VideoMiningContext.picture(at: file, crop: topLeft, geometry: geometry)
+            let image = try XCTUnwrap(UIImage(data: try XCTUnwrap(jpeg))?.cgImage)
+            XCTAssertEqual(image.width, Int(geometry.size.width / 2), line: line)
+            XCTAssertEqual(image.height, Int(geometry.size.height / 2), line: line)
+            let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            sample.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let bytes = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertEqual((0..<3).map { bytes[$0] > 127 }, expectedRGB, "\(geometry)", line: line)
+        }
+
+        try writeCorners(encoded, [.red, .green, .blue, .yellow])
+        let red = [true, false, false], green = [false, true, false]
+        let blue = [false, false, true], yellow = [true, true, false]
+        let cases: [(VLCMediaOrientation, [Bool])] = [
+            (.topLeft, red), (.topRight, green), (.bottomLeft, blue), (.bottomRight, yellow),
+            (.leftTop, red), (.leftBottom, green), (.rightTop, blue), (.rightBottom, yellow)
+        ]
+        for (orientation, color) in cases {
+            try await check(VideoDisplayGeometry(pixels: encoded, orientation: orientation), expectedRGB: color)
+        }
+        try await check(VideoDisplayGeometry(pixels: encoded, orientation: .rightTop, pixelWidth: 3, pixelHeight: 4),
+                        expectedRGB: blue)
+
+        // A decoder that already baked in the rotation should produce the same crop.
+        let portrait = VideoDisplayGeometry(pixels: encoded, orientation: .rightTop)
+        try writeCorners(portrait.size, [.blue, .red, .yellow, .green])
+        try await check(portrait, expectedRGB: blue)
     }
 
     @MainActor func testVideoAnkiJPEGKeepsOnlyTheSelectedPicture() async throws {

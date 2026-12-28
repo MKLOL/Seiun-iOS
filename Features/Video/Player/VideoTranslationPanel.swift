@@ -17,23 +17,44 @@ struct VideoTranslationPage: Identifiable {
     let movieID: String
     let fingerprint: String
     let pausedAt: Double
+    private let delay: Double
     let recent: [Line]
     let opened: [Line]
+    private let openingLine: Line
+
+    /// When a sign outlasts later dialogue, the paused picture is a separate
+    /// navigation stop after the latest spoken line, not a duplicate sidebar row.
+    let openingIndex: Int
 
     init?(movieID: String, track: SubtitleTrack, visible: [SubtitleCue],
-          translations: [String: String], pausedAt: Double) {
-        guard let anchor = visible.last,
-              let end = track.cues.firstIndex(where: { $0.id == anchor.id }) else { return nil }
+          translations: [String: String], pausedAt: Double, delay: Double = 0) {
+        let subtitleTime = pausedAt - delay
+        guard subtitleTime.isFinite, let anchor = visible.last, anchor.start <= subtitleTime,
+              var end = track.cues.firstIndex(where: { $0.id == anchor.id }) else { return nil }
+        // The last still-visible cue need not be the last one that started.
+        // Include every intervening cue, even in a gap with lingering captions.
+        while end + 1 < track.cues.count && track.cues[end + 1].start <= subtitleTime { end += 1 }
         self.movieID = movieID
         self.fingerprint = track.fingerprint
         self.pausedAt = pausedAt
+        self.delay = delay
         func line(_ cue: SubtitleCue) -> Line { Line(cue: cue, markdown: translations[cue.id]) }
         recent = track.cues[max(0, end - 35)...end].map(line)
         opened = visible.map(line)
+        openingLine = line(anchor)
+        openingIndex = recent.last?.id == anchor.id ? recent.count - 1 : recent.count
+    }
+
+    func currentLine(at index: Int) -> Line {
+        index == openingIndex ? openingLine : recent[index]
+    }
+
+    func videoTime(for cue: SubtitleCue) -> Double {
+        max(0, cue.start + delay)
     }
 
     func stepped(from index: Int, by direction: Int) -> Int {
-        min(recent.count - 1, max(0, index + direction.signum()))
+        min(openingIndex, max(0, index + direction.signum()))
     }
 
     static func cardSize(available: CGSize, style: PopupCardStyle) -> CGSize {
@@ -56,8 +77,8 @@ struct VideoTranslationPanel: View {
     @Environment(UserConfig.self) private var config
     @State private var selection: Int?
     @State private var newTranslations: [String: String] = [:]
-    private var index: Int { selection ?? page.recent.count - 1 }
-    private var current: VideoTranslationPage.Line { page.recent[index] }
+    private var index: Int { selection ?? page.openingIndex }
+    private var current: VideoTranslationPage.Line { page.currentLine(at: index) }
     private var style: PopupCardStyle { config.translationCard.normalized }
     private var lines: [VideoTranslationPage.Line] { selection == nil ? page.opened : [current] }
 
@@ -140,7 +161,7 @@ struct VideoTranslationPanel: View {
                             let line = page.recent[i]
                             Button { select(i) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(TimeLabel.format(line.cue.start)).modifier(CardFont(style: .caption))
+                                    Text(TimeLabel.format(page.videoTime(for: line.cue))).modifier(CardFont(style: .caption))
                                         .monospacedDigit().foregroundStyle(.secondary)
                                     Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
                                         .modifier(CardFont(style: .callout)).lineLimit(4)
@@ -159,8 +180,8 @@ struct VideoTranslationPanel: View {
                 }
                 .defaultScrollAnchor(.bottom)
                 .accessibilityIdentifier("recent-subtitles")
-                .onAppear { proxy.scrollTo(index, anchor: .center) }
-                .onChange(of: index) { _, target in proxy.scrollTo(target, anchor: .center) }
+                .onAppear { proxy.scrollTo(min(index, page.recent.count - 1), anchor: .center) }
+                .onChange(of: index) { _, target in proxy.scrollTo(min(target, page.recent.count - 1), anchor: .center) }
             }
         }
         .padding(.top, 12)
@@ -172,7 +193,7 @@ struct VideoTranslationPanel: View {
             ForEach(page.recent.indices.reversed(), id: \.self) { i in
                 let cue = page.recent[i].cue
                 Button { select(i) } label: {
-                    let title = "\(TimeLabel.format(cue.start)) · \(Furigana.stripInlineReadings(cue.text))"
+                    let title = "\(TimeLabel.format(page.videoTime(for: cue))) · \(Furigana.stripInlineReadings(cue.text))"
                     if i == index { Label(title, systemImage: "checkmark") } else { Text(verbatim: title) }
                 }
             }
@@ -188,7 +209,7 @@ struct VideoTranslationPanel: View {
             VStack(alignment: .leading, spacing: 20) {
                 ForEach(lines) { line in
                     VStack(alignment: .leading, spacing: 10) {
-                        Label(TimeLabel.format(line.cue.start), systemImage: "captions.bubble")
+                        Label(TimeLabel.format(page.videoTime(for: line.cue)), systemImage: "captions.bubble")
                             .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
                         VideoFuriganaText(tokens: playback.subtitleTokens(for: line.cue),
                                           fontSize: 22 * (style.fontScale ?? 1), showFurigana: playback.showFurigana)
@@ -211,7 +232,7 @@ struct VideoTranslationPanel: View {
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .id(current.id)
+        .id(index)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("translation-detail")
     }
@@ -223,7 +244,7 @@ struct VideoTranslationPanel: View {
                 .disabled(index == 0)
             Button { step(1) } label: { Image(systemName: "chevron.down").videoTouchTarget() }
                 .accessibilityLabel("Later subtitle").accessibilityIdentifier("translation-next")
-                .disabled(index == page.recent.count - 1)
+                .disabled(index == page.openingIndex)
             Spacer(minLength: 0)
             Button { play(current.cue) } label: {
                 Label("Play from here", systemImage: "play.fill")
@@ -241,9 +262,10 @@ struct VideoTranslationPanel: View {
     }
 
     private func select(_ target: Int) {
-        guard page.recent.indices.contains(target), target != index else { return }
-        selection = target
-        if page.recent[target].markdown != nil || newTranslations[page.recent[target].id] != nil { playback.recordVideoTranslation() }
+        guard (0...page.openingIndex).contains(target), target != index else { return }
+        selection = target == page.openingIndex ? nil : target
+        let line = page.currentLine(at: target)
+        if line.markdown != nil || newTranslations[line.id] != nil { playback.recordVideoTranslation() }
         else { playback.noteVideoStudyActivity() }
     }
 }

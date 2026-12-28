@@ -179,6 +179,14 @@ done
 # compiled tutorial catalog even on a local build without the welcome media.
 app_path=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:ApplicationPath" "$ARCHIVE_INFO")
 "$GATE_PYTHON" tools/test_ios_parity.py --verify-welcome-assets "$ARCHIVE/Products/$app_path/Assets.car"
+# Xcode can resolve a missing dynamic package from its build directory in simulator tests.
+# The installed app must contain both binaries even when the archive's signature is valid.
+for framework in VideoSnapshot VLCKit; do
+    if [[ ! -s "$ARCHIVE/Products/$app_path/Frameworks/$framework.framework/$framework" ]]; then
+        echo "error: archived app is missing $framework.framework" >&2
+        exit 1
+    fi
+done
 if (( ! MISSING )); then
     for sample in "${SAMPLES[@]}"; do
         archived="$ARCHIVE/Products/$app_path/$sample"

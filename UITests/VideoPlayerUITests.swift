@@ -100,9 +100,13 @@ final class VideoPlayerUITests: XCTestCase {
         newer.tap()
         XCTAssertTrue(ticket.waitForExistence(timeout: 5))
         done.tap()
-        XCTAssertTrue(wait { reveal.exists && reveal.isHittable && app.buttons["video-play-pause"].label == "Play" })
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "Done must dismiss the card. \(app.debugDescription)")
+        XCTAssertTrue(wait { reveal.exists && reveal.isHittable && app.buttons["video-play-pause"].label == "Play" },
+                      "The translation must be immediately reachable after closing history. \(app.debugDescription)")
         XCTAssertEqual(app.staticTexts["video-time"].label, "0:08", "Browsing must leave the clock where the panel opened")
-        reveal.tap()
+        let restored = reveal.frame
+        XCTAssertTrue(restored.width >= 44 && restored.height >= 44 && app.frame.contains(restored))
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: restored.midX, dy: restored.midY)).tap()
         XCTAssertTrue(departure.waitForExistence(timeout: 5))
         older.tap()
         XCTAssertTrue(ticket.waitForExistence(timeout: 5))
@@ -730,6 +734,14 @@ final class VideoPlayerUITests: XCTestCase {
         capture(app, "video-overlap-landscape")
         button.tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5) && second.waitForExistence(timeout: 5))
+        let older = app.buttons["translation-previous"]
+        let newer = app.buttons["translation-next"]
+        XCTAssertFalse(newer.isEnabled)
+        older.tap()
+        XCTAssertTrue(wait { first.exists && !second.exists && !older.isEnabled })
+        newer.tap()
+        XCTAssertTrue(wait { first.exists && second.exists && !newer.isEnabled },
+                      "Returning to the paused moment must restore both overlapping translations")
         app.buttons["video-translation-done"].tap()
         XCTAssertTrue(wait { button.isHittable && !first.exists && !second.exists })
     }

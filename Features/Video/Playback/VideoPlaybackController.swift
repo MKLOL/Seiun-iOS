@@ -7,7 +7,9 @@
 //
 
 import SwiftUI
+import ImageIO
 import VLCKit
+import VideoSnapshot
 import AVFoundation
 import ViewerCore
 
@@ -15,10 +17,12 @@ import ViewerCore
 nonisolated struct VideoDisplayGeometry: Equatable {
     let size: CGSize
     let rendererScale: CGSize
+    private let encodedSize: CGSize
     private let orientation: VLCMediaOrientation
 
     init(pixels: CGSize, orientation: VLCMediaOrientation = .topLeft,
          pixelWidth: UInt32 = 1, pixelHeight: UInt32 = 1) {
+        self.encodedSize = pixels
         self.orientation = orientation
         let aspect = pixelWidth > 0 && pixelHeight > 0 ? CGFloat(pixelWidth) / CGFloat(pixelHeight) : 1
         switch orientation {
@@ -32,6 +36,26 @@ nonisolated struct VideoDisplayGeometry: Equatable {
         default:
             size = CGSize(width: pixels.width * aspect, height: pixels.height)
             rendererScale = CGSize(width: 1, height: 1)
+        }
+    }
+
+    /// The pinned VLC exports encoded pixels. A backend that has already swapped
+    /// the axes of a non-square frame must not have the rotation applied twice.
+    func snapshotOrientation(for snapshot: CGSize) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .topRight: return .upMirrored
+        case .bottomLeft: return .downMirrored
+        case .bottomRight: return .down
+        case .leftTop, .leftBottom, .rightTop, .rightBottom:
+            if encodedSize.width != encodedSize.height, snapshot.width != snapshot.height,
+               (encodedSize.width > encodedSize.height) != (snapshot.width > snapshot.height) { return .up }
+            switch orientation {
+            case .leftTop: return .leftMirrored
+            case .leftBottom: return .left
+            case .rightTop: return .right
+            default: return .rightMirrored
+            }
+        default: return .up
         }
     }
 
@@ -220,7 +244,7 @@ final class VideoPlaybackController: NSObject {
     private(set) var isPlaying = false
     private(set) var isOpening = false
     private(set) var hasVideo = false
-    private var geometry = VideoDisplayGeometry(pixels: .zero)
+    private(set) var geometry = VideoDisplayGeometry(pixels: .zero)
     var videoSize: CGSize { geometry.size }
     @ObservationIgnored private var measuredVideoPixels: CGSize?
     // VLC output submissions are distinct from compositor-visible frames. Keep both decode
@@ -1354,6 +1378,9 @@ final class VideoPlaybackController: NSObject {
     func setCrop(_ value: PictureCrop, automatic: Bool = false) {
         // Any choice, the user's or a finished first-play scan, ends a scan still sampling.
         pictureDetection?.cancel()
+        pictureDetection = nil
+        pictureStatus = nil
+        pictureNotice = nil
         crop = value
         guard let movie, let store else { return }
         store.update(movie.id) { $0.crop = automatic ? store.stampAutomatic(value) : store.stamp(value) }
@@ -1363,20 +1390,36 @@ final class VideoPlaybackController: NSObject {
         sliderChanged(.zoom)
     }
     /// Scan the frame VLC is showing right now for encoded black borders and crop to the picture.
-    func detectPictureCrop() async {
-        guard let started = movie?.id, hasVideo else { pictureStatus = "Start the video first, then detect."; return }
-        // The user's own scan supersedes a first-play scan still sampling.
+    @discardableResult
+    func detectPictureCrop() -> Task<Void, Never>? {
+        guard movie != nil, hasVideo else { pictureStatus = "Start the video first, then detect."; return nil }
+        // Register synchronously so the next preset, scan or teardown cancels this
+        // request even if VLC hasn't started writing its snapshot yet.
         pictureDetection?.cancel()
-        let scan = await scanCurrentFrame()
-        // The user may have switched movies while VLC was writing the frame.
-        guard movie?.id == started else { return }
-        guard let scan else { pictureStatus = "Could not read a frame from the video."; return }
-        guard case .picture(let lit) = scan, let detected = PictureCrop.bars(across: [lit]).map(geometry.displayCrop) else {
-            pictureStatus = "No black bars found in this frame. Try a brighter scene."; return
+        let session = sessionID
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.sessionID == session else { return }
+            let scan = await self.scanCurrentFrame()
+            guard !Task.isCancelled, self.sessionID == session else { return }
+            self.pictureDetection = nil
+            guard let scan else { self.pictureStatus = "Could not read a frame from the video."; return }
+            guard case .picture(let lit) = scan, let detected = PictureCrop.bars(across: [lit]).map(self.geometry.displayCrop) else {
+                self.pictureStatus = "No black bars found in this frame. Try a brighter scene."; return
+            }
+            self.setCrop(detected)
+            self.pictureStatus = "Cropped to the picture: \(Int((detected.width * 100).rounded()))% of the width, \(Int((detected.height * 100).rounded()))% of the height."
         }
-        setCrop(detected)
-        pictureStatus = "Cropped to the picture: \(Int((detected.width * 100).rounded()))% of the width, \(Int((detected.height * 100).rounded()))% of the height."
+        pictureDetection = task
+        return task
     }
+    func requestSnapshot(at url: URL, width: Int32, height: Int32) -> Bool {
+        // VLC can report an output even before a movie has been loaded. Never
+        // create a new player or accept a placeholder frame after teardown.
+        guard hasVideo, let player = storedPlayer, player.state == .playing || player.state == .paused,
+              player.hasVideoOut else { return false }
+        return SeiunRequestVideoSnapshot(player, url.path, width, height)
+    }
+
     /// One 480-pixel-wide snapshot of the frame VLC is showing, scanned for its lit region. Nil
     /// when VLC wrote no readable frame within three seconds.
     func scanCurrentFrame() async -> PictureScan? {
@@ -1385,7 +1428,7 @@ final class VideoPlaybackController: NSObject {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("hoshi-picture-\(UUID().uuidString).png")
         // A snapshot VLC finishes after the wait is still removed.
         defer { Task.detached { try? await Task.sleep(for: .seconds(5)); try? FileManager.default.removeItem(at: url) } }
-        player.saveVideoSnapshot(at: url.path, withWidth: 480, andHeight: 0)
+        guard requestSnapshot(at: url, width: 480, height: 0) else { return nil }
         // VLC writes the snapshot from its video thread; wait until the file decodes.
         for _ in 0..<60 {
             try? await Task.sleep(for: .milliseconds(50))
