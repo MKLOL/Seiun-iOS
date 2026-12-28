@@ -210,17 +210,23 @@ struct BookshelfView: View {
                             MangaReaderSettingsView()
                         } label: {
                             Label("Manga", systemImage: "book.pages")
-                        }.accessibilityIdentifier("settings-manga")
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings-manga")
                         NavigationLink {
                             AppearanceView(userConfig: userConfig, showDismiss: false)
                         } label: {
                             Label("EPUB", systemImage: "book")
-                        }.accessibilityIdentifier("settings-epub")
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings-epub")
                         NavigationLink {
                             HttpSyncSettingsView()
                         } label: {
                             Label("Book Sync", systemImage: "arrow.triangle.2.circlepath")
-                        }.accessibilityIdentifier("settings-book-sync")
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings-book-sync")
                         Button {
                             showAdvanced = true
                         } label: {
@@ -232,7 +238,9 @@ struct BookshelfView: View {
                             PopupCardsView(userConfig: userConfig)
                         } label: {
                             Label("Popup Cards", systemImage: "rectangle.on.rectangle")
-                        }.accessibilityIdentifier("settings-popup-cards")
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings-popup-cards")
                         Section {
                             Button {
                                 FirstLaunchSetup.shared.showTutorial()
@@ -244,7 +252,9 @@ struct BookshelfView: View {
                                 DiagnosticsView()
                             } label: {
                                 Label("Diagnostics", systemImage: "stethoscope")
-                            }.accessibilityIdentifier("settings-diagnostics")
+                            }
+                            .foregroundStyle(.primary)
+                            .accessibilityIdentifier("settings-diagnostics")
                             Button {
                                 showAbout = true
                             } label: {

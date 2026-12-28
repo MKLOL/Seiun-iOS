@@ -12,6 +12,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         app.waitForHoshiTab("Settings", timeout: 15).tap()
         let sync = app.buttons["settings-book-sync"]
         XCTAssertTrue(sync.waitForExistence(timeout: 10))
+        capture(app, "seiun-settings")
         if !sync.isHittable { app.swipeUp() }
         sync.tap()
         for identifier in ["book-sync-account", "book-sync-delete"] {
