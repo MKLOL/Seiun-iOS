@@ -274,7 +274,7 @@ import ViewerCore
 
     static func uploadStorageIssue(_ error: Error) -> String? {
         guard (error as? HttpSyncError)?.statusCode == 507 else { return nil }
-        return "Book Sync is out of space. Completed parts still use storage. Free space on dragos.games and upload again to resume, or remove unused parts in the KV store tab."
+        return "Book Sync ran out of space. Saved parts may still count toward your limit. Remove unused files in the KV store on the Book Sync website and upload again to resume."
     }
 
     private func message(_ error: Error, _ config: HttpSyncConfig) -> String {

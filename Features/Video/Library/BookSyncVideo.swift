@@ -40,6 +40,40 @@ nonisolated struct BookSyncVideo: Identifiable, Codable, Sendable, Equatable {
     var translationKey: String { Self.directory(id) + translated + "/translation.translated.srt" }
     func partKey(_ number: Int) -> String { Self.directory(id) + digest + "/\(number).part" }
 
+    /// Simulate the PUTs in publication order. A smaller catalogue entry cannot
+    /// free space for a part written earlier. Leave the progress reserve alone.
+    func checkStorage(_ storage: HttpSyncKvList.Storage, assets: [String: HttpSyncKvKeyMeta],
+                      sourceBytes: Int, translationBytes: Int, entryBytes: Int) throws {
+        let invalid = HttpSyncError("Book Sync returned inconsistent storage information. Try again.")
+        var unlisted = storage.usedBytes - (storage.entryBytes ?? 0)
+        guard assets.count <= storage.usedFiles - (storage.entryBytes == nil ? 0 : 1) else { throw invalid }
+        for asset in assets.values {
+            guard let size = asset.size, size >= 0, size <= unlisted else { throw invalid }
+            unlisted -= size
+        }
+        var used = storage.usedBytes
+        var files = storage.usedFiles
+        func reserve(_ size: Int, replacing previous: Int?) throws {
+            if let previous {
+                used -= previous
+            } else {
+                guard files < storage.limitFiles else { throw VideoTransferError.cloudStorage }
+                files += 1
+            }
+            guard files <= storage.limitFiles, size <= storage.limitBytes - used else {
+                throw VideoTransferError.cloudStorage
+            }
+            used += size
+        }
+        for index in 0..<partCount {
+            let size = min(Self.partBytes, bytes - index * Self.partBytes)
+            try reserve(size, replacing: assets[partKey(index)]?.size)
+        }
+        try reserve(sourceBytes, replacing: assets[sourceKey]?.size)
+        try reserve(translationBytes, replacing: assets[translationKey]?.size)
+        try reserve(entryBytes, replacing: storage.entryBytes)
+    }
+
     /// URLSession reports bytes in one part. Use the authoritative entry size, even
     /// when the server doesn't send Content-Length or the final part is shorter.
     func downloadFraction(_ sample: HttpSyncTransferSample) -> Double? {
@@ -62,13 +96,14 @@ nonisolated struct BookSyncVideo: Identifiable, Codable, Sendable, Equatable {
 }
 
 nonisolated enum VideoTransferError: LocalizedError {
-    case missingText, invalid, existing, insufficientSpace, changed
+    case missingText, invalid, existing, insufficientSpace, cloudStorage, changed
     var errorDescription: String? {
         switch self {
         case .missingText: "Add Japanese subtitles and a translated SRT before uploading. Book Sync keeps all three files together."
         case .invalid: "The video or subtitles are incomplete or damaged. Try uploading all three files again from the original device."
         case .existing: "This video is already on this device."
         case .insufficientSpace: "Free up space for the video and try again."
+        case .cloudStorage: "This video and its subtitles would exceed your Book Sync storage or file limit. Nothing new was uploaded. Remove unused files in the KV store on the Book Sync website and try again."
         case .changed: "The video changed while it was being read. Add it again before uploading."
         }
     }
@@ -324,9 +359,14 @@ nonisolated struct BookSyncVideoStore: Sendable {
                                  bytes: size, digest: digest, japanese: ContentHash.data(japanese), translated: ContentHash.data(translated),
                                  show: info.show, season: info.season, episode: info.episode)
         guard item.isValid else { throw VideoTransferError.invalid }
-        var uploaded = [String: String]()
-        try await transport.listAll(prefix: BookSyncVideo.directory(movie.id) + digest + "/", since: nil) { meta in
-            uploaded[meta.key] = meta.etag
+        let body = try JSONEncoder().encode(item)
+        var uploaded = [String: HttpSyncKvKeyMeta]()
+        let storage = try await transport.listAll(prefix: BookSyncVideo.directory(movie.id), since: nil) { meta in
+            uploaded[meta.key] = meta
+        }
+        if let storage {
+            try item.checkStorage(storage, assets: uploaded, sourceBytes: japanese.count,
+                                  translationBytes: translated.count, entryBytes: body.count)
         }
         var sent = 0
         for index in 0..<item.partCount {
@@ -337,7 +377,7 @@ nonisolated struct BookSyncVideoStore: Sendable {
             guard partHash == hashes[index] else { throw VideoTransferError.changed }
             let hash = Self.hex(partHash)
             let key = item.partKey(index)
-            if uploaded[key] != "sha256:" + hash {
+            if uploaded[key]?.etag != "sha256:" + hash || (uploaded[key]?.size ?? count) != count {
                 let response = try await transport.put(key: key, contentType: "application/octet-stream", body: part)
                 guard response.key == key, response.size == part.count, response.etag == "sha256:" + hash else { throw VideoTransferError.invalid }
             }
@@ -350,11 +390,11 @@ nonisolated struct BookSyncVideoStore: Sendable {
         }
         for (key, data, hash) in [(item.sourceKey, japanese, item.japanese), (item.translationKey, translated, item.translated)] {
             try Task.checkCancellation()
+            if uploaded[key]?.etag == "sha256:" + hash, uploaded[key]?.size == data.count { continue }
             let response = try await transport.put(key: key, contentType: "application/x-subrip", body: data)
             guard response.key == key, response.size == data.count, response.etag == "sha256:" + hash else { throw VideoTransferError.invalid }
         }
         try Task.checkCancellation()
-        let body = try JSONEncoder().encode(item)
         let reply = try await transport.put(key: item.key, contentType: "application/json", body: body)
         guard reply.key == item.key, reply.size == body.count, reply.etag == "sha256:" + ContentHash.data(body)
         else { throw VideoTransferError.invalid }

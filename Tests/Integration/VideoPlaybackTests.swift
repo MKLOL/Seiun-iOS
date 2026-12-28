@@ -1917,6 +1917,82 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 
 
+    func testBookSyncVideoQuotaCountsAllPartsAndPeakBeforePublishingASmallerEntry() throws {
+        let mb = 1024 * 1024
+        let item = BookSyncVideo(id: ContentHash.text("episode"), title: "Episode", container: "mp4",
+                                 bytes: 600 * mb, digest: ContentHash.text("movie"),
+                                 japanese: ContentHash.text("ja"), translated: ContentHash.text("en"))
+        var assets = [String: HttpSyncKvKeyMeta]()
+        func check(_ storage: HttpSyncKvList.Storage) throws {
+            try item.checkStorage(storage, assets: assets, sourceBytes: 100, translationBytes: 150, entryBytes: 500)
+        }
+        XCTAssertThrowsError(try check(.init(usedBytes: 0, limitBytes: 500 * mb, usedFiles: 0, limitFiles: 100, entryBytes: nil)))
+        for index in 0..<15 {
+            let key = item.partKey(index)
+            assets[key] = .init(key: key, lastModified: "", size: BookSyncVideo.partBytes)
+        }
+        // A previous 1,000-byte entry is replaced only after both subtitles have landed.
+        let used = 480 * mb + 1_000
+        let peak = item.bytes + 1_250
+        XCTAssertThrowsError(try check(.init(usedBytes: used, limitBytes: peak - 1, usedFiles: 16, limitFiles: 22, entryBytes: 1_000)))
+        XCTAssertNoThrow(try check(.init(usedBytes: used, limitBytes: peak, usedFiles: 16, limitFiles: 22, entryBytes: 1_000)))
+        assets[item.partKey(0)]?.size = -1
+        XCTAssertThrowsError(try check(.init(usedBytes: used, limitBytes: peak, usedFiles: 16, limitFiles: 22, entryBytes: 1_000)))
+    }
+
+    @MainActor func testBookSyncVideoQuotaChecksBeforeWritingAndCreditsOnlyExistingFiles() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Episode.mp4"), subtitle = folder.appendingPathComponent("Episode.ja.srt")
+        try Data(repeating: 4, count: 600 * 1024).write(to: video)
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let added = await library.importURLs([video, subtitle])
+        // Import returns the initial movie, before the selected subtitle was attached.
+        let movie = try XCTUnwrap(library.movies.first { $0.id == added?.id })
+        XCTAssertNotNil(movie.subtitleFile)
+        let track = try XCTUnwrap(library.track(for: movie))
+        func source(_ line: String) -> VideoTransferSource {
+            VideoTransferSource(movie: movie, root: library.root, track: track, lines: [track.cues[0].id: line])
+        }
+        let files = source("I like cats.")
+        // A legacy server without storage metadata accepts the same files.
+        let legacy = MemoryVideoKV()
+        let entry = try await BookSyncVideoStore(transport: legacy).upload(files) { _ in }
+        let expected = await legacy.bodies
+        XCTAssertEqual(expected.count, 4)
+        let total = expected.values.reduce(0) { $0 + $1.count }
+
+        let kv = MemoryVideoKV(), store = BookSyncVideoStore(transport: kv)
+        func refused(_ input: VideoTransferSource) async throws {
+            let writes = await kv.writeCount
+            do {
+                _ = try await store.upload(input) { _ in }
+                XCTFail("An upload that cannot fit should fail before the first PUT.")
+            } catch VideoTransferError.cloudStorage {}
+            let after = await kv.writeCount
+            XCTAssertEqual(after, writes)
+        }
+        for (bytes, count) in [(500 * 1024, 4), (total - 1, 4), (total, 3)] {
+            await kv.limitUploads(entry, bytes: bytes, files: count)
+            try await refused(files)
+        }
+        // Resume with one complete part, a damaged subtitle and a zero-byte entry.
+        await kv.limitUploads(entry, bytes: total, files: 4)
+        _ = try await kv.put(key: entry.partKey(0), contentType: "", body: XCTUnwrap(expected[entry.partKey(0)]))
+        _ = try await kv.put(key: entry.sourceKey, contentType: "", body: Data([0]))
+        _ = try await kv.put(key: entry.key, contentType: "", body: Data())
+        let resumed = try await store.upload(files) { _ in }
+        XCTAssertEqual(resumed, entry)
+        let writes = await kv.writeCount
+        XCTAssertEqual(writes, 6, "The valid part must not be resent.")
+        let saved = await kv.bodies
+        XCTAssertEqual(saved[entry.sourceKey], expected[entry.sourceKey])
+        try await refused(source("A new translation."))
+        let preserved = await kv.bodies
+        XCTAssertEqual(saved, preserved)
+    }
+
     @MainActor func testBookSyncShowUploadResumeAndReinstallKeepBothLibrariesConsistent() async throws {
         let fm = FileManager.default
         let folder = try Self.folder()
@@ -2575,6 +2651,8 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     func slowList() { slow = true }
     func slowWrite() { delayNextWrite = true }
     private let keepsBodies: Bool
+    private var quota: (entry: BookSyncVideo, bytes: Int, files: Int)?
+    func limitUploads(_ entry: BookSyncVideo, bytes: Int, files: Int) { quota = (entry, bytes, files) }
     init(keepsBodies: Bool = true) { self.keepsBodies = keepsBodies }
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
         if offline { throw URLError(.notConnectedToInternet) }
@@ -2608,8 +2686,14 @@ private actor MemoryVideoKV: HttpSyncKvTransport {
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
         if offline { throw URLError(.notConnectedToInternet) }
         if slow { await Task { try? await Task.sleep(for: .milliseconds(600)) }.value }
+        var storage: HttpSyncKvList.Storage?
+        if let quota, prefix == BookSyncVideo.directory(quota.entry.id), cursor == nil {
+            storage = .init(usedBytes: bodies.values.reduce(0) { $0 + $1.count }, limitBytes: quota.bytes,
+                            usedFiles: bodies.count, limitFiles: quota.files, entryBytes: bodies[quota.entry.key]?.count)
+        }
         return .init(keys: etags.filter { $0.key.hasPrefix(prefix ?? "") }
-            .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: sizes[$0.key] ?? bodies[$0.key]?.count) })
+            .map { .init(key: $0.key, lastModified: "", etag: $0.value, size: sizes[$0.key] ?? bodies[$0.key]?.count) },
+                     storage: storage)
     }
     func delete(key: String) async throws { bodies[key] = nil; etags[key] = nil }
 }
