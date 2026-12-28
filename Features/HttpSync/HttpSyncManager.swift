@@ -70,6 +70,9 @@ final class HttpSyncManager {
     private var bookmarkSyncTask: Task<Void, Never>?
     private var pollID = UUID()
     private var foreground = true
+    /// A backup is replacing the library. Unpacking one takes minutes, and a sync that started
+    /// meanwhile, on returning to the app or by hand, would change the library being replaced.
+    private(set) var restoringLibrary = false
     private var mapExchangeTask: Task<HttpSyncMapChanges?, Never>?
     private var mapExchangeTaskId: UUID?
     private var mapExchangeReady: MapExchangeReady?
@@ -107,7 +110,7 @@ final class HttpSyncManager {
         if let mapExchangeTask {
             _ = await mapExchangeTask.value
         }
-        guard generation == cancellationGeneration else { return }
+        guard generation == cancellationGeneration, !restoringLibrary else { return }
         await beginReconcile(preflight: nil).value
     }
 
@@ -529,15 +532,29 @@ final class HttpSyncManager {
         scheduleBookmarkSync()
     }
 
+    func beginLibraryRestore() {
+        restoringLibrary = true
+        cancelSync()
+        bookmarkSyncTask?.cancel()
+        bookmarkSyncTask = nil
+        pollID = UUID()
+    }
+
+    func endLibraryRestore() {
+        restoringLibrary = false
+        if foreground { resumePolling() }
+    }
+
     func resumePolling() {
         foreground = true
+        guard !restoringLibrary else { return }
         HttpSyncCloudBooks.shared.activateScope(config: settings.currentConfig())
         if settings.isConfigured, HttpSyncCloudBooks.shared.hasRequestedDownloads || HttpSyncCloudBooks.shared.hasReadyDownloads { runCloudDownloads() }
         syncInBackground()
     }
 
     func requestCloudBookDownload(syncId: String) {
-        guard settings.isConfigured, HttpSyncCloudBooks.shared.requestDownload(syncId: syncId) else { return }
+        guard settings.isConfigured, HttpSyncCloudBooks.shared.requestDownload(syncId: syncId), !restoringLibrary else { return }
         runCloudDownloads()
     }
 
@@ -622,7 +639,7 @@ final class HttpSyncManager {
     func flushBookmarkSync() async {
         // Maps may already have acknowledged the final turn while its position history is
         // still transferring. Keep the active-book lease until that existing flight finishes.
-        guard settings.enabled, settings.isConfigured, batchState.hasPending || mapExchangeTask != nil else { return }
+        guard !restoringLibrary, settings.enabled, settings.isConfigured, batchState.hasPending || mapExchangeTask != nil else { return }
         let before = batchState.pendingGeneration
         let joinedExistingFlight = mapExchangeTask != nil
         _ = await exchangeMapsOnly()
@@ -636,7 +653,7 @@ final class HttpSyncManager {
 
     /// One cheap list every five seconds while configured; local turns share one shard PUT.
     private func scheduleBookmarkSync() {
-        guard foreground, settings.enabled, settings.isConfigured, bookmarkSyncTask == nil else { return }
+        guard foreground, !restoringLibrary, settings.enabled, settings.isConfigured, bookmarkSyncTask == nil else { return }
         let id = UUID(); pollID = id
         bookmarkSyncTask = Task { @MainActor [weak self] in
             guard let self else { return }

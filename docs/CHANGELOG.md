@@ -108,6 +108,8 @@
 - One damaged bookmark list on the server no longer stops syncing on all of your devices.
 - A novel uploaded by an early Android version syncs again. It was reported as sharing its ID with a manga, and both were skipped.
 - A backup can be restored when it holds a book that was still syncing, or a damaged one. The rest is restored, damaged books are named, and an intact copy on this device is kept in their place. Backups also leave out partial downloads, which could be gigabytes.
+- Restoring a backup keeps novels whose file lacks a chapter that they list. An intact copy on this device still takes precedence.
+- No sync starts while a backup is being restored. Leaving the app and coming back could start one in the middle of it.
 - A book you bring back by restoring a backup stays: sync no longer deletes it again, and your other devices get it back too.
 - Dictionaries are no longer deleted when iOS starts the app before the device is first unlocked after a restart.
 - Moving a book to a shelf, or creating, reordering or deleting a shelf during a sync, no longer undoes shelf changes that had just arrived from another device.

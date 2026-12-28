@@ -244,6 +244,36 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertTrue(fresh.hasPending, "the page turn waits for a readable map")
     }
 
+    @MainActor func testNoSyncStartsWhileABackupReplacesTheLibrary() async throws {
+        let (directory, book) = try fixture(), kv = BookmarkRaceKV()
+        let suite = "Restore.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let settings = HttpSyncSettingsStore(defaults: defaults), previousToken = settings.token
+        defer { settings.token = previousToken; defaults.removePersistentDomain(forName: suite) }
+        settings.baseURL = "http://localhost"
+        settings.token = "restore-fixture"
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
+        let manager = HttpSyncManager(settings: settings, batchState: exchange, mapTransportFactory: { _ in kv }, pollCompanionLanes: false)
+        manager.beginLibraryRestore()
+        // Leaving the app and coming back, turning a page and asking by hand.
+        manager.suspendPolling()
+        manager.resumePolling()
+        manager.onPageTurnPersisted(book: book)
+        await manager.flushBookmarkSync()
+        await manager.syncNow()
+        try await Task.sleep(for: .milliseconds(300))
+        let during = await kv.requestCounts()
+        XCTAssertEqual(during.lists, 0)
+        XCTAssertNil(manager.lastError)
+        manager.endLibraryRestore()
+        defer { manager.suspendPolling() }
+        for _ in 0..<500 {
+            if await kv.requestCounts().lists > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let resumed = await kv.requestCounts()
+        XCTAssertGreaterThan(resumed.lists, 0, "syncing goes on after the restore")
+    }
+
     @MainActor func testMissingBookmarkETagIsNeverAnEmptyCachedShard() async throws {
         let (directory, book) = try fixture(), kv = BookmarkRaceKV()
         let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })

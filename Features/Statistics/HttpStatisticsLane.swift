@@ -399,7 +399,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
     }
     func refresh(flush: Bool = true) async {
         let config = HttpSyncSettingsStore.shared.currentConfig()
-        guard config.isConfigured else { return }
+        guard config.isConfigured, !HttpSyncManager.shared.restoringLibrary else { return }
         let stillCurrent = { @MainActor in HttpSyncSettingsStore.shared.currentConfig() == config }
         let work = Task { @MainActor in
             let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)

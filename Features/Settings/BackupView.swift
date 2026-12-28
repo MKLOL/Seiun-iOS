@@ -196,10 +196,7 @@ struct BackupView: View {
             return
         }
         let suspendSync = folder == "Books"
-        if suspendSync {
-            HttpSyncManager.shared.cancelSync()
-            HttpSyncManager.shared.suspendPolling()
-        }
+        if suspendSync { HttpSyncManager.shared.beginLibraryRestore() }
         operation?.cancel()
         operation = Task.detached {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -273,9 +270,7 @@ struct BackupView: View {
                     }
                     NotificationCenter.default.post(name: .hoshiLibraryChanged, object: nil)
                 }
-                if suspendSync {
-                    HttpSyncManager.shared.resumePolling()
-                }
+                if suspendSync { HttpSyncManager.shared.endLibraryRestore() }
             }
         }
     }
@@ -319,8 +314,9 @@ nonisolated private func visibleDirectories(in root: URL, _ fm: FileManager) thr
         .filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
 }
 
-/// The book in `root` when the bookshelf could open it: its metadata and the files it needs.
-nonisolated private func completeBook(at root: URL) -> BookMetadata? {
+/// The book in `root` when the bookshelf could open it. It is complete when no file is missing: many
+/// novels list a chapter their archive never had, and the reader opens all the others.
+nonisolated private func readableBook(at root: URL) -> (book: BookMetadata, complete: Bool)? {
     func nonemptyFile(_ file: URL) -> Bool {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
         return values.isRegularFile == true && (values.fileSize ?? 0) > 0
@@ -328,15 +324,18 @@ nonisolated private func completeBook(at root: URL) -> BookMetadata? {
     guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
           let book = try? JSONDecoder().decode(BookMetadata.self, from: data),
           book.folder == root.lastPathComponent else { return nil }
-    // Verify the files the reader will actually open. A leftover container or
-    // a single page must not let a partial backup replace an intact live book.
+    // Verify the files the reader will actually open. A leftover container must
+    // not pass for a book, nor a manga that lacks pages.
+    var complete = true
     switch book.resolvedContentType {
     case .epub:
         guard let document = try? BookStorage.loadEpub(root), !document.spine.items.isEmpty else { return nil }
-        for item in document.spine.items {
-            guard let path = document.manifest.items[item.idref]?.path,
-                  let file = document.resourceURL(for: path), nonemptyFile(file) else { return nil }
+        let present = document.spine.items.count { item in
+            guard let path = document.manifest.items[item.idref]?.path, let file = document.resourceURL(for: path) else { return false }
+            return nonemptyFile(file)
         }
+        guard present > 0 else { return nil }
+        complete = present == document.spine.items.count
     case .mokuro:
         let sidecar = root.appendingPathComponent(FileNames.mokuro)
         guard let data = try? Data(contentsOf: sidecar, options: .mappedIfSafe),
@@ -353,7 +352,7 @@ nonisolated private func completeBook(at root: URL) -> BookMetadata? {
                   nonemptyFile(file) else { return nil }
         }
     }
-    return book
+    return (book, complete)
 }
 
 nonisolated private func isCompleteDictionary(at root: URL) -> Bool {
@@ -369,7 +368,7 @@ nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: F
     let roots = entries.filter { $0.lastPathComponent != "__MACOSX" }
     switch folder {
     case "Books":
-        return roots.contains { completeBook(at: $0) != nil }
+        return roots.contains { readableBook(at: $0) != nil }
     case "Dictionaries":
         return roots.allSatisfy {
             DictionaryType(rawValue: $0.lastPathComponent) != nil
@@ -400,10 +399,24 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         return (kept.sorted(), lost.sorted())
     }
     let now = rfc3339Now()
+    let library = (try? visibleDirectories(in: live, fm)) ?? []
+    // Reads every book on this device, which only a backup with damaged books needs.
+    var checked: [(root: URL, book: BookMetadata, complete: Bool)]?
+    func installed() -> [(root: URL, book: BookMetadata, complete: Bool)] {
+        if let checked { return checked }
+        let books = library.compactMap { root in readableBook(at: root).map { (root: root, book: $0.book, complete: $0.complete) } }
+        checked = books
+        return books
+    }
+    func liveCopy(of book: BookMetadata?, folder: String) -> (root: URL, book: BookMetadata, complete: Bool)? {
+        installed().first { book != nil && $0.book.id == book?.id } ?? installed().first { $0.root.lastPathComponent == folder }
+    }
     var restored: [BookMetadata] = [], damaged: [(folder: String, book: BookMetadata?, listed: Bool)] = []
     for root in try visibleDirectories(in: staging, fm) {
         let metadata = root.appendingPathComponent(FileNames.metadata)
-        guard var book = completeBook(at: root) else {
+        let staged = readableBook(at: root)
+        // A partial copy must not replace an intact one, but it is better than no book at all.
+        guard var book = staged?.book, staged?.complete == true || liveCopy(of: book, folder: root.lastPathComponent)?.complete != true else {
             let title = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(BookMetadata.self, from: $0) }
             damaged.append((root.lastPathComponent, title, fm.fileExists(atPath: metadata.path(percentEncoded: false))))
             try fm.removeItem(at: root)
@@ -415,10 +428,8 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         try JSONEncoder().encode(book).write(to: metadata, options: .atomic)
         restored.append(book)
     }
-    let installed = damaged.isEmpty ? [] : ((try? visibleDirectories(in: live, fm)) ?? []).compactMap { root in completeBook(at: root).map { (root, $0) } }
     for item in damaged {
-        let match = installed.first { item.book != nil && $0.1.id == item.book?.id } ?? installed.first { $0.0.lastPathComponent == item.folder }
-        if let (root, book) = match {
+        if let (root, book, _) = liveCopy(of: item.book, folder: item.folder) {
             let target = staging.appendingPathComponent(root.lastPathComponent)
             let id = syncId(for: book)
             // The backup may hold the same book again, undamaged, in another folder.

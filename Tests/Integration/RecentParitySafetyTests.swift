@@ -373,6 +373,38 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: dictionaries.appendingPathComponent("Pitch/Cut").path))
     }
 
+    /// Many novels list a chapter that their archive never had. The reader opens the others.
+    func testRestoreKeepsNovelsWithAMissingChapterUnlessThisDeviceHasAnIntactCopy() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        func novel(_ chapters: [String], note: String, in books: URL) throws {
+            let folder = books.appendingPathComponent("Novel")
+            try writeBackupEPUB(in: folder)
+            try fm.removeItem(at: folder.appendingPathComponent("chapter.xhtml"))
+            let package = try String(contentsOf: folder.appendingPathComponent("content.opf"), encoding: .utf8)
+                .replacingOccurrences(of: "<spine toc=\"nav\">", with: "<spine toc=\"nav\"><itemref idref=\"two\"/>")
+                .replacingOccurrences(of: "<manifest>", with: "<manifest><item id=\"two\" href=\"two.xhtml\" media-type=\"application/xhtml+xml\"/>")
+            try write(["content.opf": package, "highlights.json": note, "metadata.json": try bookMetadata("Novel", folder: "Novel")], in: folder)
+            try write(Dictionary(uniqueKeysWithValues: chapters.map { ($0, "<html><body><p>本</p></body></html>") }), in: folder)
+        }
+        let partial = ["chapter.xhtml"], whole = ["chapter.xhtml", "two.xhtml"]
+        let cases: [(backup: [String], live: [String]?, note: String, kept: [String], lost: [String])] = [
+            (partial, nil, "backup", [], []), (partial, partial, "backup", [], []), (partial, whole, "live", ["Novel"], []),
+            (whole, partial, "backup", [], []), ([], partial, "live", ["Novel"], []), ([], nil, "", [], ["Novel"]),
+        ]
+        for (index, item) in cases.enumerated() {
+            let books = root.appendingPathComponent("\(index)/Books"), live = root.appendingPathComponent("\(index)/Library")
+            try novel(item.backup, note: "backup", in: books)
+            if let chapters = item.live { try novel(chapters, note: "live", in: live) }
+            XCTAssertEqual(backupMatches("Books", staging: books, fileManager: fm), !item.backup.isEmpty, "case \(index)")
+            let result = try prepareRestoredFolder("Books", staging: books, live: live, fileManager: fm)
+            XCTAssertEqual(result.kept, item.kept, "case \(index)")
+            XCTAssertEqual(result.lost, item.lost, "case \(index)")
+            let note = try? String(contentsOf: books.appendingPathComponent("Novel/highlights.json"), encoding: .utf8)
+            XCTAssertEqual(note ?? "", item.note, "case \(index)")
+        }
+    }
+
     /// The word-audio database can be gigabytes. The old one was deleted before the new one was
     /// known to be readable.
     @MainActor func testAFailedCopyKeepsTheExistingFile() throws {
