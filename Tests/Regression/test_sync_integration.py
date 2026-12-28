@@ -214,7 +214,16 @@ class IosSyncIntegration(unittest.TestCase):
                     "testLinkCallbacksStartingInReverseOrderKeepTheNewestTap",
                     "testNestedLookupPaintsAtomicallyAndResumesInterruptedHistory",
                 ],
+                "WelcomeMangaInteractionTests": [
+                    "testSyntheticRapidMangaTapsRejectDelayedHighlightsAfterProcessLoss",
+                ],
+                "AiRequestLifetimeTests": [
+                    "testScreenshotHistoryDisplayPreservesOrderAndCancelsWithoutRewritingSync",
+                ],
                 "MangaOCRTests": [
+                    "testMangaCropRejectsOutgoingPageUntilTheNewSpreadLoads",
+                    "testMangaCropIgnoresDuplicateConfirmationAndLatePixelsAfterCancellation",
+                    "testMangaCropCanRetryAnEmptySelectionAndExportRealPixels",
                     "testMangaCropBoundsFullPageDecodeEvenForTinySelections",
                     "testMangaCropRejectsOutOfRangeCoordinatesBeforeArithmetic",
                     "testScreenshotCropMatchesDisplayedPixelsForAllPhotoOrientations",
@@ -240,12 +249,16 @@ class IosSyncIntegration(unittest.TestCase):
                     "testTranscriptChainRejectsInvalidTextBeforeAudioAndPublishesBothDownloads",
                 ],
                 "PodcastTranscriptPlaybackTests": [
+                    "testPausedFractionalTimestampKeepsItsHighlightThroughRapidSeeksAndReopening",
+                    "testPaused48kHzSampleBoundaryKeepsExactCueUntilPlaybackResumes",
+                    "testPausedScrubToEndRestartsRecordingOnFirstPlayPress",
                     "testPodcastStatisticsSeparateLessonsAndOriginalsAndExcludeHiddenPauses",
                     "testPodcastStatisticsTrackBackgroundAudioAndFreezeAtCompletion",
                     "testPodcastLibraryPlaybackTracksUnopenedTranscriptAndPauseSources",
                     "testPodcastStatisticsPickUpTranscriptSavedDuringPlayback",
                 ],
                 "PodcastTranscriptAppearanceTests": [
+                    "testFollowAndRewindDuringLeadingSilenceReturnToTopWithoutHighlightingEarly",
                     "testTranscriptGeneratesVisibleRubyAndFollowsReaderAppearanceChanges",
                     "testRubySeparatesOkuriganaAndUsesNativeWebKitLayoutWhenWrapped",
                     "testSharedReaderSelectionExcludesRubyAndTimestampActions",
@@ -285,9 +298,15 @@ class IosSyncIntegration(unittest.TestCase):
                 ],
                 "LocalVideoInteractionTests": [
                     "testImportedVideosResumeAfterPausedSeeksAndRateChanges",
+                    "testTimestampGapFollowsLiveOutputButCannotAdvanceAcrossPausesOrStalls",
+                    "testResumeKeepsThePresentedTimeThroughShortDecoderCorrections",
                     "testSentenceAudioOnlyIncludesTheSelectedPodcastLine",
                 ],
                 "VideoPlaybackTests": [
+                    "testSubtitleLookupSurvivesReloadAndRejectsStaleAnswers",
+                    "testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall",
+                    "testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused",
+                    "testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying",
                     "testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish",
                     "testMediaTimelineSplitsMidnightAndKeepsPodcastAndVideoHistoriesIndependent",
                     "testEpisodeJournalPersistsEveryInteractionWithoutTextOrDuplicateCheckpoints",

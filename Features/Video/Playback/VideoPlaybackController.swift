@@ -368,7 +368,8 @@ final class VideoPlaybackController: NSObject {
         if VideoDefaults.isTestRun {
             // Counters are deliberately unobserved in production. Refresh this test probe with the clock.
             let env = HoshiAutomation.fixtureEnvironment
-            if env["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" || env["HOSHI_UI_TESTING_VIDEO_ANKI"] == "1" { _ = time }
+            if env["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" || env["HOSHI_UI_TESTING_VIDEO_ANKI"] == "1"
+                || env["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] == "history" { _ = time }
             return ", decoded:\(decodedPictures) displayed:\(displayedPictures) lost:\(lostPictures) late:\(latePictures) audio:\(decodedAudioBlocks) played:\(playedAudioBuffers) session:\(sessionID.uuidString)"
         }
         #endif

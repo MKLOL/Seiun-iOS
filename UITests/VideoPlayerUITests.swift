@@ -187,7 +187,8 @@ final class VideoPlayerUITests: XCTestCase {
             }, "Missing live output after a manual pause at \(position). \(String(describing: surface.value))")
             tapPicture()
             XCTAssertTrue(wait { play.label == "Play" })
-            XCTAssertEqual(output(for: surface)?.session, session)
+            XCTAssertEqual(output(for: surface)?.session, session,
+                           "Paused at \(clock.label) after resuming from \(position). \(String(describing: surface.value))")
             assertSamePictureFrame(surface, original, "after toggling playback")
         }
 
