@@ -30,6 +30,7 @@ nonisolated struct VideoStudyCounts: Codable, Equatable, Sendable {
 /// Driven by the existing VLC poll, never by a separate playback timer. The clock
 /// measures elapsed real time, independent of playback rate and skipped footage.
 @MainActor final class VideoStudy {
+    let episodes = VideoEpisodeHistory()
     /// Keep the shared streak engine's running totals when a day ages out of
     /// the 32-day detail window. Only the last qualifying date is needed.
     private nonisolated struct EarlierDays: Codable, Sendable {
@@ -272,36 +273,72 @@ nonisolated struct VideoStudyCounts: Codable, Equatable, Sendable {
 
 struct VideoStudyView: View {
     let playback: VideoPlaybackController
+    var library: VideoLibraryStore = .shared
     @Environment(\.dismiss) private var dismiss
+    @State private var showingOverview = false
+    @State private var ready = false
     @State private var range = 1
 
     var body: some View {
         NavigationStack {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let study = playback.videoStudy
-                let counts = range == 0 ? study.lifetime : study.recent(days: range)
-                Form {
-                    Picker("Time period", selection: $range) {
-                        Text("Today").tag(1)
-                        Text("7 days").tag(7)
-                        Text("30 days").tag(30)
-                        Text("All time").tag(0)
-                    }.pickerStyle(.segmented)
-                    Section {
-                        LabeledContent("Watching", value: duration(counts.watched))
-                        LabeledContent("Study time", value: duration(counts.studied))
-                        LabeledContent("Subtitles heard", value: counts.cues.formatted())
-                        LabeledContent("Word lookups", value: counts.lookups.formatted())
-                        LabeledContent("Translations read", value: counts.translations.formatted())
-                    } footer: {
-                        Text("Study time includes watching and up to 15 seconds after each interaction while paused. Totals stay on this device.")
+            VStack(spacing: 0) {
+                Picker("Video statistics", selection: $showingOverview) {
+                    Text("Episodes").tag(false)
+                    Text("Overview").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal).padding(.top, 8)
+                if ready {
+                    if showingOverview {
+                        overview(playback.videoStudy)
+                    } else {
+                        VideoEpisodeStatisticsView(study: playback.videoStudy, currentID: playback.movie?.id) {
+                            dismiss()
+                        }
                     }
-                    listeningStreak(study)
-                    if let warning = study.warning { Text(warning).foregroundStyle(.secondary) }
                 }
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Video statistics")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("video-statistics-done")
+                }
+            }
+        }
+        // Observe the whole presentation so navigating into a session or back
+        // to the episode list never resumes a paused study clock.
+        .onAppear {
+            playback.setViewingVideoStatistics(true)
+            playback.prepareVideoStatistics(in: library)
+            ready = true
+        }
+        .onDisappear { playback.setViewingVideoStatistics(false) }
+    }
+
+    private func overview(_ study: VideoStudy) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let counts = range == 0 ? study.lifetime : study.recent(days: range)
+            Form {
+                Picker("Time period", selection: $range) {
+                    Text("Today").tag(1)
+                    Text("7 days").tag(7)
+                    Text("30 days").tag(30)
+                    Text("All time").tag(0)
+                }.pickerStyle(.segmented)
+                Section {
+                    LabeledContent("Watching", value: duration(counts.watched))
+                    LabeledContent("Study time", value: duration(counts.studied))
+                    LabeledContent("Subtitles heard", value: counts.cues.formatted())
+                    LabeledContent("Word taps", value: counts.lookups.formatted())
+                    LabeledContent("Translation actions", value: counts.translations.formatted())
+                } footer: {
+                    Text("Study time includes watching and up to 15 seconds after each interaction while paused. Totals stay on this device.")
+                }
+                listeningStreak(study)
+                if let warning = study.warning { Text(warning).foregroundStyle(.secondary) }
+            }
         }
     }
 

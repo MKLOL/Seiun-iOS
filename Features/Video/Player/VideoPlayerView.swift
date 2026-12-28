@@ -27,10 +27,10 @@ private enum VideoStudySheet: String, Identifiable {
     private let surface: UUID
     private let pauseRevision: Int
 
-    init?(pausing playback: VideoPlaybackController) {
+    init?(pausing playback: VideoPlaybackController, source: String = "study") {
         // Capture intent before pausing, even when the decoder is still opening.
         let wasPlaying = playback.intendsToPlay
-        playback.pauseForStudy()
+        playback.pauseForStudy(source: source)
         guard wasPlaying else { return nil }
         session = playback.playbackSessionID
         surface = playback.videoSurfaceID
@@ -102,19 +102,26 @@ struct VideoPlayerView: View {
                 await loadTranslations()
             }
             .background {
-                VideoStudyInputMonitor { playback.noteVideoStudyActivity() }.frame(width: 0, height: 0)
+                VideoStudyInputMonitor { playback.recordVideoInput($0) }.frame(width: 0, height: 0)
             }
             .sheet(item: $studySheet, onDismiss: resumeFromPopup) { sheet in
                 switch sheet {
                 case .history:
-                    VideoTranslationHistory(library: library, movie: movie) { start in
-                        playback.seek(start + playback.delay + 0.02)
+                    VideoTranslationHistory(library: library, movie: movie) { row in
+                        // List prefetching isn't a reading action. Count a chosen translation
+                        // by its cue ID, even when multiple lines share the same timestamp.
+                        if let track = playback.track, track.fingerprint == row.subtitleHash,
+                           let cue = track.cues.first(where: { $0.id == row.cueID }) {
+                            playback.recordVideoEvent(.translationView, cue: cue, source: "archive")
+                            playback.recordVideoEvent(.subtitleJump, cue: cue, source: "archive")
+                        }
+                        playback.seek(row.start + playback.delay + 0.02)
                     }
-                case .statistics: VideoStudyView(playback: playback)
+                case .statistics: VideoStudyView(playback: playback, library: library)
                 case .frame: VideoFrameTranslation(playback: playback)
                 case .prepare:
                     if let track = playback.track {
-                        VideoPrepareTranslations(library: library, movie: movie, track: track)
+                        VideoPrepareTranslations(library: library, movie: movie, track: track, playback: playback)
                     } else {
                         ContentUnavailableView("No subtitles", systemImage: "captions.bubble")
                     }
@@ -138,6 +145,13 @@ struct VideoPlayerView: View {
                     popupResume = nil
                     translationPage = nil
                 }
+            }
+            .onChange(of: studySheet) { previous, current in
+                if let previous { playback.recordVideoEvent(.panel, source: previous.rawValue, value: 0) }
+                if let current { playback.recordVideoEvent(.panel, source: current.rawValue, value: 1) }
+            }
+            .onChange(of: showingTranscript) { _, visible in
+                playback.recordVideoEvent(.subtitleList, source: visible ? "open" : "close")
             }
     }
 
@@ -177,7 +191,10 @@ struct VideoPlayerView: View {
                             .accessibilityIdentifier("video-tap-toggle")
                             .accessibilityLabel(playback.intendsToPlay ? "Pause video" : "Play video")
                             .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { playback.toggle() }
+                            .accessibilityAction {
+                                playback.recordVideoEvent(.gesture, source: "accessibilityToggle")
+                                playback.toggle()
+                            }
                             .gesture(pictureTapGesture(halfWidth: geometry.size.width / 2))
                     }
                     if let offset = seekFeedback {
@@ -258,7 +275,11 @@ struct VideoPlayerView: View {
                 discardDictionarySelection()
             }
         }
-        .onChange(of: showingOptions) { _, options in
+        .onChange(of: showingOptions) { previous, options in
+            if let panel = options ?? previous {
+                playback.recordVideoEvent(.panel, source: panel == .picture ? "picture" : "subtitles",
+                                          value: options == nil ? 0 : 1)
+            }
             // Zoom, text size and timing adjustments can all move the selected word.
             if options != nil && lookupActive { discardDictionarySelection() }
         }
@@ -292,7 +313,10 @@ struct VideoPlayerView: View {
                         screenSize: geometry.size, documentTitle: movie.title,
                         sentenceAudio: selectedSentenceAudio,
                         bottomInset: captionFrame.isEmpty ? 0 : max(0, geometry.size.height - captionFrame.minY),
-                        onTextSelected: { await lookup.show($0, config: config) },
+                        onTextSelected: { selection in
+                            selectedMiningContext?.record(.dictionaryTap, source: "definition")
+                            return await lookup.show(selection, config: config)
+                        },
                         onDismiss: closeDictionary, onCloseChildren: lookup.closeChildren)
                         .environment(\.videoMiningContext, selectedMiningContext)
                 }
@@ -350,7 +374,7 @@ struct VideoPlayerView: View {
         }
     }
 
-    private func openTranslation() {
+    private func openTranslation(source: String) {
         // Snapshot before pausing. The decoder may finish a frame on the cue boundary.
         guard keyboardControlsEnabled, playback.movie?.id == movie.id, let track = playback.track,
               track.fingerprint == loadedTranslationTrack else { return }
@@ -361,6 +385,10 @@ struct VideoPlayerView: View {
                                               delay: playback.delay) else { return }
         pauseForPanel()
         translationPage = page
+        playback.recordVideoEvent(.translationOpen, cue: page.opened.last?.cue, source: source, value: Double(page.opened.count))
+        for line in page.opened where line.markdown != nil {
+            playback.recordVideoEvent(.translationView, cue: line.cue, source: "opening")
+        }
         if page.opened.contains(where: { $0.markdown != nil }) { playback.recordVideoTranslation() }
     }
 
@@ -369,8 +397,10 @@ struct VideoPlayerView: View {
         translationPage = nil
         guard playback.movie?.id == page.movieID, playback.track?.fingerprint == page.fingerprint,
               scenePhase == .active, playback.error == nil else { popupResume = nil; return }
+        playback.recordVideoEvent(.popupDismiss, source: "translation")
         if let cue {
             popupResume = nil
+            playback.recordVideoEvent(.translationReplay, cue: cue)
             playback.playSubtitle(cue)
         } else {
             resumeFromPopup()
@@ -379,7 +409,7 @@ struct VideoPlayerView: View {
 
     private var translationButton: some View {
         let saved = playback.displayedCues.contains { translatedLines[$0.id] != nil }
-        return Button(action: openTranslation) {
+        return Button { openTranslation(source: "button") } label: {
             Image(systemName: "character.bubble").font(.title3)
                 .frame(width: VideoCaptionLayout.buttonSize, height: VideoCaptionLayout.buttonSize)
                 .background(.black.opacity(0.65), in: Circle())
@@ -416,6 +446,9 @@ struct VideoPlayerView: View {
 
     private func lookUp(_ selected: SubtitleWordSelection, in cue: SubtitleCue) {
         guard playback.displayedCues.contains(where: { $0.id == cue.id }) else { return }
+        // Record the actual tap before asynchronous lookup. A rapid second tap may
+        // cancel this lookup but should never erase the original interaction.
+        playback.recordVideoEvent(.wordTap, cue: cue, source: "subtitle", value: Double(selected.tap.offset))
         // Pause before dispatching the lookup task so the clock cannot advance to another
         // cue while waiting for it to start. Switching words keeps the original intent.
         if !lookupActive { popupResume = VideoPopupResume(pausing: playback) }
@@ -431,12 +464,14 @@ struct VideoPlayerView: View {
             guard !Task.isCancelled, selectedCueID == cue.id else { return }
             let found = await lookup.select(selection, line: 0, config: config, pause: {})
             guard !Task.isCancelled, selectedCueID == cue.id else { return }
+            playback.recordVideoEvent(.lookupResult, cue: cue, source: "subtitle", value: found == nil ? 0 : 1)
             let word = found == nil ? nil : lookup.popups.first?.lookupResults.first.map(JapaneseTap.matched)
             _ = await selected.highlight(selected.tap.endOffset(matched: word))
         }
     }
 
     private func closeDictionary() {
+        if lookupActive { playback.recordVideoEvent(.popupDismiss, source: "dictionary") }
         lookupTask?.cancel(); lookup.dismiss()
         selectedCueID = nil
         resumeFromPopup()
@@ -445,6 +480,7 @@ struct VideoPlayerView: View {
     /// The word or its screen location is gone. Invalidate pending requests and keep
     /// the player paused until the viewer explicitly chooses to play again.
     private func discardDictionarySelection() {
+        if lookupActive { playback.recordVideoEvent(.popupDismiss, source: "invalidated") }
         lookupTask?.cancel(); lookup.dismiss()
         selectedCueID = nil
         popupResume = nil
@@ -456,12 +492,13 @@ struct VideoPlayerView: View {
         if lookupActive { discardDictionarySelection() }
     }
 
-    private func pauseForPanel() {
+    private func pauseForPanel(source: String = "study") {
         if lookupActive {
             // The dictionary already paused playback. Carry that pause over to the panel.
+            playback.recordVideoEvent(.popupDismiss, source: "panel")
             lookupTask?.cancel(); lookup.dismiss(); selectedCueID = nil
         } else {
-            popupResume = VideoPopupResume(pausing: playback)
+            popupResume = VideoPopupResume(pausing: playback, source: source)
         }
     }
 
@@ -483,9 +520,12 @@ struct VideoPlayerView: View {
                 case .first(let tap):
                     let seconds = min(60, max(1, doubleTapSeekSeconds))
                     let offset = tap.location.x < halfWidth ? -seconds : seconds
+                    playback.recordVideoEvent(.gesture, source: "doubleTap", value: Double(offset))
                     playback.seek(playback.time + Double(offset))
                     seekFeedback = offset; seekFeedbackID = UUID()
-                case .second: playback.toggle()
+                case .second:
+                    playback.recordVideoEvent(.gesture, source: "pictureTap")
+                    playback.toggle()
                 }
             }
     }
@@ -552,7 +592,10 @@ struct VideoPlayerView: View {
     }
 
     private var expandButton: some View {
-        Button { controlsVisible.toggle() } label: {
+        Button {
+            controlsVisible.toggle()
+            playback.recordVideoEvent(.gesture, source: "fullScreen", value: controlsVisible ? 0 : 1)
+        } label: {
             Image(systemName: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "chevron.down")
                 .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
                 .contentShape(Rectangle())
@@ -566,7 +609,8 @@ struct VideoPlayerView: View {
 
     private func openStudySheet(_ sheet: VideoStudySheet) {
         guard studySheet == nil, translationPage == nil else { return }
-        pauseForPanel()
+        pauseForPanel(source: sheet == .statistics ? "statistics" : "study")
+        if sheet == .history { playback.recordVideoEvent(.translationHistory, source: "archive") }
         studySheet = sheet
     }
 
@@ -596,7 +640,7 @@ struct VideoPlayerView: View {
                     case .picture: showingOptions = .picture
                     case .subtitles: showingOptions = .subtitles
                     case .audio(let index): playback.setAudioTrack(index)
-                    case .recent: openTranslation()
+                    case .recent: openTranslation(source: "menu")
                     case .study(let sheet): openStudySheet(sheet)
                     }
                 }.equatable()
@@ -706,13 +750,14 @@ struct VideoPlayerView: View {
                 .font(.caption).accessibilityLabel("Subtitle delay").accessibilityIdentifier("video-subtitle-delay")
                 Spacer(minLength: 0)
                 Button { prepareForTransportAction(); playback.adjacentCue(-1) } label: { Image(systemName: "backward.end").videoTouchTarget() }.accessibilityLabel("Previous subtitle")
-                Button { prepareForTransportAction(); playback.seek(playback.time - 10) } label: { Image(systemName: "gobackward.10").videoTouchTarget() }.accessibilityLabel("Back 10 seconds")
+                Button { skip(seconds: -10) } label: { Image(systemName: "gobackward.10").videoTouchTarget() }.accessibilityLabel("Back 10 seconds")
                 Button {
                     prepareForTransportAction()
+                    playback.recordVideoEvent(.gesture, source: "transportToggle")
                     playback.toggle()
                 } label: { Image(systemName: playback.intendsToPlay ? "pause.fill" : "play.fill").font(.title).frame(width: 46, height: 42).videoTouchTarget() }
                     .accessibilityLabel(playback.intendsToPlay ? "Pause" : "Play").accessibilityIdentifier("video-play-pause")
-                Button { prepareForTransportAction(); playback.seek(playback.time + 10) } label: { Image(systemName: "goforward.10").videoTouchTarget() }.accessibilityLabel("Forward 10 seconds")
+                Button { skip(seconds: 10) } label: { Image(systemName: "goforward.10").videoTouchTarget() }.accessibilityLabel("Forward 10 seconds")
                 Button { prepareForTransportAction(); playback.adjacentCue(1) } label: { Image(systemName: "forward.end").videoTouchTarget() }.accessibilityLabel("Next subtitle")
                 Spacer(minLength: 0)
                 VideoSpeedMenu(speed: playback.speed, select: playback.setSpeed).equatable()
@@ -721,11 +766,18 @@ struct VideoPlayerView: View {
         .padding(.horizontal, sizeClass == .compact ? 10 : 24).padding(.top, 10).padding(.bottom, 14)
     }
 
+    private func skip(seconds: Double) {
+        prepareForTransportAction()
+        playback.recordVideoEvent(.gesture, source: "transportSeek", value: seconds)
+        playback.seek(playback.time + seconds)
+    }
+
     // Keep shortcuts registered when the controls are hidden, without leaving an invisible transport.
     private var playerKeys: some View {
         ZStack {
             Button("Toggle playback") {
                 prepareForTransportAction()
+                playback.recordVideoEvent(.gesture, source: "keyboardToggle")
                 playback.toggle()
             }
             .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
@@ -733,7 +785,9 @@ struct VideoPlayerView: View {
             // Focus navigation consumes bare arrows before SwiftUI shortcuts. A priority key
             // command handles them while the unobstructed player is active.
             VideoPlayerKeyCommands(enabled: keyboardControlsEnabled && !lookupActive, seek: { direction in
-                playback.seek(playback.time + Double(direction * min(60, max(1, doubleTapSeekSeconds))))
+                let offset = Double(direction * min(60, max(1, doubleTapSeekSeconds)))
+                playback.recordVideoEvent(.gesture, source: "keyboardSeek", value: offset)
+                playback.seek(playback.time + offset)
             }, previousSubtitle: playback.playPreviousSubtitle)
                 .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
             if lookupActive {
@@ -741,7 +795,7 @@ struct VideoPlayerView: View {
                     .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
                     .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
             }
-            Button("Recent subtitles", action: openTranslation)
+            Button("Recent subtitles") { openTranslation(source: "keyboard") }
                 .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut("x", modifiers: []) : nil)
                 .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -766,6 +820,9 @@ struct VideoPlayerView: View {
         Section("Playback") {
             Stepper("Double-tap seek: \(doubleTapSeekSeconds) seconds", value: $doubleTapSeekSeconds, in: 1...60)
                 .accessibilityIdentifier("video-seek-interval")
+                .onChange(of: doubleTapSeekSeconds) { _, seconds in
+                    playback.recordVideoEvent(.gesture, source: "seekInterval", value: Double(seconds))
+                }
             NavigationLink("Popup Cards") { PopupCardsView(userConfig: config, videoPreview: true) }
             if let track = playback.track { VideoSubtitleTemplateButton(track: track) }
         }
@@ -773,9 +830,13 @@ struct VideoPlayerView: View {
            LocalPodcastTranscriptions.shared.isSupported {
             Section {
                 if LocalPodcastTranscriptions.shared.isBusy(VideoSpeechJob.key(movie.id)) {
-                    Button("Cancel transcription") { LocalPodcastTranscriptions.shared.cancelVideo(movie.id) }
+                    Button("Cancel transcription") {
+                        playback.recordVideoEvent(.gesture, source: "transcribe", value: 0)
+                        LocalPodcastTranscriptions.shared.cancelVideo(movie.id)
+                    }
                 } else {
                     Button("Generate Japanese subtitles") {
+                        playback.recordVideoEvent(.gesture, source: "transcribe", value: 1)
                         LocalPodcastTranscriptions.shared.startVideo(movie, store: library)
                         showingOptions = nil
                     }
@@ -855,10 +916,15 @@ struct VideoPlayerView: View {
                     .accessibilityIdentifier(identifier)
                 }
             }.disabled(!playback.hasVideo)
-            Button("Detect Black Bars", systemImage: "viewfinder") { playback.detectPictureCrop() }
-                .buttonStyle(.bordered).disabled(!playback.hasVideo)
+            Button("Detect Black Bars", systemImage: "viewfinder") {
+                playback.recordVideoEvent(.gesture, source: "detectBars")
+                playback.detectPictureCrop()
+            }.buttonStyle(.bordered).disabled(!playback.hasVideo)
             if let status = playback.pictureStatus { Text(status).font(.footnote).foregroundStyle(.secondary) }
             Toggle("Detect black bars on first play", isOn: $detectBarsAutomatically)
+                .onChange(of: detectBarsAutomatically) { _, enabled in
+                    playback.recordVideoEvent(.gesture, source: "autoDetectBars", value: enabled ? 1 : 0)
+                }
             LabeledContent("Zoom", value: "\(Int((playback.zoom * 100).rounded()))%")
             Slider(value: Binding(get: { playback.zoom }, set: { playback.setZoom($0) }), in: 1...1.5, step: 0.01,
                    onEditingChanged: playback.sliderEditingChanged)
@@ -875,6 +941,7 @@ struct VideoPlayerView: View {
                 List(playback.track?.cues ?? []) { cue in
                     Button {
                         // Dismissal restores the playback state from before the list opened.
+                        playback.recordVideoEvent(.subtitleJump, cue: cue, source: "list")
                         playback.seek(cue.start + playback.delay + 0.02); showingTranscript = false
                     } label: {
                         HStack(alignment: .top, spacing: 18) {
@@ -1064,11 +1131,15 @@ private struct VideoElapsedScrubber: View {
                 else {
                     // Accessibility adjustments can change the value without beginning a drag.
                     onScrub()
+                    playback.recordVideoEvent(.gesture, source: "scrub", value: value)
                     playback.seek(value)
                 }
             }), in: 0...ceiling) { editing in
                 if editing { onScrub(); scrubTime = playback.time; scrubbing = true }
-                else { playback.seek(scrubTime); scrubbing = false }
+                else {
+                    playback.recordVideoEvent(.gesture, source: "scrub", value: scrubTime)
+                    playback.seek(scrubTime); scrubbing = false
+                }
             }.accessibilityLabel("Video position")
             Text(TimeLabel.format(playback.duration)).monospacedDigit().frame(width: 56, alignment: .leading)
         }.font(.caption).foregroundStyle(.secondary)

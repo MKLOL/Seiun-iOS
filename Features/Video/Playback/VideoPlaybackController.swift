@@ -222,9 +222,58 @@ final class VideoPlaybackController: NSObject {
     private(set) var duration = 0.0
     @ObservationIgnored let videoStudy = VideoStudy()
     @ObservationIgnored private var videoStudyActive = true
+    @ObservationIgnored private var viewingVideoStatistics = false
 
     private var trackingVideoStudy: Bool {
-        movie != nil && videoStudyActive && !suspendedForBackground && !externalUnavailable
+        movie != nil && videoStudyActive && !viewingVideoStatistics && !suspendedForBackground && !externalUnavailable
+    }
+
+    func prepareVideoStatistics(in library: VideoLibraryStore) {
+        videoStudy.load(from: VideoDefaults.isTestRun ? nil : library.root.appendingPathComponent("VideoStudy.json"))
+        videoStudy.episodes.configure(root: library.root)
+    }
+
+    func setViewingVideoStatistics(_ visible: Bool) {
+        guard viewingVideoStatistics != visible else { return }
+        viewingVideoStatistics = visible
+        if visible {
+            videoStudy.episodes.suspend("statistics")
+            videoStudy.finish(reset: false)
+        } else { resumeEpisode() }
+    }
+
+    private func resumeEpisode() {
+        guard trackingVideoStudy, let movie else { return }
+        if reachedEnd && videoStudy.episodes.hasSession {
+            videoStudy.episodes.sample(movie: movie, position: time, duration: duration, rate: speed, phase: .paused)
+        } else if hasStarted {
+            sampleEpisode(playing: isPlaying && pendingSeek == nil && resumeTime == nil)
+        }
+    }
+
+    func recordVideoEvent(_ kind: VideoEpisodeEvent, cue: SubtitleCue? = nil, source: String? = nil, value: Double? = nil) {
+        guard trackingVideoStudy || kind == .cardSent || kind == .cardFailure else { return }
+        // The final subtitle can still be studied after the decoder stops. Start a
+        // separate session on intentional study, never just for closing the player.
+        if reachedEnd, let movie, !videoStudy.episodes.hasSession,
+           [.wordTap, .translationOpen, .translationHistory, .subtitleList, .frameTranslation,
+            .subtitleJump, .translationReplay, .seek, .cardAttempt].contains(kind) {
+            videoStudy.episodes.sample(movie: movie, position: time, duration: duration, rate: speed, phase: .paused)
+        }
+        videoStudy.episodes.record(kind, position: time, cue: cue, source: source, value: value)
+    }
+
+    func recordVideoInput(_ source: String) {
+        noteVideoStudyActivity()
+        recordVideoEvent(.input, source: source)
+    }
+
+    private func sampleEpisode(playing: Bool) {
+        guard trackingVideoStudy, hasStarted, let movie else { return }
+        let phase: VideoEpisodeHistory.Phase = playing ? .playing
+            : (!wantsPlayback && !isOpening && !reachedEnd ? .paused : .waiting)
+        videoStudy.episodes.sample(movie: movie, position: time, duration: duration, rate: speed,
+                                   phase: phase, cues: displayedCues, subtitleTime: time - delay)
     }
     func noteVideoStudyActivity() {
         if trackingVideoStudy { videoStudy.activity() }
@@ -238,7 +287,10 @@ final class VideoPlaybackController: NSObject {
     func setVideoStudyActive(_ active: Bool) {
         guard videoStudyActive != active else { return }
         videoStudyActive = active
-        if !active { videoStudy.finish(reset: false) }
+        if !active {
+            videoStudy.episodes.suspend("inactive")
+            videoStudy.finish(reset: false)
+        } else { resumeEpisode() }
     }
 
     private(set) var isPlaying = false
@@ -272,7 +324,11 @@ final class VideoPlaybackController: NSObject {
     }
     var track: SubtitleTrack? {
         didSet {
-            if oldValue?.fingerprint != track?.fingerprint { videoStudy.resetPass() }
+            if oldValue?.fingerprint != track?.fingerprint {
+                videoStudy.resetPass()
+                videoStudy.episodes.resetCues()
+                recordVideoEvent(.trackChanged)
+            }
             previousSubtitleTarget = nil
             subtitlePreparation?.cancel()
             preparedFurigana.clear()
@@ -391,7 +447,8 @@ final class VideoPlaybackController: NSObject {
         let reuseDrawable = attachedSurfaceID == videoSurfaceID
         let drawable = reuseDrawable ? retiringPlayer.drawable : nil
         let hadSurface = hadAttachedSurface
-        close(preserveSurfaceTracking: true)
+        // Replacing VLC to recover a frame doesn't start a new viewing session.
+        close(preserveSurfaceTracking: true, recoveringEpisode: position != nil && self.movie?.id == movie.id)
         // Each session gets its own VLC clock/state; events from a stopped movie
         // cannot mutate the next movie's position or playback state.
         player = Self.makePlayer()
@@ -400,7 +457,7 @@ final class VideoPlaybackController: NSObject {
         hadAttachedSurface = hadSurface
         if !reuseDrawable { attachedSurfaceID = nil }
         self.movie = movie; self.store = store
-        videoStudy.load(from: VideoDefaults.isTestRun ? nil : store.root.appendingPathComponent("VideoStudy.json"))
+        prepareVideoStatistics(in: store)
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0
         observeAudioSession()
@@ -552,6 +609,7 @@ final class VideoPlaybackController: NSObject {
     }
     private func externalVideoBecameUnavailable(message: String = ExternalVideoAccess.reconnectMessage) {
         guard movie?.isExternal == true, !externalUnavailable else { return }
+        videoStudy.episodes.finish(.playbackError, position: time)
         videoStudy.finish()
         logStatus("playback.external_unavailable", level: "error")
         // Freeze the last good clock before VLC clears it during an I/O failure or forced unmount.
@@ -619,6 +677,7 @@ final class VideoPlaybackController: NSObject {
 
     func suspendForBackground(at now: ContinuousClock.Instant = .now) {
         guard let movie, !suspendedForBackground else { return }
+        videoStudy.episodes.suspend("background")
         videoStudy.finish(reset: false)
         suspendedForBackground = true
         sliderEditingChanged(false)
@@ -657,6 +716,7 @@ final class VideoPlaybackController: NSObject {
            playbackAccount == (store.progressSync.config?.account ?? store.progressJournal.owners[movie.id]),
            store.state(for: movie).position == saved, canKeepPausedFrame {
             suspendedForBackground = false
+            resumeEpisode()
             startPolling()
             logStatus("playback.anki_returned")
             return
@@ -740,10 +800,18 @@ final class VideoPlaybackController: NSObject {
             // Book Sync and only restart at zero when the viewer chooses to replay.
             if ended, wantsPlayback, duration > 0, time >= duration - 2 { time = duration }
         }
+        if ended, !needsFreshPlaybackAfterRecovery, wantsPlayback, duration > 0, time >= duration {
+            videoStudy.episodes.finish(.completed, position: time)
+        }
         finishPlayback(failed: !ended)
     }
 
     private func finishPlayback(failed: Bool) {
+        // VLC may stop a restored, paused preview on its own. Studying that
+        // frame is still part of the original session until Play or Close.
+        if failed || !needsFreshPlaybackAfterRecovery {
+            videoStudy.episodes.finish(failed ? .playbackError : .close, position: time)
+        }
         videoStudy.finish()
         stopDeadline = nil; awaitingReplayAudio = false
         previousSubtitleTarget = nil
@@ -961,8 +1029,9 @@ final class VideoPlaybackController: NSObject {
         let signature = "\(state.rawValue)|\(isPlaying)|\(isOpening)|\(hasVideo)|\(videoSize)"
         let now = ProcessInfo.processInfo.systemUptime
         if trackingVideoStudy && hasStarted {
-            videoStudy.sample(playing: isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil,
-                              cues: displayedCues, time: time - delay, now: now)
+            let watching = isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil
+            videoStudy.sample(playing: watching, cues: displayedCues, time: time - delay, now: now)
+            sampleEpisode(playing: watching)
         }
         if signature != lastDiagnosticState {
             lastDiagnosticState = signature; lastDiagnosticTick = now
@@ -1133,12 +1202,12 @@ final class VideoPlaybackController: NSObject {
         }
         Diagnostics.record(event, fields, level: level)
     }
-    func toggle() { if wantsPlayback { pauseForStudy() } else { play() } }
-    func pauseForStudy() {
+    func toggle() { if wantsPlayback { pauseForStudy(source: "transport") } else { play() } }
+    func pauseForStudy(source: String = "study") {
         // Opening a panel during an interruption cancels automatic resumption
         // without queuing another VLC pause on an already paused movie.
         resumeAfterInterruption = false
-        if wantsPlayback { pause(keepSession: true) }
+        if wantsPlayback { pause(keepSession: true, source: source) }
     }
     func play() {
         logStatus("playback.play_pressed")
@@ -1146,6 +1215,7 @@ final class VideoPlaybackController: NSObject {
         guard !suspendedForBackground else { return }
         ankiSwitch = nil
         noteVideoStudyActivity()
+        if !wantsPlayback { recordVideoEvent(.playRequest) }
         if needsFreshPlaybackAfterRecovery, let movie, let store {
             let position = reachedEnd ? 0 : time
             videoSurfaceID = UUID()
@@ -1208,13 +1278,16 @@ final class VideoPlaybackController: NSObject {
             self.player.play()
         }
     }
-    func pause() { pause(keepSession: false) }
-    private func pause(keepSession: Bool) {
+    func pause() { pause(keepSession: false, source: "system") }
+    private func pause(keepSession: Bool, source: String) {
         waitingForResumeSince = nil
         firstAudioWithoutPicture = nil
         // Route loss and interruptions matter even when the decoder is already paused.
         pauseRevision &+= 1
         logStatus("playback.pause_requested")
+        if wantsPlayback && hasStarted && source != "statistics" {
+            recordVideoEvent(.pauseRequest, source: source)
+        }
         let keep = keepSession && wantsPlayback && hasStarted && !suspendedForBackground
             && (isPlaying || retainedAudioForResume) && !restartAfterStop
         wantsPlayback = false; resumeAfterInterruption = false
@@ -1230,6 +1303,7 @@ final class VideoPlaybackController: NSObject {
         isPlaying = false
         if trackingVideoStudy && hasStarted {
             videoStudy.sample(playing: false, cues: [], time: time - delay)
+            sampleEpisode(playing: false)
         }
         if keep { retainedAudioForResume = true }
         else { releaseAudioSession() }
@@ -1244,9 +1318,13 @@ final class VideoPlaybackController: NSObject {
         seekRevision &+= 1
         defer { if !wantsPlayback { saveProgress(force: true) } }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
-        reachedEnd = false
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
-        if target < time { videoStudy.resetPass() }
+        recordVideoEvent(.seek, source: target < time ? "backward" : "forward", value: target)
+        reachedEnd = false
+        if target < time {
+            videoStudy.resetPass()
+            videoStudy.episodes.resetCues()
+        }
         if player.media == nil {
             if isOpening { time = target }
             return
@@ -1293,11 +1371,15 @@ final class VideoPlaybackController: NSObject {
         guard let track else { return }
         let current = time - delay
         let cue = direction > 0 ? track.cues.first { $0.start > current + 0.1 } : track.cues.last { $0.start < current - 0.4 }
-        if let cue { seek(cue.start + delay + 0.02) }
+        if let cue {
+            recordVideoEvent(.subtitleJump, cue: cue, source: direction > 0 ? "next" : "previous")
+            seek(cue.start + delay + 0.02)
+        }
     }
     func playPreviousSubtitle() {
         guard !suspendedForBackground, !externalUnavailable,
               let cue = track?.previousPlaybackCue(at: max(time, previousSubtitleTarget ?? time), delay: delay) else { return }
+        recordVideoEvent(.subtitleJump, cue: cue, source: "keyboardPrevious")
         playSubtitle(cue)
     }
     /// Subtitle-targeted actions share the same seek/play order and early-landing cursor.
@@ -1310,12 +1392,14 @@ final class VideoPlaybackController: NSObject {
     func setDelay(_ value: Double) {
         previousSubtitleTarget = nil
         delay = min(600, max(-600, value))
+        recordVideoEvent(.delay, value: delay)
         guard let movie, let store else { return }
         store.update(movie.id) { $0.delay = store.stamp(delay) }
     }
     func setSpeed(_ value: Double) {
         Diagnostics.record("playback.speed_changed", ["speed": .number(value)])
         speed = value; player.rate = Float(value)
+        recordVideoEvent(.speed, value: speed)
         if wantsPlayback { pendingSeek?.includePlaybackRate(value) }
         guard let movie, let store else { return }
         store.update(movie.id) { $0.speed = store.stamp(value) }
@@ -1341,6 +1425,10 @@ final class VideoPlaybackController: NSObject {
 
     private func saveSliderSettings(_ settings: Set<SliderSetting>) {
         guard !settings.isEmpty, let movie, let store else { return }
+        if settings.contains(.fontSize) { recordVideoEvent(.subtitleSize, value: Double(fontSize)) }
+        if settings.contains(.subtitleInset) { recordVideoEvent(.subtitleInset, value: Double(subtitleInset)) }
+        if settings.contains(.subtitleOpacity) { recordVideoEvent(.subtitleOpacity, value: subtitleOpacity) }
+        if settings.contains(.zoom) { recordVideoEvent(.zoom, value: zoom) }
         store.update(movie.id) { state in
             for setting in settings {
                 switch setting {
@@ -1358,6 +1446,7 @@ final class VideoPlaybackController: NSObject {
         sliderChanged(.fontSize)
     }
     func setFurigana(_ value: Bool) {
+        recordVideoEvent(.furigana, value: value ? 1 : 0)
         showFurigana = value
         guard let movie, let store else { return }
         store.update(movie.id) { $0.furigana = store.stamp(value) }
@@ -1371,11 +1460,13 @@ final class VideoPlaybackController: NSObject {
         sliderChanged(.subtitleOpacity)
     }
     func setKeepLastSubtitle(_ value: Bool) {
+        recordVideoEvent(.keepLast, value: value ? 1 : 0)
         keepLastSubtitle = value
         VideoDefaults.keepLastSubtitle = value
     }
     /// An automatic result is stamped so that a person's choice on any device outranks it.
     func setCrop(_ value: PictureCrop, automatic: Bool = false) {
+        if !automatic { recordVideoEvent(.crop, value: value.width * value.height) }
         // Any choice, the user's or a finished first-play scan, ends a scan still sampling.
         pictureDetection?.cancel()
         pictureDetection = nil
@@ -1521,6 +1612,7 @@ final class VideoPlaybackController: NSObject {
         return player.audioTracks.enumerated().map { VideoAudioChoice(id: $0.offset, title: $0.element.trackName, selected: $0.element.isSelected) }
     }
     func setAudioTrack(_ index: Int) {
+        recordVideoEvent(.audioTrack, value: Double(index))
         Diagnostics.record("playback.audio_track_selected", ["index": .count(index)])
         player.selectTrack(at: index, type: .audio)
         audioTrackRevision &+= 1
@@ -1549,9 +1641,11 @@ final class VideoPlaybackController: NSObject {
         let deadline = ContinuousClock.now + stopLimit
         while !isStopped(retiringPlayer), .now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
     }
-    func close(preserveSurfaceTracking: Bool = false) {
-        videoStudy.finish()
+    func close(preserveSurfaceTracking: Bool = false, recoveringEpisode: Bool = false) {
         sliderEditingChanged(false)
+        if recoveringEpisode { videoStudy.episodes.suspend("decoder") }
+        else { videoStudy.episodes.finish(position: time) }
+        videoStudy.finish()
         if movie != nil { logStatus("playback.close_requested") }
         openingTask?.cancel(); openingTask = nil
         subtitleLoading?.cancel(); subtitleLoading = nil

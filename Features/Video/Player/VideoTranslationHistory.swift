@@ -99,14 +99,14 @@ nonisolated struct VideoTranslationArchive: Transferable {
 struct VideoTranslationHistory: View {
     let library: VideoLibraryStore
     let movie: LocalMovie?
-    let onSeek: ((Double) -> Void)?
+    let onSeek: ((VideoTranslationArchive.Row) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var archive: VideoTranslationArchive?
     @State private var matches: [VideoTranslationArchive.Row] = []
     @State private var searchRevision = 0
 
-    init(library: VideoLibraryStore, movie: LocalMovie? = nil, onSeek: ((Double) -> Void)? = nil) {
+    init(library: VideoLibraryStore, movie: LocalMovie? = nil, onSeek: ((VideoTranslationArchive.Row) -> Void)? = nil) {
         self.library = library
         self.movie = movie
         self.onSeek = onSeek
@@ -186,7 +186,7 @@ struct VideoTranslationHistory: View {
             VideoStudyNotes(markdown: row.translation)
             if let onSeek, movie?.id == row.movieID {
                 Button("Jump to subtitle", systemImage: "play.circle") {
-                    onSeek(row.start)
+                    onSeek(row)
                     dismiss()
                 }
                 .buttonStyle(.bordered)

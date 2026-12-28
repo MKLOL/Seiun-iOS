@@ -55,6 +55,53 @@ reader already has one.
 - Turn an iPhone sideways and the picture takes the whole screen; the button in the corner brings
   the controls back. The rest of the app stays upright on an iPhone, as before.
 
+## Episode statistics
+
+Open **Video → Video statistics → Episodes** from the library, or choose **Video statistics**
+in the player. Search by title or show, then select an episode to see the sessions behind its totals.
+
+- **Total time** adds actual playing time and the full time spent paused in the foreground across
+  sessions. A 24-minute episode watched at 1× with 16 minutes of pauses takes 40 minutes.
+  Playing at 2× for one minute earns one minute. Seeking never credits the intervening footage.
+  Background time, the statistics screen and decoder waits are excluded.
+- **Time to first finish** stops at the first recorded playback end, even after a later rewatch.
+  Skipping ahead can shorten this time. It does not certify that every scene was watched.
+- **Focused study** includes playback plus up to 15 seconds after pausing or interacting during
+  a pause. A translation finishing on its own does not restart that timer.
+- **Word taps** include missed and cancelled lookups. Successful lookups count only matches.
+  Translation views count lines opened, including repeat views. Requests and newly saved lines
+  are separate, so preparing a batch never credits the whole episode as read. AnkiMobile
+  handoffs include drafts sent for confirmation.
+
+Episode history starts when this version first plays a video. **Overview** keeps the original
+listening goals, streaks and daily totals. The older totals have no episode identifiers.
+
+### Working with the event log
+
+**History Options** lets you disable recording, clear history or prepare a JSON Lines export.
+Recording starts enabled. The journal stays on the device, outside Book Sync and device backups.
+Clearing it preserves watch positions and Overview totals. Copies you share are independent.
+
+Read the file one line at a time. The first record names format version 1. Dates use Unix
+milliseconds. Durations, cue times and playback positions are in seconds. Other records have
+a `type` and a `data` object.
+
+| Record | Fields and interpretation |
+| --- | --- |
+| `session` | Group by `movieID`, even for two episodes with equal titles. Each `id` identifies one session. `metrics.watched + metrics.paused` is the elapsed time. Sessions are exported in creation order. Sum through the first session with `metrics.completions > 0` for time to first finish. |
+| `event` | Join `sessionID` to the session's `id`. Each event records `at`, `kind`, playback `position`, `rate` and cumulative session seconds `watched`, `paused`, `focused`. Optional `source`, `value`, `cueID`, `cueStart` and `cueEnd` add context. |
+
+Events follow capture order. To measure a pause, take the difference in cumulative `paused`
+at its start and end. Subtracting wall timestamps would include time away from the app.
+Use `input` for touch or key activity and `wordTap` for subtitle taps. These can describe the
+same gesture. A word tap stores a character offset. `lookupResult` has value 1 on a match.
+Use `translationView` for lines consulted and sum `translationSaved.value` for lines written,
+including partial batches. The separate `translationResult` event describes the whole request.
+For seeks, `position` is the origin and `value` is the destination.
+
+The journal contains titles, timestamps and cue identifiers. It omits subtitle text, words,
+key contents, touch coordinates, file paths, account details and media.
+
 ## Book Sync
 
 Open the cloud button on Video. Connect a private library and choose a video under
@@ -174,7 +221,7 @@ Use both trees when checking for missing changes.
 | Arrow keys, X and Return (`528b07b6`, `eefbe014`, `c9fc70a0`, `fdc2f291`) | Player shortcut bindings and modal key commands |
 | Configurable seek (`842118a0`) | One interval for double taps and keyboard seeks |
 | Drive provider changes (`1121d66c`, `ccc7a30a`, `98866e7a`) | Recheck external content and allocation before continuing playback |
-| Study and streaks | Local listening goals, playback time, study time, subtitle, lookup and translation counts |
+| Study and streaks | Listening goals, episode and session timing, tap and translation counts, local event log and JSON Lines export |
 | Video mining | Paused frame, cropped to the picture, and padded subtitle audio for mapped fields. Lapis defaults include sentence readings and a saved translation when available. User mappings remain intact. |
 
 ### Differences from the standalone viewer

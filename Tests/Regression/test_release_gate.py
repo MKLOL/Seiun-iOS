@@ -185,6 +185,8 @@ class ReleaseGateTests(unittest.TestCase):
                 "testTranslationHistoryBrowsesWithoutSeekingAndReplaysEarlierLine",
                 "testTranslationHistoryKeysStayInsideThePausedPanel",
                 "testTranslationToolsLeavePausedPlaybackInPlace",
+                "testEpisodeStatisticsFollowPausedStudyToLibrary",
+                "testEpisodeHistoryExportAndClearStayInTheFixture",
                 "testWrappedSubtitleKeepsLookupClearOnRotation",
                 "testVideoAnkiReturnKeepsLookupAndPlayer",
                 "testReportingFromThePlayerPausesAndAllowsManualResume",

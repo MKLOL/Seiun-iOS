@@ -143,6 +143,7 @@ function createAudioButton(expression, reading, entryIndex) {
         className: 'audio-button',
         textContent: '♪',
         onclick: async () => {
+            const autoplay = button.dataset.autoplay || '0';
             const recordings = audioUrls;
             if (!recordings[entryIndex]) {
                 recordings[entryIndex] = await fetchAudioUrl(expression, reading);
@@ -153,7 +154,7 @@ function createAudioButton(expression, reading, entryIndex) {
                 try {
                     const played = await speaker.postMessage({
                         expression, reading: reading || '', audio: recordings[entryIndex] || '',
-                        mode: window.audioPlaybackMode || 'interrupt'
+                        mode: window.audioPlaybackMode || 'interrupt', autoplay
                     });
                     if (!played && recordings === audioUrls) showAudioError(button);
                 } catch { showAudioError(button); }
@@ -537,7 +538,9 @@ window.renderPopup = function() {
                 setTimeout(() => {
                     const audioButton = entryDiv.querySelector('.audio-button');
                     if (generation === renderGeneration && audioButton?.isConnected) {
+                        audioButton.dataset.autoplay = '1';
                         audioButton.click();
+                        delete audioButton.dataset.autoplay;
                     }
                 }, 70);
             }

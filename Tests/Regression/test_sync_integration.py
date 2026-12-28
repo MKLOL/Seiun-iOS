@@ -258,6 +258,10 @@ class IosSyncIntegration(unittest.TestCase):
                     "testSentenceAudioOnlyIncludesTheSelectedPodcastLine",
                 ],
                 "VideoPlaybackTests": [
+                    "testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish",
+                    "testEpisodeJournalPersistsEveryInteractionWithoutTextOrDuplicateCheckpoints",
+                    "testEpisodeActivitySurvivesReactivationRecoveryAndStudyingTheLastLine",
+                    "testEpisodeClearAndOptOutNeverRewriteLegacyVideoStatistics",
                     "testTranslationBrowserKeepsCompletedDialogueUnderALingeringSign",
                     "testTranslationBrowserReplaysVisibleLineOlderThanHistoryWindow",
                     "testTranslationCardUsesTabletWidthAndStaysInsidePhone",

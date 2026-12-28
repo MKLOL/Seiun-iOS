@@ -2992,6 +2992,246 @@ private nonisolated final class DriveLossCounter: @unchecked Sendable {
     func record() { lock.withLock { total += 1 } }
 }
 
+
+extension VideoPlaybackTests {
+    @MainActor private final class EpisodeClock {
+        var time = 10.0
+        var date: Date { Date(timeIntervalSince1970: 1_720_000_000 + time) }
+        func makeHistory(_ root: URL, defaults: UserDefaults) -> VideoEpisodeHistory {
+            let history = VideoEpisodeHistory(defaults: defaults, wallClock: { self.date }, clock: { self.time })
+            history.configure(root: root)
+            return history
+        }
+    }
+
+    @MainActor func testEpisodeActivitySurvivesReactivationRecoveryAndStudyingTheLastLine() async throws {
+        let (player, movie, _) = try await playing(seconds: 15, source: Self.localMovie)
+        let history = player.videoStudy.episodes
+        let initial = try XCTUnwrap(player.player.drawable as? UIView)
+        player.toggle()
+        try await Self.wait(6, "first pause") { player.player.state == .paused }
+        player.setVideoStudyActive(false)
+        player.recordVideoEvent(.wordTap)
+        player.setVideoStudyActive(true)
+        player.recordVideoEvent(.wordTap) // No poll between activation and tap.
+        player.suspendForBackground()
+        player.restoreAfterBackground()
+        let preview = try replaceSurface(initial, for: player)
+        try await Self.wait(12, "paused preview") { player.player.state == .paused && player.hasVideo }
+        player.play()
+        _ = try replaceSurface(preview, for: player)
+        try await Self.wait(12, "decoder recovery") { player.isPlaying && player.time > 0.5 }
+        let recovered = try await history.sessions(for: movie.id)
+        XCTAssertEqual(recovered.count, 1)
+        XCTAssertEqual(recovered.first?.metrics.wordTaps, 1)
+        XCTAssertEqual(recovered.first?.metrics.pauses, 1)
+        XCTAssertGreaterThan(player.duration, 3)
+        player.seek(player.duration - 2.5)
+        try await Self.wait(12, "last frame") { !player.intendsToPlay }
+        let ended = try await history.summaries()
+        let first = try XCTUnwrap(ended.first?.firstCompletionElapsed)
+        player.recordVideoEvent(.wordTap)
+        player.recordVideoEvent(.translationView)
+        player.close()
+        let totals = try await history.summaries()
+        XCTAssertEqual(totals.first?.firstCompletionElapsed, first)
+        XCTAssertEqual(totals.first?.metrics.completions, 1)
+        XCTAssertEqual(totals.first?.metrics.wordTaps, 2)
+        XCTAssertEqual(totals.first?.metrics.translations, 1)
+    }
+
+    @MainActor func testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = EpisodeClock()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = clock.makeHistory(root, defaults: defaults)
+        let movie = LocalMovie(id: "a", title: "A", bookmark: Data(), addedAt: clock.date)
+        func sample(_ phase: VideoEpisodeHistory.Phase, _ position: Double) {
+            history.sample(movie: movie, position: position, duration: 1200, rate: 2, phase: phase)
+        }
+        sample(.waiting, 0)
+        clock.time += 100
+        sample(.playing, 0)
+        clock.time += 1
+        sample(.playing, 2)
+        clock.time += 1
+        history.record(.pauseRequest, position: 4)
+        sample(.paused, 4)
+        clock.time += 45
+        history.record(.translationResult, source: "saved", value: 36)
+        history.record(.pronunciation, source: "automatic")
+        clock.time += 15
+        history.record(.wordTap)
+        history.record(.lookupResult, value: 1)
+        history.record(.translationView)
+        clock.time += 10
+        history.suspend("statistics")
+        clock.time += 300
+        history.suspend("inactive")
+        history.record(.input)
+        sample(.paused, 4)
+        clock.time += 5
+        history.record(.seek, position: 4, value: 1150)
+        sample(.waiting, 1150)
+        clock.time += 10
+        sample(.playing, 1150)
+        clock.time += 0.5
+        history.finish(position: 1151)
+        clock.time += 86400
+        sample(.playing, 1151)
+        clock.time += 1
+        history.finish(.completed, position: 1200)
+        // A second end notification may be delivered during teardown.
+        history.finish(.completed)
+        sample(.playing, 0)
+        clock.time += 1
+        history.finish(position: 2)
+        let rows = try await history.summaries()
+        let episode = try XCTUnwrap(rows.first)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(episode.sessionCount, 3)
+        XCTAssertEqual(episode.metrics.watched, 4.5, accuracy: 0.001)
+        XCTAssertEqual(episode.metrics.paused, 75, accuracy: 0.001)
+        XCTAssertEqual(episode.metrics.elapsed, 79.5, accuracy: 0.001)
+        XCTAssertEqual(episode.metrics.focused, 34.5, accuracy: 0.001)
+        XCTAssertEqual(episode.firstCompletionElapsed, 78.5)
+        XCTAssertEqual(episode.metrics.pauses, 1)
+        XCTAssertEqual(episode.metrics.completions, 1)
+        XCTAssertEqual(episode.metrics.wordTaps, 1)
+        XCTAssertEqual(episode.metrics.lookups, 1)
+        XCTAssertEqual(episode.metrics.translations, 1)
+        XCTAssertEqual(episode.metrics.inputs, 0)
+        XCTAssertEqual(episode.metrics.seeks, 1)
+        let loaded = clock.makeHistory(root, defaults: defaults)
+        let sessions = try await loaded.sessions(for: "a")
+        XCTAssertEqual(sessions.map(\.position), [2, 1200, 1151])
+        XCTAssertEqual(sessions.map(\.startPosition), [0, 1151, 0])
+        let restored = try await loaded.summaries()
+        XCTAssertEqual(restored.first?.metrics, episode.metrics)
+        XCTAssertEqual(restored.first?.firstCompletionElapsed, 78.5)
+    }
+
+    @MainActor func testEpisodeJournalPersistsEveryInteractionWithoutTextOrDuplicateCheckpoints() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = EpisodeClock()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = clock.makeHistory(root, defaults: defaults)
+        let a = LocalMovie(id: "first", title: "Same\nTitle", bookmark: Data("secret bookmark".utf8),
+                           localVideoFile: "private/video.mov", addedAt: clock.date, show: "Harbour", season: 1, episode: 1)
+        var b = LocalMovie(id: "second", title: a.title, bookmark: Data(), addedAt: clock.date)
+        b.episode = 2
+        let cue = SubtitleCue(start: 1, end: 3, text: "Never export the line")
+        for _ in 0..<3 {
+            history.sample(movie: a, position: 2, duration: 30, rate: 1, phase: .playing, cues: [cue], subtitleTime: 2)
+            clock.time += 0.1
+        }
+        history.resetCues()
+        history.sample(movie: a, position: 2, duration: 30, rate: 1, phase: .playing, cues: [cue], subtitleTime: 2)
+        for i in 0..<180 {
+            history.record(.input, source: "touch")
+            history.record(.wordTap, cue: cue, value: Double(i))
+            history.record(.lookupResult, cue: cue, value: i % 2 == 0 ? 1 : 0)
+            history.record(.translationView, cue: cue, source: "history")
+        }
+        history.record(.translationReplay, cue: cue)
+        history.record(.subtitleJump, cue: cue, source: "keyboardPrevious")
+        history.record(.translationRequest, source: "batch")
+        history.record(.translationSaved, source: "batch", value: 12)
+        history.record(.translationResult, source: "cancelled")
+        history.record(.translationRequest, cue: cue, source: "line")
+        history.record(.translationSaved, cue: cue, source: "line", value: 1)
+        history.record(.translationResult, cue: cue, source: "line", value: 1)
+        history.record(.frameTranslation, source: "whole")
+        history.record(.cardAttempt)
+        history.suspend("inactive")
+        history.record(.cardSent, source: "mobile")
+        let live = try await history.summaries()
+        XCTAssertEqual(live.first?.metrics.cues, 2)
+        XCTAssertEqual(live.first?.metrics.inputs, 180)
+        XCTAssertEqual(live.first?.metrics.wordTaps, 180)
+        XCTAssertEqual(live.first?.metrics.lookups, 90)
+        XCTAssertEqual(live.first?.metrics.replays, 2)
+        XCTAssertEqual(live.first?.metrics.cards, 1)
+        XCTAssertEqual(live.first?.metrics.translations, 180)
+        XCTAssertEqual(live.first?.metrics.translationRequests, 2)
+        XCTAssertEqual(live.first?.metrics.linesSaved, 13)
+        XCTAssertEqual(live.first?.metrics.frameRequests, 1)
+        clock.time += 10
+        history.sample(movie: b, position: 7, duration: 22, rate: 1, phase: .paused)
+        clock.time += 3
+        history.finish()
+        let episodes = try await history.summaries()
+        XCTAssertEqual(episodes.map(\.id), ["second", "first"])
+        XCTAssertEqual(episodes.first?.metrics.wordTaps, 0)
+        XCTAssertEqual(episodes.first?.metrics.paused, 3)
+        let file = try await history.export()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let contents = try String(contentsOf: file, encoding: .utf8)
+        for text in [cue.text, "secret bookmark", "private/video.mov"] { XCTAssertFalse(contents.contains(text)) }
+        let rows = try contents.split(separator: "\n").map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }
+        XCTAssertEqual(rows.first?["version"] as? Int, 1)
+        XCTAssertEqual(rows.filter { $0["type"] as? String == "session" }.count, 2)
+        let events = rows.filter { $0["type"] as? String == "event" }.compactMap { $0["data"] as? [String: Any] }
+        let taps = events.filter { $0["kind"] as? String == "wordTap" }
+        XCTAssertEqual(taps.compactMap { $0["value"] as? Int }, Array(0..<180))
+        XCTAssertEqual(taps.first?["cueID"] as? String, cue.id)
+        XCTAssertEqual(taps.first?["position"] as? Double, 2)
+        XCTAssertEqual(events.filter { $0["kind"] as? String == "start" }.count, 2)
+    }
+
+    @MainActor func testEpisodeClearAndOptOutNeverRewriteLegacyVideoStatistics() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("VideoStudy.json")
+        let original = Data("preserve these bytes".utf8)
+        try original.write(to: legacy)
+        let activity = root.appendingPathComponent("VideoActivity", isDirectory: true)
+        try FileManager.default.createDirectory(at: activity, withIntermediateDirectories: true)
+        let clock = EpisodeClock()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = clock.makeHistory(root, defaults: defaults)
+        let movie = LocalMovie(id: "a", title: "Film", bookmark: Data(), addedAt: clock.date)
+        func sample() { history.sample(movie: movie, position: 4, duration: 30, rate: 1, phase: .paused) }
+        sample()
+        clock.time += 5
+        history.enabled = false
+        clock.time += 90
+        sample()
+        history.record(.wordTap)
+        let stored = try await history.summaries()
+        XCTAssertEqual(stored.first?.metrics.elapsed, 5)
+        XCTAssertEqual(stored.first?.metrics.wordTaps, 0)
+        XCTAssertFalse(clock.makeHistory(root, defaults: defaults).enabled)
+        history.enabled = true
+        sample()
+        for _ in 0..<100 { history.record(.wordTap) }
+        let file = try await history.export()
+        XCTAssertEqual(try activity.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        try await history.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        history.finish()
+        let empty = try await history.summaries()
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: legacy), original)
+        sample()
+        history.record(.wordTap)
+        history.finish()
+        let fresh = try await history.summaries()
+        XCTAssertEqual(fresh.first?.metrics.wordTaps, 1)
+        XCTAssertEqual(fresh.first?.sessionCount, 1)
+    }
+}
+
 extension VideoPlaybackTests {
     @MainActor func testVideoStudyCountsOnlyActivePlaybackAndPausedStudy() throws {
         let directory = try Self.folder()
@@ -3671,8 +3911,10 @@ extension VideoPlaybackTests {
         XCTAssertEqual(selected.saved, 1)
         var active = true
         var batches = 0
+        var batchSaves = [Int]()
         do {
-            _ = try await Local.run(library: library, movie: movie, track: track, cueID: nil, active: { active }) { batch in
+            _ = try await Local.run(library: library, movie: movie, track: track, cueID: nil,
+                                    active: { active }, savedBatch: { batchSaves.append($0) }) { batch in
                 batches += 1
                 XCTAssertFalse(batch.contains { $0.cue.id == first.id || $0.cue.id == last.id })
                 if batches == 2 { active = false }
@@ -3684,6 +3926,7 @@ extension VideoPlaybackTests {
         XCTAssertTrue(library.dirtyTranslations.isEmpty)
         let partial = try await library.localTranslations(for: movie, track: track)
         let saved = partial.count
+        XCTAssertEqual(batchSaves, [saved - 1], "Only lines committed by the interrupted request count")
         XCTAssertGreaterThan(saved, 1)
         XCTAssertLessThan(saved, track.cues.count - 1)
         let resumed = try await Local.run(library: library, movie: movie, track: track, cueID: nil) { batch in

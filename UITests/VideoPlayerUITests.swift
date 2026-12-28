@@ -5,7 +5,7 @@ final class VideoPlayerUITests: XCTestCase {
     #if targetEnvironment(simulator)
     /// Use a 16-second or longer local movie when provided, with synthetic aligned
     /// subtitles. Select a known line while paused so startup speed cannot affect history.
-    @MainActor private func launchPausedHistoryFixture(anki: Bool = false) -> XCUIApplication {
+    @MainActor private func launchPausedHistoryFixture(anki: Bool = false, waitForListeningTime: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
@@ -21,6 +21,10 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 60))
         let surface = app.otherElements["video-surface"]
         XCTAssertTrue(wait(15) { (surface.value as? String)?.hasPrefix("Video rendered") == true && play.label == "Pause" })
+        if waitForListeningTime {
+            let clock = app.staticTexts["video-time"]
+            XCTAssertTrue(wait(8) { clock.exists && !["0:00", "0:01"].contains(clock.label) && play.label == "Pause" })
+        }
         // iPadOS may temporarily cover the transport with its window banner.
         app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
         XCTAssertTrue(wait { play.label == "Play" })
@@ -231,6 +235,127 @@ final class VideoPlayerUITests: XCTestCase {
         assertPlayingEarlierSubtitle(app)
     }
 
+    /// Measure one real foreground pause through two seeks, a dictionary card, and
+    /// two translated lines. Closing the player must leave the episode in the library.
+    @MainActor func testEpisodeStatisticsFollowPausedStudyToLibrary() throws {
+        let app = launchPausedHistoryFixture(waitForListeningTime: true)
+        let details = app.collectionViews["video-episode-details"].firstMatch
+        let done = app.buttons["video-statistics-done"].firstMatch
+        func openEpisode(_ identifier: String) {
+            let episode = app.buttons[identifier].firstMatch
+            XCTAssertTrue(episode.waitForExistence(timeout: 8))
+            XCTAssertTrue(episode.label.contains("Test Clip"), episode.label)
+            episode.tap()
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+        }
+        func value(_ name: String) throws -> String {
+            let row = details.descendants(matching: .any)["video-episode-" + name].firstMatch
+            // Compact windows can lazily create the interaction rows below the fold.
+            for _ in 0..<4 where !row.exists {
+                let start = details.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.75))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -details.frame.height * 0.33)),
+                            withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTAssertTrue(row.exists, "Missing episode statistic \(name)")
+            return try XCTUnwrap(row.value as? String, "Missing value for \(name)")
+        }
+        func seconds(_ name: String) throws -> Int {
+            let text = try value(name)
+            let parts = text.split(separator: ":").compactMap { Int($0) }
+            XCTAssertEqual(parts.count, 3, text)
+            return parts.reduce(0) { $0 * 60 + $1 }
+        }
+
+        app.buttons["video-player-options"].tap()
+        let statistics = app.buttons["video-study"]
+        XCTAssertTrue(statistics.waitForExistence(timeout: 5))
+        statistics.tap()
+        openEpisode("video-current-episode")
+        let playing = try seconds("playing")
+        let paused = try seconds("paused")
+        XCTAssertGreaterThan(playing, 0)
+        XCTAssertEqual(try value("pauses"), "1")
+        done.tap()
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(wait { play.exists && play.label == "Play" && app.buttons["video-subtitle-list"].isHittable })
+
+        app.buttons["video-subtitle-list"].tap()
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "駅に着いた。")).firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 5))
+        cue.tap()
+        XCTAssertTrue(wait { app.staticTexts["video-time"].label == "0:12" && play.label == "Play" })
+        let baseline = openClipDictionary(in: app, startingWith: "本")
+        app.otherElements["video-dismiss-popup"].tap()
+        assertDictionaryClosed(in: app, baseline: baseline, playing: false, "The study pause must survive the lookup")
+        let translation = app.buttons["video-translation"]
+        XCTAssertTrue(wait { translation.isHittable })
+        translation.tap()
+        XCTAssertTrue(app.staticTexts["I kept reading until we reached the station."].waitForExistence(timeout: 5))
+        app.buttons["translation-previous"].tap()
+        XCTAssertTrue(app.staticTexts["Time to leave."].waitForExistence(timeout: 5))
+        app.buttons["video-translation-done"].tap()
+        XCTAssertTrue(wait { app.buttons["video-back"].isHittable && play.label == "Play" })
+        app.buttons["video-back"].tap()
+
+        let libraryStats = app.buttons["video-library-statistics"]
+        XCTAssertTrue(libraryStats.waitForExistence(timeout: 10))
+        libraryStats.tap()
+        openEpisode("video-recent-episode")
+        let total = try seconds("elapsed")
+        XCTAssertEqual(try seconds("playing"), playing, "Paused seeks and dictionary use must not earn listening time")
+        let finalPause = try seconds("paused")
+        XCTAssertGreaterThan(finalPause, paused)
+        XCTAssertLessThanOrEqual(abs(total - playing - finalPause), 1, "Total time includes watching and pauses")
+        XCTAssertEqual(try value("pauses"), "1", "Browsing the same pause must not count additional stops")
+        XCTAssertEqual(try value("word-taps"), "1")
+        XCTAssertEqual(try value("lookups"), "1")
+        XCTAssertEqual(try value("translations"), "2")
+        XCTAssertEqual(try value("seeks"), "2", "Browsing translations must not cause a third seek")
+        XCTAssertEqual(try value("completions"), "0", "Leaving early is not a completed episode")
+        let touches = try value("inputs")
+        XCTAssertGreaterThan(try XCTUnwrap(Int(touches)), 1, "Count touches beyond subtitle word taps")
+        done.tap()
+        XCTAssertTrue(wait { libraryStats.isHittable && !play.exists })
+    }
+
+    /// The fixture uses a new temporary library with only Test Clip. Stop before
+    /// sharing anything and verify that clearing the log revokes the prepared export.
+    @MainActor func testEpisodeHistoryExportAndClearStayInTheFixture() {
+        let app = launchPausedHistoryFixture()
+        app.buttons["video-back"].tap()
+        let statistics = app.buttons["video-library-statistics"]
+        XCTAssertTrue(statistics.waitForExistence(timeout: 10))
+        statistics.tap()
+        let episode = app.buttons["video-recent-episode"].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 8))
+        XCTAssertTrue(episode.label.contains("Test Clip"), episode.label)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-history-")).count, 0)
+        app.buttons["video-episode-history-options"].tap()
+        let prepare = app.buttons["video-episode-export"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        prepare.tap()
+        let share = app.buttons["video-episode-share"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        app.buttons["video-episode-clear"].tap()
+        let confirm = app.buttons["Clear history"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(wait { prepare.exists && !share.exists })
+        let done = app.buttons["video-statistics-done"].firstMatch
+        done.tap()
+        XCTAssertTrue(wait { statistics.isHittable })
+        statistics.tap()
+        let empty = NSPredicate(format: "label CONTAINS %@", "No episode history yet")
+        XCTAssertTrue(app.descendants(matching: .any).matching(empty).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(episode.exists)
+        app.segmentedControls.buttons["Overview"].firstMatch.tap()
+        XCTAssertTrue(app.segmentedControls.buttons["All time"].firstMatch.waitForExistence(timeout: 5))
+        done.tap()
+        let movie = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 5))
+        XCTAssertTrue(movie.label.contains("Test Clip"))
+    }
+
     @MainActor func testTranslationToolsLeavePausedPlaybackInPlace() {
         let app = launchPausedHistoryFixture()
         let options = app.buttons["video-player-options"]
@@ -247,7 +372,7 @@ final class VideoPlayerUITests: XCTestCase {
             } else if action == "video-history" {
                 XCTAssertTrue(app.buttons["video-history-export"].waitForExistence(timeout: 5))
             }
-            app.buttons["Done"].firstMatch.tap()
+            app.buttons[action == "video-study" ? "video-statistics-done" : "Done"].firstMatch.tap()
             XCTAssertTrue(wait { options.isHittable && app.buttons["video-play-pause"].label == "Play"
                 && app.staticTexts["video-time"].label == "0:08" })
         }

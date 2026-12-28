@@ -75,6 +75,7 @@ nonisolated enum VideoLocalTranslation {
     @MainActor static func run(library: VideoLibraryStore, movie: LocalMovie, track: SubtitleTrack,
                                cueID: String?, active: () -> Bool = { true },
                                progress: (Int, Int) -> Void = { _, _ in },
+                               savedBatch: (Int) -> Void = { _ in },
                                translate: ([Input]) async throws -> [Reply]) async throws -> Summary {
         try Task.checkCancellation()
         guard active() else { throw CancellationError() }
@@ -124,6 +125,7 @@ nonisolated enum VideoLocalTranslation {
                 if !new.isEmpty {
                     let before = library.translationRevision
                     let inserted = try await library.saveLocalTranslations(new, for: source, track: current)
+                    if !inserted.isEmpty { savedBatch(inserted.count) }
                     try check()
                     saved += inserted.count
                     if inserted.count == new.count && library.translationRevision == before &+ 1 {
@@ -146,13 +148,14 @@ struct VideoPrepareTranslations: View {
     let library: VideoLibraryStore
     let movie: LocalMovie
     let track: SubtitleTrack
+    let playback: VideoPlaybackController
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    VideoTranslationAction(library: library, movie: movie, track: track, cue: nil) { _ in }
+                    VideoTranslationAction(library: library, movie: movie, track: track, cue: nil, playback: playback) { _ in }
                 } header: {
                     Text(verbatim: movie.title)
                 } footer: {
@@ -178,10 +181,12 @@ struct VideoTranslateLineButton: View {
     let movie: LocalMovie
     let track: SubtitleTrack
     let cue: SubtitleCue
+    let playback: VideoPlaybackController
     let onTranslated: (String) -> Void
 
     var body: some View {
-        VideoTranslationAction(library: library, movie: movie, track: track, cue: cue, onTranslated: onTranslated)
+        VideoTranslationAction(library: library, movie: movie, track: track, cue: cue,
+                               playback: playback, onTranslated: onTranslated)
             .id(movie.id + ":" + track.fingerprint + ":" + cue.id)
     }
 }
@@ -191,6 +196,7 @@ private struct VideoTranslationAction: View {
     let movie: LocalMovie
     let track: SubtitleTrack
     let cue: SubtitleCue?
+    let playback: VideoPlaybackController
     let onTranslated: (String) -> Void
     @State private var request: UUID?
     @State private var completed = 0
@@ -212,7 +218,7 @@ private struct VideoTranslationAction: View {
                         ProgressView("Translating…")
                     }
                     Button("Cancel", role: .cancel) {
-                        request = nil
+                        cancel()
                         if completed > 0 { message = "Stopped. Completed translations were saved." }
                     }
                 }
@@ -225,6 +231,7 @@ private struct VideoTranslationAction: View {
                     message = nil
                     completed = 0
                     total = 0
+                    playback.recordVideoEvent(.translationRequest, cue: cue, source: cue == nil ? "batch" : "line")
                     request = UUID()
                 } label: {
                     Label(cue == nil ? "Translate missing lines on device" : "Translate on device",
@@ -238,7 +245,18 @@ private struct VideoTranslationAction: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onDisappear { request = nil }
+        .onDisappear { cancel() }
+    }
+
+    private func cancel() {
+        guard request != nil else { return }
+        recordResult("cancelled")
+        request = nil
+    }
+
+    private func recordResult(_ source: String, saved: Int? = nil) {
+        guard playback.movie?.id == movie.id, playback.track?.fingerprint == track.fingerprint else { return }
+        playback.recordVideoEvent(.translationResult, cue: cue, source: source, value: saved.map { Double($0) })
     }
 
     private func translate(using session: TranslationSession, token: UUID) async {
@@ -248,7 +266,12 @@ private struct VideoTranslationAction: View {
             let result = try await VideoLocalTranslation.run(
                 library: library, movie: movie, track: track, cueID: cue?.id,
                 active: { request == token },
-                progress: { completed = $0; total = $1 }
+                progress: { completed = $0; total = $1 },
+                savedBatch: { count in
+                    guard playback.movie?.id == movie.id, playback.track?.fingerprint == track.fingerprint else { return }
+                    playback.recordVideoEvent(.translationSaved, cue: cue, source: cue == nil ? "batch" : "line",
+                                              value: Double(count))
+                }
             ) { batch in
                 let requests = batch.map {
                     TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.cue.id)
@@ -262,7 +285,9 @@ private struct VideoTranslationAction: View {
                 }
                 return replies
             }
-            guard request == token, !Task.isCancelled else { return }
+            guard request == token else { return }
+            guard !Task.isCancelled else { cancel(); return }
+            recordResult(cue == nil ? "batch" : "line", saved: result.saved)
             if let text = result.selected {
                 onTranslated(text)
             } else if result.saved == 0 {
@@ -271,7 +296,9 @@ private struct VideoTranslationAction: View {
                 message = result.saved == 1 ? "Saved one translation." : "Saved \(result.saved) translations."
             }
         } catch {
-            guard request == token, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard request == token else { return }
+            guard !Task.isCancelled, !(error is CancellationError) else { cancel(); return }
+            recordResult("failed")
             message = error.localizedDescription
         }
     }

@@ -377,6 +377,7 @@ struct PopupView: View {
                             onMine: { content in
                                 await mineEntry(content: content, sentence: selectionData.sentence)
                             },
+                            onPronounce: recordPronunciation,
                             onLookupRedirect: redirectLookup,
                             onTextSelected: onTextSelected,
                             onTapOutside: onTapOutside,
@@ -411,6 +412,7 @@ struct PopupView: View {
                             onMine: { content in
                                 await mineEntry(content: content, sentence: selectionData.sentence)
                             },
+                            onPronounce: recordPronunciation,
                             onLookupRedirect: redirectLookup,
                             onTextSelected: onTextSelected,
                             onTapOutside: onTapOutside,
@@ -440,6 +442,7 @@ struct PopupView: View {
         guard !trimmed.isEmpty else {
             return []
         }
+        videoMiningContext?.record(.dictionaryTap, source: "redirect")
         let snapshot = await LookupEngine.shared.lookupAsync(
             trimmed,
             maxResults: userConfig.maxResults,
@@ -449,9 +452,15 @@ struct PopupView: View {
         return snapshot.results.map { PopupView.entryDict(from: $0) }
     }
 
+    private func recordPronunciation(automatic: Bool) {
+        videoMiningContext?.record(.pronunciation, source: automatic ? "automatic" : "button")
+    }
+
     private func mineEntry(content: [String: String], sentence: String) async -> MinedCard {
         let destination = AnkiManager.shared.popupSettings
         let source = videoMiningContext
+        let channel = destination.flags["useAnkiConnect"] == true ? "connect" : "mobile"
+        source?.record(.cardAttempt, source: channel)
         let video = await source?.prepare(includePicture: AnkiManager.shared.needsVideoPicture)
         guard source == nil || video != nil else { return MinedCard() }
         var sasayakiAudioData: Data?, lacksSentence = false
@@ -479,6 +488,7 @@ struct PopupView: View {
                 return await source.openAnkiMobile { await openAnkiMobileURL(url) }
             }
         )
+        source?.record(card.status == .unconfirmed ? .cardFailure : .cardSent, source: channel)
         if lacksSentence { card.lacksAudio = true }
         return card
     }

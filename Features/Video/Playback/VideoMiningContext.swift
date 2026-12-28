@@ -36,6 +36,14 @@ extension EnvironmentValues {
             && playback.track?.fingerprint == track && playback.displayedCues.contains(cue)
     }
 
+    /// Anki can finish handing off a draft after the popup disappears or the scene
+    /// goes inactive. Attribute that outcome only to the session that sent it.
+    func record(_ kind: VideoEpisodeEvent, source: String) {
+        guard let playback, playback.playbackSessionID == session, playback.track?.fingerprint == track,
+              kind == .cardSent || kind == .cardFailure || isCurrent else { return }
+        playback.recordVideoEvent(kind, cue: cue, source: source)
+    }
+
     /// Sound preparation and starting the local media server can outlive a lookup.
     /// Recheck at the actual app switch, before UIKit can background our scene.
     func openAnkiMobile(_ open: @MainActor () async -> Bool) async -> Bool {

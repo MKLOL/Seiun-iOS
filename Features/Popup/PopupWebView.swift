@@ -132,6 +132,7 @@ struct PopupWebView: UIViewRepresentable {
     var isPreview = false
     var onFirstContent: (() -> Void)? = nil
     var onMine: (([String: String]) async -> MinedCard)? = nil
+    var onPronounce: ((Bool) -> Void)? = nil
     var onLookupRedirect: ((String) async -> [[String: Any]])? = nil
     var onTextSelected: ((SelectionData) async -> Int?)? = nil
     var onTapOutside: (() -> Void)? = nil
@@ -345,6 +346,7 @@ struct PopupWebView: UIViewRepresentable {
             guard active, message.frameInfo.isMainFrame, !parent.isPreview else { return (false, nil) }
             if !hasContent && message.name != "duplicateCheck" { return (nil, nil) }
             if message.name == "pronounce", let content = message.body as? [String: String] {
+                parent.onPronounce?(content["autoplay"] == "1")
                 pronunciationTask?.cancel()
                 let generation = redirectGeneration
                 let task = Task { [weak self] in

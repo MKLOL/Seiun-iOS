@@ -107,7 +107,10 @@ struct VideoFrameTranslation: View {
                             Text(verbatim: recognized).textSelection(.enabled)
                                 .accessibilityIdentifier("image-translation-result")
                             #if canImport(Translation) && os(iOS) && !targetEnvironment(macCatalyst)
-                            Button("Translate text", systemImage: "character.bubble") { translating = true }
+                            Button("Translate text", systemImage: "character.bubble") {
+                                playback.recordVideoEvent(.frameTranslation, source: area == VideoFrameOCR.full ? "whole" : "region")
+                                translating = true
+                            }
                                 .buttonStyle(.borderedProminent)
                                 .accessibilityIdentifier("image-translation-translate")
                                 .translationPresentation(isPresented: $translating, text: recognized)
@@ -175,6 +178,8 @@ struct VideoFrameTranslation: View {
     }
 
     private func rescan(_ region: CGRect) {
+        playback.recordVideoEvent(.frameSelection, source: region == VideoFrameOCR.full ? "whole" : "region",
+                                  value: Double(region.width * region.height))
         translating = false
         selecting = false
         area = region

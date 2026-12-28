@@ -222,8 +222,10 @@ struct VideoTranslationPanel: View {
                         } else {
                             Text("No translation saved for this subtitle.").foregroundStyle(.secondary)
                             if let track = playback.track, track.fingerprint == page.fingerprint {
-                                VideoTranslateLineButton(library: library, movie: movie, track: track, cue: line.cue) { text in
+                                VideoTranslateLineButton(library: library, movie: movie, track: track,
+                                                         cue: line.cue, playback: playback) { text in
                                     newTranslations[line.id] = text
+                                    playback.recordVideoEvent(.translationView, cue: line.cue, source: "generated")
                                     playback.recordVideoTranslation()
                                 }
                             }
@@ -263,8 +265,17 @@ struct VideoTranslationPanel: View {
 
     private func select(_ target: Int) {
         guard (0...page.openingIndex).contains(target), target != index else { return }
+        let delta = target - index
         selection = target == page.openingIndex ? nil : target
         let line = page.currentLine(at: target)
+        let source = target == page.openingIndex ? "return" : "history"
+        playback.recordVideoEvent(.translationHistory, cue: line.cue, source: source, value: Double(delta))
+        // Returning to the paused picture restores every overlapping subtitle.
+        // Count readable translations once per selection, never on SwiftUI redraws.
+        let visible = target == page.openingIndex ? page.opened : [line]
+        for item in visible where item.markdown != nil || newTranslations[item.id] != nil {
+            playback.recordVideoEvent(.translationView, cue: item.cue, source: source)
+        }
         if line.markdown != nil || newTranslations[line.id] != nil { playback.recordVideoTranslation() }
         else { playback.noteVideoStudyActivity() }
     }

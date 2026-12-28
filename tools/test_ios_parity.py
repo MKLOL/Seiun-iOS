@@ -192,6 +192,8 @@ def main():
             ("VideoPlayerUITests", "testTranslationHistoryBrowsesWithoutSeekingAndReplaysEarlierLine"),
             ("VideoPlayerUITests", "testTranslationHistoryKeysStayInsideThePausedPanel"),
             ("VideoPlayerUITests", "testTranslationToolsLeavePausedPlaybackInPlace"),
+            ("VideoPlayerUITests", "testEpisodeStatisticsFollowPausedStudyToLibrary"),
+            ("VideoPlayerUITests", "testEpisodeHistoryExportAndClearStayInTheFixture"),
             ("VideoPlayerUITests", "testWrappedSubtitleKeepsLookupClearOnRotation"),
             ("VideoPlayerUITests", "testVideoAnkiReturnKeepsLookupAndPlayer"),
             ("VideoPlayerUITests", "testReportingFromThePlayerPausesAndAllowsManualResume"),
