@@ -24,6 +24,20 @@ Verify the [support](https://dragos.games/seiun), [privacy](https://dragos.games
 5. **Confirm distribution rights and disclosures.** Keep written permission for the supplied artwork, recording, video, manga and original fork. The maintainer previously reported the Hoshi author’s permission. Verify the [source and notices](../README.md), matching source and build instructions for the shipped revision, and GPL and VLCKit LGPL distribution obligations. Check provider data handling and retention before making privacy assurances. Verify the current encryption answer against the embedded libraries and selected markets, especially France. [Apple’s encryption guidance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/) · [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/)
 6. **Finish the [listing](https://appstoreconnect.apple.com/apps/6849882125).** Check the fields below and confirm privacy, age rating, rights, pricing, territories, applicable trader details, Mac availability and review contact. Confirm both URLs on a signed-out phone. Attach screenshots and the build that passed testing, provide demo access, then [submit for review](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/).
 
+## Statistics screenshots
+
+Use a fresh simulator in dark mode with English (US) selected. Set
+`xcrun simctl ui "$UDID" content_size` to `large` on the 13-inch iPad and
+`extra-small` on the iPhone Pro Max and Duo so both charts clear the tab bar. Run
+`HoshiReaderUITests/StatisticsSyncUITests/testStoreStatisticsOverviewAndStreak` with
+`TEST_RUNNER_SEIUN_STORE_STATISTICS=1`. The simulator seeds three fictional titles, repeated
+lookups and a 108-day reading streak. The capture uses the Books tab and the real Statistics list.
+Export the two numbered PNG attachments after checking that the tab bar clears both charts.
+On the unfolded Duo, capture the native inner panel with
+`xcrun simctl io "$UDID" screenshot --display=primary-1 --mask=ignored "$OUTPUT"`
+during each corresponding “Native display” test activity. XCTest rounds down the panel dimensions.
+Keep the full resolution when exporting opaque RGB PNGs.
+
 ## Listing copy
 
 | Field | English listing |
@@ -35,7 +49,7 @@ Verify the [support](https://dragos.games/seiun), [privacy](https://dragos.games
 | Support URL | https://dragos.games/seiun |
 | Privacy policy URL | https://dragos.games/seiun/privacy |
 | Support and privacy contact | ristachedragos@gmail.com |
-| Screenshots | English-language portraits per device covering Manga, Japanese Podcasts, and Video. Use 1320 × 2868 PNGs for iPhone and 2064 × 2752 PNGs for 13-inch iPad. |
+| Screenshots | Eight English-language portraits per set covering manga, podcasts, video and Statistics. Use 1320 × 2868 PNGs for iPhone, 2064 × 2752 for 13-inch iPad and native cover or inner display sizes for iPhone Duo. |
 
 Meet Narwhy, Pandica and Manatoto in Seiun Welcome, a three-page manga. Tap a speech bubble to reveal Japanese text, look up a word and try the English translation on page two. The sample glossary and translation work offline.
 

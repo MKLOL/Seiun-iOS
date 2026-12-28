@@ -5,12 +5,17 @@ import SwiftUI
 /// three devices over four months, today's sessions running past midnight, repeated lookups and manga
 /// activity. HOSHI_UI_TESTING_STATISTICS_EMPTY=1 shows a fresh install instead.
 struct StatisticsUITestFixture: View {
+    private static let store = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_STATISTICS_STORE"] == "1"
     @State private var ready = false
     @State private var error: String?
     var body: some View {
-        NavigationStack {
-            if ready { StatisticsOverviewView() }
-            else if let error { Text(error) }
+        Group {
+            if ready && Self.store {
+                BookshelfView(pendingImportURLs: .constant([]), pendingLookup: .constant(nil),
+                              pendingTab: .constant(nil), pendingTutorialBook: .constant(nil))
+            } else if ready {
+                NavigationStack { StatisticsOverviewView() }
+            } else if let error { Text(error) }
             else { ProgressView("Preparing statistics") }
         }
         .task {
@@ -38,10 +43,16 @@ struct StatisticsUITestFixture: View {
         if FileManager.default.fileExists(atPath: UsageLog.shared.directory.path) { try FileManager.default.removeItem(at: UsageLog.shared.directory) }
         guard !empty else { return }
 
+        let books = store ? [
+            Book(id: "ui-summer", title: "夏の駅", manga: true),
+            Book(id: "ui-stars", title: "星の便り", manga: false),
+            Book(id: "ui-moon", title: "月と猫", manga: true)
+        ] : Self.books
         let now = Date()
-        let calendar = now < ReadingDay.travelCutover(resetHour: 3) ? StatisticsZone.historyCalendar : StatisticsZone.calendar
+        let resetHour = ReadingDay.resetHour
+        let calendar = now < ReadingDay.travelCutover(resetHour: resetHour) ? StatisticsZone.historyCalendar : StatisticsZone.calendar
         let zone = calendar.timeZone
-        let today = ReadingDay.date(at: now, resetHour: 3, calendar: calendar)
+        let today = ReadingDay.date(at: now, resetHour: resetHour, calendar: calendar)
         let stamp = Int(now.timeIntervalSince1970 * 1000)
         let devices = [ReadingDevice(id: "android-ui", name: "Pixel Tablet"), ReadingDevice(id: "iphone-ui", name: "Dragos’s iPhone"), ReadingDevice.current]
         var rows: [String: [String: Statistics]] = [:], text: [String: [String: MangaTextStatistic]] = [:]
@@ -96,19 +107,37 @@ struct StatisticsUITestFixture: View {
             calendar.date(byAdding: .minute, value: hour * 60 + minute, to: day)!
         }
 
-        // Today, from the morning until after midnight.
-        let morning = (0..<11).map { words[$0 % 5] } + ["猫", "猫", "曖昧", "気配"]
-        read(books[1], on: devices[2], from: at(today, 9, 10), minutes: 2, lookups: morning + ["猫", "呟く", "仕草"], logged: true)
-        read(books[2], on: devices[0], from: at(today, 13, 0), minutes: 2, lookups: ["猫", "曖昧", "気配", "猫", "曖昧", "気配", "仕草", "呟く", "猫", "曖昧", "気配"], logged: true)
-        read(books[2], on: devices[0], from: at(today, 22, 30), minutes: 2, lookups: ["猫", "曖昧", "気配", "猫", "曖昧", "気配", "猫", "曖昧", "仕草", "呟く", "結局"], logged: true)
-        read(books[1], on: devices[2], from: at(today, 24, 52), minutes: 3, seconds: 17, lookups: ["猫", "猫", "曖昧", "気配", "仕草", "呟く", "眩しい"], logged: true)
-        // Four months before it; the usage log only covers the last two, some of them without manga.
-        for back in 1...120 where next(0...9) < 8 {
-            let day = ReadingDay.shift(today, by: -back, calendar: calendar)
-            for session in 0..<next(1...2) {
-                let book = books[next(0...3)], device = devices[next(0...2)]
-                let lookups = (0..<next(0...8)).map { _ in words[next(0...6)] }
-                read(book, on: device, from: at(day, session == 0 ? next(7...12) : next(18...23), next(0...59)), minutes: next(8...70), lookups: lookups, logged: back <= 60)
+        if store {
+            // A self-contained sample library for the two Statistics screenshots.
+            let device = ReadingDevice(id: ReadingDevice.current.id, name: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
+            read(books[0], on: device, from: at(today, 7, 35), minutes: 9,
+                 lookups: ["電車", "駅", "夏", "青空", "景色", "走る", "電車", "風", "青空"], logged: true)
+            read(books[1], on: device, from: at(today, 12, 10), minutes: 6,
+                 lookups: ["星空", "流れる", "手紙", "夏", "星空", "光"], logged: true)
+            read(books[0], on: device, from: at(today, 16, 15), minutes: 8,
+                 lookups: ["夏", "風", "青空", "電車", "海", "駅", "白い", "景色"], logged: true)
+            read(books[2], on: device, from: at(today, 20, 5), minutes: 19, seconds: 36,
+                 lookups: ["星空", "月", "猫", "夜", "風", "月", "光", "歩く", "猫", "見上げる", "星空", "猫", "月"], logged: true)
+            for back in 1...107 {
+                let day = ReadingDay.shift(today, by: -back, calendar: calendar)
+                read(books[next(0...2)], on: device, from: at(day, 18, 10),
+                     minutes: next(10...33), seconds: next(0...59), logged: false)
+            }
+        } else {
+            // Today, from the morning until after midnight.
+            let morning = (0..<11).map { words[$0 % 5] } + ["猫", "猫", "曖昧", "気配"]
+            read(books[1], on: devices[2], from: at(today, 9, 10), minutes: 2, lookups: morning + ["猫", "呟く", "仕草"], logged: true)
+            read(books[2], on: devices[0], from: at(today, 13, 0), minutes: 2, lookups: ["猫", "曖昧", "気配", "猫", "曖昧", "気配", "仕草", "呟く", "猫", "曖昧", "気配"], logged: true)
+            read(books[2], on: devices[0], from: at(today, 22, 30), minutes: 2, lookups: ["猫", "曖昧", "気配", "猫", "曖昧", "気配", "猫", "曖昧", "仕草", "呟く", "結局"], logged: true)
+            read(books[1], on: devices[2], from: at(today, 24, 52), minutes: 3, seconds: 17, lookups: ["猫", "猫", "曖昧", "気配", "仕草", "呟く", "眩しい"], logged: true)
+            // Four months before it; the usage log only covers the last two, some of them without manga.
+            for back in 1...120 where next(0...9) < 8 {
+                let day = ReadingDay.shift(today, by: -back, calendar: calendar)
+                for session in 0..<next(1...2) {
+                    let book = books[next(0...3)], device = devices[next(0...2)]
+                    let lookups = (0..<next(0...8)).map { _ in words[next(0...6)] }
+                    read(book, on: device, from: at(day, session == 0 ? next(7...12) : next(18...23), next(0...59)), minutes: next(8...70), lookups: lookups, logged: back <= 60)
+                }
             }
         }
 
