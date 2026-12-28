@@ -198,6 +198,7 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
                 saves++;
                 if (saves === 1) return {added: false, pending: false};
                 if (saves === 2) throw new Error('No bridge reply');
+                if (saves === 3) return {added: false, pictureFailed: true};
                 return {added: true};
             }},
         }};
@@ -215,7 +216,10 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
                 throw new Error('A failed save should explain the problem and allow one retry');
         }
         await button.onclick();
-        if (saves !== 3 || !button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
+        if (saves !== 3 || button.disabled || !document.querySelector('[role=alert]')?.textContent.includes('video frame'))
+            throw new Error('A missing screenshot should explain how to retry');
+        await button.onclick();
+        if (saves !== 4 || !button.disabled || button.textContent !== '✓' || document.querySelector('[role=alert]'))
             throw new Error('Retry success should clear the warning and block duplicate saves');
         """)
     }

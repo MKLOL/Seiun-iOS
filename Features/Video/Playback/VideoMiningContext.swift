@@ -114,8 +114,17 @@ struct VideoAnkiFields {
     /// Resolve only untouched Lapis defaults for this one card. Custom templates, other
     /// sources and the saved mapping dictionary remain unchanged.
     func mappings(_ templates: [String: String], model: AnkiNoteType) -> [String: String] {
-        guard !templates.isEmpty, AnkiFieldMapper.isLapis(model.name, fields: model.fields),
-              AnkiFieldMapper.automaticMappings(model.name, fields: model.fields) == templates else { return templates }
+        guard !templates.isEmpty, AnkiFieldMapper.isLapis(model.name, fields: model.fields) else { return templates }
+        // Switching only Picture to the video-only marker must keep automatic
+        // sentence readings and translations on both Lapis variants.
+        let defaults = AnkiFieldMapper.automaticMappings(model.name, fields: model.fields)
+        var comparable = templates
+        for (field, value) in templates where defaults[field] == Handlebars.bookCover.rawValue {
+            if value.trimmingCharacters(in: .whitespacesAndNewlines) == Handlebars.videoScreenshot.rawValue {
+                comparable[field] = defaults[field]
+            }
+        }
+        guard comparable == defaults else { return templates }
         var fields = templates
         if let field = model.fields.first(where: { AnkiFieldMapper.role($0) == "SentenceFurigana" }) {
             fields[field] = Handlebars.sentenceFurigana.rawValue

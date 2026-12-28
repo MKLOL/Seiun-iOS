@@ -99,6 +99,8 @@ struct MinedCard {
     var added: Bool { status == .added }
     /// The card asks for a sound that it went to Anki without.
     var lacksAudio = false
+    /// A requested video frame failed before the note was sent. The user can retry.
+    var pictureFailed = false
 }
 
 struct DictionaryMedia: Decodable {
@@ -125,6 +127,7 @@ enum Handlebars: String, CaseIterable {
     case pitchCategories = "{pitch-accent-categories}"
     case documentTitle = "{document-title}"
     case bookCover = "{book-cover}"
+    case videoScreenshot = "{video-screenshot}"
     case sasayakiAudio = "{sasayaki-audio}"
     
     static let singleGlossaryPrefix = "{single-glossary-"

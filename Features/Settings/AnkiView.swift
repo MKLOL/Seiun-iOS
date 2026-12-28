@@ -118,6 +118,28 @@ struct AnkiView: View {
             if ankiManager.isConnected,
                let typeName = ankiManager.selectedNoteType,
                let noteType = ankiManager.availableNoteTypes.first(where: { $0.name == typeName }) {
+                Section("Video screenshots") {
+                    if ankiManager.needsVideoPicture {
+                        Label("Include the paused frame", systemImage: "film")
+                        Text("The image follows your video crop and excludes subtitles, the dictionary and player controls.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        if let field = noteType.fields.first(where: {
+                            AnkiFieldMapper.role($0) == "Picture" &&
+                            (ankiManager.fieldMappings[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                        }) {
+                            Button("Use \(field) for video screenshots") {
+                                ankiManager.editField(field, value: Handlebars.videoScreenshot.rawValue)
+                                ankiManager.save()
+                            }
+                        }
+                        Text(ankiManager.useAnkiConnect
+                             ? "Add {video-screenshot} to a field on the back of the card."
+                             : "Choose a note type with an image field, such as Lapis. Put {video-screenshot} in that field by itself.")
+                    }
+                    Text("The {book-cover} field also uses the paused frame for video cards.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Card audio") {
                     if ankiManager.hasAudioNote && noteType != AnkiManager.audioNote {
                         Button("Use Seiun Audio fields") { ankiManager.useAudioNote() }
@@ -144,6 +166,10 @@ struct AnkiView: View {
                             Text(field)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                            if ankiManager.needsSeparatePictureField(field) {
+                                Label("AnkiMobile skips the screenshot when this field contains other text.", systemImage: "exclamationmark.triangle")
+                                    .font(.footnote).foregroundStyle(.orange)
+                            }
                             
                             HStack {
                                 TextField("None", text: Binding(

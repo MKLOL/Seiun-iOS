@@ -196,7 +196,8 @@ function createEntryHeader(entry, idx, duplicates = null) {
         mineButton.setAttribute('aria-label', wasAdded ? (window.allowDupes ? 'Add another card to Anki' : 'In Anki') : 'Add to Anki');
     };
     const saveWarning = el('small', {role: 'alert', textContent: 'Save not confirmed'});
-    const unconfirmed = () => {
+    const unconfirmed = (pictureFailed = false) => {
+        saveWarning.textContent = pictureFailed ? 'Couldn’t attach the video frame. Tap + to retry.' : 'Save not confirmed';
         markAdded(false);
         mineButton.setAttribute('aria-label', 'Retry saving to Anki');
         header.after(saveWarning);
@@ -240,7 +241,7 @@ function createEntryHeader(entry, idx, duplicates = null) {
             if (!mobileDrafts.has(draft)) return;
             if (!result?.added && !result?.pending) {
                 mobileDrafts.delete(draft);
-                return unconfirmed();
+                return unconfirmed(result?.pictureFailed);
             }
             const audioButton = buttonsContainer.querySelector('.audio-button');
             if (result?.lacksAudio && audioButton) {

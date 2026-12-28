@@ -331,7 +331,8 @@ struct PopupWebView: UIViewRepresentable {
             }
             if message.name == "mineEntry", let content = message.body as? [String: String] {
                 let card = await parent.onMine?(content) ?? MinedCard()
-                return (["added": card.added, "pending": card.status == .pending, "lacksAudio": card.lacksAudio], nil)
+                return (["added": card.added, "pending": card.status == .pending,
+                         "lacksAudio": card.lacksAudio, "pictureFailed": card.pictureFailed], nil)
             }
             if message.name == "duplicateCheck", let words = message.body as? [String] {
                 // Never send typed search results or their alternatives to a desktop.

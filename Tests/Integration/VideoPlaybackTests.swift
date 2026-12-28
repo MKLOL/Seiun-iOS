@@ -3101,6 +3101,15 @@ extension VideoPlaybackTests {
         XCTAssertEqual(fields["Glossary"], "{glossary}")
         XCTAssertNil(defaults["SentenceTranslation"])
         XCTAssertTrue(video.mappings(defaults, model: original)["Glossary"]?.contains("{sentence-translation}") == true)
+        var withFrame = defaults
+        withFrame["Picture"] = "{video-screenshot}"
+        for model in [original, expanded] {
+            var expected = video.mappings(defaults, model: model)
+            expected["Picture"] = "{video-screenshot}"
+            XCTAssertEqual(video.mappings(withFrame, model: model), expected)
+        }
+        withFrame["SentenceFurigana"] = "{reading}"
+        XCTAssertEqual(video.mappings(withFrame, model: expanded), withFrame)
         let untranslated = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: nil)
         XCTAssertEqual(untranslated.mappings(defaults, model: original)["Glossary"], "{glossary}")
         XCTAssertNil(untranslated.mappings(defaults, model: expanded)["SentenceTranslation"])
@@ -3112,7 +3121,8 @@ extension VideoPlaybackTests {
     }
 
     @MainActor func testVideoAnkiCapturesOnlyThePausedCueAndDoesNotMovePlayer() async throws {
-        let (playback, movie, library) = try await playing(seconds: 9)
+        let realClip = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"].map { URL(fileURLWithPath: $0) }
+        let (playback, movie, library) = try await playing(seconds: 9, source: realClip)
         playback.pause()
         try await Self.wait(12, "paused test clip") { playback.player.state == .paused && playback.hasVideo }
         let file = library.root.appendingPathComponent("Test.srt")
@@ -3132,6 +3142,14 @@ extension VideoPlaybackTests {
         XCTAssertLessThanOrEqual(max(image.width, image.height), 1280)
         XCTAssertEqual(fields?.sentence, cue.text)
         XCTAssertTrue(fields?.translation.contains("A cat.") == true)
+        var sentenceAudio: Data?
+        if realClip != nil {
+            let clip = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: playback.delay, duration: playback.duration))
+            let selection = try XCTUnwrap(playback.audioChoices.first(where: \.selected)?.id)
+            let recording = await clip.record(movie: movie, root: library.root, selection: selection)
+            sentenceAudio = try XCTUnwrap(recording)
+        }
+        try await AnkiAudioTests.checkVideoCard(XCTUnwrap(fields), audio: sentenceAudio)
         XCTAssertEqual(playback.time, before, accuracy: 0.1)
         XCTAssertFalse(playback.intendsToPlay)
         playback.play()

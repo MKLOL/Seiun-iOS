@@ -733,7 +733,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(anki.fieldMappings, AnkiManager.audioFields)
             anki.selectDeck("Mining ig")
             XCTAssertEqual(anki.selectedNoteType, expanded.name)
-            XCTAssertTrue(anki.canAddNotes && anki.needsAudio && anki.needsSasayakiAudio)
+            XCTAssertTrue(anki.canAddNotes && anki.needsAudio && anki.needsSasayakiAudio && anki.needsVideoPicture)
             let content = ["expression": "星", "reading": "ほし", "furiganaPlain": "星[ほし]",
                            "audio": "\(server.base)/word?id=1", "matched": "星",
                            "glossaryFirst": "star", "glossary": "star, planet", "freqHarmonicRank": "91"]
@@ -766,6 +766,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertTrue(items.first { $0.name == "fldExpressionAudio" }?.value?.hasSuffix(".mp3") == true)
             XCTAssertTrue(items.first { $0.name == "fldSentenceAudio" }?.value?.hasSuffix(".m4a") == true)
             anki.selectModel(lapis.name)
+            XCTAssertTrue(anki.needsVideoPicture)
             XCTAssertEqual(anki.fieldMappings["ExpressionAudio"], "{audio}")
             XCTAssertEqual(anki.fieldMappings["SentenceAudio"], "{sasayaki-audio}")
             XCTAssertNil(anki.fieldMappings["WordTranslation"])
@@ -887,6 +888,161 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let history = AnkiMappingHistory.legacy(config)
         XCTAssertFalse(history.automatic)
         XCTAssertEqual(history.inactive, ["Lapis": ["SentenceAudio": "other"], "Extra": ["Front": "custom"]])
+    }
+
+    /// Hand the actual VLC frame and extracted sentence to both transports. Never open a user's Anki.
+    @MainActor static func checkVideoCard(_ video: VideoAnkiFields, audio supplied: Data?) async throws {
+        let audio: Data
+        if let supplied {
+            audio = supplied
+        } else {
+            // The offline fixture has a silent video track. Still exercise both sound fields.
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+            try recording.write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let clip = try XCTUnwrap(SentenceAudioClip(start: 0, end: 0.16))
+            let data = await clip.record(recording: file)
+            audio = try XCTUnwrap(data)
+        }
+        let saved = Settings()
+        defer { saved.restore(); LocalFileServer.shared.clearMedia() }
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let anki = AnkiManager.shared
+        anki.selectedDeck = "Mining ig"
+        let model = AnkiNoteType(name: "Mining ig · Lapis", fields: [
+            "Expression", "ExpressionAudio", "Sentence", "SentenceAudio", "Picture", "DefinitionPicture", "Glossary"
+        ])
+        anki.selectedNoteType = model.name
+        anki.availableNoteTypes = [model]
+        let defaults = AnkiFieldMapper.automaticMappings(model.name, fields: model.fields)
+        anki.fieldMappings = defaults
+        anki.useAnkiConnect = true
+        anki.ankiConnectConfig = AnkiConnectConfig(url: "\(server.base)/anki", timeout: 5, duplicateScope: .collection, forceSync: false)
+        anki.isAnkiConnectReachable = true
+        let content = ["expression": "猫", "matched": "猫", "audio": "\(server.base)/word?id=1"]
+        let context = MiningContext(sentence: video.sentence, documentTitle: "Example", coverURL: nil,
+                                    sasayakiAudioData: audio, video: video)
+        let picture = try XCTUnwrap(video.picture)
+        XCTAssertTrue(anki.needsVideoPicture)
+        let card = await anki.addNote(content: content, context: context)
+        XCTAssertTrue(card.added && !card.lacksAudio && !card.pictureFailed)
+        let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+        let fields = try XCTUnwrap(note["fields"] as? [String: String])
+        XCTAssertNil(fields["DefinitionPicture"])
+        let uploads = server.requests("storeMediaFile")
+        XCTAssertEqual(uploads.count, 3)
+        let expected = ["Picture": picture, "ExpressionAudio": Self.recording, "SentenceAudio": audio]
+        for (field, bytes) in expected {
+            let upload = try XCTUnwrap(uploads.first { $0["data"] as? String == bytes.base64EncodedString() })
+            let filename = try XCTUnwrap(upload["filename"] as? String)
+            XCTAssertEqual(fields[field], field == "Picture" ? "<img src=\"\(filename)\">" : "[sound:\(filename)]")
+        }
+        anki.useAnkiConnect = false
+        XCTAssertTrue(anki.needsVideoPicture)
+        var draft: URL?
+        let pending = await anki.addNote(content: content, context: context, openAnkiMobile: { draft = $0; return true })
+        XCTAssertEqual(pending.status, .pending)
+        XCTAssertFalse(pending.lacksAudio || pending.pictureFailed)
+        // A later draft must not replace the first frame or either sound before Anki fetches them.
+        var later = context
+        let newImage = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).jpegData(withCompressionQuality: 0.8) {
+            UIColor.orange.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        later.video = VideoAnkiFields(sentence: "次", tokens: [], translation: nil, picture: newImage)
+        let second = await anki.addNote(content: content, context: later, openAnkiMobile: { _ in true })
+        XCTAssertEqual(second.status, .pending)
+        let items = try XCTUnwrap(URLComponents(url: XCTUnwrap(draft), resolvingAgainstBaseURL: false)?.queryItems)
+        for (field, bytes) in expected {
+            let value = try XCTUnwrap(items.first { $0.name == "fld" + field }?.value)
+            let link = try XCTUnwrap(URL(string: value))
+            XCTAssertEqual(link.host, "localhost")
+            let (body, response) = try await URLSession.shared.data(from: link)
+            if field == "Picture" {
+                XCTAssertEqual(link.pathExtension, "jpg")
+                XCTAssertEqual(response.mimeType, "image/jpeg")
+                XCTAssertNotNil(UIImage(data: body))
+            } else {
+                XCTAssertTrue(response.mimeType?.hasPrefix("audio/") == true)
+                XCTAssertGreaterThan(try AVAudioPlayer(data: body).duration, 0)
+            }
+            XCTAssertEqual(body, bytes)
+        }
+        XCTAssertEqual(anki.fieldMappings, defaults)
+        print("Verified video JPEG, pronunciation and \(supplied == nil ? "fixture" : "original video") audio through both Anki transports")
+    }
+
+    @MainActor func testVideoFrameTemplatesAndFailedUploads() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki([:], server: server) {
+            let anki = AnkiManager.shared
+            let basic = AnkiNoteType(name: "Basic", fields: ["Front", "Back"])
+            let lapis = AnkiNoteType(name: "Lapis", fields: ["Expression", "Picture", "Sentence", "ExpressionAudio", "SentenceAudio"])
+            anki.availableNoteTypes = [basic, AnkiManager.audioNote, lapis]
+            let content = ["expression": "猫", "audio": "\(server.base)/word?id=1", "glossary": "cat"]
+            let video = VideoAnkiFields(sentence: "猫です", tokens: [], translation: nil, picture: Data("test frame".utf8))
+            var context = MiningContext(sentence: video.sentence, documentTitle: nil, coverURL: nil,
+                                        sasayakiAudioData: Self.recording, video: video)
+            for (model, destination) in [(basic, "Back"), (AnkiManager.audioNote, "Sentence"), (lapis, "Picture")] {
+                anki.selectedNoteType = model.name
+                let defaults = AnkiFieldMapper.automaticMappings(model.name, fields: model.fields)
+                anki.fieldMappings = defaults
+                XCTAssertTrue(anki.needsVideoPicture)
+                let card = await anki.addNote(content: content, context: context)
+                XCTAssertTrue(card.added && !card.lacksAudio)
+                let note = try XCTUnwrap(server.requests("addNote").last?["note"] as? [String: Any])
+                let fields = try XCTUnwrap(note["fields"] as? [String: String])
+                let output = try XCTUnwrap(fields[destination])
+                XCTAssertTrue(output.contains("<img src=\"seiun_frame_"))
+                if model == basic {
+                    XCTAssertTrue(output.contains("cat"))
+                    XCTAssertEqual(output.components(separatedBy: "[sound:").count, 3)
+                } else {
+                    XCTAssertTrue(fields["Sentence"]?.contains("猫です") == true)
+                }
+                XCTAssertEqual(anki.fieldMappings, defaults)
+            }
+            anki.fieldMappings = ["Expression": "{expression}", "Sentence": "{sentence}<br>{video-screenshot}"]
+            XCTAssertTrue(anki.needsVideoPicture)
+            XCTAssertFalse(anki.needsSeparatePictureField("Sentence"))
+            let custom = await anki.addNote(content: content, context: context)
+            XCTAssertTrue(custom.added)
+            let note = try XCTUnwrap(server.requests("addNote").last?["note"] as? [String: Any])
+            let fields = try XCTUnwrap(note["fields"] as? [String: String])
+            XCTAssertTrue(fields["Sentence"]?.hasPrefix("猫です<br><img src=") == true)
+            anki.useAnkiConnect = false
+            XCTAssertFalse(anki.needsVideoPicture)
+            XCTAssertTrue(anki.needsSeparatePictureField("Sentence"))
+            anki.fieldMappings = ["Expression": "{expression}", "Picture": " {video-screenshot} "]
+            XCTAssertTrue(anki.needsVideoPicture)
+            XCTAssertFalse(anki.needsSeparatePictureField("Picture"))
+            let draft = try XCTUnwrap(anki.ankiMobileURL(content: content, context: context,
+                                                        deck: "Japanese", noteType: lapis.name))
+            let fieldsForMobile = try XCTUnwrap(URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertTrue(fieldsForMobile.first(where: { $0.name == "fldPicture" })?.value?.hasSuffix(".jpg") == true)
+            LocalFileServer.shared.clearMedia()
+            context.video = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: nil)
+            let failed = await anki.addNote(content: content, context: context, openAnkiMobile: { _ in
+                XCTFail("Missing picture must be retryable before a draft is opened")
+                return false
+            })
+            XCTAssertTrue(failed.pictureFailed)
+            anki.fieldMappings["Picture"] = nil
+            XCTAssertFalse(anki.needsVideoPicture)
+            let textOnly = await anki.addNote(content: content, context: context, openAnkiMobile: { _ in true })
+            XCTAssertEqual(textOnly.status, .pending)
+        }
+        let full = try await StandIn.start(.ankiRefusesMedia)
+        defer { full.stop() }
+        try await withAnki(["Expression": "{expression}", "Picture": "{book-cover}"], server: full) {
+            let video = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: Data("test frame".utf8))
+            let card = await AnkiManager.shared.addNote(content: ["expression": "猫"],
+                context: MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil, video: video))
+            XCTAssertTrue(card.pictureFailed && !card.added)
+            XCTAssertTrue(full.requests("addNote").isEmpty)
+        }
     }
 
     // MARK: - Anki settings

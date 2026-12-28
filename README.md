@@ -128,6 +128,18 @@ Two more features are optional in Settings.
   statistics and settings stay the same on all your devices, including Android. You can also upload
   videos, back up recordings and, if the library offers them, listen to podcast lessons.
 
+## Video screenshots on Anki cards
+
+When you add a word from a video, Seiun captures the paused frame with your video crop.
+Player controls, the dictionary and Seiun subtitles stay out of the image. Lapis uses
+**Picture** by default. The existing `{book-cover}` mapping uses a frame for videos
+and a cover for books. Use `{video-screenshot}` for a video-only field.
+
+AnkiMobile needs a separate field for the image. In **Settings → Anki**, choose a note
+type with an image field on the back. AnkiConnect can also place a screenshot alongside
+text, and does this automatically for the standard Basic and Seiun Audio mappings.
+If Seiun cannot attach a requested frame, tap **+** to retry while the video is paused.
+
 ## Card audio
 
 Tap **♪** to hear a word. Seiun uses recordings from **Settings → Advanced → Audio** first.
