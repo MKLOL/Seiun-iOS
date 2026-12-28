@@ -126,6 +126,38 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         XCTAssertEqual(browser.selections.count, 1, "A timestamp starts playback without selecting its digits.")
     }
 
+    @MainActor func testLateFuriganaWaitsForTheCurrentLookupAndIgnoresAnOlderMiss() async throws {
+        let browser = try TranscriptTestBrowser()
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true'")
+        // Replay the real document load, with the furigana response arriving during a tap.
+        try await assertJavaScript(web, """
+            (() => {
+                const transcript = window.hoshiTranscript;
+                transcript.setDocument(transcript.lines);
+                const p = document.getElementById('podcast-text-0');
+                const node = p.firstChild;
+                const range = document.createRange();
+                range.setStart(node, 0); range.setEnd(node, 1);
+                const box = range.getBoundingClientRect();
+                transcript.selectAt(box.left + box.width / 2, box.top + box.height / 2);
+                const id = window.hoshiSelection.selection?.id;
+                if (id == null) return false;
+                transcript.setReadings([[{start: 0, length: 1, reading: 'たと'}], [], []]);
+                transcript.clearSelection(id - 1);
+                return window.hoshiSelection.selection?.id === id && p.firstChild === node &&
+                    !document.documentElement.dataset.readingsReady;
+            })()
+            """, "A late response must leave the tapped text and the pending dictionary match intact.")
+        try await browser.waitUntil { browser.selections.count == 1 }
+        try await browser.waitFor("CSS.highlights.get('hoshi-selection')?.size > 0")
+        _ = try await web.evaluateJavaScript("window.hoshiTranscript.clearSelection(window.hoshiSelection.selection.id)")
+        try await browser.waitFor("document.querySelector('#podcast-text-0 rt')?.textContent === 'たと'")
+        try await assertJavaScript(web, "!window.hoshiSelection.selection && !window.hoshiTranscript.pendingReadings",
+                                   "Closing the card releases the deferred readings exactly once.")
+    }
+
     @MainActor func testATranscriptOpensAtItsTop() async throws {
         // Whether the font or the readings are ready first differs from one opening to the next.
         for _ in 0..<8 {

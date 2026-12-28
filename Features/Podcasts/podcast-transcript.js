@@ -8,6 +8,7 @@ window.hoshiTranscript = {
     setDocument(lines, anchor = null) {
         this.layoutRevision++;
         this._lastAnchor = this._reloadAnchor = anchor;
+        this.pendingReadings = null;
         this.clearSelection();
         this.lines = lines;
         delete document.documentElement.dataset.readingsReady;
@@ -45,12 +46,17 @@ window.hoshiTranscript = {
     },
 
     setReadings(readingsByLine) {
+        // A lookup can start before a long recording finishes generating furigana.
+        // Keep its text nodes and anchor in place until the reader closes the card.
+        if (window.hoshiSelection.selection) {
+            this.pendingReadings = readingsByLine;
+            return;
+        }
         // Reflow must not jump a reader who has scrolled away from the playing line.
         this.layoutRevision++;
         // A plain-text page may be too short for the original offset until ruby is laid out.
         const anchor = this._reloadAnchor ?? this.visibleAnchor();
         this._reloadAnchor = null;
-        this.clearSelection();
         readingsByLine.forEach((annotations, index) => {
             const paragraph = document.getElementById('podcast-text-' + index);
             const original = this.lines[index]?.text;
@@ -149,8 +155,13 @@ window.hoshiTranscript = {
             webkit.messageHandlers.podcastOutside.postMessage(null);
         }
     },
-    clearSelection() {
-        window.hoshiSelection.clearSelection();
+    clearSelection(selectionId) {
+        window.hoshiSelection.clearSelection(selectionId);
+        if (!window.hoshiSelection.selection && this.pendingReadings) {
+            const readings = this.pendingReadings;
+            this.pendingReadings = null;
+            this.setReadings(readings);
+        }
     },
     _lastWidth: 0,
     _lastHeight: 0,

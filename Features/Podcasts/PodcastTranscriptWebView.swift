@@ -104,6 +104,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
         /// skeleton again and let `update()` resend the document, style and playback state.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             cancel()
+            parent.onTapOutside()
             ready = false; needsDocument = true; style = ""; styleInputs = nil; stateSignature = ""
             let visible = LostPageRecovery.isVisible(webView), reload = recovery.shouldReload(visible: visible)
             DiagnosticsCollector.shared.pageProcessEnded("Podcast transcript", visible: visible, reloaded: reload)
@@ -165,9 +166,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                     } onCancel: { work.cancel() }
                     guard let self, !Task.isCancelled, documentEpoch == self.epoch, let result else { return }
                     let readings = result.map { $0.map { ["start": $0.start, "length": $0.length, "reading": $0.reading] as [String: Any] } }
-                    // DOM replacement invalidates any base ranges selected while readings were loading.
-                    self.clearSelection()
-                    self.parent.onTapOutside()
+                    // The page defers text replacement while a lookup owns a DOM range.
                     self.webView?.callAsyncJavaScript("window.hoshiTranscript.setReadings(readings)", arguments: ["readings": readings], in: nil, in: .page) { _ in }
                 }
             }
@@ -291,6 +290,7 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                 parent.onTapOutside()
             } else if message.name == "textSelected",
                       let body = message.body as? [String: Any],
+                      let selectionID = body["selectionId"] as? Int,
                       let paragraph = body["paragraphId"] as? String, paragraph.hasPrefix("podcast-text-"),
                       let index = Int(paragraph.dropFirst("podcast-text-".count)),
                       parent.transcript.lines.indices.contains(index),
@@ -308,7 +308,9 @@ struct PodcastTranscriptWebView: UIViewRepresentable {
                     let matched = await self.parent.onSelect(index, selection)
                     guard !Task.isCancelled, request == self.selectionEpoch else { return }
                     if let matched {
-                        _ = try? await webView.evaluateJavaScript("window.hoshiSelection.highlightSelection(\(matched))")
+                        _ = try? await webView.evaluateJavaScript("window.hoshiSelection.highlightSelection(\(matched), \(selectionID))")
+                    } else {
+                        _ = try? await webView.evaluateJavaScript("window.hoshiTranscript.clearSelection(\(selectionID))")
                     }
                 }
             }
