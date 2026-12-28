@@ -214,7 +214,7 @@ class LastTenRegressionTests(unittest.TestCase):
         view = read("Features/Reader/ReaderView/ReaderView.swift")
         model = read("Features/Reader/ReaderView/ReaderViewModel.swift")
 
-        self.assertIn(".onChange(of: userConfig.readerShowSentenceTranslations && AiChatSettingsStore.shared.canTranslate)", view)
+        self.assertIn(".onChange(of: userConfig.readerShowSentenceTranslations)", view)
         self.assertIn("viewModel.setSentenceTranslationsEnabled(enabled)", view)
         toggle = method_body(model, "func setSentenceTranslationsEnabled")
         self.assertIn("preloadSentenceTranslationsAndReloadIfNeeded()", toggle)
@@ -630,6 +630,7 @@ assertEqual(
 
             function run(frameWidth, offsetLeft, boxWidth, boxHeight, offsetTop, frameHeight = 300, topInset = 0, textOverflow = 0) {{
               const actions = {{
+                toggleAttribute: () => false,
                 offsetWidth: 56,
                 offsetHeight: 26,
                 style: {{}},
@@ -704,6 +705,7 @@ assertEqual(
                 }}),
               }};
               const box = {{
+                hasAttribute: () => false,
                 clientWidth: boxWidth,
                 clientHeight: boxHeight,
                 offsetLeft,
@@ -1057,8 +1059,8 @@ assertEqual(
         self.assertIn("showCopyButton: !canTranslate || userConfig.mangaShowCopyButton", view_model)
         self.assertIn("showCopyButton: config.showCopyButton", cache)
         self.assertIn("let translate = showActionButtons && showTranslationButton && !welcomeManga", html)
-        self.assertIn("let actionButtons = (showTranslationButton || showCopyButton || lesson) ? actionButtonsHtml(", html)
-        self.assertIn("showTranslation: showTranslationButton, showCopy: showCopyButton, lesson: lesson", html)
+        self.assertIn("let actionButtons = (showStar || showCopyButton || lesson) ? actionButtonsHtml(", html)
+        self.assertIn("showTranslation: showStar, showCopy: showCopyButton, lesson: lesson", html)
         self.assertIn("\\(actionButtons)", html)
 
     def test_docs_do_not_reference_removed_eink_mode(self):

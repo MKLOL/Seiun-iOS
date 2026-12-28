@@ -981,6 +981,7 @@ struct HttpSyncReconciler {
             lastAccess: old.lastAccess, contentType: .mokuro, importedAt: old.importedAt, syncId: id)
         try BookStorage.save(metadata, inside: root, as: FileNames.metadata)
         try FileManager.default.moveItem(at: root, to: installed)
+        PretranslationStore.invalidate(root: installed)
         return installed
     }
 

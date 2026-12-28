@@ -413,6 +413,8 @@ final class MangaReaderViewModel {
             selectionScript: Self.selectionScript,
             showCopyButton: !canTranslate || userConfig.mangaShowCopyButton,
             showTranslationButton: canTranslate,
+            pretranslationFolder: isWelcomeManga ? nil : metadata.folder,
+            hideCopyForSavedTranslation: userConfig.mangaHideCopyForSavedTranslation,
             enlargeSmallText: userConfig.mangaEnlargeSmallText,
             textEnlargementAmount: userConfig.mangaTextEnlargement.amount,
             smallTextThreshold: userConfig.mangaTextEnlargement.threshold,

@@ -307,6 +307,82 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Go to page"].exists)
     }
 
+    func testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(pretranslated: true)
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
+        let copy = app.buttons["Copy bubble text"].firstMatch
+        let english = app.buttons["Show translation"].firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        bubble.tap()
+        XCTAssertTrue(english.waitForExistence(timeout: 4))
+        XCTAssertFalse(copy.exists)
+        english.tap()
+        XCTAssertTrue(app.staticTexts["Pre-translated"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Get a fresh translation"].exists)
+        dismissAiPopup(app)
+        let other = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "二回目")).firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3)).tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 4))
+        XCTAssertFalse(english.exists)
+        copy.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["manga-copy-confirmation"].firstMatch.waitForExistence(timeout: 1))
+    }
+
+    func testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(pretranslated: true)
+        app.buttons["manga-options-menu"].tap()
+        app.buttons["Manga"].tap()
+        let toggle = app.switches["manga-hide-copy-for-saved-translation"].firstMatch
+        for _ in 0..<3 {
+            if toggle.exists && toggle.isHittable { break }
+            app.collectionViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(toggle.isHittable)
+        if toggle.value as? String != "0" {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.buttons["Done"].tap()
+        let translated = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
+        let copy = app.buttons["Copy bubble text"].firstMatch
+        let english = app.buttons["Show translation"].firstMatch
+        let live = app.buttons["Ask about this bubble"].firstMatch
+        XCTAssertTrue(translated.waitForExistence(timeout: 5))
+        translated.tap()
+        XCTAssertTrue(english.waitForExistence(timeout: 5))
+        XCTAssertTrue(copy.isHittable)
+        XCTAssertTrue(english.isHittable)
+        XCTAssertFalse(english.frame.intersects(copy.frame))
+        XCTAssertFalse(live.exists)
+
+        // Hit the actual WebKit controls, then verify which action reached the reader.
+        copy.tap()
+        let copied = app.descendants(matching: .any)["manga-copy-probe"].firstMatch
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "日本語のテキスト"), object: copied)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+        XCTAssertTrue(english.waitForNonExistence(timeout: 3))
+        translated.tap()
+        XCTAssertTrue(english.waitForExistence(timeout: 3))
+        english.tap()
+        XCTAssertTrue(app.staticTexts["Pre-translated"].firstMatch.waitForExistence(timeout: 5))
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Japanese text")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Get a fresh translation"].exists)
+        dismissAiPopup(app)
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 3))
+
+        // A partial sync must not offer the previous bubble’s translation on a cache miss.
+        let untranslated = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "二回目")).firstMatch
+        XCTAssertTrue(untranslated.waitForExistence(timeout: 3))
+        untranslated.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3)).tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 3))
+        XCTAssertFalse(english.exists)
+        XCTAssertFalse(live.exists)
+    }
+
     func testScreenshotCropClearsRevealedOCRBeforeSelecting() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture(aiStub: true)
@@ -1214,7 +1290,7 @@ final class ZoomPopupUITests: XCTestCase {
         add(attachment)
     }
 
-    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false) throws -> XCUIApplication {
+    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false, pretranslated: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchArguments += ["-mangaShowCopyButton", showCopy ? "YES" : "NO"]
@@ -1225,6 +1301,10 @@ final class ZoomPopupUITests: XCTestCase {
         if textSizePreview { app.launchEnvironment["HOSHI_UI_TESTING_TEXT_SIZE"] = "1" }
         if lookupFixture { app.launchEnvironment["HOSHI_UI_TESTING_MANGA_LOOKUP"] = "1" }
         if delayDogLookup { app.launchEnvironment["HOSHI_UI_TESTING_DELAY_DOG_LOOKUP"] = "1" }
+        if pretranslated {
+            app.launchEnvironment["HOSHI_UI_TESTING_MANGA_PRETRANSLATIONS"] = "1"
+            app.launchArguments += ["-aiChat.consentedProviders.v1", "()", "-mangaShowActionButtons", "YES"]
+        }
         if aiStub {
             app.launchEnvironment["HOSHI_UI_TESTING_AI_STUB"] = "1"
         }

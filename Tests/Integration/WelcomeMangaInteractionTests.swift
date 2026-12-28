@@ -304,7 +304,7 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
                 await handle(selection, highlight)
             },
             onTapOutside: { [weak self] in self?.artworkTaps += 1 },
-            onAskAi: { [weak self] text, block in
+            onAskAi: { [weak self] text, block, _ in
                 guard let handle = self?.onTranslation else { return XCTFail("Unexpected translation") }
                 handle(text, block)
             },

@@ -107,15 +107,31 @@ final class MangaAiController {
     ///   from a novel's translate button rather than a manga bubble. It selects which offline cache
     ///   is consulted before the reader requests a translation from the configured provider.
     func ask(bubbleText: String, blockId: String? = nil, sentenceId: String? = nil,
-             book: BookMetadata, forceLive: Bool = false) {
+             book: BookMetadata, forceLive: Bool = false, offlineOnly: Bool = false) {
         let trimmed = bubbleText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, mayRequestTranslation else { return }
+        guard !trimmed.isEmpty else { return }
+        // Saved replies belong to the book. Only live requests, including retries and
+        // reattaching to the live request registry, require a provider and consent.
+        if !forceLive, !settings.canTranslate,
+           serveOfflinePretranslation(bubbleText: trimmed, blockId: blockId, sentenceId: sentenceId, book: book) {
+            askLiveRequest = nil
+            lastRequest = nil
+            return
+        }
+        guard mayRequestTranslation else { return }
         lastRequest = { [weak self] in
             self?.ask(bubbleText: trimmed, blockId: blockId, sentenceId: sentenceId, book: book, forceLive: forceLive)
         }
         // Lets the popup offer "Ask ChatGPT" on a cached reply.
         askLiveRequest = { [weak self] in
             self?.ask(bubbleText: trimmed, blockId: blockId, sentenceId: sentenceId, book: book, forceLive: true)
+        }
+
+        if offlineOnly {
+            // A sync may have replaced the file between rendering EN and tapping it.
+            // Never let a stale offline button silently send a paid request.
+            _ = serveOfflinePretranslation(bubbleText: trimmed, blockId: blockId, sentenceId: sentenceId, book: book)
+            return
         }
 
         if !isWorker, let existing = AiChatRequests.shared.reusable(

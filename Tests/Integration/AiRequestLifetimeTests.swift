@@ -147,6 +147,44 @@ nonisolated final class AiRequestLifetimeTests: XCTestCase {
         XCTAssertFalse(settings.permitsRequests(to: provider))
     }
 
+    @MainActor func testSavedMangaWithoutPermissionNeverSendsARequestOrWritesHistory() async throws {
+        let (settings, book, root) = try translationFixture()
+        let provider = settings.currentProvider
+        settings.setSharingAllowed(false, for: provider)
+        let folder = try XCTUnwrap(book.folder)
+        let file = root.appendingPathComponent(FileNames.pretranslations)
+        let hash = PretranslationStore.textHash("猫だ")
+        let blob = #"{"version":1,"entries":{"p0b0":{"text":"猫だ","hash":"\#(hash)","translation":"A cat.","explanation":"Saved."}}}"#
+        try Data(blob.utf8).write(to: file, options: .atomic)
+        PretranslationStore.invalidate(root: root)
+        defer { PretranslationStore.invalidate(root: root) }
+        var sent = 0
+        let controller = MangaAiController(settings: settings) { _, _, _, _, _ in
+            sent += 1
+            XCTFail("A saved bubble should never need the API")
+            return ""
+        }
+        controller.onEntryPersisted = { _, _ in XCTFail("Saved content is not a live conversation") }
+        for id in ["p0b0", "p1b9"] {
+            controller.ask(bubbleText: "猫だ", blockId: id, book: book, offlineOnly: true)
+            guard case .result(let reply) = controller.state else { return XCTFail("Missing saved translation") }
+            XCTAssertTrue(controller.isShowingPretranslation)
+            XCTAssertTrue(reply.response.contains("A cat."))
+            controller.askLive()
+            controller.dismiss()
+        }
+        controller.ask(bubbleText: "犬だ", blockId: "p0b0", book: book)
+        XCTAssertFalse(controller.isPresented)
+        XCTAssertTrue(AiChatHistoryStore.shared.load(folder: folder).entries.isEmpty)
+        settings.setSharingAllowed(true, for: provider)
+        try FileManager.default.removeItem(at: file)
+        PretranslationStore.invalidate(root: root)
+        controller.ask(bubbleText: "猫だ", blockId: "p0b0", book: book, offlineOnly: true)
+        XCTAssertFalse(controller.isPresented, "A stale EN control must not start a live translation")
+        await Task.yield()
+        XCTAssertEqual(sent, 0)
+    }
+
     /// "Get a fresh translation" replaces a cached reply on screen. When the network fails, showing
     /// that reply again would pass it off as the fresh one.
     @MainActor func testFreshTranslationReportsANetworkFailureInsteadOfTheCachedReply() async throws {

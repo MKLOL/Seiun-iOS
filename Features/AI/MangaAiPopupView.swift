@@ -196,7 +196,7 @@ struct MangaAiPopupView: View {
             entryView(entry)
             // A pre-translated reply is instant and free, so it is what a tap shows. Offer the
             // live model for the times it isn't enough.
-            if controller.isShowingPretranslation {
+            if controller.isShowingPretranslation && settings.canTranslate {
                 Button {
                     controller.askLive()
                 } label: {

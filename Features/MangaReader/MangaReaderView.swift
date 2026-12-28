@@ -53,6 +53,7 @@ struct MangaReaderView: View {
     @State private var uiTestCropProbe = "none"
     @State private var uiTestActionProbe = "actions=pending"
     @State private var uiTestCopyProbe = "copy=none"
+    @State private var copyConfirmation: UUID?
     @State private var initialRenderPage: Int?
     @State private var initialRenderSize: CGSize = .zero
 
@@ -180,6 +181,23 @@ struct MangaReaderView: View {
         .overlay(alignment: .bottom) {
             if !screenshotCropMode { bottomBar }
         }
+        .overlay(alignment: .bottom) {
+            if let confirmation = copyConfirmation {
+                Label("Copied", systemImage: "checkmark")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.thickMaterial, in: Capsule())
+                    .padding(.bottom, 54)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("manga-copy-confirmation")
+                    .task(id: confirmation) {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        guard !Task.isCancelled, confirmation == copyConfirmation else { return }
+                        copyConfirmation = nil
+                    }
+            }
+        }
         .overlay {
             if showGoToPageDialog {
                 goToPageDialog
@@ -245,7 +263,7 @@ struct MangaReaderView: View {
             MangaStatisticsView(model: model, userConfig: userConfig)
         }
         .overlay {
-            if AiChatSettingsStore.shared.showsReaderTranslationControls && aiController.isPresented {
+            if aiController.isPresented {
                 MangaAiPopupView(
                     controller: aiController,
                     book: metadata,
@@ -472,7 +490,7 @@ struct MangaReaderView: View {
                         withAnimation(.default.speed(2)) { focusMode = false }
                     }
                 },
-                onAskAi: { text, blockId in
+                onAskAi: { text, blockId, offline in
                     // Reuse the bubble action bridge, but never send tutorial text to a provider.
                     if model.isWelcomeManga {
                         guard blockId == WelcomeManga.translationBlock,
@@ -481,10 +499,11 @@ struct MangaReaderView: View {
                         showTutorialTranslation = true
                         return
                     }
-                    guard AiChatSettingsStore.shared.showsReaderTranslationControls else { return }
                     model.closePopups()
                     model.usage?.record(.translated, text: text, page: model.pageIndex + 1)
-                    if let onAskAi {
+                    if offline {
+                        aiController.ask(bubbleText: text, blockId: blockId, book: metadata, offlineOnly: true)
+                    } else if let onAskAi {
                         onAskAi(text)
                     } else if uiTestingAiStubEnabled {
 #if DEBUG
@@ -500,6 +519,8 @@ struct MangaReaderView: View {
                     model.closePopups()
                     model.usage?.record(.copied, text: text, page: model.pageIndex + 1)
                     UIPasteboard.general.string = text
+                    copyConfirmation = UUID()
+                    UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
                     if uiTestingEnabled {
                         uiTestCopyProbe = "copy=\(text)"
                     }
@@ -574,6 +595,14 @@ struct MangaReaderView: View {
         .onChange(of: AiChatSettingsStore.shared.showsReaderTranslationControls) { _, available in
             if !available { aiController.dismiss(); screenshotCropMode = false }
             model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+        }
+        .onChange(of: userConfig.mangaHideCopyForSavedTranslation) { _, _ in
+            model.closePopups()
+            model.renderCurrentPage(controller: controller, screenSize: lastSize, userConfig: userConfig, preserveViewport: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PretranslationStore.didChange)) { note in
+            guard let folder = note.object as? String, folder == metadata.folder else { return }
+            model.renderCurrentPage(controller: controller, screenSize: lastSize, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: userConfig.mangaShowCopyButton) { _, _ in
             model.closePopups()

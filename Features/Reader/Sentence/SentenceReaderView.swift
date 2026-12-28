@@ -110,6 +110,10 @@ struct SentenceReaderView: View {
         }
     }
 
+    private var showsTranslations: Bool {
+        translations != nil && userConfig.readerShowSentenceTranslations
+    }
+
     private func header(_ sentenceBook: SentenceBook) -> some View {
         HStack(spacing: 12) {
             Button { dismiss() } label: {
@@ -135,7 +139,7 @@ struct SentenceReaderView: View {
                     .font(.caption.monospacedDigit())
                     .opacity(0.7)
             }
-            if AiChatSettingsStore.shared.canTranslate {
+            if showsTranslations {
                 Menu {
                     Button { paneLayout = "stacked"; dismissPopups() } label: {
                         Label("Above and below", systemImage: paneLayout == "stacked" ? "checkmark" : "rectangle.split.1x2")
@@ -161,7 +165,7 @@ struct SentenceReaderView: View {
     /// Each pane scrolls independently, leaving long Japanese text and translation tables reachable.
     private func sentencePanes(_ sentenceBook: SentenceBook) -> some View {
         GeometryReader { geometry in
-            if !AiChatSettingsStore.shared.canTranslate {
+            if !showsTranslations {
                 sentenceArea(sentenceBook)
             } else if translationExpanded && paneLayout == "side-by-side" {
                 HStack(spacing: 0) {

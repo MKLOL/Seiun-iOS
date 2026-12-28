@@ -260,6 +260,9 @@ class UserConfig {
     var mangaShowCopyButton: Bool {
         didSet { UserDefaults.standard.set(mangaShowCopyButton, forKey: "mangaShowCopyButton"); ReaderPreferencesStore.shared.localDidChange(self) }
     }
+    var mangaHideCopyForSavedTranslation: Bool {
+        didSet { UserDefaults.standard.set(mangaHideCopyForSavedTranslation, forKey: "mangaHideCopyForSavedTranslation") }
+    }
     var mangaShowActionButtons: Bool {
         didSet { UserDefaults.standard.set(mangaShowActionButtons, forKey: "mangaShowActionButtons") }
     }
@@ -439,6 +442,7 @@ class UserConfig {
             .flatMap { try? JSONDecoder().decode(MangaTextEnlargement.self, from: $0) }?.normalized
             ?? MangaTextEnlargement(enabled: defaults.object(forKey: "mangaEnlargeSmallText") as? Bool ?? true)
         self.mangaShowCopyButton = defaults.bool(forKey: "mangaShowCopyButton")
+        self.mangaHideCopyForSavedTranslation = defaults.object(forKey: "mangaHideCopyForSavedTranslation") as? Bool ?? true
         self.mangaShowActionButtons = defaults.object(forKey: "mangaShowActionButtons") as? Bool ?? true
 
         self.dictionaryCard = defaults.data(forKey: "dictionaryCardStyle").flatMap { try? JSONDecoder().decode(PopupCardStyle.self, from: $0) }?.normalized ?? .init()

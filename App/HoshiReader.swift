@@ -50,6 +50,10 @@ struct SeiunApp: App {
         let fixtures = HoshiAutomation.fixtureEnvironment
         if fixtures["HOSHI_UI_TESTING_ZOOM"] == "1" {
             HttpSyncSettingsStore.shared.token = ""
+            if fixtures["HOSHI_UI_TESTING_MANGA_PRETRANSLATIONS"] == "1" {
+                // Reset just the synthetic reader before testing the switch in both states.
+                userConfig.mangaHideCopyForSavedTranslation = true
+            }
             do { try ZoomUITestFixture.seed(lookup: fixtures["HOSHI_UI_TESTING_MANGA_LOOKUP"] == "1") }
             catch { assertionFailure("Could not prepare the zoom fixture: \(error)") }
         }
@@ -376,6 +380,17 @@ class WebViewPreloader {
                                     contentType: .mokuro, syncId: "ui_zoom_fixture_\(UUID().uuidString)")
         try BookStorage.save(metadata, inside: root, as: FileNames.metadata)
         try BookStorage.save(Bookmark(chapterIndex: 0, progress: 0, characterCount: 0), inside: root, as: FileNames.bookmark)
+        if ProcessInfo.processInfo.environment["HOSHI_UI_TESTING_MANGA_PRETRANSLATIONS"] == "1",
+           let syncId = metadata.syncId {
+            // Same sidecar as Book Sync. Only the first bubble has an offline entry.
+            let text = "日本語のテキスト"
+            let entry = ["text": text, "hash": PretranslationStore.textHash(text),
+                         "translation": "Japanese text", "explanation": "The particle の links the nouns."]
+            let blob: [String: Any] = ["version": 1, "syncId": syncId, "model": "fixture",
+                                       "entries": ["p0b0": entry]]
+            try JSONSerialization.data(withJSONObject: blob)
+                .write(to: root.appendingPathComponent(FileNames.pretranslations), options: .atomic)
+        }
         if ProcessInfo.processInfo.environment["HOSHI_UI_TESTING_STRESS_HISTORY"] == "1" {
             // Keep this opt-in fixture inside the disposable test book. Its 40 full-size
             // pages exercise thumbnail loading and the last row tests an invalid date.

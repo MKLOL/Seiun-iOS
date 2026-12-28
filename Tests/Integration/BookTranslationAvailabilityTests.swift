@@ -31,6 +31,42 @@ nonisolated final class BookTranslationAvailabilityTests: XCTestCase {
         try FileManager.default.removeItem(at: file)
         XCTAssertFalse(cache.hasTranslations(root: root, syncId: "novel"))
     }
+
+    @MainActor func testSavedEPUBTranslationWorksInBothReadingModesWithoutProviderAccess() throws {
+        let folder = UUID().uuidString
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            EpubTranslationStore.invalidate(root: root)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try epub(syncId: folder).write(to: root.appendingPathComponent(FileNames.sentenceTranslations))
+        let book = BookMetadata(title: "Offline fixture", cover: nil, folder: folder, lastAccess: .now,
+                                contentType: .epub, syncId: folder)
+        let store = EpubTranslationStore.shared
+        XCTAssertTrue(store.preload(folder: folder, expectedSyncId: folder, spineCount: 1))
+        let anchor = try XCTUnwrap(store.anchors(folder: folder, expectedSyncId: folder, spineCount: 1, spine: 0).first)
+        let source = SentenceTranslationSource(folder: folder, syncId: folder, spineCount: 1)
+        let sentence = ReaderSentence(spine: 0, start: 0, length: 5, text: "こんにちは", paragraph: 0)
+        let saved = try XCTUnwrap(source.translation(for: sentence))
+        XCTAssertEqual(saved.translation, "Hello")
+        XCTAssertNil(source.translation(for: ReaderSentence(spine: 0, start: 0, length: 5, text: "こんばんは", paragraph: 0)))
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: folder))
+        defer { defaults.removePersistentDomain(forName: folder) }
+        let settings = AiChatSettingsStore(defaults: defaults)
+        XCTAssertFalse(settings.canTranslate)
+        let controller = MangaAiController(settings: settings, isWorker: true) { _, _, _, _, _ in
+            XCTFail("Opening a saved sentence must never contact a provider")
+            throw URLError(.notConnectedToInternet)
+        }
+        defer { controller.dismiss() }
+        controller.ask(bubbleText: sentence.text, sentenceId: anchor.id, book: book)
+        guard case let .result(entry) = controller.state else { return XCTFail("Missing offline sentence reply") }
+        XCTAssertTrue(controller.isShowingPretranslation)
+        XCTAssertEqual(entry.response, saved.markdownResponse)
+    }
+
     func testMangaAndShelfCollectionRequireUsableMatchingTranslations() throws {
         let root = try root(), id = UUID(), file = root.appendingPathComponent("pretranslations.json")
         try Data("{}".utf8).write(to: root.appendingPathComponent("mokuro.json"))

@@ -83,7 +83,7 @@ class ReaderLoaderViewModel {
         readerModel = ReaderViewModel(book: book, document: doc, rootURL: root,
             enableStatistics: userConfig.enableStatistics,
             autostartStatistics: userConfig.statisticsAutostartMode == .on,
-            showSentenceTranslations: userConfig.readerShowSentenceTranslations && AiChatSettingsStore.shared.canTranslate,
+            showSentenceTranslations: userConfig.readerShowSentenceTranslations,
             statisticsAutostartMode: userConfig.statisticsAutostartMode, usageLog: usageLog)
         self.document = doc
     }

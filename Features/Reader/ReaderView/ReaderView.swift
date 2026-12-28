@@ -650,9 +650,8 @@ struct ReaderView: View {
             }
         }
         .overlay {
-            // Same popup the manga reader uses — a cached sentence reply is the same shape as a
-            // cached bubble reply, including the "Get a fresh translation" escape hatch.
-            if AiChatSettingsStore.shared.canTranslate && aiController.isPresented {
+            // Saved sentence translations remain readable without a live translation provider.
+            if aiController.isPresented && (aiController.isShowingPretranslation || AiChatSettingsStore.shared.canTranslate) {
                 MangaAiPopupView(
                     controller: aiController,
                     book: viewModel.book,
@@ -745,7 +744,7 @@ struct ReaderView: View {
         .onChange(of: sasayakiTextColor) { _, _ in updateSasayakiColors() }
         .onChange(of: sasayakiBackgroundColor) { _, _ in updateSasayakiColors() }
         .onChange(of: userConfig.sasayakiAutoScroll) { _, _ in viewModel.sasayakiPlayer.updateIdleTimerDisabled() }
-        .onChange(of: userConfig.readerShowSentenceTranslations && AiChatSettingsStore.shared.canTranslate) { _, enabled in
+        .onChange(of: userConfig.readerShowSentenceTranslations) { _, enabled in
             viewModel.setSentenceTranslationsEnabled(enabled)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in

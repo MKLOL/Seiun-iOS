@@ -158,6 +158,8 @@ class ReleaseGateTests(unittest.TestCase):
         without_translation = success
         success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTranslationAndLookupFollowTheCurrentSubtitle]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testSameCueSeeksCancelDictionaryResumeIntent]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault]' passed"
+        success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit]' passed"
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testMangaLinkImportRejectsUntrustedURLBeforeDownloading]' passed"

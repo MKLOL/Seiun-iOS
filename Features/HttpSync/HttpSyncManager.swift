@@ -339,7 +339,7 @@ final class HttpSyncManager {
             revealedPositions += revealed.moved
             return revealed.errors
         })
-        libraryChanged = libraryChanged || result.localLibraryChanged || result.downloadedBookmarks > 0
+        libraryChanged = libraryChanged || result.localLibraryChanged || result.downloadedBookmarks > 0 || result.downloadedPretranslations > 0
         result.downloadedBookmarks += revealedPositions
         result.uploadedAppSettings = appSettingsOutcome.uploaded
         result.downloadedAppSettings = appSettingsOutcome.downloaded

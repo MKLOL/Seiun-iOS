@@ -12,7 +12,7 @@ class MangaUsageBridgeTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         source = (root / "Features/MangaReader/MangaPageHtml.swift").read_text()
         handler = re.search(
-            r"handleTap: (function\(x, y, maxLength\) \{.*?\n        \})\n      \};",
+            r"handleTap: (function\(x, y, maxLength, target\) \{.*?\n        \})\n      \};",
             source, re.S,
         ).group(1)
         script = r"""

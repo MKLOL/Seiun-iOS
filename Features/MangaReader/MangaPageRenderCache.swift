@@ -24,6 +24,8 @@ nonisolated struct MangaPageRenderConfig: Hashable, Sendable {
     let selectionScript: String
     var showCopyButton: Bool = false
     var showTranslationButton: Bool = true
+    var pretranslationFolder: String? = nil
+    var hideCopyForSavedTranslation = true
     var enlargeSmallText: Bool = true
     var textEnlargementAmount = MangaTextEnlargement.defaults.amount
     var smallTextThreshold = MangaTextEnlargement.defaults.threshold
@@ -44,6 +46,7 @@ actor MangaPageRenderCache {
         let pageIndex: Int
         let leftPageIndex: Int?
         let config: MangaPageRenderConfig
+        let translationRevision: UInt64
         let imageURLs: [String]
     }
 
@@ -65,11 +68,27 @@ actor MangaPageRenderCache {
                 imageSources[imagePage.imagePath] = source.url
             }
         }
+        let store = PretranslationStore.shared
+        let folder = config.showActionButtons && !config.welcomeManga ? config.pretranslationFolder : nil
         let key = Key(pageIndex: page.index, leftPageIndex: leftPage?.index, config: config,
+                      translationRevision: folder.map { store.revision(folder: $0) } ?? 0,
                       imageURLs: [imageSources[page.imagePath] ?? "", leftPage.flatMap { imageSources[$0.imagePath] } ?? ""])
         if let cached = entries[key] {
             touch(key)
             return cached
+        }
+        // Resolve only these pages on the render actor. No translation text or provider
+        // credentials belong in the page, just the addresses that have a saved reply.
+        var savedBlocks = Set<String>()
+        if let folder, store.hasPretranslations(folder: folder) {
+            for visible in [page, leftPage].compactMap({ $0 }) {
+                for box in visible.textBoxes {
+                    let id = "p\(visible.index)b\(box.blockIndex)"
+                    if store.lookup(blockId: id, bubbleText: box.lines.joined(separator: "\n"), folder: folder) != nil {
+                        savedBlocks.insert(id)
+                    }
+                }
+            }
         }
         let html = MangaPageHtml.build(
             page: page,
@@ -90,6 +109,8 @@ actor MangaPageRenderCache {
             showFurigana: config.showFurigana,
             textSizePreview: config.textSizePreview,
             welcomeManga: config.welcomeManga,
+            savedBlocks: savedBlocks,
+            hideCopyForSavedTranslation: config.hideCopyForSavedTranslation,
             imageSources: imageSources
         )
         if !Task.isCancelled { insert(html, for: key) }

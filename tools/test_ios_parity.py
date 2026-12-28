@@ -130,6 +130,8 @@ def main():
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",
+            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault",
+            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit",
         ]
@@ -173,6 +175,8 @@ def main():
             ("CloudMangaDownloadUITests", "testThreeVideoFilesUploadAndReopenWithTranslation"),
             ("VideoPlayerUITests", "testVideoTranslationAndLookupFollowTheCurrentSubtitle"),
             ("VideoPlayerUITests", "testSameCueSeeksCancelDictionaryResumeIntent"),
+            ("ZoomPopupUITests", "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault"),
+            ("ZoomPopupUITests", "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider"),
             ("ZoomPopupUITests", "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack"),
             ("ZoomPopupUITests", "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit"),
             ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),

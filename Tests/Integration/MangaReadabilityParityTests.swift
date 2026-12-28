@@ -19,6 +19,50 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             smallTextThreshold: threshold, showFurigana: furigana)
     }
 
+    @MainActor func testSavedAndLiveStarsHaveTheSameIconSizeAndCoordinates() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        for copy in [false, true] {
+            for x in [36, 212] {
+                let sample = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
+                    textBoxes: [MokuroTextBox(left: x, top: 160, width: 78, height: 80,
+                        fontSize: 16, vertical: false, lines: ["こんにちは。"])])
+                var reference: [String]?
+                for saved in [false, true] {
+                    let html = MangaPageHtml.build(page: sample, backgroundCssColor: "#000", selectionScript: "",
+                        scanNonJapaneseText: false, viewportCssWidth: 320, viewportCssHeight: 640,
+                        showCopyButton: saved || copy, showTranslationButton: !saved, showFurigana: false,
+                        savedBlocks: saved ? ["p0b0"] : [], hideCopyForSavedTranslation: !copy)
+                    try await load(html, in: browser)
+                    let value = try await browser.web.evaluateJavaScript("""
+                    (() => {
+                      const box = document.querySelector('.ocr-box');
+                      const r = box.getBoundingClientRect();
+                      window.hoshiManga.handleTap(r.x+r.width/2, r.y+r.height/2, 16);
+                      const star = document.querySelector('.ocr-ai-btn');
+                      const copy = document.querySelector('.ocr-copy-btn');
+                      const shape = star.querySelector('svg').innerHTML;
+                      const frame = el => {
+                        if (!el || !el.offsetWidth) return 'hidden';
+                        const b = el.getBoundingClientRect();
+                        if (document.elementFromPoint(b.x+b.width/2, b.y+b.height/2).closest('button') !== el)
+                          throw new Error('Action is not hittable');
+                        return [b.x,b.y,b.width,b.height].join(',');
+                      };
+                      return [shape, frame(star), frame(copy), String(star.offsetWidth)];
+                    })()
+                    """)
+                    let current = try XCTUnwrap(value as? [String])
+                    XCTAssertTrue(current[0].contains("M11 2.5l1.8 4.7"))
+                    XCTAssertNotEqual(current[1], "hidden")
+                    XCTAssertEqual(current[2] != "hidden", copy)
+                    XCTAssertEqual(current[3], copy ? "26" : "30")
+                    if let reference { XCTAssertEqual(current, reference) } else { reference = current }
+                }
+            }
+        }
+    }
+
     @MainActor func testCopyOnlyPageOmitsTranslateEvenAfterAnEnabledPageWasCached() async {
         var settings = config(copy: true)
         let cache = MangaPageRenderCache()
@@ -60,6 +104,62 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             """)
             let expected = (translate ? ["__ai__"] : []) + (copy ? ["__copied__"] : [])
             XCTAssertEqual(result as? [String], expected, "Translation \(translate), copy \(copy)")
+        }
+    }
+
+    @MainActor func testCopyAcceptsEdgeTapsFingerDriftAndKeyboardActivation() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let cache = MangaPageRenderCache()
+        for translate in [false, true] {
+            let settings = config(copy: true, translate: translate, furigana: false)
+            try await load(await cache.htmlFor(page: page, config: settings), in: browser)
+            let copied = expectation(description: "Keyboard and touch each copy once")
+            copied.expectedFulfillmentCount = 2
+            copied.assertForOverFulfill = true
+            browser.copyTapped = { text in
+                XCTAssertEqual(text, "こんにちは。")
+                copied.fulfill()
+            }
+            browser.translationTapped = { _, _ in XCTFail("Copy must not trigger translation") }
+            let result = try await browser.web.evaluateJavaScript("""
+            (() => {
+              const host = window.hoshiManga;
+              const box = document.querySelector('.ocr-box');
+              const button = document.querySelector('.ocr-copy-btn');
+              const paired = !!document.querySelector('.ocr-ai-btn');
+              const reveal = () => {
+                const r = box.getBoundingClientRect();
+                if (host.handleTap(r.x + r.width/2, r.y + r.height/2, 16) !== '__revealed__')
+                  throw new Error('Expected a fresh reveal');
+              };
+              reveal();
+              button.click(); // keyboard and accessibility activation with no pointer location
+              reveal();
+              const r = button.getBoundingClientRect();
+              const x = paired ? r.right + 12 : r.right - 2, y = r.y + r.height/2;
+              for (const dy of [-19, 0, 19]) {
+                const hit = document.elementFromPoint(r.x + r.width/2, y + dy);
+                if (hit?.closest('.ocr-copy-btn') !== button) throw new Error('Short vertical target');
+              }
+              if (document.elementFromPoint(x, y)?.closest('.ocr-copy-btn') !== button)
+                throw new Error('Missed outer edge of Copy');
+              function send(type, dx) {
+                const e = new Event(type, {bubbles:true, cancelable:true});
+                const contacts = [{clientX:x+dx, clientY:y}];
+                Object.defineProperties(e, {touches:{value:type === 'touchend' ? [] : contacts},
+                    changedTouches:{value:contacts}});
+                button.dispatchEvent(e);
+              }
+              send('touchstart', 0); send('touchmove', 24); send('touchend', 0);
+              if (!box.classList.contains('revealed')) throw new Error('Drag activated Copy');
+              send('touchstart', 0); send('touchend', 10);
+              button.dispatchEvent(new MouseEvent('click', {clientX:x, clientY:y, bubbles:true}));
+              return !box.classList.contains('revealed');
+            })()
+            """)
+            XCTAssertEqual(result as? Bool, true)
+            await fulfillment(of: [copied], timeout: 5)
         }
     }
 
@@ -280,7 +380,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         var turns: [NavigationDirection] = []
         @MainActor func page(enabled: Bool, takesKeyboard: Bool = true) -> MangaReaderWebView {
             MangaReaderWebView(controller: controller, backgroundColor: .black, onNavigate: { turns.append($0) },
-                onTextSelected: { _, _ in }, onTapOutside: {}, onAskAi: { _, _ in }, onCopy: { _ in },
+                onTextSelected: { _, _ in }, onTapOutside: {}, onAskAi: { _, _, _ in }, onCopy: { _ in },
                 onPageReady: { _ in }, pageTurnEnabled: enabled, takesKeyboard: takesKeyboard)
         }
         @MainActor func reader(_ view: UIView) -> MangaKeyCommandWebView? {
@@ -373,7 +473,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView:
             MangaReaderWebView(controller: controller, backgroundColor: .black,
                 onNavigate: { _ in }, onTextSelected: { _, _ in }, onTapOutside: {},
-                onAskAi: { _, _ in }, onCopy: { _ in }, onPageReady: { _ in ready?.fulfill() },
+                onAskAi: { _, _, _ in }, onCopy: { _ in }, onPageReady: { _ in ready?.fulfill() },
                 pageTurnEnabled: false)
                 .ignoresSafeArea())
         window.makeKeyAndVisible()
@@ -696,7 +796,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
 
     @MainActor func testMangaReadingPreferencesPersistWithSafeDefaults() {
         let defaults = UserDefaults.standard
-        let keys = ["mangaShowFurigana", "disablePageTurnAnimation"]
+        let keys = ["mangaShowFurigana", "disablePageTurnAnimation", "mangaHideCopyForSavedTranslation"]
         let previous = keys.map { defaults.object(forKey: $0) }
         defer {
             ReaderPreferencesStore.shared.reset()
@@ -708,6 +808,9 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         ReaderPreferencesStore.shared.reset()
         let settings = UserConfig()
         XCTAssertTrue(settings.mangaShowFurigana)
+        XCTAssertTrue(settings.mangaHideCopyForSavedTranslation)
+        settings.mangaHideCopyForSavedTranslation = false
+        XCTAssertFalse(UserConfig().mangaHideCopyForSavedTranslation)
         XCTAssertFalse(settings.disablePageTurnAnimation)
         settings.mangaShowFurigana = false
         settings.disablePageTurnAnimation = true
@@ -1235,7 +1338,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                 }
                 let marked = await highlight(cat ? 1 : 2, "")
                 onLookupEnd?(marked)
-            }, onTapOutside: {}, onAskAi: { _, _ in }, onCopy: { _ in },
+            }, onTapOutside: {}, onAskAi: { _, _, _ in }, onCopy: { _ in },
             onPageReady: { _ in onReady?() }, pageTurnEnabled: false,
             onLookupDismissed: { onDismiss?() }).ignoresSafeArea())
         window.rootViewController = host
@@ -1384,6 +1487,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
     var failure: Error?
     var loaded = false
     var translationTapped: ((String, String) -> Void)?
+    var copyTapped: ((String) -> Void)?
 
     init(viewport: CGSize) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -1397,6 +1501,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         web.scrollView.contentInsetAdjustmentBehavior = .never
         config.userContentController.add(self, name: "hoshiManga")
         config.userContentController.add(self, name: "hoshiMangaAi")
+        config.userContentController.add(self, name: "hoshiMangaClipboard")
         config.userContentController.add(self, name: "textSelected")
         web.navigationDelegate = self
         let host = UIViewController()
@@ -1411,6 +1516,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         web.navigationDelegate = nil
         web.configuration.userContentController.removeScriptMessageHandler(forName: "hoshiManga")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "hoshiMangaAi")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "hoshiMangaClipboard")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "textSelected")
         web.removeFromSuperview()
         window.isHidden = true
@@ -1419,6 +1525,10 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
     }
     private func finish() { finished?.fulfill(); finished = nil }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "hoshiMangaClipboard", let body = message.body as? [String: Any],
+           let text = body["text"] as? String {
+            copyTapped?(text)
+        }
         if message.name == "hoshiMangaAi", let body = message.body as? [String: Any],
            let text = body["text"] as? String, let block = body["blockId"] as? String {
             translationTapped?(text, block)

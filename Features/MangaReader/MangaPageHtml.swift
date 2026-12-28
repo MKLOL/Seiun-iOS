@@ -70,6 +70,8 @@ nonisolated enum MangaPageHtml {
         showFurigana: Bool = true,
         textSizePreview: Bool = false,
         welcomeManga: Bool = false,
+        savedBlocks: Set<String> = [],
+        hideCopyForSavedTranslation: Bool = false,
         imageSources: [String: String] = [:]
     ) -> String {
         // Each page is fitted with `object-fit: contain` into its share of the viewport, baked into
@@ -90,14 +92,14 @@ nonisolated enum MangaPageHtml {
                                 viewportHeight: viewportHeight,
                                 showCopyButton: showCopyButton, showTranslationButton: translate, enlargeSmallText: enlargeSmallText,
                                 textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
-                                welcomeManga: welcomeManga, imageURL: imageSources[leftPage.imagePath])
+                                welcomeManga: welcomeManga, savedBlocks: savedBlocks, imageURL: imageSources[leftPage.imagePath])
             frames += "\n"
         }
         frames += frameHtml(page: page, availableWidth: perPageWidth,
                             viewportHeight: viewportHeight,
                             showCopyButton: showCopyButton, showTranslationButton: translate, enlargeSmallText: enlargeSmallText,
                                 textEnlargementAmount: textEnlargementAmount, smallTextThreshold: smallTextThreshold, showFurigana: showFurigana,
-                                welcomeManga: welcomeManga, imageURL: imageSources[page.imagePath])
+                                welcomeManga: welcomeManga, savedBlocks: savedBlocks, imageURL: imageSources[page.imagePath])
 
         let css = pageCss(
             backgroundCssColor: backgroundCssColor,
@@ -115,14 +117,15 @@ nonisolated enum MangaPageHtml {
         <style>
         \(css)
         /* 1.14 times each paired dimension is approximately 30% more area. */
-        .translate-only .ocr-ai-btn {
+        .translate-only .ocr-ai-btn,
+        .hide-saved-copy .ocr-actions[data-offline] .ocr-ai-btn {
           width: 29.64px; height: 29.64px;
           min-width: 29.64px; min-height: 29.64px;
           padding: 5.7px; border-radius: 5.7px;
         }
         </style>
         </head>
-        <body class="\(showCopyButton ? "" : "translate-only")" data-enlarge-text="\(enlargeSmallText)">
+        <body class="\(showCopyButton ? "" : "translate-only")\(hideCopyForSavedTranslation ? " hide-saved-copy" : "")" data-live="\(translate)" data-enlarge-text="\(enlargeSmallText)">
         <div class="page">
         \(frames)
         </div>
@@ -186,6 +189,7 @@ nonisolated enum MangaPageHtml {
         smallTextThreshold: Int,
         showFurigana: Bool,
         welcomeManga: Bool,
+        savedBlocks: Set<String>,
         imageURL: String?
     ) -> String {
         let imageWidth = max(page.imageWidth, 1)
@@ -198,11 +202,16 @@ nonisolated enum MangaPageHtml {
         let frameHeightCss = formatNumber(Double(imageHeight) * fitScale)
         let sizing = MangaTextEnlargement(enabled: enlargeSmallText, amount: textEnlargementAmount, threshold: smallTextThreshold)
         let sizes = sizing.fontSizes(originals: page.textBoxes.map(\.originalFontSize))
+        var hasSavedTranslation = false
         let boxes = zip(page.textBoxes, sizes).map { box, fontSize in
+            let id = "p\(page.index)b\(box.blockIndex)"
+            let saved = !welcomeManga && savedBlocks.contains(id)
+            if saved { hasSavedTranslation = true }
             let readings = welcomeManga
                 ? "p\(page.index)b\(box.blockIndex)" == WelcomeManga.furiganaBlock
                 : showFurigana
             return textBoxHtml(box, imageWidth: imageWidth, imageHeight: imageHeight, fontSize: fontSize,
+                               extraAttributes: saved ? "data-offline" : "",
                                pageIndex: page.index, showFurigana: readings)
         }.joined(separator: "\n")
         let uiTestBoxes = uiTestActionBoxesHtml(
@@ -216,8 +225,9 @@ nonisolated enum MangaPageHtml {
             "p\(page.index)b\($0.blockIndex)" == WelcomeManga.translationBlock &&
             $0.lines.joined(separator: "\n") == WelcomeManga.lesson.bubbleText
         }
-        let actionButtons = (showTranslationButton || showCopyButton || lesson) ? actionButtonsHtml(
-            showTranslation: showTranslationButton, showCopy: showCopyButton, lesson: lesson
+        let showStar = showTranslationButton || hasSavedTranslation
+        let actionButtons = (showStar || showCopyButton || lesson) ? actionButtonsHtml(
+            showTranslation: showStar, showCopy: showCopyButton, lesson: lesson
         ) : ""
         let imageSrc = escapeAttribute(imageURL ?? encodeImagePath(page.imagePath))
         return """
@@ -414,6 +424,24 @@ nonisolated enum MangaPageHtml {
           -webkit-user-select: none;
           user-select: none;
         }
+        /* Expand the hit area without changing either icon's measured size, spacing
+           or anchor. Paired targets extend away from each other into unused space. */
+        .ocr-action-btn { position: relative; }
+        .ocr-action-btn::after {
+          content: "";
+          position: absolute;
+          width: max(100%, var(--action-size, 26px));
+          height: max(100%, var(--action-size, 26px));
+          left: min(0px, (100% - var(--action-size, 26px)) / 2);
+          top: min(0px, (100% - var(--action-size, 26px)) / 2);
+        }
+        .ocr-actions[data-paired] .ocr-copy-btn::after {
+          left: max(-2px, (100% - var(--action-size)) / 2);
+        }
+        .ocr-actions[data-paired] .ocr-ai-btn::after {
+          left: auto;
+          right: max(-2px, (100% - var(--action-size)) / 2);
+        }
         .ocr-lesson-btn {
           display: none;
           width: 32px;
@@ -421,6 +449,8 @@ nonisolated enum MangaPageHtml {
           font: 700 13px -apple-system, sans-serif;
         }
         .ocr-actions[data-block-id="\(WelcomeManga.translationBlock)"] .ocr-lesson-btn { display: flex; }
+        body[data-live="false"] .ocr-actions:not([data-offline]) .ocr-ai-btn,
+        .hide-saved-copy .ocr-actions[data-offline] .ocr-copy-btn { display: none; }
         .ocr-action-btn svg {
           width: 100%;
           height: 100%;
@@ -1066,19 +1096,27 @@ nonisolated enum MangaPageHtml {
           // Carry the bubble's mokuro address so the AI request can find its pre-computed
           // offline translation without re-matching on text.
           actions.dataset.blockId = (box.dataset && box.dataset.hoshiBlock) || '';
+          actions.toggleAttribute('data-offline', box.hasAttribute('data-offline'));
           var aiButton = actions.querySelector('.ocr-ai-btn');
           var copyButton = actions.querySelector('.ocr-copy-btn');
           var uiTestSuffix = box.dataset && box.dataset.hoshiUiTest ? (' ' + actions.dataset.bubbleText) : '';
           if (aiButton) {
-            aiButton.setAttribute('aria-label', 'Ask about this bubble' + uiTestSuffix);
+            aiButton.setAttribute('aria-label', box.hasAttribute('data-offline') ?
+              'Show translation' : 'Ask about this bubble' + uiTestSuffix);
           }
           if (copyButton) {
             copyButton.setAttribute('aria-label', 'Copy bubble text' + uiTestSuffix);
+          }
+          if (aiButton || copyButton || actions.querySelector('.ocr-lesson-btn')) {
+            // WebKit scales CSS pixels when pinching. Keep a 44-point target without
+            // enlarging the existing icon further on a zoomed page.
+            actions.style.setProperty('--action-size', Math.max(26, 44 / this.hostScale()) + 'px');
           }
           // A hidden toolbar has no layout dimensions. Measure its actual buttons before
           // choosing an anchor, so first reveal and subsequent lookup taps use the same size.
           var previousDisplay = actions.style.display;
           actions.style.display = 'flex';
+          actions.toggleAttribute('data-paired', !!(aiButton && aiButton.offsetWidth && copyButton && copyButton.offsetWidth));
           var actionsWidth = actions.offsetWidth;
           var actionsHeight = actions.offsetHeight;
           actions.style.display = previousDisplay;
@@ -1350,7 +1388,7 @@ nonisolated enum MangaPageHtml {
               event.preventDefault();
               event.stopPropagation();
             }
-            var result = window.hoshiManga.handleTap(x, y, maxLength);
+            var result = window.hoshiManga.handleTap(x, y, maxLength, event && event.target);
             if (result === null || typeof result === 'undefined') {
               var h = handlers();
               if (h && h.hoshiManga) {
@@ -1446,8 +1484,12 @@ nonisolated enum MangaPageHtml {
           }
           return best;
         },
-        handleTap: function(x, y, maxLength) {
-          var el = document.elementFromPoint(x, y);
+        handleTap: function(x, y, maxLength, target) {
+          // touchend targets the button pressed at touchstart. Preserve it for a
+          // small finger drift and for keyboard/VoiceOver clicks without coordinates.
+          // Dragged, cancelled and multi-touch gestures were rejected by the listener.
+          var pressed = target && target.closest && target.closest('.ocr-actions.is-visible .ocr-action-btn');
+          var el = pressed || document.elementFromPoint(x, y);
           var aiBtn = el && el.closest && el.closest('.ocr-ai-btn, .ocr-lesson-btn');
           if (aiBtn) {
             var aiActions = aiBtn.closest('.ocr-actions');
@@ -1455,7 +1497,7 @@ nonisolated enum MangaPageHtml {
             var aiBlockId = aiActions && aiActions.dataset ? (aiActions.dataset.blockId || '') : '';
             var h = handlers();
             if (aiText && h && h.hoshiMangaAi) {
-              h.hoshiMangaAi.postMessage({ documentIdentity: window.hoshiMangaDocumentIdentity, text: aiText, blockId: aiBlockId });
+              h.hoshiMangaAi.postMessage({ documentIdentity: window.hoshiMangaDocumentIdentity, text: aiText, blockId: aiBlockId, offline: aiActions.hasAttribute("data-offline") });
             }
             window.hoshiManga.clearRevealed();
             return '__ai__';

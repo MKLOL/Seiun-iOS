@@ -49,6 +49,11 @@ nonisolated struct Pretranslation: Equatable {
 /// context and let the cache dictionary be mutated while the reader is reading it.
 nonisolated final class PretranslationStore: @unchecked Sendable {
     static let shared = PretranslationStore()
+    static let didChange = Notification.Name("SeiunPretranslationsChanged")
+
+    func revision(folder: String) -> UInt64 {
+        lock.withLock { generations[folder, default: 0] }
+    }
 
     private let lock = NSLock()
 
@@ -68,6 +73,8 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
     /// Drops the cached parse for a book (called after sync writes a fresh blob).
     static func invalidate(root: URL) {
         shared.invalidate(root: root)
+        let folder = root.lastPathComponent
+        Task { @MainActor in NotificationCenter.default.post(name: didChange, object: folder) }
     }
 
     func invalidate(root: URL) {
@@ -127,7 +134,8 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
         if let blockId, let entry = loaded.blob.entries[blockId] {
             // Trust the address only when the text still matches. A blob generated before a re-OCR
             // would otherwise hand back a neighbouring line with total confidence.
-            if entry.hash == wantedHash || entry.text == trimmed {
+            if (entry.hash == wantedHash || entry.text == trimmed),
+               !entry.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return make(entry, model: loaded.blob.model)
             }
         }
@@ -179,7 +187,8 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
             .appendingPathComponent(folder)
             .appendingPathComponent(FileNames.pretranslations)
         guard let data = try? Data(contentsOf: url) else { return nil }
-        guard let blob = try? JSONDecoder().decode(HttpSyncPretranslationsBlob.self, from: data) else {
+        guard let blob = try? JSONDecoder().decode(HttpSyncPretranslationsBlob.self, from: data),
+              (1...HttpSyncPretranslationsBlob.supportedVersion).contains(blob.version) else {
             return nil
         }
         // Sorted, not `blob.entries.values`: dictionary iteration order varies per launch, so an
@@ -188,7 +197,8 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
         var byHash: [String: HttpSyncPretranslationEntry] = [:]
         byHash.reserveCapacity(blob.entries.count)
         for key in blob.entries.keys.sorted() {
-            guard let entry = blob.entries[key], byHash[entry.hash] == nil else { continue }
+            guard let entry = blob.entries[key], byHash[entry.hash] == nil,
+                  !entry.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             byHash[entry.hash] = entry
         }
         return Loaded(blob: blob, byHash: byHash)
