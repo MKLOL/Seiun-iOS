@@ -1,5 +1,7 @@
 import CloudKit
+import Speech
 import UIKit
+import ViewerCore
 import XCTest
 @testable import Sui_Manga
 
@@ -33,6 +35,47 @@ nonisolated final class DeviceAcceptanceTests: XCTestCase {
         XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
     }
     #endif
+
+    /// Opt-in accuracy run. Only videos are staged. Hold back every reference
+    /// subtitle until the generated track has been copied off the phone.
+    @MainActor func testGenerateJapaneseVideoSubtitlesOnDevice() async throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["SEIUN_MEASURE_TRANSCRIPTION"] == "1" &&
+                          Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader")
+        guard #available(iOS 26, *) else { throw XCTSkip("Speech analysis requires iOS 26.") }
+        let root = try folder()
+        let videos = URL.cachesDirectory.appending(path: "SeiunTestClips")
+        let files = try FileManager.default.contentsOfDirectory(at: videos, includingPropertiesForKeys: nil)
+            .filter(VideoOpenedFile.isVideo).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertFalse(files.isEmpty)
+        XCTAssertEqual(files.count, Int(env["SEIUN_EXPECTED_CLIPS"] ?? ""))
+        let results = URL.cachesDirectory.appending(path: "SeiunSpeechResults")
+        try FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
+        let transcriber = AppleJapaneseTranscriber()
+        let ready = await transcriber.isModelInstalled()
+        let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ja-JP"))
+        print("Speech benchmark installed=\(ready) primary=\(SpeechTranscriber.isAvailable && locale != nil)")
+        for (i, file) in files.enumerated() {
+            let suite = "speech-benchmark-\(UUID().uuidString)"
+            defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+            let store = VideoLibraryStore(directory: root.appendingPathComponent(suite),
+                                          defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+            let imported = await store.importURLs([file])
+            let movie = try XCTUnwrap(imported)
+            XCTAssertNil(movie.subtitleFile)
+            let began = ProcessInfo.processInfo.systemUptime
+            let speech = try await VideoSpeechJob(movie: movie, store: store).run(using: transcriber) { _ in }
+            let elapsed = ProcessInfo.processInfo.systemUptime - began
+            let current = try XCTUnwrap(store.movies.first { $0.id == movie.id })
+            let track = try XCTUnwrap(store.track(for: current))
+            let lines = track.cues.map { PodcastTranscriptLine(start: $0.start, end: $0.end, text: $0.text) }
+            XCTAssertFalse(lines.isEmpty)
+            XCTAssertTrue(lines.allSatisfy { $0.start >= 0 && $0.end > $0.start && $0.end <= speech.duration + 0.2 })
+            let target = results.appendingPathComponent(String(format: "%03d.json", i + 1))
+            try JSONEncoder().encode(lines).write(to: target, options: .atomic)
+            print("Speech benchmark clip=\(i + 1) seconds=\(speech.duration) elapsed=\(elapsed) lines=\(lines.count)")
+        }
+    }
 
     @MainActor func testTheSampleRecordingIsTranscribedOnThisDevice() async throws {
         let root = try folder()

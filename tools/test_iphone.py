@@ -77,15 +77,15 @@ def run(*args, **kwargs):
     return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
-def verify(log):
+def verify(log, tests=TESTS):
     passed = set(re.findall(r"^Test Case '-\[HoshiReaderTests\.(\w+) (\w+)\]' passed\b", log, re.M))
-    missing = sorted(set(TESTS) - {f"{suite}/{method}" for suite, method in passed})
+    missing = sorted(set(tests) - {f"{suite}/{method}" for suite, method in passed})
     if missing:
         raise RuntimeError(f"Device tests did not pass or were skipped: {missing}")
 
 
-def stage(files, folder):
-    if not files or files[0].suffix.lower() != ".mp4":
+def stage(files, folder, *, transcription=False):
+    if not files or (not transcription and files[0].suffix.lower() != ".mp4"):
         raise ValueError("Put a real MP4 with audio first, at least 15 seconds long.")
     folder.mkdir()
     for index, clip in enumerate(files, 1):
@@ -101,7 +101,15 @@ def main():
     parser.add_argument("--clips", nargs="+", type=Path, required=True, help="Local test videos, MP4 first")
     parser.add_argument("--derived-data", type=Path, default=ROOT / "build/DD-phone-checks")
     parser.add_argument("--packages", type=Path, help="Existing Xcode SourcePackages directory")
+    parser.add_argument("--speech-results", type=Path,
+                        help="Only generate timed Japanese subtitles, without displaying clips. Save JSON to a new directory outside the repo.")
     args = parser.parse_args()
+    tests = TESTS
+    results = args.speech_results.resolve() if args.speech_results else None
+    if results:
+        if results.is_relative_to(ROOT) or results.exists() or not results.parent.is_dir():
+            parser.error("Use a new speech results folder outside the repo under an existing directory")
+        tests = ["DeviceAcceptanceTests/testGenerateJapaneseVideoSubtitlesOnDevice"]
     if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}", args.device):
         parser.error("Use the physical iPhone UDID from xcrun devicectl list devices")
     derived = args.derived_data.resolve()
@@ -113,7 +121,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         clips = folder / "clips"
-        stage(args.clips, clips)
+        stage(args.clips, clips, transcription=bool(results))
         entitlements = folder / "LocalQA.entitlements"
         entitlements.write_bytes(plistlib.dumps({}))
         config = folder / "DeviceTests.xcconfig"
@@ -142,19 +150,27 @@ def main():
                    "--source", clips, "--destination", "Library/Caches/SeiunTestClips")
             env = dict(os.environ, TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE="1", TEST_RUNNER_HOSHI_TEST_VIDEO_AUDIO="0",
                        TEST_RUNNER_SEIUN_EXPECTED_CLIPS=str(len(args.clips)), TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY="1")
-            log = derived / "device-checks.log"
-            print(f"Running {len(TESTS)} tests. XCTest log at {log}", flush=True)
+            if results:
+                env["TEST_RUNNER_SEIUN_MEASURE_TRANSCRIPTION"] = "1"
+            log = derived / ("speech-checks.log" if results else "device-checks.log")
+            print(f"Running {len(tests)} tests. XCTest log at {log}", flush=True)
             try:
                 with log.open("w") as output:
                     run("xcodebuild", "test-without-building", *common,
-                        *(f"-only-testing:HoshiReaderTests/{name}" for name in TESTS),
+                        *(f"-only-testing:HoshiReaderTests/{name}" for name in tests),
                         env=env, stdout=output, stderr=subprocess.STDOUT, timeout=1200)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 # Xcode also exits nonzero for infrastructure failures after all cases ran.
-                verify(log.read_text(errors="replace"))
+                verify(log.read_text(errors="replace"), tests)
                 raise RuntimeError(f"Xcode did not finish successfully. See {log}") from error
-            verify(log.read_text(errors="replace"))
-            print(f"Passed {len(TESTS)} device checks with {len(args.clips)} video fixtures.")
+            verify(log.read_text(errors="replace"), tests)
+            if results:
+                device("copy", "from", "--domain-type", "appDataContainer", "--domain-identifier", BUNDLE,
+                       "--source", "Library/Caches/SeiunSpeechResults", "--destination", results)
+                for index in range(1, len(args.clips) + 1):
+                    if not json.loads((results / f"{index:03}.json").read_text()):
+                        raise RuntimeError(f"Missing generated subtitles for clip {index}")
+            print(f"Passed {len(tests)} device checks with {len(args.clips)} video fixtures.")
         finally:
             device("uninstall", "app", BUNDLE)
 

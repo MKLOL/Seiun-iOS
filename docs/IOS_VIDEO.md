@@ -318,8 +318,10 @@ the same number of tracks as the player, or cannot export the requested audio,
 a silent VLC decoder captures stereo samples at their native rate. The decoder
 discards preroll by timestamp and checks coverage before encoding M4A. Cutting
 the last N seconds of a transcoded file was unreliable because packet boundaries
-vary. The pinned VLC FLAC packetizer also advances timestamps by one initial
-block, even when the final block is shorter. Recheck this when upgrading VLC.
+vary. The pinned VLC packetizers advance timestamps by one initial block for
+FLAC and two for MPEG audio, even when the final block is shorter. Recheck
+this when upgrading VLC. If a track starts late or ends early, only the
+optional half-second margins can be padded with silence.
 
 Run the callback tests without a simulator or VLC installation on the Mac.
 
@@ -339,6 +341,26 @@ with AVAudioFile. The scorer compares those samples with an independent decode
 of the selected track at the beginning, middle and end of each clip. It requires
 at most 10 ms of shift, 30 ms of duration error and correlation of at least 0.85.
 Use a new temporary directory for each run. Keep all video and audio outside Git.
+
+### Measuring Japanese speech on an iPhone
+
+Use a paired iPhone with iOS 26 or later and local videos with one Japanese
+audio track. Remove embedded subtitles from the test copies first. Keep the
+reference captions on the Mac for comparison.
+
+```sh
+out=$(mktemp -d)
+python3 tools/test_iphone.py --device "$UDID" --speech-results "$out/lines" \
+  --clips /path/to/first.mkv /path/to/second.mp4
+```
+
+This runs only the speech test in a separate QA app. It imports the videos
+without playing them, transcribes them through the normal video job, reloads
+the saved subtitle tracks and copies their timed lines back as 001.json,
+002.json and so on in argument order. The runner removes the QA app afterwards.
+The destination must be a new directory outside the repository. Treat the
+output as private. A passing test confirms track generation and valid timing
+ranges. Measure text accuracy and sync separately against the reference captions.
 
 ### Playback and transfer coverage
 
