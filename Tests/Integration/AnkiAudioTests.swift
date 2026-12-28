@@ -713,9 +713,155 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         return ("", "")
     }
 
+    @MainActor func testDeckChoiceFillsExpandedLapisAndExportsTwoSounds() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki([:], server: server) {
+            let anki = AnkiManager.shared
+            anki.selectedNoteType = nil
+            anki.selectedDeck = nil
+            let expanded = AnkiNoteType(name: "Mining ig · Lapis", fields: [
+                "Expression", "ExpressionFurigana", "ExpressionReading", "ExpressionAudio",
+                "SelectionText", "MainDefinition", "DefinitionPicture", "Sentence", "SentenceFurigana",
+                "SentenceAudio", "Picture", "Glossary", "Hint", "IsWordAndSentenceCard", "IsClickCard",
+                "IsSentenceCard", "PitchPosition", "PitchCategories", "Frequency", "FreqSort", "MiscInfo",
+                "SentenceTranslation", "SentenceDisplay", "WordTranslation", "MiningCheck"
+            ])
+            let lapis = AnkiNoteType(name: "Lapis", fields: Array(expanded.fields.prefix(21)))
+            let models = [lapis, AnkiManager.audioNote, expanded]
+            anki.applyFetchedOptions(decks: ["Other", "Mining ig"], noteTypes: models)
+            XCTAssertEqual(anki.fieldMappings, AnkiManager.audioFields)
+            anki.selectDeck("Mining ig")
+            XCTAssertEqual(anki.selectedNoteType, expanded.name)
+            XCTAssertTrue(anki.canAddNotes && anki.needsAudio && anki.needsSasayakiAudio)
+            let content = ["expression": "星", "reading": "ほし", "furiganaPlain": "星[ほし]",
+                           "audio": "\(server.base)/word?id=1", "matched": "星",
+                           "glossaryFirst": "star", "glossary": "star, planet", "freqHarmonicRank": "91"]
+            let context = MiningContext(sentence: "星が光る", documentTitle: "Example", coverURL: nil,
+                                        sasayakiAudioData: Data("clip".utf8))
+            let card = await anki.addNote(content: content, context: context)
+            XCTAssertTrue(card.added)
+            XCTAssertFalse(card.lacksAudio)
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            XCTAssertEqual(note["deckName"] as? String, "Mining ig")
+            XCTAssertEqual(note["modelName"] as? String, expanded.name)
+            let fields = try XCTUnwrap(note["fields"] as? [String: String])
+            XCTAssertEqual(fields["Expression"], "星")
+            XCTAssertEqual(fields["ExpressionReading"], "ほし")
+            XCTAssertEqual(fields["ExpressionFurigana"], "星[ほし]")
+            XCTAssertEqual(fields["MainDefinition"], "star")
+            XCTAssertEqual(fields["WordTranslation"], "star")
+            XCTAssertEqual(fields["Glossary"], "star, planet")
+            XCTAssertEqual(fields["SentenceDisplay"], "<b>星</b>が光る")
+            XCTAssertNil(fields["SentenceTranslation"])
+            XCTAssertNil(fields["MiningCheck"])
+            XCTAssertEqual(fields["FreqSort"], "91")
+            XCTAssertTrue(fields["ExpressionAudio"]?.hasPrefix("[sound:seiun_audio_") == true)
+            XCTAssertTrue(fields["SentenceAudio"]?.hasPrefix("[sound:seiun_sasayaki_") == true)
+            anki.useAnkiConnect = false
+            XCTAssertFalse(anki.hasUnsupportedMobileAudioMapping)
+            let mobile = try XCTUnwrap(anki.ankiMobileURL(content: content, context: context,
+                                                          deck: "Mining ig", noteType: expanded.name))
+            let items = try XCTUnwrap(URLComponents(url: mobile, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertTrue(items.first { $0.name == "fldExpressionAudio" }?.value?.hasSuffix(".mp3") == true)
+            XCTAssertTrue(items.first { $0.name == "fldSentenceAudio" }?.value?.hasSuffix(".m4a") == true)
+            anki.selectModel(lapis.name)
+            XCTAssertEqual(anki.fieldMappings["ExpressionAudio"], "{audio}")
+            XCTAssertEqual(anki.fieldMappings["SentenceAudio"], "{sasayaki-audio}")
+            XCTAssertNil(anki.fieldMappings["WordTranslation"])
+        }
+    }
+
+    @MainActor func testManualFieldsSurviveDeckChangeRefreshSavedHistoryAndResetToEmpty() throws {
+        let saved = Settings()
+        defer { saved.restore() }
+        let anki = AnkiManager.shared
+        let a = AnkiNoteType(name: "Custom", fields: ["Expression", "Meaning"])
+        let b = AnkiNoteType(name: "Lapis", fields: ["Expression", "SentenceAudio"])
+        anki.mappingHistory = AnkiMappingHistory()
+        anki.availableNoteTypes = [a, b]
+        anki.availableDecks = ["Other", "Mining ig"]
+        anki.selectedNoteType = a.name
+        anki.fieldMappings = ["Expression": "{single-glossary-old}"]
+        anki.selectDeck("Mining ig")
+        XCTAssertEqual(anki.selectedNoteType, a.name)
+        XCTAssertEqual(anki.suggestedModel, b.name)
+        anki.selectModel(b.name)
+        XCTAssertEqual(anki.fieldMappings["Expression"], "{expression}")
+        anki.editField("Expression", value: "")
+        anki.editField("SentenceAudio", value: " ")
+        anki.applyFetchedOptions(decks: anki.availableDecks, noteTypes: [b, a])
+        XCTAssertTrue(anki.fieldMappings.isEmpty)
+        anki.updateHandlebar(old: "old", new: "new")
+        anki.selectModel(a.name)
+        let url = try BookStorage.getAppDirectory().appendingPathComponent("anki_config.json")
+        let config = try JSONDecoder().decode(AnkiConfig.self, from: Data(contentsOf: url))
+        anki.mappingHistory = try XCTUnwrap(config.mappingHistory)
+        XCTAssertEqual(anki.fieldMappings, ["Expression": "{single-glossary-new}"])
+        anki.fillEmptyFields()
+        XCTAssertEqual(anki.fieldMappings, ["Expression": "{single-glossary-new}", "Meaning": "{glossary}"])
+        anki.selectModel(b.name)
+        anki.selectModel(b.name)
+        XCTAssertTrue(anki.fieldMappings.isEmpty)
+        XCTAssertFalse(anki.canAddNotes)
+        anki.fillEmptyFields()
+        XCTAssertEqual(anki.fieldMappings, ["Expression": "{expression}", "SentenceAudio": "{sasayaki-audio}"])
+    }
+
+    @MainActor func testIncompleteCatalogAndUnexpectedReplacementCannotWipeOrActivateMappings() {
+        let saved = Settings()
+        defer { saved.restore() }
+        let anki = AnkiManager.shared
+        let active = AnkiNoteType(name: "Custom", fields: ["Expression", "Meaning"])
+        let other = AnkiNoteType(name: "Basic", fields: ["Front", "Back"])
+        anki.mappingHistory = AnkiMappingHistory()
+        anki.availableNoteTypes = [active]
+        anki.availableDecks = ["Other"]
+        anki.selectedNoteType = active.name
+        anki.fieldMappings = ["Expression": "my template"]
+        for fields in [[], [" "], ["Word", "Word"]] {
+            anki.applyFetchedOptions(decks: ["Elsewhere"], noteTypes: [.init(name: active.name, fields: fields)])
+            XCTAssertEqual(anki.availableDecks, ["Other"])
+            XCTAssertEqual(anki.fieldMappings, ["Expression": "my template"])
+        }
+        anki.mappingHistory.inactive["Basic"] = ["Front": "previously saved"]
+        anki.applyFetchedOptions(decks: ["Other"], noteTypes: [other])
+        XCTAssertNil(anki.selectedNoteType)
+        XCTAssertFalse(anki.canAddNotes)
+        XCTAssertTrue(anki.fieldMappings.isEmpty)
+        anki.applyFetchedOptions(decks: ["Other"], noteTypes: [other, active])
+        anki.selectDeck("Other")
+        XCTAssertNil(anki.selectedNoteType)
+        anki.selectModel(other.name)
+        XCTAssertEqual(anki.fieldMappings["Front"], "previously saved")
+        anki.selectModel(active.name)
+        XCTAssertEqual(anki.fieldMappings, ["Expression": "my template"])
+        let unusual = AnkiNoteType(name: "Unusual", fields: ["Audio", "Meaning"])
+        anki.availableNoteTypes.append(unusual)
+        anki.selectModel(unusual.name)
+        XCTAssertFalse(anki.canAddNotes)
+        XCTAssertFalse(anki.needsAudio)
+    }
+
+    @MainActor func testLegacySettingsKeepHiddenAndPartialTemplates() throws {
+        let json = """
+        {"selectedDeck":"Other","selectedNoteType":"Basic","allowDupes":false,
+         "fieldMappings":{"Front":"custom","SentenceAudio":"other"},
+         "availableDecks":["Other"],"availableNoteTypes":[{"name":"Basic","fields":["Front","Back"]},
+         {"name":"Lapis","fields":["Expression","SentenceAudio"]},{"name":"New","fields":["Front"]},
+         {"name":"Extra","fields":["Front","Back","Audio"]}]}
+        """
+        let config = try JSONDecoder().decode(AnkiConfig.self, from: Data(json.utf8))
+        XCTAssertNil(config.mappingHistory)
+        let history = AnkiMappingHistory.legacy(config)
+        XCTAssertFalse(history.automatic)
+        XCTAssertEqual(history.inactive, ["Lapis": ["SentenceAudio": "other"], "Extra": ["Front": "custom"]])
+    }
+
     // MARK: - Anki settings
 
     @MainActor private struct Settings {
+        let history = AnkiManager.shared.mappingHistory
         let deck = AnkiManager.shared.selectedDeck, type = AnkiManager.shared.selectedNoteType
         let mappings = AnkiManager.shared.fieldMappings, connect = AnkiManager.shared.useAnkiConnect
         let reachable = AnkiManager.shared.isAnkiConnectReachable
@@ -727,6 +873,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 
         func restore() {
             let anki = AnkiManager.shared
+            anki.mappingHistory = history
             anki.selectedDeck = deck; anki.selectedNoteType = type; anki.fieldMappings = mappings; anki.useAnkiConnect = connect
             anki.configForPersistence = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
             anki.isAnkiConnectReachable = reachable
@@ -742,6 +889,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     @MainActor private func withAnki(_ mappings: [String: String], server: StandIn, _ body: () async throws -> Void) async throws {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
+        anki.mappingHistory = AnkiMappingHistory()
         anki.selectedDeck = "Japanese"; anki.selectedNoteType = "Lapis"; anki.fieldMappings = mappings
         let fields = ["Expression"] + mappings.keys.filter { $0 != "Expression" }.sorted()
         anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: fields)]

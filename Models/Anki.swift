@@ -38,6 +38,34 @@ struct AnkiConfig: Codable {
     let availableNoteTypes: [AnkiNoteType]
     let useAnkiConnect: Bool?
     let ankiConnectConfig: AnkiConnectConfig?
+    var mappingHistory: AnkiMappingHistory?
+}
+
+/// An empty dictionary is a saved choice. The active model keeps using the original settings key.
+struct AnkiMappingHistory: Codable {
+    var inactive: [String: [String: String]] = [:]
+    var automatic = false
+    var needsModelSelection = false
+
+    /// Older settings kept templates for several models in one dictionary.
+    /// Recover hidden templates without copying the active model into a new one.
+    static func legacy(_ config: AnkiConfig) -> Self {
+        var history = Self()
+        guard let active = config.availableNoteTypes.first(where: { $0.name == config.selectedNoteType }) else {
+            return history
+        }
+        for model in config.availableNoteTypes where model.name != active.name {
+            let matching = config.fieldMappings.filter { model.fields.contains($0.key) }
+            // A cloned model (e.g. Lapis with extra translation fields) may
+            // share every configured field, including intentionally blank ones.
+            let shared = Set(active.fields).intersection(model.fields).count
+            let variant = shared >= 2 && shared == min(active.fields.count, model.fields.count)
+            if variant || matching.keys.contains(where: { !active.fields.contains($0) }) {
+                history.inactive[model.name] = matching
+            }
+        }
+        return history
+    }
 }
 
 enum DuplicateScope: String, Codable, CaseIterable {

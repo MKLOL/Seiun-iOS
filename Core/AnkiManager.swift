@@ -21,6 +21,7 @@ class AnkiManager {
     var selectedDeck: String?
     var selectedNoteType: String?
     var fieldMappings: [String: String] = [:]
+    var mappingHistory = AnkiMappingHistory()
     var tags: String = ""
     
     var availableDecks: [String] = []
@@ -92,9 +93,7 @@ class AnkiManager {
 
     func useAudioNote() {
         guard hasAudioNote else { return }
-        selectedNoteType = Self.audioNote.name
-        fieldMappings.merge(Self.audioFields) { _, new in new }
-        save()
+        selectModel(Self.audioNote.name)
     }
 
     var needsAudio: Bool {
@@ -213,10 +212,14 @@ class AnkiManager {
             errorMessage = "Failed to decode Anki response:\n\n\(rawString)"
             return
         }
+        let decks = response.decks.map(\.name)
+        let noteTypes = response.notetypes.map { AnkiNoteType(name: $0.name, fields: $0.fields.map(\.name)) }
+        guard Self.isValidCatalog(decks, noteTypes) else {
+            errorMessage = AnkiConnectResponse.Failure.missingOptions.localizedDescription
+            return
+        }
         errorMessage = nil
-        applyFetchedOptions(decks: response.decks.map(\.name),
-                            noteTypes: response.notetypes.map { AnkiNoteType(name: $0.name, fields: $0.fields.map(\.name)) })
-
+        applyFetchedOptions(decks: decks, noteTypes: noteTypes)
         save()
     }
     
@@ -260,7 +263,17 @@ class AnkiManager {
                   !fields.isEmpty else { throw AnkiConnectResponse.Failure.missingOptions }
             noteTypes.append(AnkiNoteType(name: model, fields: fields))
         }
+        guard Self.isValidCatalog(decks, noteTypes) else { throw AnkiConnectResponse.Failure.missingOptions }
         return (decks, noteTypes)
+    }
+
+    /// A partial response must never remove a working template.
+    static func isValidCatalog(_ decks: [String], _ noteTypes: [AnkiNoteType]) -> Bool {
+        func valid(_ names: [String]) -> Bool {
+            !names.isEmpty && names.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                && Set(names).count == names.count
+        }
+        return valid(decks) && valid(noteTypes.map(\.name)) && noteTypes.allSatisfy { valid($0.fields) }
     }
 
     /// Keep the current selection and only discard mappings to fields that disappeared.
@@ -271,20 +284,95 @@ class AnkiManager {
             ?? decks.first(where: { $0.caseInsensitiveCompare("Default") != .orderedSame }) ?? decks.first
         let basic = noteTypes.first { $0.name == "Basic" && $0.fields == ["Front", "Back"] }
         let audio = noteTypes.first(where: { $0 == Self.audioNote })
-        let model = noteTypes.first(where: { $0.name == selectedNoteType }) ?? audio ?? basic ?? noteTypes.first
+        let preferred = AnkiFieldMapper.preferredModel(deck, modelNames: noteTypes.map(\.name))
+        let model = noteTypes.first(where: { $0.name == selectedNoteType })
+            ?? noteTypes.first(where: { $0.name == preferred }) ?? audio ?? basic ?? noteTypes.first
         var kept = model?.name == selectedNoteType ? mappings.filter { model?.fields.contains($0.key) == true } : [:]
-        if selectedNoteType == nil, mappings.isEmpty {
-            if let audio, model == audio { kept = Self.audioFields }
-            else if let basic, model == basic { kept = Self.textBasic }
+        if selectedNoteType == nil, let model {
+            kept = mappings.isEmpty ? AnkiFieldMapper.automaticMappings(model.name, fields: model.fields)
+                : mappings.filter { model.fields.contains($0.key) }
         }
         return (deck, model?.name, kept)
     }
 
-    private func applyFetchedOptions(decks: [String], noteTypes: [AnkiNoteType]) {
+    func applyFetchedOptions(decks: [String], noteTypes: [AnkiNoteType]) {
+        guard Self.isValidCatalog(decks, noteTypes) else { return }
         let result = Self.reconciledOptions(decks: decks, noteTypes: noteTypes, selectedDeck: selectedDeck,
                                             selectedNoteType: selectedNoteType, mappings: fieldMappings)
-        availableDecks = decks; availableNoteTypes = noteTypes
-        selectedDeck = result.deck; selectedNoteType = result.model; fieldMappings = result.mappings
+        availableDecks = decks
+        availableNoteTypes = noteTypes
+        selectedDeck = result.deck
+        // A different profile can omit a model. Don't activate an archived
+        // configuration for another model until the user chooses it.
+        if mappingHistory.needsModelSelection || (selectedNoteType != nil && selectedNoteType != result.model) {
+            switchModel(to: nil, defaults: [:], automatic: false)
+            mappingHistory.needsModelSelection = true
+        } else if selectedNoteType != result.model {
+            let fresh = selectedNoteType == nil && fieldMappings.isEmpty
+            switchModel(to: result.model, defaults: result.mappings, automatic: fresh)
+        } else {
+            fieldMappings = result.mappings
+        }
+    }
+
+    private func switchModel(to name: String?, defaults: [String: String], automatic: Bool) {
+        if let old = selectedNoteType { mappingHistory.inactive[old] = fieldMappings }
+        selectedNoteType = name
+        if let model = availableNoteTypes.first(where: { $0.name == name }),
+           let saved = mappingHistory.inactive.removeValue(forKey: model.name) {
+            fieldMappings = saved.filter { model.fields.contains($0.key) }
+        } else {
+            fieldMappings = defaults
+        }
+        mappingHistory.automatic = automatic
+        mappingHistory.needsModelSelection = false
+    }
+
+    var suggestedModel: String? {
+        let name = AnkiFieldMapper.preferredModel(selectedDeck, modelNames: availableNoteTypes.map(\.name))
+        return name != selectedNoteType ? name : nil
+    }
+
+    func selectDeck(_ deck: String?) {
+        guard let deck, availableDecks.contains(deck) else { return }
+        selectedDeck = deck
+        if !mappingHistory.needsModelSelection, (selectedNoteType == nil || mappingHistory.automatic),
+           let suggestedModel,
+           let model = availableNoteTypes.first(where: { $0.name == suggestedModel }) {
+            switchModel(to: model.name, defaults: AnkiFieldMapper.automaticMappings(model.name, fields: model.fields),
+                        automatic: true)
+        }
+        save()
+    }
+
+    func selectModel(_ name: String?) {
+        guard let model = availableNoteTypes.first(where: { $0.name == name }) else { return }
+        if model.name != selectedNoteType {
+            switchModel(to: model.name, defaults: AnkiFieldMapper.automaticMappings(model.name, fields: model.fields),
+                        automatic: false)
+        }
+        mappingHistory.automatic = false
+        save()
+    }
+
+    var suggestedFields: [String: String] {
+        guard let model = availableNoteTypes.first(where: { $0.name == selectedNoteType }) else { return [:] }
+        return AnkiFieldMapper.defaultMappings(model.name, fields: model.fields).filter {
+            fieldMappings[$0.key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        }
+    }
+
+    func fillEmptyFields() {
+        let suggestions = suggestedFields
+        guard !suggestions.isEmpty else { return }
+        fieldMappings.merge(suggestions) { _, new in new }
+        mappingHistory.automatic = false
+        save()
+    }
+
+    func editField(_ field: String, value: String) {
+        mappingHistory.automatic = false
+        fieldMappings[field] = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
     }
 
     func addNote(content: [String: String], context: MiningContext,
@@ -655,9 +743,11 @@ class AnkiManager {
 
     func updateHandlebar(old: String, new: String) {
         guard old != new else { return }
-        fieldMappings = fieldMappings.mapValues {
-            $0.replacingOccurrences(of: "\(Handlebars.singleGlossaryPrefix)\(old)}", with: "\(Handlebars.singleGlossaryPrefix)\(new)}")
+        func rename(_ template: String) -> String {
+            template.replacingOccurrences(of: "\(Handlebars.singleGlossaryPrefix)\(old)}", with: "\(Handlebars.singleGlossaryPrefix)\(new)}")
         }
+        fieldMappings = fieldMappings.mapValues(rename)
+        mappingHistory.inactive = mappingHistory.inactive.mapValues { $0.mapValues(rename) }
         
         save()
     }
@@ -686,7 +776,8 @@ class AnkiManager {
             availableDecks: availableDecks,
             availableNoteTypes: availableNoteTypes,
             useAnkiConnect: useAnkiConnect,
-            ankiConnectConfig: configForPersistence
+            ankiConnectConfig: configForPersistence,
+            mappingHistory: mappingHistory
         )
         
         guard let directory = try? BookStorage.getAppDirectory() else {
@@ -758,6 +849,7 @@ class AnkiManager {
         allowDupes = config.allowDupes
         compactGlossaries = config.compactGlossaries ?? false
         embedMedia = config.embedMedia ?? false
+        mappingHistory = config.mappingHistory ?? .legacy(config)
         fieldMappings = config.fieldMappings
         tags = config.tags ?? ""
         availableDecks = config.availableDecks

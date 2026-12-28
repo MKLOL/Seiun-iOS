@@ -56,19 +56,25 @@ struct AnkiView: View {
 
             if ankiManager.isConnected {
                 Section {
-                    Picker("Deck", selection: $ankiManager.selectedDeck) {
+                    Picker("Deck", selection: Binding(
+                        get: { ankiManager.selectedDeck }, set: { ankiManager.selectDeck($0) })) {
                         ForEach(ankiManager.availableDecks, id: \.self) { deck in
                             Text(deck).tag(deck as String?)
                         }
                     }
-                    .onChange(of: ankiManager.selectedDeck) { _, _ in ankiManager.save() }
                     
-                    Picker("Model", selection: $ankiManager.selectedNoteType) {
+                    Picker("Model", selection: Binding(
+                        get: { ankiManager.selectedNoteType }, set: { ankiManager.selectModel($0) })) {
+                        if ankiManager.selectedNoteType == nil {
+                            Text("Choose a model").tag(nil as String?)
+                        }
                         ForEach(ankiManager.availableNoteTypes) { noteType in
                             Text(noteType.name).tag(noteType.name as String?)
                         }
                     }
-                    .onChange(of: ankiManager.selectedNoteType) { _, _ in ankiManager.save() }
+                    if let suggested = ankiManager.suggestedModel {
+                        Button("Use \(suggested)") { ankiManager.selectModel(suggested) }
+                    }
                     
                     if !ankiManager.useAnkiConnect {
                         Button("Import Anki Backup (Stored Words: \(ankiManager.savedWords.count.formatted(.number.grouping(.never))))") {
@@ -124,6 +130,9 @@ struct AnkiView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
+                    if !ankiManager.suggestedFields.isEmpty {
+                        Button("Fill empty fields") { ankiManager.fillEmptyFields() }
+                    }
                     ForEach(noteType.fields, id: \.self) { field in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(field)
@@ -133,14 +142,7 @@ struct AnkiView: View {
                             HStack {
                                 TextField("None", text: Binding(
                                     get: { ankiManager.fieldMappings[field] ?? "" },
-                                    set: { value in
-                                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        if trimmed.isEmpty {
-                                            ankiManager.fieldMappings.removeValue(forKey: field)
-                                        } else {
-                                            ankiManager.fieldMappings[field] = value
-                                        }
-                                    }
+                                    set: { ankiManager.editField(field, value: $0) }
                                 ))
                                 .submitLabel(.done)
                                 .onSubmit {
@@ -149,13 +151,13 @@ struct AnkiView: View {
                                 
                                 Menu {
                                     Button("-") {
-                                        ankiManager.fieldMappings.removeValue(forKey: field)
+                                        ankiManager.editField(field, value: "")
                                         ankiManager.save()
                                     }
                                     Divider()
                                     ForEach(availableHandlebars, id: \.self) { option in
                                         Button(option) {
-                                            ankiManager.fieldMappings[field] = option
+                                            ankiManager.editField(field, value: option)
                                             ankiManager.save()
                                         }
                                     }
