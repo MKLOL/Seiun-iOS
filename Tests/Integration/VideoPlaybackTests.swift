@@ -3666,6 +3666,16 @@ extension VideoPlaybackTests {
 }
 
 extension VideoPlaybackTests {
+    @MainActor func testTranslationHistoryOpensOnExactDelayedCueTransition() throws {
+        let text = "1\n00:00:00,317 --> 00:00:00,634\n前\n\n2\n00:00:00,634 --> 00:00:00,951\n次"
+        let track = try SubtitleTrack(data: Data(text.utf8), filename: "Timing.srt")
+        let visible = track.active(at: 1.134, delay: 0.5)
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "movie", track: track, visible: visible,
+                                                       translations: [:], pausedAt: 1.134, delay: 0.5))
+        XCTAssertEqual(page.opened.map(\.cue.text), ["次"])
+        XCTAssertEqual(page.recent.map(\.cue.text), ["前", "次"])
+    }
+
     @MainActor func testTranslationBrowserLimitsHistoryTo36AndKeepsActiveOverlaps() throws {
         let srt = (0..<44).map { i in
             String(format: "%d\n00:00:%02d,000 --> 00:00:%02d,000\n日本語%d\n", i + 1, i, i + 2, i)
@@ -4450,13 +4460,30 @@ extension VideoPlaybackTests {
 
 extension VideoPlaybackTests {
     func testVideoSentencePaddingClampsToTheMovieAndRejectsOversizedClips() throws {
+        let minute = try XCTUnwrap(SentenceAudioClip(videoCue: SubtitleCue(start: 0.502, end: 59.502, text: "駅"),
+                                                     delay: 0.35, duration: nil))
+        XCTAssertEqual(minute.range.duration.seconds, 60)
+        XCTAssertNil(SentenceAudioClip(videoCue: SubtitleCue(start: 0.502, end: 59.503, text: "駅"),
+                                       delay: 0.35, duration: nil))
+        XCTAssertNil(SentenceAudioClip(videoCue: SubtitleCue(start: 0.1, end: 0.4, text: "駅"),
+                                       delay: -0.6, duration: 2))
         let cue = SubtitleCue(start: 1, end: 2.5, text: "駅")
         let clip = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: 0.2, duration: 90))
         XCTAssertEqual(clip.range.start.seconds, 0.7, accuracy: 0.001)
         XCTAssertEqual(clip.range.end.seconds, 3.2, accuracy: 0.001)
+        func available(_ start: Double, _ end: Double) -> CMTimeRange {
+            CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
+                        end: CMTime(seconds: end, preferredTimescale: 48_000))
+        }
+        XCTAssertTrue(clip.containsLine(in: available(1.2, 2.7)))
+        XCTAssertFalse(clip.containsLine(in: available(0.7, 1.1)))
+        XCTAssertFalse(clip.containsLine(in: available(1.22, 3.2)))
+        XCTAssertFalse(clip.containsLine(in: available(0.7, 2.66)))
         let short = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: -0.8, duration: 1.9))
         XCTAssertEqual(short.range.start.seconds, 0, accuracy: 0.001)
         XCTAssertEqual(short.range.end.seconds, 1.9, accuracy: 0.001)
+        XCTAssertEqual(short.lead, 0.2, accuracy: 0.001)
+        XCTAssertEqual(short.tail, 0.2, accuracy: 0.001)
         XCTAssertNil(SentenceAudioClip(videoCue: cue, delay: .nan, duration: nil))
         XCTAssertNil(SentenceAudioClip(videoCue: SubtitleCue(start: 1, end: 80, text: "駅"), delay: 0, duration: nil))
     }

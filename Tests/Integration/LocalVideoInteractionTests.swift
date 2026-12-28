@@ -41,13 +41,20 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
             try FileManager.default.copyItem(at: source, to: local)
             let movie = LocalMovie(id: try ContentHash.movie(at: local), title: "Timing", bookmark: Data(),
                                    localVideoFile: local.lastPathComponent, addedAt: Date())
-            let probe = try XCTUnwrap(VLCMedia(url: local))
-            XCTAssertEqual(parser.queue(probe, options: VLCMediaParsingOptions(rawValue: 1)), 0)
-            for _ in 0..<350 {
-                if probe.parsedStatus == .done && probe.audioTracks.indices.contains(stream) { break }
-                try await Task.sleep(for: .milliseconds(10))
+            // A cold simulator can time out the initial VLC metadata probe.
+            // Only retry discovery. Each audio export below gets a single attempt.
+            var selectedTrack: VideoSentenceTrack?
+            for _ in 0..<3 {
+                let probe = try XCTUnwrap(VLCMedia(url: local))
+                XCTAssertEqual(parser.queue(probe, options: VLCMediaParsingOptions(rawValue: 1)), 0)
+                for _ in 0..<350 {
+                    if probe.parsedStatus != .none && probe.parsedStatus != .pending { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                selectedTrack = VideoSentenceTrack(tracks: probe.audioTracks, index: stream)
+                if selectedTrack != nil { break }
             }
-            let track = try XCTUnwrap(VideoSentenceTrack(tracks: probe.audioTracks, index: stream), values[0])
+            guard let track = selectedTrack else { XCTFail("Cannot read track for \(values[0])"); continue }
             if values[0] == "mkv48000-long" {
                 // Stop a live decoder and immediately retry on the same source.
                 let pending = Task { await clip.record(movie: movie, root: folder, track: track) }

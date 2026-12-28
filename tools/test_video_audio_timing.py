@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Check the actual audio attached to cards against the selected movie track.
 
-Requires Python 3, NumPy and FFmpeg with libopus. Stage five authorized, non-silent
+Requires Python 3, NumPy and FFmpeg with libopus and libmp3lame. Stage five authorized, non-silent
 16–18 second test videos named as in CLIPS, with two AAC tracks in 02-dual.mkv.
 Use a fresh temporary directory outside the repository, e.g.
 
@@ -41,13 +41,13 @@ def prepare(clips, out):
 
     # Distinct seeded noise makes a wrong language, repeated block or wrong seek
     # measurable. Keep the actual video keyframes rather than testing audio alone.
-    def fixture(name, seconds, tracks, delay=0, channels=None, seed=3456):
+    def fixture(name, seconds, tracks, delay=0, channels=None, seed=3456, trim_end=0):
         path = out / name
         video = ["-t", str(seconds)] if channels else ["-stream_loop", "-1"]
         args = [*FFMPEG, *video, "-i", sources[0]]
         for i, (rate, _) in enumerate(tracks):
             amplitude = 0.25 if channels else 0.45
-            duration = seconds if channels else seconds - delay
+            duration = (seconds if channels else seconds - delay) - trim_end
             noise = f"anoisesrc=s={seed + i}:a={amplitude}:r={rate}:d={duration},highpass=f=160,lowpass=f=2400"
             args += ["-itsoffset", str(delay), "-f", "lavfi", "-i", noise]
         args += ["-map", "0:v:0", "-c:v", "copy"]
@@ -95,6 +95,16 @@ def prepare(clips, out):
                     "-frame_size", "4608", large], check=True, timeout=90)
     for start, end in ((0, 2.5), (0.5, 3), (3.271, 6.1), (5.2, 7.999)):
         cases.append((f"flac-large-{int(start*1000)}", large, 0, start, end))
+    # MPEG audio uses different packet sizes and codec tags across containers.
+    for name, codec, rate in [("mp3.avi", "libmp3lame", 48000), ("mp3.mkv", "libmp3lame", 8000),
+                              ("mp2.mkv", "mp2", 24000)]:
+        path = fixture(name, 8, [(rate, codec)])
+        for start in (0, 3.271):
+            cases.append((f"{name}-{int(start * 1000)}", path, 0, start, round(start + 2.42, 3)))
+    late = fixture("late.mkv", 8, [(48000, "aac")], delay=0.28)
+    short = fixture("short.mkv", 8, [(48000, "aac")], trim_end=0.2)
+    cases += [("mkv-delayed-intro", late, 0, 0, 2.3), ("mkv-delayed-early", late, 0, 0.099, 2.404),
+              ("mkv-short", short, 0, 5.2, 7.99), ("mkv-minute", multi, 0, 4.001, 64.001)]
     with (out / "manifest.tsv").open("x", encoding="utf-8") as manifest:
         for row in cases:
             print(*row, sep="\t", file=manifest)
@@ -131,7 +141,7 @@ def measure(reference, audio, start, offset):
 
 def score(out):
     rows = (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()
-    if len(rows) != 45:
+    if len(rows) != 55:
         raise SystemExit("Incomplete timing manifest")
     passed = windows = 0
     for line in rows:
@@ -141,8 +151,11 @@ def score(out):
             source = decode(Path(path), int(track))
             audio = decode(out / "results" / f"{name}.wav", 0)
             error = len(audio) * 1000 / RATE - duration * 1000
-            first = round((0.44 if name == "offset-intro" else 0.055) * RATE)
-            last = min(len(audio), round(duration * RATE)) - round(0.38 * RATE)
+            # Measure only the audible part. The duration check still covers
+            # the optional silence before the first or after the final sample.
+            delayed = name == "offset-intro" or name.startswith("mkv-delayed-")
+            first = round((0.44 if delayed else 0.055) * RATE)
+            last = min(len(audio), round(duration * RATE)) - round((0.65 if name == "mkv-short" else 0.38) * RATE)
             if last <= first:
                 raise ValueError("Clip too short")
             offsets = np.linspace(first, last, max(3, min(8, math.ceil(duration / 1.2))), dtype=int)

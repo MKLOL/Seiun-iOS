@@ -52,6 +52,13 @@ public struct PlaybackSeek: Sendable {
         return now - startedAt >= 15 ? .timedOut : .waiting
     }
 
+    /// A millisecond seek can be just below the intended integer in binary.
+    /// Truncation can reopen the preceding subtitle instead of the chosen one.
+    public static func milliseconds(_ time: Double) -> Int32 {
+        guard time.isFinite, time > 0 else { return 0 }
+        return Int32(min(Double(Int32.max - 1), (time * 1_000).rounded()))
+    }
+
     public static func clamp(_ time: Double, duration: Double) -> Double {
         guard time.isFinite, duration.isFinite, duration > 0 else { return 0 }
         let maximum = min(max(0, duration - 0.1), Double(Int32.max) / 1000)

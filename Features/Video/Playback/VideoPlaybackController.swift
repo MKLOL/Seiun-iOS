@@ -334,7 +334,7 @@ final class VideoPlaybackController: NSObject {
         let phase: MediaEpisodeHistory.Phase = playing ? .playing
             : (!wantsPlayback && !isOpening && !reachedEnd ? .paused : .waiting)
         videoStudy.episodes.sample(movie: movie, position: time, duration: duration, rate: speed,
-                                   phase: phase, cues: displayedCues, subtitleTime: time - delay)
+                                   phase: phase, cues: displayedCues, subtitleTime: SubtitleTrack.subtitleTime(at: time, delay: delay))
     }
     func noteVideoStudyActivity() {
         if trackingVideoStudy { videoStudy.activity() }
@@ -1102,7 +1102,7 @@ final class VideoPlaybackController: NSObject {
         let now = ProcessInfo.processInfo.systemUptime
         if trackingVideoStudy && hasStarted {
             let watching = !outputHeld && isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil
-            videoStudy.sample(playing: watching, cues: displayedCues, time: time - delay,
+            videoStudy.sample(playing: watching, cues: displayedCues, time: SubtitleTrack.subtitleTime(at: time, delay: delay),
                               waiting: wantsPlayback && !watching, now: now)
             sampleEpisode(playing: watching)
         }
@@ -1379,7 +1379,7 @@ final class VideoPlaybackController: NSObject {
         }
         isPlaying = false
         if trackingVideoStudy && hasStarted {
-            videoStudy.sample(playing: false, cues: [], time: time - delay)
+            videoStudy.sample(playing: false, cues: [], time: SubtitleTrack.subtitleTime(at: time, delay: delay))
             sampleEpisode(playing: false)
         }
         if keep { retainedAudioForResume = true }
@@ -1437,7 +1437,7 @@ final class VideoPlaybackController: NSObject {
         pendingSeek = PlaybackSeek(target: target, startedAt: ProcessInfo.processInfo.systemUptime,
                                    sourceClock: Double(player.time.intValue) / 1000,
                                    playbackRate: wantsPlayback ? speed : 0)
-        player.time = VLCTime(int: Int32(target * 1000))
+        player.time = VLCTime(int: PlaybackSeek.milliseconds(target))
         // Without an audio clock, VLC can leave the old picture displayed
         // after a paused seek. Stepping an audio-backed movie would instead
         // disrupt synchronization when resuming, especially at non-unit rates.
@@ -1447,7 +1447,7 @@ final class VideoPlaybackController: NSObject {
     }
     func adjacentCue(_ direction: Int) {
         guard let track else { return }
-        let current = time - delay
+        let current = SubtitleTrack.subtitleTime(at: time, delay: delay)
         let cue = direction > 0 ? track.cues.first { $0.start > current + 0.1 } : track.cues.last { $0.start < current - 0.4 }
         if let cue {
             recordVideoEvent(.subtitleJump, cue: cue, source: direction > 0 ? "next" : "previous")

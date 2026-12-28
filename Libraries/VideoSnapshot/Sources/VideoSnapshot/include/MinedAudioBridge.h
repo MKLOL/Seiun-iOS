@@ -29,7 +29,7 @@ typedef struct {
 } HMPCMStatus;
 
 // The caller retains this buffer until its VLC export player has fully stopped.
-HMPCMBuffer *HMPCMCreate(double startSeconds, double endSeconds, bool isFLAC);
+HMPCMBuffer *HMPCMCreate(double startSeconds, double endSeconds, unsigned lookaheadBlocks);
 void HMPCMCancel(HMPCMBuffer *buffer);
 void HMPCMDestroy(HMPCMBuffer *buffer);
 HMPCMStatus HMPCMGetStatus(HMPCMBuffer *buffer);
@@ -37,7 +37,7 @@ uintptr_t HMPCMPrerenderAddress(void);
 uintptr_t HMPCMPostrenderAddress(void);
 // Borrowed stereo PCM, interleaved. Call only after destroy has joined the decoder.
 // Returns NULL for missing or incomplete audio. Valid until HMPCMDestroy.
-const int16_t *HMPCMValidatedSamples(HMPCMBuffer *buffer);
+const int16_t *HMPCMValidatedSamples(HMPCMBuffer *buffer, double leadSeconds, double tailSeconds);
 
 // Pinned public libVLC API. Start is synchronous (VLCKit's ObjC play is queued).
 // Destroy stops and joins the decoder; invoke it on a worker, never the UI thread.

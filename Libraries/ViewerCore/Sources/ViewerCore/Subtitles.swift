@@ -100,13 +100,24 @@ public struct SubtitleTrack: Sendable {
             .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"))
     }
 
-    /// Positive delay means subtitles appear later: effective subtitle time = video - delay.
+    /// Positive delay means subtitles appear later. Resolve floating point
+    /// noise at exact millisecond boundaries without rounding a real early
+    /// sample forward. Display, history and study counts share this clock.
+    public static func subtitleTime(at videoTime: Double, delay: Double) -> Double {
+        let time = videoTime - delay
+        let nearest = (time * 1_000).rounded() / 1_000
+        guard abs(time - nearest) <= max(1e-9, time.ulp * 2) else { return time }
+        // A parsed cue can itself be one representable value above the
+        // nearest millisecond. Keep its timestamp and persisted ID unchanged.
+        return nearest.nextUp.nextUp
+    }
+
     /// A display limit keeps the newest matching cues in playback order, including
     /// ties when filling a gap. Other consumers can still retrieve the full set.
     public func active(at videoTime: Double, delay: Double = 0, keepLast: Bool = false,
                        limit: Int = .max) -> [SubtitleCue] {
         guard videoTime.isFinite, delay.isFinite, limit > 0 else { return [] }
-        let time = videoTime - delay
+        let time = Self.subtitleTime(at: videoTime, delay: delay)
         var low = 0, high = cues.count
         while low < high {
             let middle = (low + high) / 2
@@ -134,12 +145,12 @@ public struct SubtitleTrack: Sendable {
     /// that last subtitle. Cues sharing a start are one navigation boundary.
     public func previousPlaybackCue(at videoTime: Double, delay: Double = 0) -> SubtitleCue? {
         guard videoTime.isFinite, delay.isFinite else { return nil }
-        let time = videoTime - delay
+        let time = Self.subtitleTime(at: videoTime, delay: delay)
         guard time.isFinite else { return nil }
         var low = 0, high = cues.count
         while low < high {
             let middle = (low + high) / 2
-            // VLC truncates seeks to milliseconds. Include that rounding window so
+            // A previously saved seek may be truncated to milliseconds. Include that rounding window so
             // another press at the requested start cannot skip an overlapping cue.
             if cues[middle].start + delay <= videoTime + 0.001 { low = middle + 1 } else { high = middle }
         }

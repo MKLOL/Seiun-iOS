@@ -127,6 +127,34 @@ final class SubtitleTests: XCTestCase {
         XCTAssertTrue(t.active(at: 4, delay: 1).isEmpty)
         XCTAssertEqual(t.active(at: 1, delay: -1).first?.text, "言葉")
     }
+    func testDelayedAdjacentCuesAtExactAndQuantizedSeekBoundaries() throws {
+        func stamp(_ ms: Int) -> String {
+            String(format: "00:%02d:%02d,%03d", ms / 60_000, ms / 1_000 % 60, ms % 1_000)
+        }
+        let text = (1...500).map { "\($0)\n\(stamp($0 * 317)) --> \(stamp(($0 + 1) * 317))\n駅\($0)" }
+        let t = try track(text.joined(separator: "\n\n"))
+        XCTAssertEqual(t.cues.count, 500)
+        var checked = 0
+        for i in 1..<t.cues.count {
+            let cue = t.cues[i]
+            for step in -120...120 {
+                let delay = Double(step) * 0.05
+                let boundary = cue.start + delay
+                if boundary < 0 { continue }
+                let target = Double(PlaybackSeek.milliseconds(boundary)) / 1_000
+                guard t.active(at: boundary, delay: delay).first == cue,
+                      t.active(at: target, delay: delay, keepLast: true).first == cue,
+                      t.active(at: target - 0.001, delay: delay).first == t.cues[i - 1],
+                      !t.active(at: cue.end + delay, delay: delay).contains(cue),
+                      t.previousPlaybackCue(at: target, delay: delay) == t.cues[i - 1] else {
+                    return XCTFail("Wrong subtitle at \(boundary) s with delay \(delay) and seek target \(target)")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 119_290)
+    }
+
     func testOverlappingAndUnsortedCuesAgainstLinearSearch() throws {
         let text = "1\n00:00:05,000 --> 00:00:06,000\n短い\n\n2\n00:00:01,000 --> 00:00:20,000\n長い\n\n3\n00:00:02,000 --> 00:00:03,000\n一瞬\n\n4\n00:00:05,000 --> 00:00:09,000\n重なる"
         let t = try track(text)

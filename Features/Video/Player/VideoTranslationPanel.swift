@@ -28,7 +28,7 @@ struct VideoTranslationPage: Identifiable {
 
     init?(movieID: String, track: SubtitleTrack, visible: [SubtitleCue],
           translations: [String: String], pausedAt: Double, delay: Double = 0) {
-        let subtitleTime = pausedAt - delay
+        let subtitleTime = SubtitleTrack.subtitleTime(at: pausedAt, delay: delay)
         guard subtitleTime.isFinite, let anchor = visible.last, anchor.start <= subtitleTime,
               var end = track.cues.firstIndex(where: { $0.id == anchor.id }) else { return nil }
         // The last still-visible cue need not be the last one that started.

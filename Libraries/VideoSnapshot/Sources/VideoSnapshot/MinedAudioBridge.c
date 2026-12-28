@@ -21,19 +21,20 @@ struct HMPCMBuffer {
     int16_t *pcm;
     uint8_t *coverage;
     bool reachedEnd, failed;
-    bool hasPrevious, isFLAC;
-    unsigned lastSamples;
+    bool hasPrevious;
+    unsigned lastSamples, lookaheadBlocks;
     int64_t nextOffset, firstPTS, lastPTS, lookaheadUS;
 };
 
-HMPCMBuffer *HMPCMCreate(double start, double end, bool isFLAC) {
+HMPCMBuffer *HMPCMCreate(double start, double end, unsigned lookaheadBlocks) {
+    // Subtracting two absolute times can put an exact minute a few ULPs over the limit.
     if (!isfinite(start) || !isfinite(end) || start < 0 || end <= start ||
-        end - start > HMMaxSeconds || end > 1000000000) return NULL;
+        end - start > HMMaxSeconds + 1e-7 || end > 1000000000 || lookaheadBlocks > 2) return NULL;
     HMPCMBuffer *b = calloc(1, sizeof(*b));
     if (!b) return NULL;
     if (pthread_mutex_init(&b->lock, NULL) != 0) { free(b); return NULL; }
     atomic_init(&b->cancelled, false);
-    b->start = start; b->duration = end - start; b->isFLAC = isFLAC;
+    b->start = start; b->duration = end - start; b->lookaheadBlocks = lookaheadBlocks;
     return b;
 }
 
@@ -87,10 +88,10 @@ static void postrender(void *opaque, uint8_t *bytes, unsigned channels, unsigned
                     b->coverage = calloc(frames, 1);
                     b->failed = !b->pcm || !b->coverage;
                     b->frames = frames; b->rate = rate; b->firstPTS = pts;
-                    // In VLCKit 4.0.0-a22 the FLAC packetizer timestamps its
-                    // buffered output one block ahead. That initial offset
-                    // stays constant even for a shorter final block.
-                    if (b->isFLAC) b->lookaheadUS = llround((double)samples * 1000000.0 / rate);
+                    // The pinned VLC packetizers timestamp FLAC one block
+                    // ahead and MPEG audio two. Keep the first block size
+                    // even when the last packet is shorter.
+                    b->lookaheadUS = llround((double)samples * b->lookaheadBlocks * 1000000.0 / rate);
                 }
             }
             if (b->failed) { pthread_mutex_unlock(&b->lock); free(bytes); return; }
@@ -146,13 +147,23 @@ static void postrender(void *opaque, uint8_t *bytes, unsigned channels, unsigned
 uintptr_t HMPCMPrerenderAddress(void) { return (uintptr_t)&prerender; }
 uintptr_t HMPCMPostrenderAddress(void) { return (uintptr_t)&postrender; }
 
-const int16_t *HMPCMValidatedSamples(HMPCMBuffer *b) {
+const int16_t *HMPCMValidatedSamples(HMPCMBuffer *b, double lead, double tail) {
     // Once the decoder has joined it can no longer write to samples or coverage.
-    if (atomic_load(&b->cancelled) || b->failed || !b->frames || !b->pcm ||
-        !b->coverage || b->covered < b->frames - b->frames / 200) return NULL;
+    if (atomic_load(&b->cancelled) || b->failed || !b->covered || !b->pcm || !b->coverage ||
+        !isfinite(lead) || !isfinite(tail) || lead < 0 || tail < 0 || lead > 0.5 || tail > 0.5 ||
+        lead + tail >= b->duration) return NULL;
+    // A separate language track can start after the picture or end before
+    // it. Keep the zero-initialized edges only within the optional margins.
+    // Missing dialogue and gaps inside the recording still fail validation.
+    size_t first = (size_t)llround(lead * b->rate);
+    size_t end = b->frames - (size_t)llround(tail * b->rate);
+    if (first >= end || b->firstCovered >= end || b->lastCovered < first) return NULL;
+    if (first > b->firstCovered) first = b->firstCovered;
+    if (end < b->lastCovered + 1) end = b->lastCovered + 1;
+    if (b->covered < (end - first) - (end - first) / 200) return NULL;
     // Bound each individual gap too. On a long sentence 0.5% alone can lose a syllable.
     size_t gap = 0;
-    for (size_t i = 0; i < b->frames; i++) {
+    for (size_t i = first; i < end; i++) {
         if (b->coverage[i]) gap = 0;
         else if (++gap > b->rate / 200) return NULL;
     }

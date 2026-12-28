@@ -61,27 +61,50 @@ nonisolated struct VideoSentenceTrack: Sendable, Equatable {
         self.init(tracks: tracks, index: tracks.firstIndex { $0.isSelected })
     }
 
-    var isFLAC: Bool { withUnsafeBytes(of: codec) { $0.elementsEqual("flac".utf8) } }
+    var lookaheadBlocks: UInt32 {
+        withUnsafeBytes(of: codec) { bytes in
+            if bytes.elementsEqual("flac".utf8) { return 1 }
+            // The AVI demuxer uses "mp3 " where Matroska reports "mpga".
+            if bytes.elementsEqual("mpga".utf8) || bytes.elementsEqual("mp3 ".utf8) { return 2 }
+            return 0
+        }
+    }
 }
 
 /// A single timed line for a card. Reject invalid times and bound even an
 /// accidentally chapter-long subtitle before it reaches either decoder.
 nonisolated struct SentenceAudioClip: Sendable {
     let range: CMTimeRange
+    let lead: Double
+    let tail: Double
+
+    /// A native track can be shorter than its movie. Only the optional
+    /// margins may be clipped, never the line itself or its final syllable.
+    func containsLine(in segment: CMTimeRange) -> Bool {
+        segment.isValid && !segment.isEmpty
+            && segment.start.seconds <= range.start.seconds + lead + 0.001
+            && segment.end.seconds >= range.end.seconds - tail - 0.001
+    }
 
     /// Video lines need a short lead-in and tail to keep syllables at cue boundaries.
     /// A mistimed subtitle must never silently become the first minute of a chapter.
     init?(videoCue cue: SubtitleCue, delay: Double, duration: Double?) {
         guard cue.start.isFinite, cue.end.isFinite, cue.end > cue.start, delay.isFinite else { return nil }
-        let start = max(0, cue.start + delay - 0.5)
-        let end = min(cue.end + delay + 0.5, duration ?? .infinity)
-        guard end > start, end - start <= 60, start < 36_000_000 else { return nil }
+        let cueStart = cue.start + delay, cueEnd = cue.end + delay
+        let start = max(0, cueStart - 0.5)
+        let end = min(cueEnd + 0.5, duration ?? .infinity)
+        guard min(cueEnd, end) > max(cueStart, start), end - start <= 60 + 1e-7,
+              start < 36_000_000 else { return nil }
+        lead = min(0.5, max(0, cueStart - start))
+        tail = min(0.5, max(0, end - cueEnd))
         range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                             duration: CMTime(seconds: end - start, preferredTimescale: 48_000))
         guard !range.isEmpty else { return nil }
     }
 
     init?(start: Double, end: Double, duration: Double? = nil) {
+        lead = 0
+        tail = 0
         guard start.isFinite, end.isFinite, start < 36_000_000 else { return nil }
         let start = max(0, start)
         let end = min(end, duration ?? end)
@@ -184,6 +207,9 @@ nonisolated enum VideoSpeechAudio {
                 else { throw SpeechTranscriptionError.unreadableAudio }
                 let segment = clip.map { CMTimeRangeGetIntersection($0.range, otherRange: range) } ?? range
                 guard segment.isValid, !segment.isEmpty else { throw SpeechTranscriptionError.unreadableAudio }
+                if track != nil, let clip, !clip.containsLine(in: segment) {
+                    throw SpeechTranscriptionError.unreadableAudio
+                }
                 let offset = clip.map { CMTimeSubtract(segment.start, $0.range.start) } ?? CMTimeMaximum(.zero, range.start)
                 try audio.insertTimeRange(segment, of: selected, at: offset)
                 guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A)
@@ -198,7 +224,8 @@ nonisolated enum VideoSpeechAudio {
         try Task.checkCancellation()
         if let clip {
             let m4a = folder.appendingPathComponent("Sentence.m4a")
-            try await VideoSentenceDecoder.extract(source, clip: clip, selection: selection, isFLAC: track?.isFLAC == true, to: m4a)
+            try await VideoSentenceDecoder.extract(source, clip: clip, selection: selection,
+                                                   lookaheadBlocks: track?.lookaheadBlocks ?? 0, to: m4a)
             try validate(m4a, expected: clip.range.duration.seconds)
             return m4a
         }

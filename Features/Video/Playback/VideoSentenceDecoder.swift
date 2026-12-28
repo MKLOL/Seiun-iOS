@@ -14,17 +14,18 @@ import VLCKit
         "--no-sout-keep", "--no-play-and-pause", "--no-metadata-network-access"
     ])
 
-    static func extract(_ source: URL, clip: SentenceAudioClip, selection: Int?, isFLAC: Bool, to output: URL) async throws {
+    static func extract(_ source: URL, clip: SentenceAudioClip, selection: Int?,
+                        lookaheadBlocks: UInt32, to output: URL) async throws {
         try Task.checkCancellation()
         let start = clip.range.start.seconds, end = clip.range.end.seconds
         guard !busy, source.isFileURL, selection.map({ (0...255).contains($0) }) ?? true,
-              let samples = HMPCMCreate(start, end, isFLAC) else { throw SpeechTranscriptionError.unreadableAudio }
+              let samples = HMPCMCreate(start, end, lookaheadBlocks) else { throw SpeechTranscriptionError.unreadableAudio }
         let capture = Capture(samples)
         busy = true
         defer { busy = false }
         try await withTaskCancellationHandler {
             guard let decoder = HMVLCExportCreate(library.instance, samples, source.absoluteString,
-                                                   ":start-time=\(start)", ":stop-time=\(end + 0.25)",
+                                                   ":start-time=\(max(0, start - 0.5))", ":stop-time=\(end + 0.5)",
                                                    Int32(selection ?? -1)) else {
                 throw SpeechTranscriptionError.unreadableAudio
             }
@@ -52,7 +53,7 @@ import VLCKit
             }
             await session.destroy()
             try Task.checkCancellation()
-            try await capture.encode(to: output)
+            try await capture.encode(to: output, clip: clip)
         } onCancel: {
             capture.cancel()
         }
@@ -74,9 +75,9 @@ import VLCKit
         func cancel() { HMPCMCancel(pointer) }
         deinit { HMPCMDestroy(pointer) }
 
-        @concurrent func encode(to output: URL) async throws {
+        @concurrent func encode(to output: URL, clip: SentenceAudioClip) async throws {
             let state = HMPCMGetStatus(pointer)
-            guard let pcm = HMPCMValidatedSamples(pointer),
+            guard let pcm = HMPCMValidatedSamples(pointer, clip.lead, clip.tail),
                   let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(state.sampleRate),
                                              channels: 2, interleaved: true),
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096),
