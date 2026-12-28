@@ -1119,6 +1119,61 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(fields["scrollTop"] as? Double, 0)
     }
 
+    @MainActor func testVerticalDotRunsUseLessInkWithoutMovingText() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let text = "ク．．．患者の\n・友・・・本"
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
+            textBoxes: [true, false].map { vertical in
+                MokuroTextBox(left: 32, top: vertical ? 40 : 450, width: vertical ? 180 : 270,
+                              height: vertical ? 380 : 120, fontSize: vertical ? 40 : 20,
+                              vertical: vertical, lines: text.components(separatedBy: "\n"))
+            })
+        try await load(MangaPageHtml.build(page: page, backgroundCssColor: "#fff", selectionScript: "",
+            scanNonJapaneseText: false, viewportCssWidth: 320, viewportCssHeight: 640,
+            enlargeSmallText: false, showFurigana: true), in: browser)
+        let ready = try await browser.web.callAsyncJavaScript("""
+            const box = document.querySelector('.ocr-box.vertical'), p = box.querySelector('p');
+            const copy = p.cloneNode(true);
+            copy.querySelectorAll('rt').forEach(r => r.remove());
+            window.hoshiManga.prepareReveal(box);
+            box.classList.add('revealed');
+            return copy.textContent === text && window.hoshiManga.bubbleText(box) === text &&
+                !document.querySelector('.ocr-box:not(.vertical) .ocr-dots') &&
+                [...p.querySelectorAll('.ocr-dots')].map(d => d.textContent).join('|') === '．．．|・・・';
+        """, arguments: ["text": text], contentWorld: .page)
+        XCTAssertEqual(ready as? Bool, true)
+        for (index, size) in [(0, 18.8), (0, 40.0), (1, 18.8), (1, 40.0)] {
+            var bounds = [CGRect](), ink = [Double]()
+            for original in [true, false] {
+                let rect = try await browser.web.callAsyncJavaScript("""
+                    const dots = document.querySelectorAll('.ocr-dots')[index];
+                    dots.closest('p').style.fontSize = size + 'px';
+                    dots.style.webkitTextStroke = original ? '0px' : '';
+                    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                    const r = dots.getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height];
+                """, arguments: ["index": index, "size": size, "original": original], contentWorld: .page)
+                let r = try XCTUnwrap(rect as? [Double])
+                let options = WKSnapshotConfiguration()
+                options.rect = CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
+                bounds.append(options.rect)
+                let shot = try await browser.web.takeSnapshot(configuration: options)
+                let image = try XCTUnwrap(shot.cgImage)
+                let gray = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height,
+                    bitsPerComponent: 8, bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                gray.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                let pixels = try XCTUnwrap(gray.data).assumingMemoryBound(to: UInt8.self)
+                ink.append((0..<(image.width * image.height)).reduce(0.0) { $0 + Double(255 - pixels[$1]) })
+            }
+            XCTAssertEqual(bounds.first, bounds.last)
+            print("Vertical dots \(index) at \(size) pt, remaining ink \(ink[1] / ink[0])")
+            XCTAssertGreaterThan(ink[1], ink[0] * 0.15, "Dots should remain visible")
+            XCTAssertLessThan(ink[1], ink[0] * 0.85, "Repeated dots should look smaller")
+        }
+    }
+
     @MainActor func testVerticalHighlightCoversTheLastGlyphAndBlendsWrappedColumnsOnce() async throws {
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
         defer { browser.close() }
@@ -1163,7 +1218,10 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             const box = document.querySelector('.ocr-box'), p = box.querySelector('p');
             p.style.lineHeight = '1'; // force the font's adjacent line boxes to overlap
             manga.prepareReveal(box); box.classList.add('revealed');
-            const node = p.firstChild;
+            const walker = window.hoshiSelection.createWalker(p);
+            let node;
+            while ((node = walker.nextNode()) && !node.textContent.includes('治')) {}
+            if (!node) return '';
             manga.selectBaseHit({node, offset:node.textContent.indexOf('治')}, 16);
             if (!window.hoshiSelection.highlightSelection(8)) return '';
             const marks = p.querySelectorAll('.manga-word-highlight span');

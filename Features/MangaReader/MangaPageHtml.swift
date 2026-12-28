@@ -356,6 +356,8 @@ nonisolated enum MangaPageHtml {
              positions after punctuation even when it paints full-width cells. */
           font-kerning: none;
         }
+        /* Trim only the ink. Smaller type would move the next kanji and its tap target. */
+        .ocr-box.vertical.revealed .ocr-dots { -webkit-text-stroke: 0.04em white; }
         .ocr-box p {
           position: relative;
           margin: 0;
@@ -774,20 +776,35 @@ nonisolated enum MangaPageHtml {
             try { annotations = JSON.parse(box.dataset.readings); } catch (_) { return; }
             if (typeof original !== 'string' || !Array.isArray(annotations)) return;
             var paragraph = box.querySelector('p'), content = document.createDocumentFragment(), offset = 0;
+            const vertical = box.classList.contains('vertical');
+            function appendText(text) {
+              if (!vertical || !/[．・]/.test(text)) { content.append(text); return; }
+              // Keep full-width stops and middle dots verbatim for lookup and copy.
+              let start = 0;
+              for (const run of text.matchAll(/[．・]{2,}/g)) {
+                if (run.index > start) content.append(text.slice(start, run.index));
+                const dots = document.createElement('span');
+                dots.className = 'ocr-dots';
+                dots.textContent = run[0];
+                content.append(dots);
+                start = run.index + run[0].length;
+              }
+              if (start < text.length) content.append(text.slice(start));
+            }
             annotations.forEach(function(annotation) {
               var start = annotation.start, length = annotation.length, reading = annotation.reading;
               if (!Number.isInteger(start) || !Number.isInteger(length) || start < offset || length <= 0 ||
                   start > original.length || length > original.length - start || typeof reading !== 'string') return;
-              content.append(document.createTextNode(original.slice(offset, start)));
+              appendText(original.slice(offset, start));
               segmentFurigana(original.slice(start, start + length), reading, {strict: true}).forEach(function(segment) {
-                if (!segment[1]) { content.append(document.createTextNode(segment[0])); return; }
+                if (!segment[1]) { appendText(segment[0]); return; }
                 var ruby = document.createElement('ruby'), base = document.createElement('span'), rt = document.createElement('rt');
                 base.textContent = segment[0]; rt.textContent = segment[1];
                 ruby.append(base, rt); content.append(ruby);
               });
               offset = start + length;
             });
-            content.append(document.createTextNode(original.slice(offset)));
+            appendText(original.slice(offset));
             paragraph.replaceChildren(content);
             box.classList.toggle('has-furigana', paragraph.querySelector('rt') !== null);
             paragraph.addEventListener('scroll', function() {
