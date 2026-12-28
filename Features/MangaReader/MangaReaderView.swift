@@ -762,6 +762,18 @@ struct MangaReaderView: View {
         controller.clearWordSelection()
     }
 
+    /// One translucent circle over either paper or a black margin. The extra
+    /// padding expands the tap target without adding a second visible rim.
+    private func mangaControlIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 20))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .background(Color(white: 0.18).opacity(0.60), in: Circle())
+            .padding(8)
+            .contentShape(Circle())
+    }
+
     private var topBar: some View {
         HStack(alignment: .top) {
             Button {
@@ -769,9 +781,7 @@ struct MangaReaderView: View {
                 model.persistStatistics()
                 dismissReader?()
             } label: {
-                CircleButton(systemName: "chevron.left")
-                    .background(Circle().fill(.black.opacity(0.28)).padding(6))
-                    .contentShape(Circle())
+                mangaControlIcon("chevron.left")
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to library")
@@ -847,14 +857,12 @@ struct MangaReaderView: View {
                 // Quick screenshot-translate, only when a ChatGPT key is set (the crop feeds the
                 // cloud translate path). Mirrors the menu's "Screenshot translate" item.
                 if AiChatSettingsStore.shared.showsReaderTranslationControls {
-                    CircleButton(systemName: "camera.viewfinder")
-                        .background(Circle().fill(.black.opacity(0.28)).padding(6))
-                        .contentShape(Circle())
-                        .onTapGesture {
-                            startScreenshotCrop()
-                        }
-                        .accessibilityIdentifier("manga-screenshot-button")
-                        .accessibilityLabel("Screenshot translate")
+                    Button(action: startScreenshotCrop) {
+                        mangaControlIcon("camera.viewfinder")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("manga-screenshot-button")
+                    .accessibilityLabel("Screenshot translate")
                 }
             }
         }

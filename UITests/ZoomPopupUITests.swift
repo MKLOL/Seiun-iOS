@@ -383,6 +383,44 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertFalse(live.exists)
     }
 
+    @MainActor func testMangaBackHasOneCircleAndKeepsItsTapTarget() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = try launchZoomFixture(aiStub: true, chromeFixture: true)
+        defer { app.terminate() }
+        let back = app.buttons["manga-back"]
+        XCTAssertEqual(app.buttons.matching(identifier: "manga-back").count, 1)
+        XCTAssertEqual(back.label, "Back to library")
+        XCTAssertEqual(back.frame.width, 60, accuracy: 1)
+        XCTAssertEqual(back.frame.height, 60, accuracy: 1)
+
+        // On the uniform fixture, a 44 pt circle ends at radius 22. Another 48 pt
+        // background would darken radius 23 while leaving the outer padding clear.
+        let image = try XCTUnwrap(back.screenshot().image.cgImage)
+        let gray = try XCTUnwrap(CGContext(data: nil, width: 60, height: 60, bitsPerComponent: 8,
+            bytesPerRow: 60, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        gray.draw(image, in: CGRect(x: 0, y: 0, width: 60, height: 60))
+        let pixels = try XCTUnwrap(gray.data).assumingMemoryBound(to: UInt8.self)
+        func shade(_ radius: Int) -> Int { Int(pixels[30 * 60 + 30 + radius]) }
+        XCTAssertLessThanOrEqual(abs(shade(23) - shade(27)), 4, "Unexpected second circle outside Back")
+        XCTAssertLessThanOrEqual(abs(shade(13) - shade(20)), 4, "Back should have one flat fill")
+        XCTAssertGreaterThan(abs(shade(18) - shade(27)), 10)
+
+        let crop = app.buttons["manga-screenshot-button"]
+        XCTAssertTrue(crop.isHittable)
+        crop.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4))
+        cancel.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 4))
+        // The padding just outside the visible circle still belongs to Back.
+        back.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture"))
+            .firstMatch.waitForExistence(timeout: 5))
+        #endif
+    }
+
     func testScreenshotCropClearsRevealedOCRBeforeSelecting() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture(aiStub: true)
@@ -392,7 +430,8 @@ final class ZoomPopupUITests: XCTestCase {
         let translate = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ask about this bubble")).firstMatch
         XCTAssertTrue(translate.waitForExistence(timeout: 3))
         app.buttons["manga-options-menu"].tap()
-        app.buttons["Screenshot translate"].tap()
+        // The permanent camera shortcut has the same name as the item in the menu.
+        app.collectionViews.buttons["Screenshot translate"].tap()
         let cancel = app.buttons["Cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 3))
         let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: translate)
@@ -1182,7 +1221,7 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
         menu.tap()
 
-        let screenshotTranslate = app.buttons["Screenshot translate"].firstMatch
+        let screenshotTranslate = app.collectionViews.buttons["Screenshot translate"]
         XCTAssertTrue(screenshotTranslate.waitForExistence(timeout: 3))
         screenshotTranslate.tap()
 
