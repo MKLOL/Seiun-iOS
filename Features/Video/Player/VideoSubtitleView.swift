@@ -97,7 +97,7 @@ struct TappableSubtitle: View {
             // Nothing is drawn until the text has been measured: an unconstrained frame would flash a full-row band.
             .background {
                 if let boxWidth {
-                    RoundedRectangle(cornerRadius: 12).fill(.black.opacity(boxOpacity)).frame(width: boxWidth)
+                    RoundedRectangle(cornerRadius: 12).fill(.black.opacity(boxOpacity)).frame(maxWidth: boxWidth)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SubtitleHitRegionsKey.coordinateSpace)) } action: { boxFrame = $0 }
                 }
             }
@@ -142,15 +142,17 @@ private struct SubtitleWebContent: UIViewRepresentable {
         if context.coordinator.selectedCue != isSelectedCue {
             context.coordinator.selectedCue = isSelectedCue
             if !isSelectedCue {
+                context.coordinator.activeTap = nil
                 view.evaluateJavaScript("window.clearSubtitleSelection?.(\(context.coordinator.lastRequest))")
             }
         }
         guard context.coordinator.signature != signature else { return }
+        context.coordinator.activeTap = nil
         context.coordinator.signature = signature
         let resolvedTokens = tokens?() ?? Furigana.tokens(text, readings: readings)
         let content = captionHTML(resolvedTokens)
         context.coordinator.load("""
-        <!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
+        <head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
         *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
         #subtitle{
             position:relative;isolation:isolate;
@@ -175,7 +177,21 @@ private struct SubtitleWebContent: UIViewRepresentable {
         function paintSubtitleSelection(){
             paintWordRuns(marks, root, root.querySelectorAll('[data-char].selected'), false);
         }
-        \(Furigana.subtitleTapScript)
+        // Scope the shared tap script's bridge to this document. A late
+        // message from a previous page must not act on the replacement cue.
+        function subtitleHandler(name) {
+            return {postMessage: body => window.webkit.messageHandlers[name].postMessage(
+                {...body, documentID: document.documentElement.dataset.subtitleId}
+            )};
+        }
+        {
+            const webkit = {messageHandlers: {
+                lookup: subtitleHandler('lookup'), backgroundTap: subtitleHandler('backgroundTap')
+            }};
+            \(Furigana.subtitleTapScript)
+            // Preserve read access to the shared script's current request.
+            Object.defineProperty(window, 'selectionRequest', {get: () => selectionRequest});
+        }
         // Preserve explicit speaker breaks and the original UTF-16 tap targets. Fit a
         // near miss only if the longest authored line can fit with a small adjustment.
         const naturalWidth=root.getBoundingClientRect().width;
@@ -187,16 +203,21 @@ private struct SubtitleWebContent: UIViewRepresentable {
             if(width === previousWidth) return;
             previousWidth=width;
             const available=width - \(2 * TappableSubtitle.horizontalMargin);
-            const fitted=naturalWidth > available ? requested * (available - 1) / naturalWidth : requested;
-            root.style.fontSize=fitted < requested && fitted >= Math.max(18, requested * 0.875)
-                ? fitted+'px' : '';
+            const minimum=Math.max(18, requested * 0.875);
+            let fitted=naturalWidth > available ? requested * (available - 1) / naturalWidth : requested;
+            // At phone widths an authored line may miss by just a few points.
+            // Reclaim padding before breaking a word or shrinking below the size floor.
+            const compact=width < 360 && fitted < minimum && requested * (width - 9) / naturalWidth >= minimum;
+            root.style.maxWidth=compact ? 'calc(100% - 8px)' : '';
+            if (compact) fitted=Math.min(requested, requested * (width - 9) / naturalWidth);
+            root.style.fontSize=fitted < requested && fitted >= minimum ? fitted+'px' : '';
         }
         fitCaption();
         new ResizeObserver(fitCaption).observe(document.documentElement);
         const report=()=>{
             if(marks.firstChild) paintSubtitleSelection();
             const r=root.getBoundingClientRect();
-            webkit.messageHandlers.size.postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});
+            subtitleHandler('size').postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});
         };
         new ResizeObserver(report).observe(root);report();
         </script></body></html>
@@ -231,6 +252,8 @@ private struct SubtitleWebContent: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.activeTap = nil
+        coordinator.webView = nil
         view.navigationDelegate = nil
         view.configuration.userContentController.removeAllScriptMessageHandlers()
     }
@@ -238,8 +261,18 @@ private struct SubtitleWebContent: UIViewRepresentable {
         var parent: SubtitleWebContent
         var signature = ""
         var selectedCue = false
+        // The page's request counter starts over after a WebKit process loss.
+        // Track a tap outside the page so two first taps can never share a reply.
+        struct ActiveTap {
+            let id = UUID()
+            let offset: Int
+            var end: Int?
+        }
+        var activeTap: ActiveTap?
         var lastRequest = 0
         weak var webView: WKWebView?
+        private var documentID = UUID().uuidString
+        private var navigation: WKNavigation?
         private var html = ""
         private let recovery = LostPageRecovery()
         init(parent: SubtitleWebContent) {
@@ -249,11 +282,25 @@ private struct SubtitleWebContent: UIViewRepresentable {
         }
         func load(_ html: String) {
             self.html = html
-            webView?.loadHTMLString(html, baseURL: nil)
+            lastRequest = 0
+            recovery.loadedAgain()
+            documentID = UUID().uuidString
+            let header = "<!doctype html><html lang=\"ja\" data-subtitle-id=\"\(documentID)\">"
+            navigation = webView?.loadHTMLString(header + html, baseURL: nil)
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // A paused lookup can outlive the caption process during an Anki handoff.
+            // Request zero only paints on a fresh document, before its first new tap.
+            guard webView === self.webView, let navigation, navigation === self.navigation,
+                  selectedCue, lastRequest == 0, let tap = activeTap, let end = tap.end else { return }
+            webView.evaluateJavaScript("window.highlightMatchedWord?.(0, \(tap.offset), \(end))")
         }
         /// iOS can end the page's process while the video is paused. The line would stay blank until
         /// the next one, and WebKit's own reload cannot bring back a page made from a string.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard webView === self.webView else { return }
+            documentID = UUID().uuidString
+            navigation = nil
             let visible = LostPageRecovery.isVisible(webView), reload = recovery.shouldReload(visible: visible)
             DiagnosticsCollector.shared.pageProcessEnded("Video subtitle", visible: visible, reloaded: reload)
             if reload { load(html) }
@@ -263,22 +310,30 @@ private struct SubtitleWebContent: UIViewRepresentable {
             load(html)
         }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame else { return }
+            guard message.frameInfo.isMainFrame, let webView, message.webView === webView,
+                  let body = message.body as? [String: Any], body["documentID"] as? String == documentID else { return }
             if message.name == "backgroundTap" {
                 if parent.isLookupActive { parent.onBackgroundTap() }
-            } else if message.name == "size", let body = message.body as? [String: Any], let width = body["width"] as? Double, let height = body["height"] as? Double, width.isFinite, height.isFinite {
+            } else if message.name == "size", let width = body["width"] as? Double, let height = body["height"] as? Double, width.isFinite, height.isFinite {
                 let size = CGSize(width: max(0, min(10000, width)), height: max(36, min(10000, height)))
                 if abs(parent.size.width - size.width) > 1 || abs(parent.size.height - size.height) > 1 { parent.size = size }
-            } else if message.name == "lookup", let body = message.body as? [String: Any], let request = body["request"] as? Int, let offset = body["offset"] as? Int,
+            } else if message.name == "lookup", let request = body["request"] as? Int, request > lastRequest, let offset = body["offset"] as? Int,
                       let x = body["x"] as? Double, let y = body["y"] as? Double, let width = body["width"] as? Double, let height = body["height"] as? Double, [x, y, width, height].allSatisfy(\.isFinite) {
                 guard let tap = VideoSubtitleTap(text: parent.text, offset: offset, scanLength: parent.scanLength) else { return }
                 lastRequest = request
-                let signature = self.signature
+                let selection = ActiveTap(offset: offset)
+                activeTap = selection
                 parent.onTap(SubtitleWordSelection(tap: tap, rect: CGRect(x: x, y: y, width: width, height: height),
                                                    highlight: { [weak self] end in
-                    guard let self, self.signature == signature, let webView else { return false }
-                    return (try? await webView.callAsyncJavaScript("return await window.highlightMatchedWord(request, offset, end)",
-                        arguments: ["request": request, "offset": offset, "end": end], in: nil, contentWorld: .page) as? Bool) == true
+                    guard let self, !Task.isCancelled, self.activeTap?.id == selection.id, let webView = self.webView else { return false }
+                    self.activeTap?.end = end
+                    let document = self.documentID
+                    let marked = try? await webView.callAsyncJavaScript("""
+                        return document.documentElement.dataset.subtitleId === expectedID &&
+                            window.highlightMatchedWord(request, offset, end);
+                        """, arguments: ["expectedID": document, "request": self.lastRequest, "offset": offset, "end": end],
+                        in: nil, contentWorld: .page) as? Bool
+                    return marked == true && !Task.isCancelled && self.activeTap?.id == selection.id && self.documentID == document
                 }))
             }
         }

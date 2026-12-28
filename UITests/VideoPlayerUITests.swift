@@ -101,6 +101,21 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertLessThanOrEqual(meaning.frame.maxX, app.scrollViews["translation-detail"].frame.maxX)
         XCTAssertGreaterThan(note.frame.minY, app.staticTexts["kita"].frame.maxY)
         XCTAssertFalse(older.isEnabled)
+        let backToPause = app.buttons["translation-return-to-pause"]
+        for button in [backToPause, done] {
+            XCTAssertTrue(button.isHittable)
+            let frame = button.frame
+            XCTAssertGreaterThanOrEqual(frame.width, 44, "\(button.identifier) \(frame)")
+            XCTAssertGreaterThanOrEqual(frame.height, 44, "\(button.identifier) \(frame)")
+        }
+        backToPause.tap()
+        XCTAssertTrue(departure.waitForExistence(timeout: 5))
+        XCTAssertFalse(newer.isEnabled)
+        XCTAssertFalse(backToPause.exists)
+        older.tap()
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        older.tap()
+        XCTAssertTrue(translation.waitForExistence(timeout: 5))
         newer.tap()
         XCTAssertTrue(ticket.waitForExistence(timeout: 5))
         done.tap()
@@ -140,6 +155,68 @@ final class VideoPlayerUITests: XCTestCase {
         let card = app.webViews.matching(NSPredicate(format: "identifier != %@", "current-subtitle")).firstMatch
         XCTAssertTrue(wait { card.exists && card.frame.maxY <= line.frame.minY && translate.isHittable })
         XCTAssertEqual(app.staticTexts["video-time"].label, "0:12")
+    }
+
+    /// Exercise the picture's tap recognizer separately from the play button.
+    /// A moving clock alone doesn't mean the video and audio have resumed.
+    @MainActor func testPictureTapsAndManualLookupsResumeTheSamePlayer() throws {
+        let hinge = XCUIDevice.shared.hinge
+        hinge?.angle = 0
+        defer { hinge?.angle = 0 }
+        let app = launchPausedHistoryFixture()
+        let play = app.buttons["video-play-pause"]
+        let clock = app.staticTexts["video-time"]
+        let surface = app.otherElements["video-surface"]
+        let original = surface.frame
+        let session = try XCTUnwrap(output(for: surface)?.session)
+        let hasAudio = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] != nil
+        let video = app.buttons["video-tap-toggle"]
+        func tapPicture() {
+            video.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+        }
+        func resumeAndPause(tappingPicture: Bool) throws {
+            let paused = try XCTUnwrap(output(for: surface))
+            let position = clock.label
+            XCTAssertEqual(paused.session, session)
+            if tappingPicture { tapPicture() } else { play.tap() }
+            XCTAssertTrue(wait(8) {
+                guard let now = output(for: surface) else { return false }
+                return now.session == session && now.frames >= paused.frames + 8
+                    && (!hasAudio || now.buffers >= paused.buffers + 8)
+                    && clock.label != position && play.label == "Pause"
+            }, "Missing live output after a manual pause at \(position). \(String(describing: surface.value))")
+            tapPicture()
+            XCTAssertTrue(wait { play.label == "Play" })
+            XCTAssertEqual(output(for: surface)?.session, session)
+            assertSamePictureFrame(surface, original, "after toggling playback")
+        }
+
+        // No word taps at all, then repeated word taps during a manual pause.
+        try resumeAndPause(tappingPicture: true)
+        try resumeAndPause(tappingPicture: false)
+        app.buttons["video-subtitle-list"].tap()
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "駅に着いた。")).firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 5))
+        cue.tap()
+        XCTAssertTrue(wait { clock.label == "0:12" && play.label == "Play" })
+        for attempt in 0..<3 {
+            let baseline = openClipDictionary(in: app)
+            if let hinge, attempt == 2 {
+                // Folding away a lookup must preserve the manual pause and
+                // the current decoder just like dismissing it with a tap.
+                hinge.angle = .pi
+                XCTAssertTrue(wait(12) { app.windows.firstMatch.frame.width >= 600 })
+                XCTAssertTrue(wait { !app.otherElements["video-dismiss-popup"].exists })
+                hinge.angle = 0
+                XCTAssertTrue(wait(12) { app.windows.firstMatch.frame.width < 600 && play.isHittable })
+            } else {
+                app.otherElements["video-dismiss-popup"].tap()
+            }
+            assertDictionaryClosed(in: app, baseline: baseline, playing: false, "A manual pause must persist")
+            XCTAssertEqual(clock.label, "0:12")
+            XCTAssertEqual(output(for: surface)?.session, session)
+        }
+        try resumeAndPause(tappingPicture: true)
     }
 
     /// Arm the same return path as opening an AnkiMobile draft, then background the
@@ -847,6 +924,10 @@ final class VideoPlayerUITests: XCTestCase {
         newer.tap()
         XCTAssertTrue(wait { first.exists && second.exists && !newer.isEnabled },
                       "Returning to the paused moment must restore both overlapping translations")
+        older.tap()
+        XCTAssertTrue(wait { first.exists && !second.exists && !older.isEnabled })
+        app.buttons["translation-return-to-pause"].tap()
+        XCTAssertTrue(wait { first.exists && second.exists && !newer.isEnabled })
         app.buttons["video-translation-done"].tap()
         XCTAssertTrue(wait { button.isHittable && !first.exists && !second.exists })
     }

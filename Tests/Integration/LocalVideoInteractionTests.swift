@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if targetEnvironment(simulator)
 import XCTest
 import UIKit
 import AVFoundation
@@ -63,26 +62,69 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         XCTAssertEqual(VideoOutputProgress.continuousTime(2, after: 34), 2)
     }
 
+    func testTimestampGapFollowsLiveOutputButCannotAdvanceAcrossPausesOrStalls() {
+        for speed in [0.75, 1.0, 1.25] {
+            var clock = VideoOutputClock()
+            var time = 3.828
+            func tick(_ now: Double, _ frames: Int, _ buffers: Int, raw: Double = 3.828) {
+                time = clock.position(raw, after: time, rate: speed, duration: 16,
+                                      frames: frames, buffers: buffers, at: now)
+            }
+            for i in 0...18 {
+                tick(Double(i) / 10, i + 1, i + 1)
+                XCTAssertEqual(time, 3.828 + Double(i) * 0.1 * speed, accuracy: 0.001)
+            }
+            let paused = time
+            clock.interrupt()
+            tick(1.88, 20, 20)
+            tick(2, 20, 25)
+            tick(2.1, 20, 25)
+            XCTAssertEqual(time, paused)
+            tick(2.18, 26, 25)
+            XCTAssertEqual(time, paused + 0.3 * speed, accuracy: 0.001)
+            let last = time
+            tick(2.29, 27, 25)
+            tick(5.0, 50, 60)
+            XCTAssertEqual(time, last, "Never credit a long gap or a single moving stream")
+            clock.interrupt()
+            tick(5.08, 51, 61, raw: 3.928)
+            XCTAssertEqual(time, last, "A delayed but newer decoder sample cannot rewind live subtitles")
+            tick(5.1, 51, 61, raw: last + 0.1)
+            XCTAssertEqual(time, last + 0.1)
+            tick(5.2, 53, 65, raw: 1.4)
+            XCTAssertEqual(time, 1.4, "A new timestamp after a backward seek must win")
+        }
+        var clock = VideoOutputClock()
+        var time = 10.0
+        for step in 1...70 {
+            time = clock.position(10, after: time, rate: 1, duration: 16,
+                                  frames: step, buffers: step, at: Double(step) * 0.1)
+        }
+        XCTAssertEqual(time, 12.5, accuracy: 0.001, "Never extrapolate indefinitely")
+    }
+
     /// Include the sample when available. TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY adds
     /// local, seekable clips with sound. Only copies inside the test directory are imported.
     @MainActor func testImportedVideosResumeAfterPausedSeeksAndRateChanges() async throws {
         var sources: [URL] = []
+        #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.environment["SEIUN_EXTERNAL_CLIPS_ONLY"] != "1",
            let sample = Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4") {
             sources.append(sample)
         }
         if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_PLAYBACK_DIRECTORY"], !path.isEmpty {
-            let directory = URL(fileURLWithPath: path, isDirectory: true)
-            guard let entries = try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
-            ) else { return XCTFail("Could not read the requested local video directory.") }
-            let clips = entries.filter {
-                VideoOpenedFile.isVideo($0) && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-            guard !clips.isEmpty else { return XCTFail("The requested video directory contained no movies.") }
-            sources += clips
+            sources += try testClips(in: URL(fileURLWithPath: path, isDirectory: true))
         }
         try XCTSkipIf(sources.isEmpty, "No sample or local video fixtures in this build.")
+        #else
+        // A host path is meaningless on a phone. Only use purpose-staged footage
+        // inside the disposable QA app, never a personal library or the tutorial.
+        try XCTSkipUnless(HoshiAutomation.isDeviceAcceptance &&
+            Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader")
+        sources = try testClips(in: URL.cachesDirectory.appending(path: "SeiunTestClips"))
+        let expected = try XCTUnwrap(ProcessInfo.processInfo.environment["SEIUN_EXPECTED_CLIPS"].flatMap(Int.init))
+        XCTAssertEqual(sources.count, expected, "Incomplete transfer of test footage")
+        #endif
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))
         for (index, source) in sources.enumerated() {
@@ -97,6 +139,16 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
     }
 
     private struct PlaybackFailure: Error {}
+
+    private func testClips(in directory: URL) throws -> [URL] {
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
+        let clips = entries.filter {
+            VideoOpenedFile.isVideo($0) && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertFalse(clips.isEmpty, "The requested test directory contained no movies.")
+        return clips
+    }
 
     @MainActor private func exercise(_ source: URL, asset: String, in window: UIWindow) async throws {
         let files = FileManager.default
@@ -115,7 +167,9 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         } catch { return XCTFail("\(asset) could not be staged in a temporary directory.") }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let library = VideoLibraryStore(directory: root.appendingPathComponent("Library"), defaults: defaults)
-        guard let movie = await library.importURLs([staged]), library.error == nil, !movie.isExternal else {
+        let subtitles = staged.deletingPathExtension().appendingPathExtension("srt")
+        try "1\n00:00:00,000 --> 00:00:05,900\n今日は晴れです。\n".write(to: subtitles, atomically: true, encoding: .utf8)
+        guard let movie = await library.importURLs([staged, subtitles]), library.error == nil, !movie.isExternal else {
             return XCTFail("\(asset) could not be imported as a local copy.")
         }
         let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
@@ -149,10 +203,17 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         func requireOutput(_ phase: String, from position: Double, rate: Double) async throws {
             let frames = playback.displayedPictures
             let buffers = playback.playedAudioBuffers
+            var firstOutput: TimeInterval?
             try await wait(phase) {
-                playback.isPlaying && playback.hasVideo && playback.time > position + 0.35
-                    && playback.displayedPictures >= frames + 5 && playback.playedAudioBuffers >= buffers + 5
-                    && abs(playback.player.rate - Float(rate)) < 0.02
+                XCTAssertFalse(playback.isOpening, "\(asset) reopened during \(phase)")
+                let live = playback.displayedPictures >= frames + 5 && playback.playedAudioBuffers >= buffers + 5
+                if live && firstOutput == nil { firstOutput = ProcessInfo.processInfo.systemUptime }
+                return playback.isPlaying && playback.hasVideo && playback.time > position + 0.35
+                    && live && abs(playback.player.rate - Float(rate)) < 0.02
+            }
+            if let firstOutput {
+                let lag = ProcessInfo.processInfo.systemUptime - firstOutput
+                XCTAssertLessThan(lag, 1.1, "\(asset) clock stuck for \(lag)s with live outputs during \(phase)")
             }
             XCTAssertLessThan(playback.time, position + 2, "\(asset) overshot \(phase)")
             XCTAssertEqual(playback.playbackSessionID, session, asset)
@@ -167,6 +228,24 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         playback.toggle()
         try await wait("ordinary pause") { playback.player.state == .paused }
         let pausedTime = playback.time
+        // Exercise the exact snapshot path used by the card, including rejecting
+        // an invalidated lookup while the same paused frame is still on screen.
+        let cue = try XCTUnwrap(playback.displayedCues.first, asset)
+        var selected = true
+        let context = VideoMiningContext(cue: cue, playback: playback, translation: "It's sunny today.",
+                                         remainsSelected: { selected })
+        let draft = await context.prepare(includePicture: true)
+        let fields = try XCTUnwrap(draft, asset)
+        XCTAssertEqual(fields.sentence, "今日は晴れです。", asset)
+        XCTAssertEqual(fields.translation, "It's sunny today.", asset)
+        let jpeg = try XCTUnwrap(fields.picture, asset)
+        XCTAssertTrue(jpeg.starts(with: [0xff, 0xd8]), asset)
+        let still = try XCTUnwrap(UIImage(data: jpeg)?.cgImage, asset)
+        XCTAssertGreaterThan(min(still.width, still.height), 1, asset)
+        XCTAssertLessThanOrEqual(max(still.width, still.height), 1280, asset)
+        selected = false
+        let stale = await context.prepare(includePicture: true)
+        XCTAssertNil(stale, "An old lookup should never attach the current picture")
         // Mine with a different time range from the paused picture. A second
         // decoder must leave the live player, selected track and clock alone.
         let audioChoice = try XCTUnwrap(playback.audioChoices.first(where: \.selected)?.id)
@@ -250,6 +329,54 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
             XCTAssertEqual(library.state(for: movie).audioTrack.value, String(alternate.id), asset)
             try await requireOutput("alternate audio", from: playback.time, rate: 1)
         }
+
+        // Reproduce three different sequences from an actual study session. The
+        // clock alone cannot tell us whether the decoder is still producing output.
+        #if !targetEnvironment(simulator)
+        XCTAssertGreaterThanOrEqual(duration, 14.95, "Use at least 15 seconds of footage for the device checks.")
+        XCTAssertGreaterThan(duration - playback.time, 7, "The device checks require all six study cycles.")
+        #endif
+        if duration >= 12, duration - playback.time > 7 {
+            playback.setSpeed(1)
+            let decoder = playback.player
+            for (step, delay) in [80, 150, 350, 500, 1200, 80].enumerated() {
+                var resume: VideoPopupResume?
+                switch step % 3 {
+                case 0:
+                    playback.toggle()
+                case 1:
+                    playback.toggle()
+                    for _ in 0..<8 { XCTAssertNil(VideoPopupResume(pausing: playback), asset) }
+                default:
+                    resume = try XCTUnwrap(VideoPopupResume(pausing: playback))
+                }
+                let stopped = playback.time
+                try await wait("study pause") { playback.player.state == .paused }
+                try await Task.sleep(for: .milliseconds(delay))
+                XCTAssertEqual(playback.time, stopped, accuracy: 0.1, asset)
+                XCTAssertFalse(playback.intendsToPlay, asset)
+                if let resume { resume.resume(playback) } else { playback.toggle() }
+                XCTAssertFalse(playback.isOpening, asset)
+                try await requireOutput("study cycle \(step + 1)", from: stopped, rate: 1)
+                XCTAssertTrue(playback.player === decoder, asset)
+                XCTAssertEqual(playback.videoSurfaceID, surfaceID, asset)
+            }
+            // Let the source timestamp catch up after the last quick pause.
+            // Reject drift, backward jumps and scrubber-only progress.
+            if duration - playback.time > 4 {
+                let start = playback.time
+                let frames = playback.displayedPictures, buffers = playback.playedAudioBuffers
+                var last = start
+                try await wait("sustained playback after study", seconds: 5) {
+                    XCTAssertGreaterThanOrEqual(playback.time, last, asset)
+                    last = playback.time
+                    return playback.time >= start + 2.5 && playback.displayedPictures > frames + 10
+                        && playback.playedAudioBuffers > buffers + 10
+                        && abs(Double(playback.player.time.intValue) / 1000 - playback.time) < 0.3
+                }
+                XCTAssertTrue(playback.player === decoder, asset)
+                XCTAssertEqual(playback.playbackSessionID, session, asset)
+            }
+        }
     }
 }
-#endif

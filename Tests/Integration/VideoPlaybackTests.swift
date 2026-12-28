@@ -10,7 +10,12 @@ import VLCKit
 
 nonisolated final class VideoPlaybackTests: XCTestCase {
     private static var localMovie: URL? {
-        ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"].map { URL(fileURLWithPath: $0) }
+        #if !targetEnvironment(simulator)
+        if HoshiAutomation.isDeviceAcceptance, Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader" {
+            return URL.cachesDirectory.appending(path: "SeiunTestClips/001.mp4")
+        }
+        #endif
+        return ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"].map { URL(fileURLWithPath: $0) }
     }
 
     private static let subtitles = """
@@ -649,6 +654,94 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertTrue(page(in: host.view) === web)
     }
 
+    @MainActor func testSubtitleLookupSurvivesReloadAndRejectsStaleAnswers() async throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        var tapped: SubtitleWordSelection?
+        var backgroundTaps = 0
+        func subtitle(selected: Bool) -> TappableSubtitle {
+            TappableSubtitle(text: "猫 犬", fontSize: 28, showFurigana: false,
+                             isLookupActive: selected, isSelectedCue: selected,
+                             onBackgroundTap: { backgroundTaps += 1 }, onTap: { tapped = $0 })
+        }
+        let host = UIHostingController(rootView: subtitle(selected: true))
+        host.view.frame = CGRect(x: 0, y: 100, width: 320, height: 200)
+        window.addSubview(host.view)
+        defer { host.view.removeFromSuperview() }
+        func page(in view: UIView) -> WKWebView? {
+            view as? WKWebView ?? view.subviews.lazy.compactMap { page(in: $0) }.first
+        }
+        try await Self.wait(5, "subtitle view") { page(in: host.view) != nil }
+        let web = try XCTUnwrap(page(in: host.view))
+        func waitForHighlight(_ word: String, reloading: Bool = false) async throws {
+            if reloading {
+                // Invoke the recovery path without killing any unrelated WebKit pages.
+                _ = try await web.evaluateJavaScript("window.oldSubtitleDocument = true")
+                web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+            }
+            for _ in 0..<200 {
+                let marked = try? await web.evaluateJavaScript("""
+                    (() => {
+                        if (window.oldSubtitleDocument || !document.querySelector('[data-char="2"]')) return null;
+                        const bases = [...document.querySelectorAll('[data-char].selected')];
+                        if (document.querySelectorAll('#word-highlight span').length !== (bases.length ? 1 : 0)) return null;
+                        return bases.map(b => b.textContent).join('');
+                    })()
+                    """) as? String
+                if marked == word { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("Expected only \(word) to be highlighted after recovery: \(reloading)")
+            throw CancellationError()
+        }
+        func tap(_ offset: Int) async throws -> SubtitleWordSelection {
+            tapped = nil
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-char=\"\(offset)\"]').click()")
+            try await Self.wait(3, "subtitle tap") { tapped != nil }
+            return try XCTUnwrap(tapped)
+        }
+
+        try await waitForHighlight("")
+        let cat = try await tap(0)
+        let catMarked = await cat.highlight(cat.tap.endOffset(matched: "猫"))
+        XCTAssertTrue(catMarked)
+        let oldID = try await web.evaluateJavaScript("document.documentElement.dataset.subtitleId")
+        let previous = try XCTUnwrap(oldID as? String)
+        try await waitForHighlight("猫", reloading: true)
+        // Deliver queued messages from the discarded document after recovery.
+        // A real background tap on the new document drains the same message queue.
+        tapped = nil
+        let changed = try await web.callAsyncJavaScript("""
+            const handlers = window.webkit.messageHandlers;
+            handlers.lookup.postMessage({documentID: previous, request: 99, offset: 2, x: 1, y: 1, width: 20, height: 20});
+            handlers.backgroundTap.postMessage({documentID: previous});
+            handlers.size.postMessage({documentID: previous, width: 4000, height: 4000});
+            root.click();
+            return previous !== document.documentElement.dataset.subtitleId;
+            """, arguments: ["previous": previous], in: nil, contentWorld: .page)
+        XCTAssertEqual(changed as? Bool, true)
+        try await Self.wait(3, "new subtitle background tap") { backgroundTaps > 0 }
+        XCTAssertEqual(backgroundTaps, 1)
+        XCTAssertNil(tapped, "A discarded page cannot open a new lookup")
+        host.view.layoutIfNeeded()
+        XCTAssertLessThan(web.bounds.height, 500)
+        let restored = await cat.highlight(cat.tap.endOffset(matched: "猫"))
+        XCTAssertTrue(restored, "Stale messages must not displace the restored selection")
+        // This is the first tap in both documents. The two WebKit request IDs collide.
+        let dog = try await tap(2)
+        let stale = await cat.highlight(cat.tap.endOffset(matched: "猫"))
+        XCTAssertFalse(stale)
+        try await waitForHighlight("", reloading: true)
+        let dogMarked = await dog.highlight(dog.tap.endOffset(matched: "犬"))
+        XCTAssertTrue(dogMarked, "An answer pending during recovery must use the fresh document")
+        try await waitForHighlight("犬")
+        host.rootView = subtitle(selected: false)
+        try await waitForHighlight("")
+        let late = await dog.highlight(dog.tap.endOffset(matched: "犬"))
+        XCTAssertFalse(late)
+        try await waitForHighlight("", reloading: true)
+    }
+
     /// Video shares the idle timer with transcription and reading so pausing video cannot dim the screen under them.
     @MainActor func testVideoIdleTimerSharesOwnershipWithScreenAwake() {
         ScreenAwake.reset()
@@ -900,8 +993,21 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(stored.subtitleOpacity?.value, 0.8)
     }
 
+    func testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused() {
+        var study = VideoResumeRequest(started: 0, studyPause: true)
+        XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.02), .waitForOutput)
+        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.08), .waitForOutput)
+        XCTAssertEqual(study.observe(playing: false, paused: false, at: 0.16), .waitForOutput)
+        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.2), .retryPlay)
+        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.3), .waitForOutput)
+        XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.4), .confirmed)
+        var handoff = VideoResumeRequest(started: 0, studyPause: false)
+        XCTAssertEqual(handoff.observe(playing: false, paused: true, at: 0.5), .waitForOutput)
+        XCTAssertEqual(handoff.observe(playing: false, paused: true, at: 3), .recover)
+    }
+
     @MainActor func testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying() async throws {
-        let (playback, _, _) = try await playing(seconds: 45)
+        let (playback, _, _) = try await playing(seconds: 45, source: Self.localMovie)
         let session = playback.playbackSessionID
         let before = playback.displayedPictures
         for _ in 0..<10 {
@@ -912,6 +1018,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             playback.isPlaying && playback.displayedPictures > before + 5
         }
         XCTAssertEqual(playback.playbackSessionID, session)
+        // An interruption takes precedence even during the retry window.
+        playback.toggle()
+        playback.toggle()
         let center = NotificationCenter.default
         center.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
@@ -922,7 +1031,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
                        AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        try await Task.sleep(for: .milliseconds(400))
         XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertFalse(playback.player.isPlaying)
     }
 
     @MainActor func testVideoPopupDismissalRespectsHeadphoneRemovalAndInterruptions() async throws {
@@ -949,7 +1060,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 
     @MainActor func testVideoPausesWhenHeadphonesAreRemovedAndResumesOnlyAfterAnInterruptionThatStoppedIt() async throws {
-        let (playback, _, _) = try await playing(seconds: 60)
+        let (playback, _, _) = try await playing(seconds: 60, source: Self.localMovie)
         func interrupt(_ type: AVAudioSession.InterruptionType, _ options: AVAudioSession.InterruptionOptions = []) async throws {
             NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
                 userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue, AVAudioSessionInterruptionOptionKey: options.rawValue])
@@ -2298,7 +2409,7 @@ extension VideoPlaybackTests {
             view as? WKWebView ?? view.subviews.lazy.compactMap { page(in: $0) }.first
         }
         for (font, ruby, widths, text): (Double, Bool, [Int], String) in [
-            (28, true, [672, 330, 304, 364, 672], sample),
+            (28, true, [672, 330, 311, 304, 364, 672], sample),
             (46, true, [672, 510, 440], sample),
             (28, false, [330, 304, 672], sample),
             (18, true, [224, 320], sample),
@@ -2331,6 +2442,7 @@ extension VideoPlaybackTests {
                     const readings = [...root.querySelectorAll('rt')].map(s=>Math.round(s.getBoundingClientRect().top));
                     return {lines:[...rows.values()], bottoms:[...rows.keys()], readings,
                             width:root.scrollWidth, size:parseFloat(getComputedStyle(root).fontSize),
+                            natural:naturalWidth, compact:root.style.maxWidth !== '',
                             height:root.offsetHeight, view:innerWidth,
                             contained:[...root.querySelectorAll('[data-char],rt')].every(e=>{
                                 const r=e.getBoundingClientRect();
@@ -2346,7 +2458,15 @@ extension VideoPlaybackTests {
                 XCTAssertTrue(rows.contains { $0.contains("食らっていたら") }, "\(font), \(ruby), \(width) for \(text): \(rows)")
                 XCTAssertLessThanOrEqual(rows.count, 3)
                 XCTAssertGreaterThan(try XCTUnwrap(rows.map(\.count).min()), 2)
-                XCTAssertLessThanOrEqual(try XCTUnwrap(layout["width"] as? Int), width - 23)
+                let compact = layout["compact"] as? Bool == true
+                if compact {
+                    let natural = try XCTUnwrap(layout["natural"] as? Double)
+                    XCTAssertLessThan(width, 360)
+                    XCTAssertGreaterThan(natural * 0.875, Double(width - 25))
+                    XCTAssertLessThanOrEqual(natural * 0.875, Double(width - 9))
+                    XCTAssertEqual(rows.count, 2, "Using the compact inset should save a line")
+                }
+                XCTAssertLessThanOrEqual(try XCTUnwrap(layout["width"] as? Int), width - (compact ? 7 : 23))
                 let size = try XCTUnwrap(layout["size"] as? Double)
                 XCTAssertGreaterThanOrEqual(size, max(18, font * 0.875) - 0.01)
                 XCTAssertLessThanOrEqual(size, font)
@@ -3999,7 +4119,7 @@ extension VideoPlaybackTests {
 
 extension VideoPlaybackTests {
     @MainActor func testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo() async throws {
-        let (playback, _, library) = try await playing(seconds: 9)
+        let (playback, _, library) = try await playing(seconds: 9, source: Self.localMovie)
         defer { withExtendedLifetime(library) {} }
         XCTAssertNil(playback.track)
         let source = VideoFrameSource(playback)

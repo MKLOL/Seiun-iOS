@@ -133,19 +133,41 @@ struct VideoTranslationPanel: View {
     }
 
     private var header: some View {
-        HStack {
+        let time = TimeLabel.format(page.pausedAt)
+        // Keep at least 44 points after the centered panel is pixel-aligned.
+        let target: CGFloat = 46
+        return HStack {
             Text("Translation").font(.headline).lineLimit(1)
             Spacer()
-            ViewThatFits(in: .horizontal) {
-                Label("Paused at \(TimeLabel.format(page.pausedAt))", systemImage: "pause.circle").fixedSize()
-                Text(TimeLabel.format(page.pausedAt)).fixedSize()
-                EmptyView()
+            if selection != nil {
+                Button { select(page.openingIndex) } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Back to \(time)", systemImage: "arrow.uturn.backward").fixedSize()
+                        Label(time, systemImage: "arrow.uturn.backward").fixedSize()
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .font(.subheadline.monospacedDigit())
+                    .frame(minWidth: target, minHeight: target).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("translation-return-to-pause")
+                .accessibilityLabel("Return to subtitles at \(time)")
+                .accessibilityHint("Keeps the video paused")
+                .help("Return to the paused subtitles without seeking")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Label("Paused at \(time)", systemImage: "pause.circle").fixedSize()
+                    Text(time).fixedSize()
+                    EmptyView()
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityIdentifier("popup-playback-time")
             }
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            .accessibilityIdentifier("popup-playback-time")
             Spacer()
-            Button("Done", action: close).fontWeight(.semibold)
-                .frame(minHeight: 44).accessibilityIdentifier("video-translation-done")
+            Button(action: close) {
+                Text("Done").fontWeight(.semibold)
+                    .frame(minWidth: target, minHeight: target).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("video-translation-done")
         }
         .padding(.horizontal, 18).padding(.vertical, 4)
     }
