@@ -207,12 +207,13 @@ nonisolated struct SentenceReadingProgress: Sendable {
         guard let metric = metrics[chapter.chapterIndex] else { return nil }
         let offsets = boundaries[position.chapter]
         let total = offsets.last ?? 0
-        let offset: Int
-        if total > 0 {
-            offset = Int(Double(offsets[position.sentence + (after ? 1 : 0)]) * Double(metric.count) / Double(total))
-        } else {
-            offset = metric.count * (position.sentence + (after ? 1 : 0)) / max(1, chapter.sentences.count)
-        }
+        let index = position.sentence + (after ? 1 : 0)
+        let numerator = total > 0 ? offsets[index] : index
+        let denominator = total > 0 ? total : chapter.sentences.count
+        // The fraction is at most one, but the intermediate product can exceed
+        // Int even with valid ranges. Keep it exact through the division.
+        let product = metric.count.multipliedFullWidth(by: numerator)
+        let offset = denominator.dividingFullWidth(product).quotient
         return SentenceProgressPoint(chapterIndex: chapter.chapterIndex,
             progress: metric.count > 0 ? Double(offset) / Double(metric.count) : 0,
             characterCount: min(max(0, metric.start + offset), characterCount))

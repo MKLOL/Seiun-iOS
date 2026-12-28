@@ -17,6 +17,14 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
+    @MainActor func testEditingOutOfRangeRestoredGoalKeepsHistoryUsable() {
+        let legacy = HttpStatisticsPreferences(streakMinimumMinutes: .max, dayResetHour: 3, updatedAt: .max)
+        let updated = StatisticsPreferencesStore.updated(legacy, goal: 15, now: date("2026-12-04", 12))
+        XCTAssertEqual(updated.streakMinimumMinutes, 15)
+        XCTAssertEqual(updated.updatedAt, .max)
+        XCTAssertFalse(updated.goalHistory?.isEmpty ?? true)
+    }
+
     @MainActor func testGoalHistoryMigratesTheSavedMinimumAndSurvivesReload() {
         let suite = "GoalHistory." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

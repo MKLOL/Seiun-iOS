@@ -263,7 +263,15 @@ struct BookStorage {
     }
     
     static func loadBookInfo(root: URL) -> BookInfo? {
-        load(BookInfo.self, from: root.appendingPathComponent(FileNames.bookinfo))
+        // Restored chapter counts may decode successfully but describe a range
+        // beyond the book. Check by subtraction before any reader adds the two.
+        guard let info = load(BookInfo.self, from: root.appendingPathComponent(FileNames.bookinfo)),
+              info.characterCount >= 0,
+              info.chapterInfo.values.allSatisfy({ chapter in
+                  chapter.currentTotal >= 0 && chapter.chapterCount >= 0 &&
+                  chapter.chapterCount <= info.characterCount - chapter.currentTotal
+              }) else { return nil }
+        return info
     }
     
     static func loadMetadata(root: URL) -> BookMetadata? {

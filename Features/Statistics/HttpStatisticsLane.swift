@@ -175,10 +175,13 @@ nonisolated enum HttpStatisticsDecode {
         value.updatedAt = max(Int64(now.timeIntervalSince1970 * 1000), value.updatedAt == .max ? .max : value.updatedAt + 1)
         if old.streakMinimumMinutes != value.streakMinimumMinutes {
             let day = ReadingDay.key(ReadingDay.today(at: now, resetHour: value.dayResetHour))
-            value.goalHistory = try! HoshiCore.call("streak.edit-goal", payload: [
-                "history": old.goalHistory ?? "", "day": day, "old": old.streakMinimumMinutes,
+            // A restored preference can exceed the core's integer range. Keep
+            // the last consistent goal and history if the edit cannot be encoded.
+            guard let history = try? HoshiCore.call("streak.edit-goal", payload: [
+                "history": old.goalHistory ?? "", "day": day, "old": ReadingDay.normalizedGoal(old.streakMinimumMinutes),
                 "new": value.streakMinimumMinutes, "stamp": value.updatedAt,
-            ]) as? String
+            ]) as? String else { return old }
+            value.goalHistory = history
         }
         return value
     }

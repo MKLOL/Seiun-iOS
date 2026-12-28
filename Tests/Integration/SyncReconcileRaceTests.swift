@@ -1001,6 +1001,44 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertNil(remote.deletedAt, "other devices get it back too")
     }
 
+    @MainActor func testRestoredDuplicateCloudBooksPreserveNewestRequestsAndInstalledState() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let older = "2026-01-01T00:00:00Z", newer = "2026-01-01T00:00:00.500Z"
+        var queued = HttpSyncCloudBookRecord(syncId: "queued", title: "Old title", sizeBytes: 2,
+            archiveSha256: "old", discoveredAt: older, downloadRequestedAt: newer)
+        var installed = queued
+        installed.syncId = "installed"
+        installed.awaitingBookmarkMap = true
+        var revised = queued
+        revised.title = "New title"
+        revised.discoveredAt = newer
+        revised.archiveSha256 = "new"
+        revised.downloadRequestedAt = nil
+        revised.downloadError = "Offline"
+        let latestRequest = queued
+        queued.downloadRequestedAt = older
+        var stale = queued
+        stale.syncId = installed.syncId
+        let saved = [latestRequest, installed, revised, queued, stale]
+        try JSONEncoder().encode(saved).write(to: directory.appendingPathComponent("catalogue.json"))
+        let catalogue = HttpSyncCloudBooks(directory: directory)
+        XCTAssertEqual(catalogue.records.map(\.syncId), ["queued", "installed"])
+        XCTAssertEqual(catalogue.record(syncId: "queued")?.title, revised.title)
+        XCTAssertEqual(catalogue.record(syncId: "queued")?.archiveSha256, revised.archiveSha256)
+        XCTAssertNil(catalogue.record(syncId: "queued")?.downloadError)
+        XCTAssertEqual(catalogue.downloadState(syncId: "queued"), .queued)
+        XCTAssertEqual(catalogue.downloadState(syncId: "installed"), .finishing)
+        XCTAssertEqual(HttpSyncManager.pendingDownloadRequests(in: catalogue.records), ["queued": newer])
+        XCTAssertEqual(HttpSyncManager.pendingDownloadRequests(in: [latestRequest, queued]), ["queued": newer])
+        catalogue.cancelRequest(syncId: "queued")
+        catalogue.reload()
+        XCTAssertEqual(catalogue.records.count, 2)
+        XCTAssertEqual(catalogue.downloadState(syncId: "queued"), .available)
+        XCTAssertEqual(catalogue.readySyncIds, ["installed"])
+    }
+
     @MainActor func testAnImportedMangaIsNotHiddenBehindItsFailedDownload() throws {
         _ = try prepare()
         let cloud = HttpSyncCloudBooks.shared, id = "failed-" + UUID().uuidString.lowercased()

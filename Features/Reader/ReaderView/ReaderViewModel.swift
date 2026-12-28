@@ -264,10 +264,15 @@ class ReaderViewModel {
             return 0
         }
         
-        // Clamp: a synced/corrupt bookmark can carry an out-of-[0,1] progress; Int(Double) traps on
-        // a non-finite or out-of-range product.
-        let p = currentProgress.isFinite ? min(max(currentProgress, 0), 1) : 0
-        return chapterInfo.currentTotal + Int(Double(chapterInfo.chapterCount) * p)
+        return Self.characterPosition(in: chapterInfo, progress: currentProgress)
+    }
+
+    private static func characterPosition(in chapter: BookInfo.ChapterInfo, progress: Double) -> Int {
+        let fraction = restoredProgress(progress)
+        // At the endpoint use the original integer. Double(Int.max) rounds up
+        // to 2^63. The loaded chapter range is already bounded by the book.
+        let offset = fraction == 1 ? chapter.chapterCount : Int(Double(chapter.chapterCount) * fraction)
+        return chapter.currentTotal + min(offset, chapter.chapterCount)
     }
 
     var coverURL: URL? {
@@ -904,8 +909,7 @@ class ReaderViewModel {
         let spineItem = document.spine.items[position.index]
         guard let manifestItem = document.manifest.items[spineItem.idref],
               let chapterInfo = bookInfo.chapterInfo[manifestItem.path] else { return 0 }
-        let p = position.progress.isFinite ? min(max(position.progress, 0), 1) : 0
-        return chapterInfo.currentTotal + Int(Double(chapterInfo.chapterCount) * p)
+        return Self.characterPosition(in: chapterInfo, progress: position.progress)
     }
     
     private static func getDefaultStatistic(title: String) -> Statistics {

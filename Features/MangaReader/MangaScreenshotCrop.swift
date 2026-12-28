@@ -45,11 +45,15 @@ nonisolated func normalizedMangaScreenshotCropRect(
     containerHeight: Int,
     minSize: Int = mangaScreenshotCropMinSizePx
 ) -> MangaScreenshotCropRect? {
-    if containerWidth <= 0 || containerHeight <= 0 { return nil }
-    let left = clampInt(Int(min(startX, endX).rounded(.down)), 0, containerWidth)
-    let top = clampInt(Int(min(startY, endY).rounded(.down)), 0, containerHeight)
-    let right = clampInt(Int(max(startX, endX).rounded(.up)), 0, containerWidth)
-    let bottom = clampInt(Int(max(startY, endY).rounded(.up)), 0, containerHeight)
+    guard containerWidth > 0, containerHeight > 0,
+          let x0 = Int(exactly: min(startX, endX).rounded(.down)),
+          let y0 = Int(exactly: min(startY, endY).rounded(.down)),
+          let x1 = Int(exactly: max(startX, endX).rounded(.up)),
+          let y1 = Int(exactly: max(startY, endY).rounded(.up)) else { return nil }
+    let left = clampInt(x0, 0, containerWidth)
+    let top = clampInt(y0, 0, containerHeight)
+    let right = clampInt(x1, 0, containerWidth)
+    let bottom = clampInt(y1, 0, containerHeight)
     let rect = MangaScreenshotCropRect(left: left, top: top, right: right, bottom: bottom)
     return (rect.width >= minSize && rect.height >= minSize) ? rect : nil
 }
@@ -75,7 +79,8 @@ nonisolated func parseMangaImageCropRect(_ json: [String: Any]?) -> MangaImageCr
           let top = intValue(json["top"]),
           let right = intValue(json["right"]),
           let bottom = intValue(json["bottom"]),
-          let pageIndex = intValue(json["pageIndex"]) else {
+          let pageIndex = intValue(json["pageIndex"]),
+          pageIndex >= 0, left >= 0, top >= 0, right > left, bottom > top else {
         return nil
     }
     let crop = MangaImageCropRect(left: left, top: top, right: right, bottom: bottom, pageIndex: pageIndex)
@@ -86,10 +91,20 @@ nonisolated func parseMangaImageCropRect(_ json: [String: Any]?) -> MangaImageCr
     return crop
 }
 
+/// ImageIO decodes the entire thumbnail before CGImage crops it. A tiny bubble
+/// needs no output downsampling, but must not request the full archival scan.
+/// At 4 bytes per pixel a 4096-square page fits the reader's 64 MiB decode budget.
+nonisolated func mangaScreenshotDecodeEdge(imageWidth: Int, imageHeight: Int, cropWidth: Int, cropHeight: Int) -> Int {
+    let scale = outputDownsampleScale(width: cropWidth, height: cropHeight)
+    let desired = Double(max(imageWidth, imageHeight)) * scale
+    return max(1, Int(min(4096, desired).rounded()))
+}
+
 /// Crops the `imageFile` to `crop` (in source-image pixels) and returns PNG bytes. Uses a
 /// CGImageSource so a large scan is decoded at a reduced size where possible rather than fully.
 nonisolated func cropMangaImageFilePng(imageFile: URL, crop: MangaImageCropRect) -> Data? {
-    guard let source = CGImageSourceCreateWithURL(imageFile as CFURL, nil) else { return nil }
+    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(imageFile as CFURL, sourceOptions) else { return nil }
     guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
           let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
           let rawHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
@@ -112,19 +127,8 @@ nonisolated func cropMangaImageFilePng(imageFile: URL, crop: MangaImageCropRect)
         return nil
     }
 
-    // Decode at a size adequate for the crop: ask the source for a thumbnail whose max edge is
-    // large enough that the crop region survives at the output budget's detail, scaled up so
-    // the crop occupies the same fraction of the decoded thumbnail as of the full image. This
-    // avoids fully decoding a multi-thousand-pixel scan when only a small bubble is cropped.
-    let imageMaxEdge = max(pixelWidth, pixelHeight)
-    let cropMaxEdge = max(cropWidth, cropHeight)
-    let outputScale = outputDownsampleScale(width: cropWidth, height: cropHeight)
-    let neededCropEdge = max(1, Int((Double(cropMaxEdge) * outputScale).rounded()))
-    // The crop's footprint relative to the whole image's max edge (always in (0, 1]).
-    let cropFractionOfImage = Double(cropMaxEdge) / Double(imageMaxEdge)
-    let thumbnailMaxEdge = cropFractionOfImage > 0
-        ? min(imageMaxEdge, max(neededCropEdge, Int((Double(neededCropEdge) / cropFractionOfImage).rounded())))
-        : imageMaxEdge
+    let thumbnailMaxEdge = mangaScreenshotDecodeEdge(imageWidth: pixelWidth, imageHeight: pixelHeight,
+                                                     cropWidth: cropWidth, cropHeight: cropHeight)
 
     // Request the transform even at full resolution, including mirrored orientations.
     // A raw CGImageSourceCreateImageAtIndex would silently discard that transform.
@@ -219,8 +223,8 @@ private nonisolated func clampInt(_ value: Int, _ lower: Int, _ upper: Int) -> I
 }
 
 private nonisolated func intValue(_ value: Any?) -> Int? {
-    if let n = value as? NSNumber { return n.intValue }
-    if let i = value as? Int { return i }
-    if let d = value as? Double { return Int(d) }
-    return nil
+    guard let number = value as? NSNumber else { return nil }
+    // WebKit sends JavaScript numbers. NSNumber's integer accessor can
+    // saturate to Int.max for 2^63, so validate the floating-point value itself.
+    return Int(exactly: number.doubleValue)
 }

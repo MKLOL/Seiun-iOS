@@ -1,4 +1,5 @@
 import EPUBKit
+import ImageIO
 import SwiftUI
 import WebKit
 import XCTest
@@ -6,6 +7,37 @@ import AVFoundation
 @testable import Sui_Manga
 
 nonisolated final class ReaderLifetimeTests: XCTestCase {
+    @MainActor func testEPUBIllustrationPreviewBoundsPixelsOrientsAndPreservesOriginal() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // A narrow test strip exercises the full edge limit without allocating a large scan.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 5120, height: 320), format: format)
+            .image { context in
+                UIColor.black.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 5120, height: 320))
+            }.cgImage)
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, source, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let original = try Data(contentsOf: url)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await EPUBIllustrationPreview.shared.load(url)
+        }
+        let discarded = await cancelled.value
+        XCTAssertNil(discarded)
+        let result = await EPUBIllustrationPreview.shared.load(url)
+        let image = try XCTUnwrap(result)
+        XCTAssertEqual(image.height, 4096)
+        XCTAssertEqual(image.width, 256)
+        XCTAssertEqual(try Data(contentsOf: url), original, "Sharing must use the untouched original")
+        try Data("unreadable page".utf8).write(to: url)
+        let invalid = await EPUBIllustrationPreview.shared.load(url)
+        XCTAssertNil(invalid)
+    }
+
     @MainActor func testActualLoaderRedrawsAndTicksKeepOneUsageSessionUntilDismissal() async throws {
         let root = try BookStorage.getBooksDirectory().appendingPathComponent("reader-loader-\(UUID())", isDirectory: true)
         try makeBook(root)
@@ -128,6 +160,54 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         events = await log.read().events
         XCTAssertEqual(events.filter { $0.type == .closed }.count, 1)
         XCTAssertEqual(Set(events.compactMap(\.session)).count, 1)
+    }
+
+    @MainActor func testEPUBBookInfoChecksRestoredRangesAndKeepsReadableFallback() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try OpenBook.write(["<p>春です。</p>"], to: root)
+        let document = try EPUBParser().parse(documentAt: root)
+        let original = BookProcessor.process(document: document)
+        let path = try XCTUnwrap(original.chapterInfo.keys.first)
+        XCTAssertGreaterThan(original.characterCount, 0)
+        try BookStorage.save(original, inside: root, as: FileNames.bookinfo)
+        XCTAssertEqual(BookStorage.loadBookInfo(root: root)?.characterCount, original.characterCount)
+        let bookmark = Bookmark(chapterIndex: 0, progress: 1, characterCount: original.characterCount, lastModified: nil)
+        try BookStorage.save(bookmark, inside: root, as: FileNames.bookmark)
+        func save(total: Int, start: Int, count: Int) throws {
+            let chapter = BookInfo.ChapterInfo(spineIndex: 0, currentTotal: start, chapterCount: count)
+            let info = BookInfo(characterCount: total, chapterInfo: [path: chapter])
+            try BookStorage.save(info, inside: root, as: FileNames.bookinfo)
+        }
+        for (total, start, count) in [(Int.min, 0, 0), (8, -1, 3), (8, 0, -1), (8, 5, 4), (Int.max, Int.max, 1)] {
+            try save(total: total, start: start, count: count)
+            XCTAssertNil(BookStorage.loadBookInfo(root: root))
+        }
+        func reader() -> ReaderViewModel {
+            let book = BookMetadata(title: "Restored book", cover: nil, folder: root.lastPathComponent,
+                                    lastAccess: .now, contentType: .epub)
+            return ReaderViewModel(book: book, document: document, rootURL: root,
+                enableStatistics: false, autostartStatistics: false, showSentenceTranslations: false,
+                usageLog: UsageLog(directory: root.appendingPathComponent("usage")))
+        }
+        let fallback = reader()
+        XCTAssertEqual(fallback.currentProgress, 1)
+        XCTAssertEqual(fallback.currentCharacter, 0)
+        XCTAssertEqual(fallback.currentChapterCount, 0)
+        XCTAssertEqual(BookStorage.loadBookmark(root: root), bookmark)
+
+        // The largest consistent range remains valid without rounding to 2^63.
+        try save(total: Int.max, start: 0, count: Int.max)
+        let largest = reader()
+        XCTAssertEqual(largest.currentCharacter, Int.max)
+        let sentences = ["春", "夏"].enumerated().map {
+            ReaderSentence(spine: 0, start: $0.offset, length: 1, text: $0.element, paragraph: 0)
+        }
+        let progress = largest.sentenceProgress(for: SentenceBook(chapters: [
+            SentenceChapter(chapterIndex: 0, title: nil, sentences: sentences)
+        ]))
+        XCTAssertEqual(progress.at(SentencePosition(chapter: 0, sentence: 1))?.characterCount, Int.max / 2)
+        XCTAssertEqual(progress.endOf(SentencePosition(chapter: 0, sentence: 1))?.characterCount, Int.max)
     }
 
     @MainActor func testStaleEPUBBookmarkRecoversOnOpenAndNeverReplacesAReadableChapter() throws {

@@ -6,7 +6,29 @@
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
 
+import ImageIO
 import SwiftUI
+
+/// Decode only one full-screen illustration at a time. Dismissing a preview
+/// cannot interrupt ImageIO mid-call, so check cancellation on both sides.
+actor EPUBIllustrationPreview {
+    static let shared = EPUBIllustrationPreview()
+
+    func load(_ url: URL) -> CGImage? {
+        guard !Task.isCancelled, url.isFileURL,
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0, !Task.isCancelled else { return nil }
+        // Keep the original file for sharing. Limit the display copy to the
+        // same 4096-pixel edge as a manga page decoded for translation.
+        let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 4_096,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+        return Task.isCancelled ? nil : image
+    }
+}
 
 struct FullscreenImageView: View {
     let url: URL
@@ -15,7 +37,8 @@ struct FullscreenImageView: View {
     
     var body: some View {
         NavigationStack {
-            ZoomableImage(url: url)
+            IllustrationView(url: url)
+                .id(url)
                 .ignoresSafeArea()
                 .background(backgroundColor.ignoresSafeArea())
                 .toolbar {
@@ -40,11 +63,37 @@ struct FullscreenImageView: View {
     }
 }
 
-private struct ZoomableImage: UIViewRepresentable {
+private struct IllustrationView: View {
     let url: URL
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                ZoomableImage(image: image)
+            } else if failed {
+                ContentUnavailableView("Couldn’t open image", systemImage: "photo")
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            guard image == nil else { return }
+            let pixels = await EPUBIllustrationPreview.shared.load(url)
+            guard !Task.isCancelled else { return }
+            if let pixels { image = UIImage(cgImage: pixels) }
+            else { failed = true }
+        }
+    }
+}
+
+private struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage
     
     func makeUIView(context: Context) -> ImageScrollView {
-        ImageScrollView(url: url)
+        ImageScrollView(image: image)
     }
     
     func updateUIView(_ uiView: ImageScrollView, context: Context) {}
@@ -53,9 +102,9 @@ private struct ZoomableImage: UIViewRepresentable {
 private final class ImageScrollView: UIScrollView, UIScrollViewDelegate {
     private let imageView = UIImageView()
     
-    init(url: URL) {
+    init(image: UIImage) {
         super.init(frame: .zero)
-        imageView.image = UIImage(contentsOfFile: url.path)
+        imageView.image = image
         imageView.contentMode = .scaleAspectFit
         addSubview(imageView)
         

@@ -541,12 +541,19 @@ final class HttpSyncManager {
         runCloudDownloads()
     }
 
+    static func pendingDownloadRequests(in records: [HttpSyncCloudBookRecord]) -> [String: String] {
+        var requested: [String: String] = [:]
+        for record in records where !record.awaitingBookmarkMap {
+            guard let stamp = record.downloadRequestedAt else { continue }
+            requested[record.syncId] = maxRfc(requested[record.syncId], stamp)
+        }
+        return requested
+    }
+
     private func runCloudDownloads() {
         let catalogue = HttpSyncCloudBooks.shared
         let generation = catalogue.generation
-        let requested = Dictionary(uniqueKeysWithValues: catalogue.records.compactMap { record in
-            record.awaitingBookmarkMap ? nil : record.downloadRequestedAt.map { (record.syncId, $0) }
-        })
+        let requested = Self.pendingDownloadRequests(in: catalogue.records)
         Task {
             await self.syncNow()
             // A pass downloads, installs or fails every tapped manga it reaches. Only one that

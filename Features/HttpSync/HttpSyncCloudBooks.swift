@@ -83,8 +83,27 @@ final class HttpSyncCloudBooks {
     }
 
     func reload() {
-        records = (try? Data(contentsOf: directory.appendingPathComponent("catalogue.json")))
+        let saved = (try? Data(contentsOf: directory.appendingPathComponent("catalogue.json")))
             .flatMap { try? JSONDecoder().decode([HttpSyncCloudBookRecord].self, from: $0) } ?? []
+        // A restored catalogue may contain more than one snapshot of a book.
+        // Keep shelf order and the latest metadata, but never lose a queued
+        // transfer or send an already installed book through installation again.
+        var restored: [HttpSyncCloudBookRecord] = []
+        var offsets: [String: Int] = [:]
+        for record in saved {
+            guard let index = offsets[record.syncId] else {
+                offsets[record.syncId] = restored.count
+                restored.append(record)
+                continue
+            }
+            let previous = restored[index]
+            var merged = compareRfc3339(previous.discoveredAt, record.discoveredAt) > 0 ? previous : record
+            merged.downloadRequestedAt = maxRfc(previous.downloadRequestedAt, record.downloadRequestedAt)
+            merged.awaitingBookmarkMap = previous.awaitingBookmarkMap || record.awaitingBookmarkMap
+            if merged.downloadRequestedAt != nil || merged.awaitingBookmarkMap { merged.downloadError = nil }
+            restored[index] = merged
+        }
+        records = restored
     }
 
     var hasRequestedDownloads: Bool { records.contains { $0.downloadRequestedAt != nil } }

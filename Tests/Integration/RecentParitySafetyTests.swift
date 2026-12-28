@@ -748,6 +748,30 @@ nonisolated final class MangaOCRTests: XCTestCase {
         }
     }
 
+    func testMangaCropBoundsFullPageDecodeEvenForTinySelections() {
+        func edge(_ w: Int, _ h: Int, _ cropWidth: Int, _ cropHeight: Int) -> Int {
+            mangaScreenshotDecodeEdge(imageWidth: w, imageHeight: h, cropWidth: cropWidth, cropHeight: cropHeight)
+        }
+        XCTAssertEqual(edge(3_000, 4_000, 512, 512), 4_000, "Do not shrink an ordinary page for a bubble")
+        XCTAssertEqual(edge(12_000, 16_000, 512, 512), 4_096)
+        XCTAssertEqual(edge(16_000, 12_000, 32, 32), 4_096)
+        XCTAssertEqual(edge(12_000, 16_000, 12_000, 16_000), 2_048)
+        XCTAssertEqual(edge(12_000, 12_000, 12_000, 12_000), 2_000)
+        XCTAssertEqual(edge(Int.max, Int.max, 32, 32), 4_096)
+    }
+
+    func testMangaCropRejectsOutOfRangeCoordinatesBeforeArithmetic() {
+        let rect: [String: Any] = ["pageIndex": 0, "left": 10, "right": 42, "top": 0, "bottom": 32]
+        XCTAssertEqual(parseMangaImageCropRect(rect)?.width, 32)
+        for value in [NSNumber(value: Int.min), NSNumber(value: Double(Int.max)), NSNumber(value: Double.infinity)] {
+            var invalid = rect
+            invalid["right"] = value
+            XCTAssertNil(parseMangaImageCropRect(invalid))
+        }
+        XCTAssertNil(normalizedMangaScreenshotCropRect(startX: 0, startY: 0, endX: .infinity, endY: 120,
+                                                       containerWidth: 100, containerHeight: 100))
+    }
+
     @MainActor func testScreenshotCropMatchesDisplayedPixelsForAllPhotoOrientations() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
         defer { try? FileManager.default.removeItem(at: url) }
