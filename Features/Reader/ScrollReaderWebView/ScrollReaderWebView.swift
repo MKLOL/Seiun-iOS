@@ -104,9 +104,7 @@ struct ScrollReaderWebView: UIViewRepresentable {
                     context.coordinator.pendingFragment = nil
                     context.coordinator.shouldSyncProgressAfterRestore = false
                     context.coordinator.readerGoesElsewhere()
-                    context.coordinator.isRestoring = true
-                    webView.scrollView.delegate = nil
-                    webView.evaluateJavaScript("window.hoshiReader.restoreProgress(\(progress))") { _, _ in }
+                    context.coordinator.place("restoreProgress(\(progress))", in: webView)
                 case .jumpToFragment(let fragment):
                     guard context.coordinator.currentURL != nil else { continue }
                     context.coordinator.jumpToFragment(fragment)
@@ -775,10 +773,18 @@ struct ScrollReaderWebView: UIViewRepresentable {
             }
             shouldSyncProgressAfterRestore = true
             readerGoesElsewhere()
+            place("jumpToFragment(\(javaScriptStringLiteral(fragment)))", in: webView)
+        }
+
+        /// The page answers with `restoreCompleted`. A document shown as it is has no reader to do that.
+        func place(_ command: String, in webView: WKWebView) {
             isRestoring = true
             webView.scrollView.delegate = nil
-            let script = "window.hoshiReader.jumpToFragment(\(javaScriptStringLiteral(fragment)))"
-            webView.evaluateJavaScript(script) { _, _ in }
+            webView.evaluateJavaScript("window.hoshiReader ? (window.hoshiReader.\(command), true) : false") { [weak self] result, _ in
+                guard let self, !self.isDismantled, result as? Bool == false else { return }
+                webView.scrollView.delegate = self
+                self.isRestoring = false
+            }
         }
         
         private func syncLinkJumpProgress() {

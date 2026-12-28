@@ -376,6 +376,42 @@ nonisolated final class FeatureParityTests: XCTestCase {
         }
     }
 
+    /// A bare picture as a chapter has no reader script to answer a jump. The page then ignored
+    /// scrolling past its end until another chapter was opened.
+    @MainActor func testAJumpInsideAPictureChapterKeepsContinuousReadingAlive() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("svg-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chapter = root.appendingPathComponent("cover.svg")
+        try Data("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>".utf8).write(to: chapter)
+        let bridge = WebViewBridge(), config = UserConfig(), size = CGSize(width: 320, height: 480)
+        bridge.updateState(url: chapter, progress: 0)
+        var restored = false
+        func content() -> AnyView {
+            AnyView(ScrollReaderWebView(userConfig: config, viewSize: size, bridge: bridge, readAccessRoot: root, textColor: nil,
+                sasayakiTextColor: .black, sasayakiBackgroundColor: .yellow, onNextChapter: { false }, onPreviousChapter: { false },
+                onSaveBookmark: { _ in }, onInternalLink: { _ in false }, onInternalJump: { _ in }, onTextSelected: { _ in nil },
+                onTapOutside: {}, onScroll: {}, onProgressChanged: { _ in }, onRestoreCompleted: { restored = true },
+                onHighlightCreated: { _, _ in }).frame(width: size.width, height: size.height))
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene), host = UIHostingController(rootView: content())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await waitUntil { restored }
+        func webView(in view: UIView) -> WKWebView? { (view as? WKWebView) ?? view.subviews.lazy.compactMap(webView(in:)).first }
+        let page = try XCTUnwrap(webView(in: host.view))
+        let coordinator = try XCTUnwrap(page.navigationDelegate as? ScrollReaderWebView.Coordinator)
+        try await waitUntil { !coordinator.isRestoring }
+        for command in [WebViewCommand.restoreProgress(0), .jumpToFragment("none")] {
+            bridge.send(command)
+            host.rootView = content()
+            try await waitUntil { bridge.pendingCommands.isEmpty }
+            try await waitUntil { !coordinator.isRestoring && page.scrollView.delegate === coordinator }
+        }
+    }
+
     @MainActor private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(5)
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }

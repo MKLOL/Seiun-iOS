@@ -868,6 +868,8 @@ class ReaderViewModel {
                 )
             }.value
             guard loaded, let self, !self.hasFinished, !self.sentenceModeActive, self.showSentenceTranslations else { return }
+            // A lookup left open would point at text this reload replaces.
+            self.closePopups()
             self.loadCurrentChapter()
         }
     }

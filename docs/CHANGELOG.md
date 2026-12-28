@@ -161,6 +161,8 @@
 - Scrolling no longer stalls for longer each day of the month once several devices publish reading activity. Every reading-history sync re-read the dates of all activity files inside nested loops on the main thread, which reached half a second and more with three devices late in a month; it now takes about two milliseconds.
 - A page that iOS discarded while the app was in the background is loaded again at the saved place when you come back, in EPUB, manga and podcast transcripts. Before, the page stayed blank, and a swipe on a blank EPUB page moved to the next chapter and saved that as the reading position.
 - A part of an EPUB that is not an HTML page, such as a standalone SVG image, is shown and can be swiped past instead of leaving an empty page.
+- Continuous reading goes on after a jump inside such a page. It stopped turning chapters.
+- A dictionary card closes when translations that just arrived reload the page under it.
 - A book whose title starts with a dot, such as ".hack//SIGN", appears on the shelf after import instead of landing in a hidden folder.
 - The local server that hands a card's cover and audio to AnkiMobile accepts connections from this device only.
 - A vertical EPUB whose markup starts a paragraph on a new line no longer reopens at the chapter's first page.
