@@ -597,8 +597,13 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
             try await expect("mine?.disabled && mine.classList.contains('duplicate')")
             anki.useAnkiConnect = true
             try await expect("window.useAnkiConnect && !mine")
+            let originalPage = try XCTUnwrap(page(window))
+            _ = try await originalPage.evaluateJavaScript("window.originalEntry = document.querySelector('.entry'); true")
             anki.isAnkiConnectReachable = true
             try await expect("window.useAnkiConnect && mine?.disabled === false && !window.needsAudio")
+            XCTAssertTrue(page(window) === originalPage, "Anki discovery must not close a nested dictionary lookup")
+            let keptEntry = try? await originalPage.evaluateJavaScript("window.originalEntry === document.querySelector('.entry')")
+            XCTAssertEqual(keptEntry as? Bool, true)
             anki.fieldMappings["Back"] = "{audio}"
             try await expect("window.needsAudio && audio && !window.audioSources?.length")
             settings.audioSources = [UserConfig.localAudioSource]

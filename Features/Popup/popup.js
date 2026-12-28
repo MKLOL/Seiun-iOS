@@ -39,6 +39,7 @@ const mobileDrafts = new Map();
 window.confirmAnkiDraft = id => mobileDrafts.get(id)?.();
 
 async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, mobileDraft = '') {
+    const ankiRevision = window.ankiRevision || '';
     const idx = entryIndex || 0;
     const furiganaPlain = constructFuriganaPlain(expression, reading);
     currentDictionaryMedia = new Map();
@@ -63,6 +64,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     const audio = recordings[idx] || '';
     
     return await webkit.messageHandlers.mineEntry.postMessage({
+        ankiRevision,
         mobileDraft,
         expression,
         reading,
@@ -165,7 +167,7 @@ function createAudioButton(expression, reading, entryIndex) {
 }
 
 function createEntryHeader(entry, idx, duplicates = null) {
-    const { expression, reading, matched, frequencies, pitches, rules } = entry;
+    const { expression, reading } = entry;
     const header = el('div', { className: 'entry-header' });
     
     const expressionSpan = el('span', { className: 'expression' });
@@ -188,6 +190,48 @@ function createEntryHeader(entry, idx, duplicates = null) {
     if (window.audioSources?.length || window.webkit?.messageHandlers?.pronounce) {
         buttonsContainer.appendChild(createAudioButton(expression, reading, idx));
     }
+
+    header.appendChild(buttonsContainer);
+    header.updateAnki = batch => {
+        buttonsContainer.querySelector('.mine-button')?.remove();
+        header.querySelector('.anki-offline')?.remove();
+        header.style.removeProperty('flex-wrap');
+        if (header.nextElementSibling?.classList.contains('anki-warning')) header.nextElementSibling.remove();
+        addAnkiButton(header, buttonsContainer, entry, idx, batch);
+    };
+    header.updateAnki(duplicates);
+    return header;
+}
+
+function addAnkiButton(header, buttonsContainer, entry, idx, duplicates) {
+    const { expression, reading, matched, frequencies, pitches, rules } = entry;
+    const revision = window.ankiRevision;
+    if (!window.canMine && (window.canReconnectAnki || window.connectingAnki)) {
+        const connecting = window.connectingAnki;
+        const label = connecting ? 'Connecting to Anki' : 'Reconnect to Anki';
+        const retry = el('button', {
+            className: 'mine-button', textContent: connecting ? '…' : '↻',
+            disabled: connecting, title: label, 'aria-label': label,
+            onclick: async () => {
+                if (retry.disabled || revision !== window.ankiRevision) return;
+                retry.disabled = true;
+                try {
+                    await webkit.messageHandlers.reconnectAnki.postMessage(revision);
+                } catch {} finally {
+                    if (revision === window.ankiRevision) retry.disabled = false;
+                }
+            }
+        });
+        buttonsContainer.appendChild(retry);
+        if (!connecting && idx === 0) {
+            const hint = el('small', {className: 'anki-offline', role: 'status',
+                textContent: 'Anki offline. Tap ↻ to reconnect.'});
+            hint.style.flexBasis = '100%';
+            header.style.flexWrap = 'wrap';
+            header.appendChild(hint);
+        }
+        return;
+    }
     
     const markAdded = wasAdded => {
         mineButton.textContent = wasAdded ? '✓' : '+';
@@ -195,8 +239,9 @@ function createEntryHeader(entry, idx, duplicates = null) {
         mineButton.disabled = wasAdded && !window.allowDupes;
         mineButton.setAttribute('aria-label', wasAdded ? (window.allowDupes ? 'Add another card to Anki' : 'In Anki') : 'Add to Anki');
     };
-    const saveWarning = el('small', {role: 'alert', textContent: 'Save not confirmed'});
+    const saveWarning = el('small', {className: 'anki-warning', role: 'alert', textContent: 'Save not confirmed'});
     const unconfirmed = (pictureFailed = false) => {
+        if (revision !== window.ankiRevision) return;
         saveWarning.textContent = pictureFailed ? 'Couldn’t attach the video frame. Tap + to retry.' : 'Save not confirmed';
         markAdded(false);
         mineButton.setAttribute('aria-label', 'Retry saving to Anki');
@@ -221,7 +266,7 @@ function createEntryHeader(entry, idx, duplicates = null) {
             lastSelection = window.getSelection()?.toString() || '';
         },
         onclick: async () => {
-            if (mineButton.disabled) return;
+            if (mineButton.disabled || revision !== window.ankiRevision) return;
             mineButton.disabled = true;
             mineButton.textContent = '…';
             mineButton.setAttribute('aria-label', 'Saving to Anki');
@@ -268,9 +313,6 @@ function createEntryHeader(entry, idx, duplicates = null) {
         checkDuplicate();
     }
     
-    header.appendChild(buttonsContainer);
-    
-    return header;
 }
 
 // Whether a dictionary's section starts open, from the Collapse Dictionaries settings.
@@ -388,6 +430,8 @@ function snapshot() {
         pendingSections,
         audioUrls,
         selectedDictionaries,
+        ankiRevision: window.ankiRevision,
+        duplicateBatch,
     };
 }
 
@@ -409,6 +453,8 @@ function restore(snap) {
     pendingSections = snap.pendingSections;
     audioUrls = snap.audioUrls;
     selectedDictionaries = snap.selectedDictionaries;
+    if (snap.ankiRevision !== window.ankiRevision) refreshAnkiButtons();
+    else duplicateBatch = snap.duplicateBatch;
     lastSelection = '';
     updateNavControls();
     document.scrollingElement.scrollTop = snap.scrollTop;
@@ -441,6 +487,34 @@ function redirect(entries) {
     document.scrollingElement.scrollTop = 0;
 }
 
+let duplicateBatch = null;
+function checkAnkiEntries(entries) {
+    // One request per lookup, including entries painted on later animation frames.
+    // Keep the single-result and offline paths local to their existing handler.
+    duplicateBatch = null;
+    if (window.canMine && window.useAnkiConnect && entries.length > 1) {
+        const words = [...new Set(entries.map(entry => entry.expression))];
+        duplicateBatch = (async () => {
+            try {
+                const response = await webkit.messageHandlers.duplicateCheck.postMessage(words);
+                return new Set(Array.isArray(response) ? response : []);
+            } catch { return new Set(); }
+        })();
+    }
+}
+
+function refreshAnkiButtons() {
+    checkAnkiEntries(window.lookupEntries || []);
+    document.querySelectorAll('#entries-container > .entry > .entry-header')
+        .forEach(header => header.updateAnki(duplicateBatch));
+}
+
+window.updateAnkiButtons = (flags, revision) => {
+    Object.assign(window, flags);
+    window.ankiRevision = revision;
+    refreshAnkiButtons();
+};
+
 window.renderPopup = function() {
     const container = document.getElementById('entries-container');
     const entries = window.lookupEntries;
@@ -448,18 +522,7 @@ window.renderPopup = function() {
     const generation = ++renderGeneration;
     // Redrawing a typed result after Settings should be silent. Redirects are new lookups.
     const autoplay = window.audioEnableAutoplay && !(generation === 1 && window.refreshingResult);
-    // One request per lookup, including entries painted on later animation frames.
-    // Keep the single-result and offline paths local to their existing handler.
-    let duplicates = null;
-    if (window.canMine && window.useAnkiConnect && entries.length > 1) {
-        const words = [...new Set(entries.map(entry => entry.expression))];
-        duplicates = (async () => {
-            try {
-                const response = await webkit.messageHandlers.duplicateCheck.postMessage(words);
-                return new Set(Array.isArray(response) ? response : []);
-            } catch { return new Set(); }
-        })();
-    }
+    checkAnkiEntries(entries);
 
     pendingSections = (function* () {
         for (const [idx, entry] of entries.entries()) {
@@ -468,7 +531,7 @@ window.renderPopup = function() {
             }
 
             const entryDiv = el('div', { className: 'entry' });
-            entryDiv.appendChild(createEntryHeader(entry, idx, duplicates));
+            entryDiv.appendChild(createEntryHeader(entry, idx, duplicateBatch));
 
             if (autoplay && idx === 0) {
                 setTimeout(() => {

@@ -450,6 +450,7 @@ struct PopupView: View {
     }
 
     private func mineEntry(content: [String: String], sentence: String) async -> MinedCard {
+        let destination = AnkiManager.shared.popupSettings
         let source = videoMiningContext
         let video = await source?.prepare(includePicture: AnkiManager.shared.needsVideoPicture)
         guard source == nil || video != nil else { return MinedCard() }
@@ -461,7 +462,8 @@ struct PopupView: View {
             sasayakiAudioData = await player.cueSentenceAudio(cue, sentence: sentence)
             lacksSentence = sasayakiAudioData == nil
         }
-        guard !Task.isCancelled, source?.isCurrent != false else { return MinedCard() }
+        guard !Task.isCancelled, source?.isCurrent != false,
+              destination == AnkiManager.shared.popupSettings else { return MinedCard() }
         
         var card = await AnkiManager.shared.addNote(
             content: content,

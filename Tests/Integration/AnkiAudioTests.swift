@@ -161,6 +161,61 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testCustomFirstFieldDoesNotDisableADifferentCardOrAllowRealDuplicates() async throws {
+        let server = try await StandIn.start(.duplicate)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let anki = AnkiManager.shared
+            let context = MiningContext(sentence: "猫が鳴く", documentTitle: nil, coverURL: nil)
+            let content = ["expression": "猫", "reading": "ねこ"]
+            let original = await anki.addNote(content: content, context: context)
+            XCTAssertTrue(original.added)
+            let duplicate = await anki.checkDuplicate(word: "猫")
+            XCTAssertTrue(duplicate, "The normal expression mapping must still mark duplicates")
+            for template in ["{reading}", "{sentence}", "{expression} ({reading})"] {
+                anki.editField("Expression", value: template)
+                let hits = await anki.duplicateWords(["猫", "犬"])
+                XCTAssertTrue(hits.isEmpty)
+            }
+            anki.editField("Expression", value: "{reading}")
+            let falsePositive = await anki.checkDuplicate(word: "猫")
+            XCTAssertFalse(falsePositive, "猫 and ねこ are different first-field values")
+            XCTAssertEqual(server.requests("canAddNotesWithErrorDetail").count, 1)
+            let reading = await anki.addNote(content: content, context: context)
+            let repeated = await anki.addNote(content: content, context: context)
+            XCTAssertTrue(reading.added)
+            XCTAssertFalse(repeated.added)
+            let note = try XCTUnwrap(server.requests("addNote").last?["note"] as? [String: Any])
+            XCTAssertEqual((note["fields"] as? [String: String])?["Expression"], "ねこ")
+            XCTAssertEqual((note["options"] as? [String: Any])?["allowDuplicate"] as? Bool, false)
+            anki.useAnkiConnect = false
+            let local = await anki.checkDuplicate(word: "猫")
+            XCTAssertFalse(local, "Saved expressions cannot establish a duplicate reading in AnkiMobile")
+            XCTAssertEqual(anki.fieldMappings, ["Expression": "{reading}"])
+        }
+    }
+
+    @MainActor func testConnectCachesOnlyTheFirstFieldSentBeforeMappingsChanged() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{reading}"], server: server) {
+            let anki = AnkiManager.shared
+            let context = MiningContext(sentence: "猫が鳴く", documentTitle: nil, coverURL: nil)
+            server.beforeNextReply = { anki.editField("Expression", value: "{expression}") }
+            let custom = await anki.addNote(content: ["expression": "猫", "reading": "ねこ"], context: context)
+            XCTAssertTrue(custom.added)
+            XCTAssertTrue(anki.savedWords.isEmpty)
+
+            server.beforeNextReply = { anki.editField("Expression", value: "{reading}") }
+            let plain = await anki.addNote(content: ["expression": "犬", "reading": "いぬ"], context: context)
+            XCTAssertTrue(plain.added)
+            anki.useAnkiConnect = false
+            anki.editField("Expression", value: "{expression}")
+            let hits = await anki.duplicateWords(["猫", "犬"])
+            XCTAssertEqual(hits, ["犬"])
+        }
+    }
+
     @MainActor func testAnkiValidationErrorsAreNotDuplicates() async throws {
         for failure in [StandIn.Failure.duplicate, .invalidFields] {
             let server = try await StandIn.start(failure)
@@ -605,6 +660,33 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         XCTAssertEqual(anki.savedWords, ["猫", "legacy"])
     }
 
+    @MainActor func testDelayedMobileCallbacksUseTheFirstFieldOfEachDraft() async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
+        anki.savedWords = []
+        anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: ["Expression"])]
+        anki.selectedNoteType = "Lapis"
+        for (word, mapping, next) in [("猫", "{reading}", "{expression}"), ("犬", "{expression}", "{reading}")] {
+            anki.fieldMappings = ["Expression": mapping]
+            let draft = UUID().uuidString
+            let url = try XCTUnwrap(anki.ankiMobileURL(
+                content: ["expression": word, "reading": word == "猫" ? "ねこ" : "いぬ", "mobileDraft": draft],
+                context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil), deck: "Japanese", noteType: "Lapis"))
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            let success = try XCTUnwrap(items.first { $0.name == "x-success" }?.value)
+            let confirmed = expectation(forNotification: AnkiManager.mobileDraftSaved, object: nil) {
+                $0.object as? String == draft
+            }
+            anki.fieldMappings = ["Expression": next]
+            anki.confirmAnkiMobileNote(try XCTUnwrap(URL(string: success)))
+            await fulfillment(of: [confirmed], timeout: 1)
+        }
+        anki.fieldMappings = ["Expression": "{expression}"]
+        let hits = await anki.duplicateWords(["猫", "犬"])
+        XCTAssertEqual(hits, ["犬"])
+    }
+
     @MainActor func testAnkiMobileWarnsWhenASentenceWouldBeDropped() {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
@@ -653,6 +735,152 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     }
 
     // MARK: - The real popup
+
+    @MainActor func testPopupReconnectOnlyUsesConfirmedAddressAndDoesNotReplaceMissingModel() async throws {
+        let server = try await StandIn.start()
+        let draft = try await StandIn.start()
+        defer { server.stop(); draft.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let anki = AnkiManager.shared
+            let verified = anki.ankiConnectConfig
+            anki.configForPersistence = verified
+            anki.ankiConnectConfig?.url = "\(draft.base)/anki"
+            XCTAssertFalse(anki.canReconnectFromPopup)
+            await anki.reconnectFromPopup()
+            XCTAssertTrue(draft.paths.isEmpty && server.paths.isEmpty)
+            anki.ankiConnectConfig = verified
+            anki.useAnkiConnect = false
+            await anki.reconnectFromPopup()
+            XCTAssertTrue(server.paths.isEmpty)
+            anki.useAnkiConnect = true
+            XCTAssertTrue(anki.canReconnectFromPopup)
+            await anki.reconnectFromPopup()
+            XCTAssertEqual(server.requests("version").count, 1)
+            XCTAssertNil(anki.selectedNoteType, "The new catalogue lacks Lapis")
+            XCTAssertFalse(anki.canAddNotes || anki.canReconnectFromPopup)
+            XCTAssertEqual(anki.mappingHistory.inactive["Lapis"], ["Expression": "{expression}"])
+            XCTAssertTrue(server.requests("addNote").isEmpty && draft.paths.isEmpty)
+        }
+    }
+
+    @MainActor func testPopupReconnectPreservesCustomFieldsAcrossSmallerLapisProfiles() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let templates = [
+            "Expression": "{expression}", "Meaning": "{glossary}", "Picture": "{book-cover}",
+            "SentenceAudio": "[sound:{sasayaki-audio}]", "Notes": "{single-glossary-old}"
+        ]
+        try await withAnki(templates, server: server) {
+            let anki = AnkiManager.shared
+            let full = try XCTUnwrap(anki.availableNoteTypes.first)
+            let verified = anki.ankiConnectConfig
+            anki.configForPersistence = verified
+            server.lapisFields = ["Expression", "Meaning"]
+            anki.isAnkiConnectReachable = false
+            XCTAssertTrue(anki.canReconnectFromPopup)
+            await anki.reconnectFromPopup()
+            XCTAssertTrue(anki.canAddNotes)
+            XCTAssertEqual(anki.fieldMappings, ["Expression": "{expression}", "Meaning": "{glossary}"])
+            XCTAssertFalse(anki.needsSasayakiAudio || anki.needsVideoPicture)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
+
+            // A relaunch, a renamed dictionary and an explicit edit on the reduced profile.
+            let file = try BookStorage.getAppDirectory().appendingPathComponent("anki_config.json")
+            let saved = try JSONDecoder().decode(AnkiConfig.self, from: Data(contentsOf: file))
+            anki.mappingHistory = try XCTUnwrap(saved.mappingHistory)
+            anki.updateHandlebar(old: "old", new: "new")
+            anki.editField("Meaning", value: "")
+            anki.selectModel("Basic")
+            anki.selectModel("Lapis")
+            anki.selectDeck("Default")
+            XCTAssertEqual(anki.fieldMappings, ["Expression": "{expression}"])
+            XCTAssertFalse(anki.needsSasayakiAudio || anki.needsVideoPicture)
+
+            server.lapisFields = full.fields
+            anki.isAnkiConnectReachable = false
+            await anki.reconnectFromPopup()
+            var expected = templates
+            expected["Meaning"] = nil
+            expected["Notes"] = "{single-glossary-new}"
+            XCTAssertEqual(anki.fieldMappings, expected)
+            XCTAssertNil(anki.mappingHistory.inactive["Lapis"])
+            XCTAssertTrue(anki.needsSasayakiAudio && anki.needsVideoPicture)
+            XCTAssertEqual(anki.selectedDeck, "Default")
+
+            anki.editField("Picture", value: "")
+            server.lapisFields = ["Expression"]
+            await anki.fetchAnkiConnect()
+            server.lapisFields = full.fields
+            await anki.fetchAnkiConnect()
+            expected["Picture"] = nil
+            XCTAssertEqual(anki.fieldMappings, expected, "A manually cleared field must stay empty")
+        }
+    }
+
+    @MainActor func testOpenPopupFollowsDelayedDiscoveryAndReconnectNeverResendsAnUnconfirmedCard() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Front": "{expression}"], server: server) {
+            let anki = AnkiManager.shared
+            anki.selectedNoteType = "Basic"
+            anki.availableNoteTypes = [AnkiNoteType(name: "Basic", fields: ["Front", "Back"])]
+            anki.configForPersistence = anki.ankiConnectConfig
+            anki.isAnkiConnectReachable = false
+            var delay = true
+            defer { delay = false }
+            server.beforeNextReply = {
+                while delay { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            let discovery = Task { await anki.pingAnkiConnect() }
+            for _ in 0..<100 where !anki.isConnecting { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(anki.isConnecting)
+
+            let popup = PopupWebView(content: #"<div id="entries-container"></div>"#, position: .zero,
+                                     clearSelection: false, lookupEntries: [[
+                "expression": "猫", "reading": "ねこ", "matched": "猫", "rules": [], "frequencies": [],
+                "pitches": [], "glossaries": [["dictionary": "First", "content": "Cat"]]
+            ]], onMine: { content in
+                await anki.addNote(content: content, context: MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil))
+            })
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: popup)
+            window.isHidden = false
+            defer { window.isHidden = true; window.rootViewController = nil }
+            @MainActor func webView(_ view: UIView) -> WKWebView? {
+                if let web = view as? WKWebView { return web }
+                return view.subviews.lazy.compactMap { webView($0) }.first
+            }
+            @MainActor func waitForButton(_ title: String) async throws -> WKWebView {
+                for _ in 0..<400 {
+                    if let web = webView(window),
+                       (try? await web.evaluateJavaScript("document.querySelector('.mine-button')?.getAttribute('aria-label')")) as? String == title {
+                        return web
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTFail("Missing Anki control: \(title)")
+                throw URLError(.timedOut)
+            }
+            let web = try await waitForButton("Connecting to Anki")
+            _ = try await web.evaluateJavaScript("window.initialHeader = document.querySelector('.entry-header'); true")
+            delay = false
+            await discovery.value
+            _ = try await waitForButton("Add to Anki")
+            server.loseNextAddReply = true
+            _ = try await web.evaluateJavaScript("document.querySelector('.mine-button').click()")
+            _ = try await waitForButton("Reconnect to Anki")
+            XCTAssertEqual(server.requests("addNote").count, 1)
+            XCTAssertEqual(server.requests("version").count, 1)
+            _ = try await web.evaluateJavaScript("const retry = document.querySelector('.mine-button'); retry.click(); retry.click()")
+            _ = try await waitForButton("In Anki")
+            let unchanged = try await web.evaluateJavaScript("window.initialHeader === document.querySelector('.entry-header') && document.querySelector('.mine-button').disabled")
+            XCTAssertEqual(unchanged as? Bool, true)
+            XCTAssertEqual(server.requests("version").count, 2)
+            XCTAssertEqual(server.requests("canAddNotesWithErrorDetail").count, 2)
+            XCTAssertEqual(server.requests("addNote").count, 1, "A missing reply can still mean the note was saved")
+        }
+    }
 
     @MainActor func testDictionaryDoesNotSendSearchResultsToAnkiBeforeAdding() async throws {
         let server = try await StandIn.start()
@@ -1106,6 +1334,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     }
     var onAction: ((String) -> Void)?
     var beforeNextReply: (@MainActor () async -> Void)?
+    var loseNextAddReply = false
+    var lapisFields: [String]?
     private var acceptedExpressions = Set<String>()
 
     private let listener: NWListener
@@ -1152,6 +1382,11 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                     await before()
                 }
                 if self.failure == .ankiHangsUp, path.hasPrefix("/anki") { connection.cancel(); return }
+                if self.loseNextAddReply, self.actions.last?.name == "addNote" {
+                    self.loseNextAddReply = false
+                    connection.cancel()
+                    return
+                }
                 let header = "HTTP/1.1 \(reply.status)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(header.utf8) + reply.body, completion: .contentProcessed { _ in connection.cancel() })
             }
@@ -1184,8 +1419,9 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             if failure == .invalidVersion { return answer(NSNull()) }
             return answer(failure == .oldVersion ? 5 : 6)
         case "deckNames": return answer(["Default", "Japanese"])
-        case "modelNames": return answer(["Cloze", "Basic"])
+        case "modelNames": return answer(lapisFields == nil ? ["Cloze", "Basic"] : ["Cloze", "Basic", "Lapis"])
         case "modelFieldNames":
+            if params["modelName"] as? String == "Lapis", let lapisFields { return answer(lapisFields) }
             if params["modelName"] as? String == "Cloze" { return answer(["Text"]) }
             return answer(failure == .badModelFields ? [] : ["Front", "Back"])
         case "storeMediaFile":

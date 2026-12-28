@@ -60,12 +60,48 @@ class AnkiManager {
     }
 
     var canAddNotes: Bool {
-        guard !useAnkiConnect || isAnkiConnectReachable else { return false }
+        (!useAnkiConnect || isAnkiConnectReachable) && hasCardDestination
+    }
+
+    private var hasCardDestination: Bool {
         guard selectedDeck != nil, selectedNoteType != nil else { return false }
         // Old configurations may not have the model catalog yet.
         guard !availableNoteTypes.isEmpty else { return true }
         guard let firstField else { return false }
         return !(fieldMappings[firstField]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    /// A popup can check a previously verified connection. A check never sends or retries a card.
+    var canReconnectFromPopup: Bool {
+        guard useAnkiConnect, !isAnkiConnectReachable, !isConnecting, hasCardDestination,
+              let confirmedAddress, !confirmedAddress.isEmpty else { return false }
+        return ankiConnectConfig?.url == confirmedAddress
+    }
+
+    func reconnectFromPopup() async {
+        guard canReconnectFromPopup else { return }
+        await fetchAnkiConnect()
+    }
+
+    /// A duplicate result and pending media preparation belong to a specific card destination.
+    /// Only flags and an opaque revision are exposed to the dictionary page.
+    struct PopupSettings: Equatable {
+        let endpoint: UUID
+        let deck, noteType, firstField: String?
+        let fields: [String: String]
+        let scope: DuplicateScope?
+        let allModels: Bool
+        let flags: [String: Bool]
+    }
+
+    var popupSettings: PopupSettings {
+        PopupSettings(endpoint: endpointID, deck: selectedDeck, noteType: selectedNoteType, firstField: firstField,
+                      fields: fieldMappings, scope: ankiConnectConfig?.duplicateScope,
+                      allModels: ankiConnectConfig?.checkAllModels == true,
+                      flags: ["canMine": canAddNotes, "useAnkiConnect": useAnkiConnect,
+                              "canReconnectAnki": canReconnectFromPopup, "connectingAnki": isConnecting,
+                              "needsAudio": needsAudio, "allowDupes": allowDupes, "embedMedia": embedMedia,
+                              "compactGlossariesAnki": compactGlossaries])
     }
 
     /// Switching models hides fields without discarding their templates. Only the chosen
@@ -88,6 +124,15 @@ class AnkiManager {
         let templates = videoTemplates(for: noteType)
         guard let model = availableNoteTypes.first(where: { $0.name == noteType }) else { return templates }
         return video.mappings(templates, model: model)
+    }
+
+    /// Only a plain expression in the first field establishes a match in the local duplicate cache.
+    /// Decide this before sending the note. Settings can change while either client saves it.
+    private func expressionToCache(_ expression: String?, noteType: String, mappings: [String: String]) -> String? {
+        guard let expression, !expression.isEmpty,
+              let first = availableNoteTypes.first(where: { $0.name == noteType })?.fields.first,
+              mappings[first] == Handlebars.expression.rawValue else { return nil }
+        return expression
     }
 
     /// Apply defaults to this video card only. AnkiConnect accepts an image beside
@@ -158,9 +203,9 @@ class AnkiManager {
     var isAnkiConnectReachable = false
     private(set) var isConnecting = false
     private(set) var connectionMessage: String?
-    @ObservationIgnored private var endpointID = UUID()
+    private var endpointID = UUID()
     @ObservationIgnored private var latestNoteRequest: UUID?
-    @ObservationIgnored private var confirmedAddress: String?
+    private var confirmedAddress: String?
 
     private func resetConnection() {
         endpointID = UUID()
@@ -338,7 +383,6 @@ class AnkiManager {
         let result = Self.reconciledOptions(decks: decks, noteTypes: noteTypes, selectedDeck: selectedDeck,
                                             selectedNoteType: selectedNoteType, mappings: fieldMappings)
         availableDecks = decks
-        availableNoteTypes = noteTypes
         // A renamed deck or a profile switch must not redirect cards to a
         // different deck. Keep this pending choice across refresh and relaunch.
         if let selectedDeck, !decks.contains(selectedDeck) {
@@ -348,22 +392,36 @@ class AnkiManager {
         // A different profile can omit a model. Don't activate an archived
         // configuration for another model until the user chooses it.
         if mappingHistory.needsModelSelection || (selectedNoteType != nil && selectedNoteType != result.model) {
-            switchModel(to: nil, defaults: [:], automatic: false)
+            switchModel(to: nil, defaults: [:], automatic: false, catalog: noteTypes)
             mappingHistory.needsModelSelection = true
-        } else if selectedNoteType != result.model {
-            let fresh = selectedNoteType == nil && fieldMappings.isEmpty
-            switchModel(to: result.model, defaults: result.mappings, automatic: fresh)
         } else {
-            fieldMappings = result.mappings
+            let automatic = selectedNoteType == result.model ? mappingHistory.automatic
+                : selectedNoteType == nil && fieldMappings.isEmpty
+            switchModel(to: result.model, defaults: result.mappings, automatic: automatic, catalog: noteTypes)
         }
     }
 
-    private func switchModel(to name: String?, defaults: [String: String], automatic: Bool) {
-        if let old = selectedNoteType { mappingHistory.inactive[old] = fieldMappings }
+    private func switchModel(to name: String?, defaults: [String: String], automatic: Bool,
+                             catalog: [AnkiNoteType]? = nil) {
+        // Another profile can have a smaller model with the same name. For the
+        // active model, inactive contains only fields absent from this catalog.
+        // Replace all previously visible values, including intentional removals.
+        if let old = selectedNoteType {
+            var saved = mappingHistory.inactive[old] ?? [:]
+            if let previous = availableNoteTypes.first(where: { $0.name == old }) {
+                for key in previous.fields { saved[key] = fieldMappings[key] }
+            } else {
+                saved.merge(fieldMappings) { _, active in active }
+            }
+            mappingHistory.inactive[old] = saved
+        }
+        if let catalog { availableNoteTypes = catalog }
         selectedNoteType = name
         if let model = availableNoteTypes.first(where: { $0.name == name }),
            let saved = mappingHistory.inactive.removeValue(forKey: model.name) {
             fieldMappings = saved.filter { model.fields.contains($0.key) }
+            let hidden = saved.filter { !model.fields.contains($0.key) }
+            if !hidden.isEmpty { mappingHistory.inactive[model.name] = hidden }
         } else {
             fieldMappings = defaults
         }
@@ -530,7 +588,8 @@ class AnkiManager {
             }
         }
         
-        for (field, mapping) in cardMappings(for: noteType, context: context) {
+        let fieldsToExport = cardMappings(for: noteType, context: context)
+        for (field, mapping) in fieldsToExport {
             let fieldContent = Self.untaggedSounds(mapping)
             var template = fieldContent.trimmingCharacters(in: .whitespacesAndNewlines)
             if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue,
@@ -564,12 +623,15 @@ class AnkiManager {
             queryItems.append(URLQueryItem(name: "dupes", value: "1"))
         }
         
-        let expression = content["expression"] ?? ""
         var successComponents = URLComponents(string: Self.successCallback)
-        successComponents?.queryItems = [URLQueryItem(name: "expression", value: expression)]
-        if let draft = content["mobileDraft"], !draft.isEmpty {
-            successComponents?.queryItems?.append(URLQueryItem(name: "draft", value: draft))
+        var successItems: [URLQueryItem] = []
+        if let expression = expressionToCache(content["expression"], noteType: noteType, mappings: fieldsToExport) {
+            successItems.append(URLQueryItem(name: "expression", value: expression))
         }
+        if let draft = content["mobileDraft"], !draft.isEmpty {
+            successItems.append(URLQueryItem(name: "draft", value: draft))
+        }
+        if !successItems.isEmpty { successComponents?.queryItems = successItems }
         let successURL = successComponents?.url?.absoluteString ?? Self.successCallback
         queryItems.append(URLQueryItem(name: "x-success", value: successURL))
         
@@ -635,10 +697,16 @@ class AnkiManager {
         // Notes can finish out of order. Only the latest attempt may update the settings footer.
         let requestID = UUID()
         latestNoteRequest = requestID
+        func reportFailure(_ error: Error) {
+            guard endpoint.id == endpointID, latestNoteRequest == requestID, !Task.isCancelled else { return }
+            if error is URLError { isAnkiConnectReachable = false }
+            connectionMessage = Self.connectionError(error)
+        }
         let options = duplicateOptions(deck: deck, allowDuplicate: allowDupes)
         let forceSync = ankiConnectConfig?.forceSync == true
         let tagList = tags.split(separator: " ").map(String.init)
         let fieldsToExport = cardMappings(for: noteType, context: context)
+        let savedExpression = expressionToCache(content["expression"], noteType: noteType, mappings: fieldsToExport)
         let needsAudio = self.needsAudio
         let needsSasayakiAudio = self.needsSasayakiAudio
         // Confirm storage before creating the note, including for mixed HTML fields.
@@ -653,9 +721,7 @@ class AnkiManager {
                 try AnkiConnectResponse.storedFilename(stored, expected: filename)
                 videoImage = "<img src=\"\(filename)\">"
             } catch {
-                if endpoint.id == endpointID, latestNoteRequest == requestID {
-                    connectionMessage = Self.connectionError(error)
-                }
+                reportFailure(error)
                 return MinedCard(pictureFailed: true)
             }
         }
@@ -669,6 +735,7 @@ class AnkiManager {
                 sentenceSound = try await storeSound(data, at: endpoint, filename: "seiun_sasayaki_\(data.sha1).m4a")
             }
         } catch {
+            reportFailure(error)
             return MinedCard()
         }
         let lacksAudio = (needsAudio && wordSound == nil)
@@ -723,7 +790,10 @@ class AnkiManager {
                         "data": mediaData.base64EncodedString()
                     ])
                     try AnkiConnectResponse.storedFilename(stored, expected: filename)
-                } catch { return MinedCard() }
+                } catch {
+                    reportFailure(error)
+                    return MinedCard()
+                }
             }
             note["fields"] = fields
         }
@@ -736,17 +806,14 @@ class AnkiManager {
             let result = try await ankiConnectRequest(endpoint, action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
             if endpoint.id == endpointID, latestNoteRequest == requestID { connectionMessage = nil }
-            addWord(content["expression"] ?? "")
+            if let savedExpression { addWord(savedExpression) }
             
             if forceSync {
                 _ = try? await ankiConnectRequest(endpoint, action: "sync")
             }
             return MinedCard(status: .added, lacksAudio: lacksAudio)
         } catch {
-            if endpoint.id == endpointID, latestNoteRequest == requestID {
-                if error is URLError { isAnkiConnectReachable = false }
-                connectionMessage = Self.connectionError(error)
-            }
+            reportFailure(error)
             return MinedCard()
         }
     }
@@ -757,6 +824,10 @@ class AnkiManager {
 
     func duplicateWords(_ words: [String]) async -> Set<String> {
         guard !words.isEmpty else { return [] }
+        // The popup only knows the expression. If the first field stores a reading,
+        // sentence or combined template, probing with the expression can disable a
+        // different card. Let Anki check the actual rendered fields on Add.
+        if let firstField, fieldMappings[firstField] != Handlebars.expression.rawValue { return [] }
         guard useAnkiConnect else {
             return savedWords.intersection(words)
         }
@@ -770,6 +841,7 @@ class AnkiManager {
         }
         
         guard let endpoint = try? currentEndpoint() else { return [] }
+        let destination = popupSettings
         let options = duplicateOptions(deck: deck)
         let notes: [[String: Any]] = words.map { word in
             ["deckName": deck, "modelName": noteTypeName, "fields": [firstField: word], "options": options]
@@ -778,7 +850,7 @@ class AnkiManager {
         do {
             let result = try await ankiConnectRequest(endpoint, action: "canAddNotesWithErrorDetail", params: ["notes": notes])
             guard let replies = result as? [[String: Any]], replies.count == words.count,
-                  selectedDeck == deck, selectedNoteType == noteTypeName else { return [] }
+                  destination == popupSettings else { return [] }
             let duplicates = Set(zip(words, replies).compactMap { word, reply in
                 AnkiConnectResponse.isDuplicate([reply]) ? word : nil
             })
@@ -992,10 +1064,11 @@ class AnkiManager {
     }
     
     func confirmAnkiMobileNote(_ callback: URL) {
-        guard let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
-              let expression = items.first(where: { $0.name == "expression" })?.value else { return }
-        addWord(expression)
-        // Older callbacks still update the duplicate list without claiming a newer draft.
+        guard let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems else { return }
+        // Legacy callbacks carry just an expression. Custom first fields carry just a draft.
+        if let expression = items.first(where: { $0.name == "expression" })?.value, !expression.isEmpty {
+            addWord(expression)
+        }
         if let draft = items.first(where: { $0.name == "draft" })?.value, !draft.isEmpty {
             NotificationCenter.default.post(name: Self.mobileDraftSaved, object: draft)
         }

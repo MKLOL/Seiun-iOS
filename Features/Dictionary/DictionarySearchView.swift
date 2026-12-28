@@ -45,6 +45,7 @@ struct DictionarySearchView: View {
     
     var body: some View {
         GeometryReader { geometry in
+            let pageID = resultsPage
             ZStack {
                 PopupWebView(
                     content: content,
@@ -67,56 +68,24 @@ struct DictionarySearchView: View {
                         return snapshot.results.map { PopupView.entryDict(from: $0) }
                     },
                     onTextSelected: {
+                        guard !Task.isCancelled, pageID == resultsPage else { return nil }
                         closePopups()
-                        return await handleTextSelection($0, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength, isVertical: false, isFullWidth: false)
+                        return await handleTextSelection($0)
                     },
-                    onTapOutside: closePopups
+                    onTapOutside: {
+                        if pageID == resultsPage { closePopups() }
+                    }
                 )
-                .id(resultsPage)
-                
-                ForEach($popups) { $popup in
-                    let popupId = popup.id
-                    PopupView(
-                        userConfig: userConfig,
-                        isVisible: $popup.showPopup,
-                        selectionData: popup.currentSelection,
-                        lookupResults: popup.lookupResults,
-                        dictionaryStyles: popup.dictionaryStyles,
-                        screenSize: geometry.size,
-                        isVertical: popup.isVertical,
-                        isFullWidth: popup.isFullWidth,
-                        topInset: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea + searchBarInset),
-                        bottomInset: max(geometry.safeAreaInsets.bottom, max(UIApplication.bottomSafeArea, 30) + tabBarInset),
-                        coverURL: nil,
-                        documentTitle: nil,
-                        clearSelection: popup.clearSelection,
-                        onTextSelected: {
-                            if let index = popups.firstIndex(where: { $0.id == popupId }) {
-                                closeChildPopups(parent: index)
-                            }
-                            return await handleTextSelection($0, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength, isVertical: false, isFullWidth: false)
-                        },
-                        onTapOutside: {
-                            if let index = popups.firstIndex(where: { $0.id == popupId }) {
-                                closeChildPopups(parent: index)
-                            }
-                        },
-                        onSwipeDismiss: {
-                            guard let index = popups.firstIndex(where: { $0.id == popupId }),
-                                  popups.indices.contains(index) else {
-                                return
-                            }
-                            if index == 0 {
-                                clearSelection.toggle()
-                                closePopups()
-                            } else if popups.indices.contains(index - 1) {
-                                popups[index - 1].clearSelection.toggle()
-                                closeChildPopups(parent: index - 1)
-                            }
-                        }
-                    )
-                    .zIndex(Double(100 + (popups.firstIndex(where: { $0.id == popupId }) ?? 0)))
-                }
+                .id(pageID)
+
+                NativeDictionaryPopupStack(
+                    userConfig: userConfig, popups: $popups, screenSize: geometry.size,
+                    topInset: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea + searchBarInset),
+                    bottomInset: max(geometry.safeAreaInsets.bottom, max(UIApplication.bottomSafeArea, 30) + tabBarInset),
+                    onTextSelected: handleTextSelection,
+                    onDismiss: { clearSelection.toggle(); closePopups() },
+                    onCloseChildren: closeChildPopups
+                )
             }
             .onChange(of: geometry.size) { oldSize, newSize in
                 if oldSize != .zero && oldSize != newSize {
@@ -241,93 +210,46 @@ struct DictionarySearchView: View {
     }
     
     @State private var lookupGeneration = 0
-    private func handleTextSelection(_ selection: SelectionData, maxResults: Int, scanLength: Int,  isVertical: Bool, isFullWidth: Bool) async -> Int? {
+    private func handleTextSelection(_ selection: SelectionData) async -> Int? {
         guard !Task.isCancelled else { return nil }
         lookupGeneration += 1
         let generation = lookupGeneration
+        let pageID = resultsPage
         let snapshot = await LookupEngine.shared.lookupTapAsync(
-            selection.text, maxResults: maxResults, scanLength: scanLength, precedingText: selection.precedingText
+            selection.text, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength,
+            precedingText: selection.precedingText
         )
-        guard !Task.isCancelled, lookupGeneration == generation else { return nil }
-        let lookupResults = snapshot.results
-        let dictionaryStyles = snapshot.styles
-        guard !lookupResults.isEmpty else { return nil }
-        let popup = PopupItem(
-            showPopup: false,
-            currentSelection: selection,
-            lookupResults: lookupResults,
-            dictionaryStyles: dictionaryStyles,
-            isVertical: isVertical,
-            isFullWidth: isFullWidth,
-            clearSelection: false
-        )
-        popups.append(popup)
-        
-        if let firstResult = lookupResults.first {
-            withAnimation(.default.speed(2.2)) {
-                popups = popups.map {
-                    var p = $0
-                    if p.id == popup.id {
-                        p.showPopup = true
-                    }
-                    return p
-                }
-            }
-            // `String(firstResult.matched)` stops resolving here ("no exact matches in call to
-            // initializer") once the surrounding file gets heavy enough for the type-checker — the
-            // documented CHoshiDicts interop fallback (see CxxStringInterop.swift).
-            return cxxStringToSwift(firstResult.matched).unicodeScalars.count
-        }
-        return nil
+        guard !Task.isCancelled, lookupGeneration == generation, pageID == resultsPage,
+              let firstResult = snapshot.results.first else { return nil }
+        popups.append(PopupItem(
+            showPopup: true, currentSelection: selection, lookupResults: snapshot.results,
+            dictionaryStyles: snapshot.styles, isVertical: false, isFullWidth: false, clearSelection: false
+        ))
+        return cxxStringToSwift(firstResult.matched).unicodeScalars.count
     }
 
     private func closePopups() {
         lookupGeneration += 1
-        let popupIds = Set(popups.map(\.id))
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices {
-                popups[index].showPopup = false
-            }
-        } completion: {
-            popups.removeAll { popupIds.contains($0.id) }
-        }
+        popups.removeAll()
     }
-    
+
     private func closeChildPopups(parent: Int) {
+        guard popups.indices.contains(parent) else { return }
         lookupGeneration += 1
-        var popupIds: Set<UUID> = []
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices.dropFirst(parent + 1) {
-                popups[index].showPopup = false
-                popupIds.insert(popups[index].id)
-            }
-        } completion: {
-            popups.removeAll { popupIds.contains($0.id) }
-        }
+        popups = Array(popups.prefix(parent + 1))
     }
-    
-    /// The web view reads these options only when it loads. Include the destination even if
-    /// the buttons look identical, since a checkmark belongs to the previous destination.
+
+    /// Only changes to the pronunciation configuration require a new document.
+    /// PopupWebView updates Anki in place, preserving nested lookups and scroll position.
     private struct ResultSettings: Equatable {
-        let deck, noteType, endpoint: String?
-        let duplicateScope: DuplicateScope?
-        let checkAllModels: Bool
-        let fieldMappings: [String: String]
-        let canMine, useAnkiConnect, needsAudio, allowDupes, embedMedia, compactGlossaries: Bool
         let audioSources: [String]
         let audioEnableAutoplay: Bool
         let audioPlaybackMode: String
     }
 
     private var resultSettings: ResultSettings {
-        let anki = AnkiManager.shared
-        let connection = anki.useAnkiConnect ? anki.ankiConnectConfig : nil
-        return ResultSettings(
-            deck: anki.selectedDeck, noteType: anki.selectedNoteType, endpoint: connection?.url,
-            duplicateScope: connection?.duplicateScope, checkAllModels: connection?.checkAllModels ?? false,
-            fieldMappings: anki.fieldMappings, canMine: anki.canAddNotes, useAnkiConnect: anki.useAnkiConnect,
-            needsAudio: anki.needsAudio, allowDupes: anki.allowDupes, embedMedia: anki.embedMedia,
-            compactGlossaries: anki.compactGlossaries, audioSources: userConfig.enabledAudioSources,
+        ResultSettings(
+            audioSources: userConfig.enabledAudioSources,
             audioEnableAutoplay: userConfig.audioEnableAutoplay, audioPlaybackMode: userConfig.audioPlaybackMode.rawValue
         )
     }
@@ -374,12 +296,6 @@ struct DictionarySearchView: View {
             window.audioSources = \(audioSources);
             window.audioEnableAutoplay = \(settings.audioEnableAutoplay);
             window.audioPlaybackMode = "\(settings.audioPlaybackMode)";
-            window.needsAudio = \(settings.needsAudio);
-            window.allowDupes = \(settings.allowDupes);
-            window.canMine = \(settings.canMine);
-            window.useAnkiConnect = \(settings.useAnkiConnect);
-            window.embedMedia = \(settings.embedMedia);
-            window.compactGlossariesAnki = \(settings.compactGlossaries);
             window.customCSS = \(customCSS);
         </script>
         <div style="height: 50px;"></div>

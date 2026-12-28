@@ -192,7 +192,14 @@ struct PopupWebView: UIViewRepresentable {
         let config = webView.configuration
         // A WKUserScript supplies dictionary data outside the HTML parser and paints the
         // first definition as soon as the document is ready, before the navigation callback.
-        let payload: [String: Any] = ["entries": lookupEntries, "styles": dictionaryStyles]
+        var payload: [String: Any] = ["entries": lookupEntries, "styles": dictionaryStyles]
+        if !isPreview, onMine != nil {
+            let settings = AnkiManager.shared.popupSettings
+            context.coordinator.initialAnki = settings
+            context.coordinator.displayedAnki = settings
+            payload["anki"] = settings.flags
+            payload["ankiRevision"] = context.coordinator.id.uuidString
+        }
         let payloadJSON = (try? JSONSerialization.data(withJSONObject: payload))
             .map { String(decoding: $0, as: UTF8.self) } ?? #"{"entries":[],"styles":{}}"#
         let initialRender = """
@@ -200,6 +207,10 @@ struct PopupWebView: UIViewRepresentable {
             try {
                 if (typeof window.renderPopup === "function") {
                     const payload = \(payloadJSON);
+                    if (payload.anki) {
+                        Object.assign(window, payload.anki);
+                        window.ankiRevision = payload.ankiRevision;
+                    }
                     window.dictionaryStyles = payload.styles;
                     window.lookupEntries = payload.entries;
                     window.entryCount = payload.entries.length;
@@ -220,6 +231,7 @@ struct PopupWebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "swipeDismiss")
         config.userContentController.add(context.coordinator, name: "playWordAudio")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "mineEntry")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "reconnectAnki")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "pronounce")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "duplicateCheck")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "lookupRedirect")
@@ -229,6 +241,9 @@ struct PopupWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.localAnkiDuplicateChecks = context.environment.localAnkiDuplicateChecks
+        if !isPreview, onMine != nil {
+            context.coordinator.refreshAnki(AnkiManager.shared.popupSettings)
+        }
         webView.pageZoom = cardStyle.normalized.scale ?? 1
         if context.coordinator.fontScale != cardStyle.normalized.fontScale {
             context.coordinator.fontScale = cardStyle.normalized.fontScale
@@ -275,6 +290,9 @@ struct PopupWebView: UIViewRepresentable {
         var wasLoaded: Bool = false
         var clearSelection: Bool = false
         let id = UUID()
+        var initialAnki: AnkiManager.PopupSettings?
+        var displayedAnki: AnkiManager.PopupSettings?
+        private lazy var ankiRevision = id.uuidString
         private let recovery = LostPageRecovery()
         init(parent: PopupWebView) {
             self.parent = parent
@@ -287,6 +305,16 @@ struct PopupWebView: UIViewRepresentable {
         @objc private func mobileDraftSaved(_ notification: Notification) {
             guard active, hasContent, let draft = notification.object as? String else { return }
             webView?.callAsyncJavaScript("window.confirmAnkiDraft?.(draft)", arguments: ["draft": draft],
+                                         in: nil, in: .page) { _ in }
+        }
+
+        /// Replace just the buttons, keeping scroll position, redirects and selections.
+        func refreshAnki(_ settings: AnkiManager.PopupSettings) {
+            guard active, hasContent, displayedAnki != settings, let webView else { return }
+            displayedAnki = settings
+            ankiRevision = UUID().uuidString
+            webView.callAsyncJavaScript("window.updateAnkiButtons?.(flags, revision)",
+                                         arguments: ["flags": settings.flags, "revision": ankiRevision],
                                          in: nil, in: .page) { _ in }
         }
 
@@ -330,9 +358,22 @@ struct PopupWebView: UIViewRepresentable {
                 return (await task.value, nil)
             }
             if message.name == "mineEntry", let content = message.body as? [String: String] {
+                guard content["ankiRevision"] == ankiRevision,
+                      displayedAnki == AnkiManager.shared.popupSettings,
+                      AnkiManager.shared.canAddNotes else { return (false, nil) }
                 let card = await parent.onMine?(content) ?? MinedCard()
                 return (["added": card.added, "pending": card.status == .pending,
                          "lacksAudio": card.lacksAudio, "pictureFailed": card.pictureFailed], nil)
+            }
+            if message.name == "reconnectAnki" {
+                guard message.body as? String == ankiRevision,
+                      displayedAnki == AnkiManager.shared.popupSettings else { return (false, nil) }
+                await AnkiManager.shared.reconnectFromPopup()
+                refreshAnki(AnkiManager.shared.popupSettings)
+                return (AnkiManager.shared.canAddNotes, nil)
+            }
+            if message.name == "duplicateCheck", displayedAnki != AnkiManager.shared.popupSettings {
+                return (message.body is [String] ? [String]() as Any : false, nil)
             }
             if message.name == "duplicateCheck", let words = message.body as? [String] {
                 // Never send typed search results or their alternatives to a desktop.
@@ -340,11 +381,10 @@ struct PopupWebView: UIViewRepresentable {
                 return (Array(await AnkiManager.shared.duplicateWords(words)), nil)
             }
             if message.name == "duplicateCheck", let word = message.body as? String {
-                if localAnkiDuplicateChecks {
+                if localAnkiDuplicateChecks, AnkiManager.shared.useAnkiConnect {
                     // Imported words and past saves don't establish a duplicate in the current
                     // AnkiConnect profile, deck or model. Let Anki check on the explicit Add.
-                    let anki = AnkiManager.shared
-                    return (!anki.useAnkiConnect && anki.savedWords.contains(word), nil)
+                    return (false, nil)
                 }
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)
             }
@@ -366,6 +406,12 @@ struct PopupWebView: UIViewRepresentable {
             if message.name == "popupReady" {
                 guard message.body as? String == id.uuidString, !hasContent else { return }
                 hasContent = true
+                if let initialAnki {
+                    // Process recovery replays the original WKUserScript as well.
+                    displayedAnki = initialAnki
+                    ankiRevision = id.uuidString
+                    refreshAnki(AnkiManager.shared.popupSettings)
+                }
                 message.webView?.isHidden = false
                 parent.onFirstContent?()
                 if parent.onTextSelected != nil {
