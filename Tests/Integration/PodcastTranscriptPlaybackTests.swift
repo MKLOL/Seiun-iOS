@@ -230,6 +230,100 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(playback.playing, "a new title does not interrupt the recording")
     }
 
+    @MainActor func testPausedFractionalTimestampKeepsItsHighlightThroughRapidSeeksAndReopening() async throws {
+        // Real samples of this 8 kHz recording that lie between 600 Hz ticks.
+        try await checkPausedSeeks(sampleRate: 8_000, starts: [0, 3.002, 12.004])
+    }
+
+    @MainActor func testPaused48kHzSampleBoundaryKeepsExactCueUntilPlaybackResumes() async throws {
+        // Neither boundary falls on a whole nanosecond. Rounding the first
+        // one down by even a fraction of a sample would select the previous line.
+        try await checkPausedSeeks(sampleRate: 48_000, starts: [0, 16_000.0 / 48_000, 32_000.0 / 48_000])
+    }
+
+    @MainActor private func checkPausedSeeks(sampleRate: Int, starts: [Double]) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("timestamps.wav")
+        try Self.silentWAV(seconds: 20, sampleRate: sampleRate).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let added = try await library.importAudio(from: source)
+        let transcript = PodcastTranscript(episode: added.id, duration: 20, lines: [
+            .init(start: starts[0], end: starts[1], text: "最初"),
+            .init(start: starts[1], end: starts[2], text: "次"),
+            .init(start: starts[2], end: 20, text: "最後")
+        ])
+        try library.saveTranscript(transcript, id: added.id)
+        let playback = PodcastPlayback(store: library)
+        defer { playback.stop() }
+        func check(_ index: Int) async throws {
+            for _ in 0..<500 where playback.seeking { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(playback.seeking)
+            // Let any queued 200 ms time-observer callback arrive after completion.
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertFalse(playback.playing)
+            XCTAssertNil(playback.error)
+            XCTAssertEqual(playback.position, starts[index])
+            XCTAssertEqual(transcript.line(at: playback.position), index)
+            XCTAssertEqual(playback.currentStudyCue?.id, transcript.studyCue(index)?.id)
+            let saved = library.position(account: LocalPodcastLibrary.deviceAccount, id: added.id, original: true)
+            XCTAssertEqual(saved, starts[index])
+            XCTAssertEqual(transcript.line(at: saved), index)
+        }
+        playback.prepareOriginal(added.episode, transcriptDuration: transcript.duration)
+        playback.setStudyTranscript(transcript)
+        for index in [2, 1] {
+            for _ in 0..<6 {
+                playback.seek(to: starts[2])
+                playback.seek(to: starts[0])
+            }
+            playback.seek(to: starts[index])
+            try await check(index)
+        }
+        playback.stop()
+        playback.prepareOriginal(added.episode, transcriptDuration: transcript.duration)
+        playback.setStudyTranscript(transcript)
+        try await check(1)
+        playback.toggle()
+        for _ in 0..<500 where playback.position < starts[1] + 0.4 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(playback.error)
+        XCTAssertGreaterThanOrEqual(playback.position, starts[1] + 0.4)
+        XCTAssertEqual(transcript.line(at: playback.position), transcript.line(at: starts[1] + 0.4))
+    }
+
+    @MainActor func testPausedScrubToEndRestartsRecordingOnFirstPlayPress() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("replay.wav")
+        try Self.silentWAV(seconds: 20).write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let added = try await library.importAudio(from: source)
+        let playback = PodcastPlayback(store: library)
+        defer { playback.stop() }
+        playback.prepareOriginal(added.episode, transcriptDuration: 20)
+        // Also press Play before the end seek has completed.
+        for waitForSeek in [true, false] {
+            playback.seek(to: 20)
+            if waitForSeek {
+                for _ in 0..<500 where playback.seeking { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertFalse(playback.seeking)
+            }
+            XCTAssertFalse(playback.playing)
+            XCTAssertEqual(playback.position, 20, accuracy: 0.01)
+            playback.toggle()
+            XCTAssertEqual(playback.position, 0, accuracy: 0.01)
+            for _ in 0..<500 where playback.position < 0.2 { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(playback.error)
+            XCTAssertTrue(playback.playing)
+            XCTAssertTrue(playback.audioIsAdvancing)
+            XCTAssertGreaterThanOrEqual(playback.position, 0.2)
+            XCTAssertLessThan(playback.position, 5)
+            playback.pause()
+        }
+    }
+
     @MainActor func testFinishedRecordingKeepsTheLastLineAndBackSkipButResumesFromZero() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1594,13 +1688,13 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(studied.first?.metrics.lookups, 1)
     }
 
-    private static func silentWAV(seconds: Int) -> Data {
-        let samples = seconds * 8_000
+    private static func silentWAV(seconds: Int, sampleRate: Int = 8_000) -> Data {
+        let samples = seconds * sampleRate
         var data = Data("RIFF".utf8)
         func u32(_ value: Int) { var n = UInt32(value).littleEndian; withUnsafeBytes(of: &n) { data.append(contentsOf: $0) } }
         func u16(_ value: Int) { var n = UInt16(value).littleEndian; withUnsafeBytes(of: &n) { data.append(contentsOf: $0) } }
         u32(36 + samples * 2); data.append(Data("WAVEfmt ".utf8)); u32(16)
-        u16(1); u16(1); u32(8_000); u32(16_000); u16(2); u16(16)
+        u16(1); u16(1); u32(sampleRate); u32(sampleRate * 2); u16(2); u16(16)
         data.append(Data("data".utf8)); u32(samples * 2); data.append(Data(count: samples * 2))
         return data
     }

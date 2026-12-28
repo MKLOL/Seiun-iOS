@@ -108,8 +108,8 @@ window.hoshiTranscript = {
             current?.classList.add('current');
             current?.setAttribute('aria-current', 'time');
         }
-        if (state.following && state.current != null &&
-            (force || !previous.following || previous.current !== state.current || previous.showEnglish !== state.showEnglish)) {
+        const moved = !previous.following || previous.current !== state.current;
+        if (state.following && (moved || (state.current != null && (force || previous.showEnglish !== state.showEnglish)))) {
             this.revealCurrent();
         } else if (!state.following && this._reloadAnchor) {
             this.restoreAnchor(this._reloadAnchor);
@@ -137,6 +137,12 @@ window.hoshiTranscript = {
     revealCurrent() {
         this._reloadAnchor = null;
         this.layoutRevision++;
+        // During leading silence there isn't a current line yet. Follow and
+        // rewind should still return to the start without marking a future line.
+        if (this.state.current == null) {
+            window.scrollTo(0, 0);
+            return;
+        }
         const line = document.getElementById('podcast-line-' + this.state.current);
         if (line) window.scrollBy(0, line.getBoundingClientRect().top - window.innerHeight * 0.2);
     },

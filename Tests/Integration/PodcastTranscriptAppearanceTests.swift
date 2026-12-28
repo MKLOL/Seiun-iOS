@@ -295,6 +295,29 @@ nonisolated final class PodcastTranscriptAppearanceTests: XCTestCase {
         XCTAssertTrue(browser.plays.isEmpty, "Following the text must never initiate playback.")
     }
 
+    @MainActor func testFollowAndRewindDuringLeadingSilenceReturnToTopWithoutHighlightingEarly() async throws {
+        let browser = try TranscriptTestBrowser(width: 260, height: 260, lineCount: 12)
+        defer { browser.close() }
+        let web = try await browser.loadedWebView()
+        try await browser.waitFor("document.documentElement.dataset.readingsReady === 'true'")
+        browser.current = 8; browser.following = true; browser.update()
+        try await browser.waitFor("document.querySelector('#podcast-line-8.current') && scrollY > 200")
+        let atStart = "scrollY < 1 && !document.querySelector('article.current, article[aria-current]')"
+        // A rewind into silence should reveal the start, with nothing highlighted yet.
+        browser.current = nil; browser.update()
+        try await browser.waitFor(atStart)
+        web.scrollView.delegate?.scrollViewWillBeginDragging?(web.scrollView)
+        browser.following = false; browser.update()
+        try await browser.waitFor("!window.hoshiTranscript.state.following")
+        _ = try await web.evaluateJavaScript("window.scrollTo(0, 450)")
+        try await browser.waitFor("scrollY > 400")
+        browser.following = true; browser.update()
+        try await browser.waitFor(atStart)
+        browser.current = 0; browser.update()
+        try await browser.waitFor("document.querySelector('#podcast-line-0.current') != null")
+        XCTAssertTrue(browser.plays.isEmpty)
+    }
+
     @MainActor func testIndependentReadingPositionSurvivesTranscriptProcessLoss() async throws {
         let browser = try TranscriptTestBrowser(width: 240, height: 340,
             translation: String(repeating: "A translated line. ", count: 40))

@@ -8,6 +8,7 @@ struct PodcastTranscriptView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var transcript: PodcastTranscript?
     @State private var loaded = false
+    @State private var hasEnglish = false
     @State private var showEnglish = false
     @State private var following = true
     @State private var showAppearance = false
@@ -78,7 +79,7 @@ struct PodcastTranscriptView: View {
                 Button { dismissLookup(); showAppearance = true } label: { Image(systemName: "textformat.size") }
                     .accessibilityLabel("Appearance")
                     .accessibilityIdentifier("podcast-appearance")
-                if transcript?.lines.contains(where: { !($0.english?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }) == true {
+                if transcript != nil && hasEnglish {
                     Button {
                         dismissLookup()
                         showEnglish.toggle()
@@ -105,6 +106,11 @@ struct PodcastTranscriptView: View {
             // captured by this task can still describe the previous render.
             let decoded = store.transcript(episode.id)
             transcript = decoded
+            // Local transcriptions have no English. Check once on load, not
+            // across the entire transcript on every playback position update.
+            hasEnglish = decoded?.lines.contains {
+                $0.english?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            } == true
             loaded = true
             if let decoded { preparePlayback(decoded, refresh: true) }
         }

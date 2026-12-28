@@ -77,7 +77,10 @@ import ViewerCore
     }
     private let audioOwner = UUID()
     private(set) var playing = false {
-        didSet { if !playing { LongFormAudioCoordinator.shared.end(owner: audioOwner) } }
+        didSet {
+            if playing { holdsPausedSeek = false }
+            else { LongFormAudioCoordinator.shared.end(owner: audioOwner) }
+        }
     }
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
@@ -96,7 +99,8 @@ import ViewerCore
     @ObservationIgnored private var audioStatus: NSKeyValueObservation?
     private var finished: NSObjectProtocol?
     private var failed: NSObjectProtocol?
-    private var seeking = false
+    private(set) var seeking = false
+    @ObservationIgnored private var holdsPausedSeek = false
     private var ended = false
     private var nowPlayingSession: MPNowPlayingSession?
     private var interrupted: NSObjectProtocol?
@@ -179,7 +183,8 @@ import ViewerCore
         }
         ticker = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self, self.player === player, !self.seeking, !self.ended, time.seconds.isFinite else { return }
+                guard let self, self.player === player, !self.seeking, !self.holdsPausedSeek,
+                      !self.ended, time.seconds.isFinite else { return }
                 self.position = max(0, time.seconds)
                 let previousDuration = self.duration
                 if item.duration.seconds.isFinite { self.duration = max(0, item.duration.seconds) }
@@ -260,6 +265,9 @@ import ViewerCore
         if playing { pause(source: source) } else {
             if let episode, error != nil || ended { load(episode, original: original, autoplay: true); return }
             guard let player, store.enabled, store.account == account else { return }
+            // Moving the slider to the end while paused need not emit an
+            // end notification. The next Play press should work immediately.
+            if duration > 0, position >= duration { seek(to: 0, restoring: true) }
             LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause(source: "otherMedia") }
             nowPlayingSession?.becomeActiveIfPossible()
             recordStudyEvent(.playRequest, source: source)
@@ -298,18 +306,28 @@ import ViewerCore
     private func seek(to seconds: Double, restoring: Bool) {
         guard seconds.isFinite, let player else { return }
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        // 600 ticks per second rounded millisecond timestamps into the previous
+        // line, leaving its highlight and saved position behind on a paused seek.
+        let time = CMTime(seconds: target, preferredTimescale: 1_000_000_000)
+        guard time.isNumeric else { return }
         if !restoring { recordStudyEvent(.seek, source: target < position ? "backward" : "forward", value: target) }
         seekGeneration += 1; let generation = seekGeneration
-        position = target; seeking = true; ended = false
+        position = target; seeking = true; holdsPausedSeek = false; ended = false
         if !restoring { study.sample(self) }
         savePosition()
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] landed in
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] landed in
             Task { @MainActor in
                 guard let self, self.player === player, self.seekGeneration == generation else { return }
                 self.seeking = false
                 guard landed else { return }
                 let actual = player.currentTime().seconds
-                if actual.isFinite { self.position = max(0, actual) }
+                // A sample boundary such as 16,000/48,000 s cannot be expressed
+                // in whole nanoseconds. Keep the exact paused cue through late
+                // periodic callbacks, but honor larger corrections by the player.
+                self.holdsPausedSeek = !self.playing
+                if actual.isFinite, self.playing || abs(actual - target) > 0.001 {
+                    self.position = max(0, actual)
+                }
                 self.study.sample(self)
                 self.savePosition(); self.updateNowPlaying()
             }
@@ -335,7 +353,7 @@ import ViewerCore
         player = nil; episode = nil; account = nil; original = false; playing = false; position = 0; duration = 0; error = nil; lastSavedPosition = nil
         LongFormAudioCoordinator.deactivateAudioIfInactive()
         nowPlayingSession?.nowPlayingInfoCenter.nowPlayingInfo = nil
-        nowPlayingSession = nil; seeking = false; ended = false; resumeAfterInterruption = false; seekGeneration += 1
+        nowPlayingSession = nil; seeking = false; holdsPausedSeek = false; ended = false; resumeAfterInterruption = false; seekGeneration += 1
     }
     /// Returns whether the position was written.
     @discardableResult private func savePosition(periodic: Bool = false) -> Bool {
