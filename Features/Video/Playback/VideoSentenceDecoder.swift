@@ -17,8 +17,10 @@ import VLCKit
     static func extract(_ source: URL, clip: SentenceAudioClip, selection: Int?,
                         lookaheadBlocks: UInt32, to output: URL) async throws {
         try Task.checkCancellation()
+        // One decoder at a time. A second card saved meanwhile waits for its sentence.
+        while busy { try await Task.sleep(for: .milliseconds(20)) }
         let start = clip.range.start.seconds, end = clip.range.end.seconds
-        guard !busy, source.isFileURL, selection.map({ (0...255).contains($0) }) ?? true,
+        guard source.isFileURL, selection.map({ (0...255).contains($0) }) ?? true,
               let samples = HMPCMCreate(start, end, lookaheadBlocks) else { throw SpeechTranscriptionError.unreadableAudio }
         let capture = Capture(samples)
         busy = true

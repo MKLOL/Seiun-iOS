@@ -128,6 +128,9 @@
 - A video or subtitle opened from another app stays available until it has really been imported.
 - Generating subtitles for an MKV or WebM covers the whole file, or says that its audio could not be read, instead of stopping early.
 - Playing a word's audio while a podcast, audiobook or video is starting no longer leaves it stuck.
+- Video and podcast study days keep their dates, and streaks their length, after you travel to another time zone.
+- Pausing right after replaying a finished video pauses it. It could play on unseen.
+- Two video cards saved in quick succession both get their sentence audio.
 - Play works again after a video could not be opened, the subtitle returns when iOS discarded its page, and the audiobook highlight returns after the page is redrawn.
 - **Foldable / iPhone Duo layout and orientation**: unfolded wide screens now allow landscape rotation, keep the tab bar unobstructed, adapt dictionary and AI popups to the live window size (capping full-width popups at 600 pt), preserve search text, manga scroll/zoom, and podcast transcript scroll anchors across live fold/unfold and rotation, and dismiss stale lookups or overlays cleanly on resize.
 - **Whole-app stability and reliability hardening**: serialized `AVAudioSession` work off the main thread across video, podcasts, audiobooks, and dictionary audio; hardened EPUB/manga WebView recreation, highlights, font downloads, and corrupt-book skipping; hardened Dictionary/Anki backup imports, local media server locking, popup crash reload, and AI offline fallback; hardened backup/restore symlink rejection, interrupted-restore recovery, background download reattachment and 4xx resume cleanup, CloudKit statistics batching/retry/QoS, and atomic local podcast saves.

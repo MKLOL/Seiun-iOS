@@ -450,6 +450,8 @@ final class VideoPlaybackController: NSObject {
     private var restartAfterStop = false
     @ObservationIgnored private var stopDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var awaitingReplayAudio = false
+    /// VLC was asked to start and has not reported it yet. A pause must then reach it.
+    @ObservationIgnored private var decoderStarting = false
     private var resumeQueuedAt = 0.0
     @ObservationIgnored private var lastDiagnosticState = ""
     @ObservationIgnored private(set) var lastDiagnosticTick = 0.0
@@ -637,7 +639,7 @@ final class VideoPlaybackController: NSObject {
                 resumeTime = time > 0 ? time : nil
                 resumeQueuedAt = ProcessInfo.processInfo.systemUptime
                 if !wantsPlayback { player.audio?.isMuted = true }
-                player.play()
+                startDecoder()
                 // The supplied intro fills all four edges. Never start a second
                 // decoder for its first-play black-bar scan.
                 if reader != .welcome { detectPictureAutomatically(state: state, session: openedSession) }
@@ -877,7 +879,7 @@ final class VideoPlaybackController: NSObject {
         stopDeadline = nil; awaitingReplayAudio = false
         previousSubtitleTarget = nil
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
-        hasStarted = false; hasVideo = false; audioSelectionApplied = false
+        hasStarted = false; hasVideo = false; audioSelectionApplied = false; decoderStarting = false
         pendingSeek = nil; resumeTime = nil; stoppedWhileStartingAt = nil; restartAfterStop = false
         timer?.invalidate(); timer = nil
         pictureDetection?.cancel()
@@ -950,7 +952,7 @@ final class VideoPlaybackController: NSObject {
                 playAfterAudioActivation()
             } else {
                 player.audio?.isMuted = true
-                player.play()
+                startDecoder()
             }
             return
         }
@@ -974,7 +976,7 @@ final class VideoPlaybackController: NSObject {
         }
         stoppedWhileStartingAt = nil
         if !hasStarted, state == .playing || state == .paused {
-            hasStarted = true
+            hasStarted = true; decoderStarting = false
             if player.rate != Float(speed) { player.rate = Float(speed) }
             player.deselectAllTextTracks()
         }
@@ -1345,14 +1347,18 @@ final class VideoPlaybackController: NSObject {
         playAfterAudioActivation()
     }
     private func playAfterAudioActivation() {
-        awaitingReplayAudio = !hasStarted
+        awaitingReplayAudio = !hasStarted && !decoderStarting
         stoppedWhileStartingAt = nil
         activateAudioSessionInBackground { [weak self] in
             guard let self else { return }
             self.awaitingReplayAudio = false
             guard self.wantsPlayback, !self.suspendedForBackground else { return }
-            self.player.play()
+            self.startDecoder()
         }
+    }
+    private func startDecoder() {
+        if !hasStarted { decoderStarting = true }
+        player.play()
     }
     func pause() { pause(keepSession: false, source: "system") }
     private func pause(keepSession: Bool, source: String) {
@@ -1423,7 +1429,7 @@ final class VideoPlaybackController: NSObject {
                 error = nil
                 hasStarted = false; audioSelectionApplied = false
                 if !wantsPlayback { player.audio?.isMuted = true }
-                player.play()
+                startDecoder()
             }
         }
     }
@@ -1756,7 +1762,7 @@ final class VideoPlaybackController: NSObject {
         resumeTime = nil; pendingSeek = nil; track = nil; movie = nil; time = 0; duration = 0; error = nil
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
-        stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false
+        stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false; decoderStarting = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
         ankiSwitch = nil
         outputProgress = VideoOutputProgress(); retriedStall = false

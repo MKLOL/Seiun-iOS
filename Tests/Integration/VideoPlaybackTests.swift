@@ -1160,6 +1160,28 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         return view
     }
 
+    /// Seeking back from the end starts VLC at once. A pause before it reports that must reach it,
+    /// or it plays on, unseen by the player.
+    @MainActor func testPauseRightAfterReplayingFromTheEndStopsTheDecoder() async throws {
+        let (playback, _, _) = try await playing(seconds: 3)
+        for round in 1...3 {
+            try await Self.wait(20, "round \(round) to reach the end") { !playback.intendsToPlay && playback.player.state == .stopped }
+            playback.seek(0.5)
+            playback.play()
+            playback.pause()
+            XCTAssertFalse(playback.intendsToPlay)
+            try await Self.wait(15, "round \(round) to show the paused picture") { playback.player.state == .paused && playback.hasVideo }
+            let place = playback.player.time.intValue
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertFalse(playback.player.isPlaying, "round \(round)")
+            // VLC may still settle on the frame it shows, but 600 ms must not have played.
+            XCTAssertEqual(Double(playback.player.time.intValue), Double(place), accuracy: 200, "round \(round)")
+            XCTAssertNil(playback.error)
+            playback.play()
+            try await Self.wait(15, "round \(round) to play on") { playback.isPlaying }
+        }
+    }
+
     /// VLC can stop the paused preview by itself before reaching the end of the movie.
     @MainActor func testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself() async throws {
         let (playback, _, _) = try await playing(seconds: 60, source: Self.localMovie)
@@ -4507,6 +4529,57 @@ extension VideoPlaybackTests {
         reopened.setGoalMinutes(601)
         XCTAssertEqual(reopened.goalMinutes, 600)
         reopened.finish()
+    }
+
+    @MainActor func testMediaDaysKeepTheirDatesAfterTravellingWestAndEast() throws {
+        struct Legacy: Encodable {
+            let lifetime: MediaStudyCounts
+            let days: [Date: MediaStudyCounts]
+        }
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        func travel(to zone: String) throws -> Calendar {
+            NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: zone))
+            XCTAssertEqual(Calendar.current.timeZone.identifier, zone)
+            return Calendar.current
+        }
+        let counts = MediaStudyCounts(watched: 600, studied: 600)
+        for legacy in [true, false] {
+            let directory = try Self.folder()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let file = directory.appendingPathComponent("VideoStudy.json")
+            var calendar = try travel(to: "Asia/Tokyo")
+            var now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 20)))
+            let days = [8, 9, 10].compactMap { calendar.date(from: DateComponents(year: 2026, month: 6, day: $0)) }
+            if legacy {
+                try JSONEncoder().encode(Legacy(lifetime: MediaStudyCounts(watched: 1800, studied: 1800),
+                                                days: Dictionary(uniqueKeysWithValues: days.map { ($0, counts) }))).write(to: file)
+            }
+            let study = MediaStudy(wallClock: { now })
+            study.load(from: file)
+            if legacy {
+                XCTAssertNil(study.warning)
+                study.setGoalMinutes(9) // writes the file again, still at home
+            } else {
+                for day in days {
+                    now = day.addingTimeInterval(20 * 3600)
+                    for tick in 0...600 { study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick)) }
+                    study.finish(now: 600)
+                }
+            }
+            study.finish()
+            XCTAssertEqual(study.streak().current, 3)
+            for zone in ["America/Los_Angeles", "Pacific/Auckland", "Asia/Tokyo"] {
+                calendar = try travel(to: zone)
+                now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 11, hour: 9)))
+                let abroad = MediaStudy(wallClock: { now })
+                abroad.load(from: file)
+                XCTAssertNil(abroad.warning)
+                XCTAssertEqual(abroad.dailyCounts.keys.sorted().map { calendar.component(.day, from: $0) }, [8, 9, 10], zone)
+                XCTAssertEqual(abroad.dailyCounts.values.map(\.watched), [600, 600, 600], zone)
+                XCTAssertEqual(abroad.streak().current, 3, zone)
+            }
+        }
     }
 
     @MainActor func testVideoStreakSurvivesMonthlyRolloverReloadAndAMissedDay() throws {

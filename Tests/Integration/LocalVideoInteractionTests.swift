@@ -113,6 +113,15 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
             try output.write(from: data)
         }
         let clip = try XCTUnwrap(SentenceAudioClip(start: 1.5, end: 3.5))
+        // Two cards saved in quick succession both get their sentence from VLC's only decoder.
+        let cards = [folder.appendingPathComponent("First.m4a"), folder.appendingPathComponent("Second.m4a")]
+        async let first: Void = VideoSentenceDecoder.extract(source, clip: clip, selection: nil, lookaheadBlocks: 0, to: cards[0])
+        async let second: Void = VideoSentenceDecoder.extract(source, clip: clip, selection: nil, lookaheadBlocks: 0, to: cards[1])
+        _ = try await (first, second)
+        for card in cards {
+            let audio = try AVAudioFile(forReading: card)
+            XCTAssertEqual(Double(audio.length) / audio.fileFormat.sampleRate, 2, accuracy: 0.15)
+        }
         let bytes = await clip.record(recording: source)
         let file = folder.appendingPathComponent("Card.m4a")
         try XCTUnwrap(bytes).write(to: file)

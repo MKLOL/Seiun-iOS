@@ -74,17 +74,40 @@ nonisolated enum MediaStudyKind: String, Sendable {
 
     private nonisolated struct Totals: Codable, Sendable {
         var lifetime = MediaStudyCounts()
-        var days: [Date: MediaStudyCounts] = [:]
+        /// By local date, `yyyy-MM-dd`. A stored instant would name another date after travel.
+        var days: [String: MediaStudyCounts] = [:]
         // Optional so earlier files continue to supply their existing listening days.
         var earlier: EarlierDays?
         var goalMinutes: Int?
         var goalHistory: String?
         var goalUpdatedAt: Int64?
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            lifetime = try values.decode(MediaStudyCounts.self, forKey: .lifetime)
+            earlier = try values.decodeIfPresent(EarlierDays.self, forKey: .earlier)
+            goalMinutes = try values.decodeIfPresent(Int.self, forKey: .goalMinutes)
+            goalHistory = try values.decodeIfPresent(String.self, forKey: .goalHistory)
+            goalUpdatedAt = try values.decodeIfPresent(Int64.self, forKey: .goalUpdatedAt)
+            if let dated = try? values.decode([String: MediaStudyCounts].self, forKey: .days) {
+                days = dated
+                return
+            }
+            // Earlier versions stored the midnight that began the day where the phone was. Its noon
+            // still falls on that date in any zone up to twelve hours away.
+            for (midnight, counts) in try values.decode([Date: MediaStudyCounts].self, forKey: .days) {
+                guard counts.valid else { throw CocoaError(.fileReadCorruptFile) }
+                days[ReadingDay.key(midnight.addingTimeInterval(12 * 3600), calendar: .current), default: MediaStudyCounts()].add(counts)
+            }
+        }
     }
     private let wallClock: () -> Date
     private var cachedStreak: (today: Date, zone: TimeZone, progress: ReadingStreakProgress)?
     private var totals = Totals()
     private var day: DateInterval?
+    private var dayKey = ""
     private var lastTick: TimeInterval?
     private var lastActive: TimeInterval = 0
     private var wasPlaying = false
@@ -120,6 +143,7 @@ nonisolated enum MediaStudyKind: String, Sendable {
         do {
             let values = try JSONDecoder().decode(Totals.self, from: Data(contentsOf: file))
             guard values.lifetime.valid, values.days.count <= Self.retainedDays, values.days.values.allSatisfy(\.valid),
+                  values.days.keys.allSatisfy({ if case .valid = ReadingDay.fixedKey($0) { true } else { false } }),
                   values.earlier?.valid != false, (1...600).contains(values.goalMinutes ?? 10),
                   (0..<Int64.max).contains(values.goalUpdatedAt ?? 0)
             else { throw CocoaError(.fileReadCorruptFile) }
@@ -130,11 +154,12 @@ nonisolated enum MediaStudyKind: String, Sendable {
         }
     }
 
-    /// Coalesce local dates again after travel. The charts and streak use the same day boundary.
+    /// Each date starts at midnight where the phone is now, for the charts and the streak alike.
     var dailyCounts: [Date: MediaStudyCounts] {
         let calendar = Calendar.current
         return totals.days.reduce(into: [:]) { result, item in
-            result[calendar.startOfDay(for: item.key), default: MediaStudyCounts()].add(item.value)
+            guard let date = ReadingDay.parse(item.key, calendar: calendar) else { return }
+            result[calendar.startOfDay(for: date), default: MediaStudyCounts()].add(item.value)
         }
     }
 
@@ -155,9 +180,7 @@ nonisolated enum MediaStudyKind: String, Sendable {
         if let cachedStreak, cachedStreak.today == today, cachedStreak.zone == calendar.timeZone {
             return cachedStreak.progress
         }
-        let days = StatisticsMath.combine(totals.days.map {
-            DailyReading(date: calendar.startOfDay(for: $0.key), seconds: $0.value.watched)
-        })
+        let days = StatisticsMath.combine(dailyCounts.map { DailyReading(date: $0.key, seconds: $0.value.watched) })
         let progress = ReadingStreakRules.run(days, minimumSeconds: Double(goalMinutes * 60), through: today,
             today: today, calendar: calendar, history: totals.goalHistory ?? "", state: totals.earlier?.state).progress
         cachedStreak = (today, calendar.timeZone, progress)
@@ -191,34 +214,34 @@ nonisolated enum MediaStudyKind: String, Sendable {
         let date = wallClock().addingTimeInterval(-endedAgo)
         if day?.contains(date) != true || day?.end == date {
             day = Calendar.current.dateInterval(of: .day, for: date)
+            dayKey = ReadingDay.key(date, calendar: .current)
         }
-        let key = day?.start ?? Calendar.current.startOfDay(for: date)
+        let start = day?.start ?? Calendar.current.startOfDay(for: date)
         totals.lifetime.add(delta)
         // Split the earned interval at midnight, including paused study that
         // stopped earning time before the next callback.
-        let elapsedToday = max(0, date.timeIntervalSince(key))
+        let elapsedToday = max(0, date.timeIntervalSince(start))
         if delta.studied > elapsedToday {
             let prior = MediaStudyCounts(watched: max(0, delta.watched - elapsedToday),
                                          studied: delta.studied - elapsedToday)
-            let yesterday = Calendar.current.startOfDay(for: key.addingTimeInterval(-1))
-            record(prior, on: yesterday)
+            record(prior, on: ReadingDay.key(start.addingTimeInterval(-1), calendar: .current))
             if elapsedToday > 0 {
-                record(MediaStudyCounts(watched: min(delta.watched, elapsedToday), studied: elapsedToday), on: key)
+                record(MediaStudyCounts(watched: min(delta.watched, elapsedToday), studied: elapsedToday), on: dayKey)
             }
         } else {
-            record(delta, on: key)
+            record(delta, on: dayKey)
         }
         if delta.watched > 0 { cachedStreak = nil }
         dirty = true
         if now - lastSave >= 30 { save() }
     }
 
-    private func record(_ delta: MediaStudyCounts, on key: Date) {
+    private func record(_ delta: MediaStudyCounts, on key: String) {
         totals.days[key, default: MediaStudyCounts()].add(delta)
         if totals.days.count > Self.retainedDays, let oldest = totals.days.keys.min(),
-           let expired = totals.days.removeValue(forKey: oldest) {
-            let record = DailyReading(date: oldest, seconds: expired.watched)
-            let result = ReadingStreakRules.run([record], minimumSeconds: Double(goalMinutes * 60), through: oldest,
+           let expired = totals.days.removeValue(forKey: oldest), let date = ReadingDay.parse(oldest, calendar: .current) {
+            let record = DailyReading(date: date, seconds: expired.watched)
+            let result = ReadingStreakRules.run([record], minimumSeconds: Double(goalMinutes * 60), through: date,
                 calendar: .current, history: totals.goalHistory ?? "", state: totals.earlier?.state)
             totals.earlier = EarlierDays(result.state)
             cachedStreak = nil
