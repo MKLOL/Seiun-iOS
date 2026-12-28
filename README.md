@@ -223,6 +223,23 @@ a result on a specific runtime, set `HOSHI_IOS_RUNTIME` to its exact version, su
 The welcome recording and video are [not part of the repository](docs/SAMPLE_MEDIA.md). The app builds
 and runs without them.
 
+### Run checks on an iPhone
+
+Use a paired development phone with an installed Japanese speech model and a local development
+signing profile. Keep it unlocked during the run. Use disposable footage with audio, at least
+15 seconds per clip, starting with an MP4. To exercise track switching include a dual-audio file.
+
+```sh
+python3 tools/test_iphone.py --device <UDID> --clips movie.mp4 two-audio-tracks.mkv
+```
+
+The runner creates a separate Seiun QA app without iCloud entitlements. It refuses to replace
+an existing QA installation, copies only the named files and removes its app after testing.
+Video tests check displayed frames and decoded audio buffers with sound output disabled.
+Card tests exercise draft creation and simulate returning from Anki without changing a deck.
+The run fails if any required test is missing or skipped. See `build/DD-phone-checks/device-checks.log`
+for the XCTest results.
+
 ## Credits
 
 Seiun is a fork of Hoshi Reader by **Manhhao**. The book

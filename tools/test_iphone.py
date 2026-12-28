@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Run the offline Seiun smoke tests on a paired iPhone, isolated from the user's installation."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLE = "com.ristache.seiun.qa.Hoshi-Reader"
+TESTS = """
+AiRequestLifetimeTests/testScreenshotHistoryDisplayPreservesOrderAndCancelsWithoutRewritingSync
+AnkiAudioTests/testAnkiMobileCanReadBothClipsEvenAfterAnotherDraft
+AnkiAudioTests/testDeckChoiceFillsExpandedLapisAndExportsTwoSounds
+AnkiAudioTests/testManualFieldsSurviveDeckChangeRefreshSavedHistoryAndResetToEmpty
+AnkiAudioTests/testMissingProviderFallsBackToAppleAndKeepsTheOriginalSentence
+AnkiAudioTests/testVideoFrameTemplatesAndFailedUploads
+DeviceAcceptanceTests/testTheSampleRecordingIsTranscribedOnThisDevice
+DictionaryRankingParityTests/testRapidMangaLookupsDiscardRemovedCardsAndStaleHighlights
+LocalVideoInteractionTests/testImportedVideosResumeAfterPausedSeeksAndRateChanges
+LocalVideoInteractionTests/testResumeKeepsThePresentedTimeThroughShortDecoderCorrections
+LocalVideoInteractionTests/testTimestampGapFollowsLiveOutputButCannotAdvanceAcrossPausesOrStalls
+LocalVideoInteractionTests/testSentenceAudioOnlyIncludesTheSelectedPodcastLine
+MangaOCRTests/testMangaCropCanRetryAnEmptySelectionAndExportRealPixels
+MangaOCRTests/testMangaCropIgnoresDuplicateConfirmationAndLatePixelsAfterCancellation
+MangaOCRTests/testMangaCropRejectsOutgoingPageUntilTheNewSpreadLoads
+MangaOCRTests/testScreenshotCropMatchesDisplayedPixelsForAllPhotoOrientations
+PodcastTranscriptAppearanceTests/testFollowAndRewindDuringLeadingSilenceReturnToTopWithoutHighlightingEarly
+PodcastTranscriptAppearanceTests/testIndependentReadingPositionSurvivesTranscriptProcessLoss
+PodcastTranscriptAppearanceTests/testRapidTranscriptTapsRecordEveryBaseTextOffsetBeforeLookupCancellation
+PodcastTranscriptPlaybackTests/testFinishedRecordingKeepsTheLastLineAndBackSkipButResumesFromZero
+PodcastTranscriptPlaybackTests/testOriginalAndLessonResumeIndependentlyAndTimestampStartsOriginal
+PodcastTranscriptPlaybackTests/testPausedFractionalTimestampKeepsItsHighlightThroughRapidSeeksAndReopening
+PodcastTranscriptPlaybackTests/testPaused48kHzSampleBoundaryKeepsExactCueUntilPlaybackResumes
+PodcastTranscriptPlaybackTests/testPausedScrubToEndRestartsRecordingOnFirstPlayPress
+PopupCardStyleTests/testLinkCallbacksStartingInReverseOrderKeepTheNewestTap
+PopupCardStyleTests/testNestedLookupPaintsAtomicallyAndResumesInterruptedHistory
+ReaderLifetimeTests/testPagedReaderReturnsToItsPageWhenThePageProcessEndsAndADeadPageCannotTurnTheChapter
+RuntimeRegressionTests/testMangaSchemeProxyRoutesLateStopsToOriginalReceiverAndRetiresCompletedTasks
+RuntimeRegressionTests/testMangaWebViewPoolReusesCleanViewsAndKeepsActiveReadersIndependent
+VideoPlaybackTests/testEpisodeActivitySurvivesReactivationRecoveryAndStudyingTheLastLine
+VideoPlaybackTests/testEpisodeJournalPersistsEveryInteractionWithoutTextOrDuplicateCheckpoints
+VideoPlaybackTests/testEpisodeJournalStorageAndLosslessExport
+VideoPlaybackTests/testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish
+VideoPlaybackTests/testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo
+VideoPlaybackTests/testMediaTimelineSplitsMidnightAndKeepsPodcastAndVideoHistoriesIndependent
+VideoPlaybackTests/testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall
+VideoPlaybackTests/testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself
+VideoPlaybackTests/testSnapshotWithMissingVideoOutputFailsWithoutCrashing
+VideoPlaybackTests/testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying
+VideoPlaybackTests/testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused
+VideoPlaybackTests/testVideoPausesWhenHeadphonesAreRemovedAndResumesOnlyAfterAnInterruptionThatStoppedIt
+VideoPlaybackTests/testVideoPopupDismissalRespectsHeadphoneRemovalAndInterruptions
+VideoPlaybackTests/testSubtitleLookupSurvivesReloadAndRejectsStaleAnswers
+VideoPlaybackTests/testSubtitleReturnsAfterItsPageProcessEnds
+VideoPlaybackTests/testSubtitleTapBuildsTheLookupFromTheTappedCharacter
+VideoPlaybackTests/testSubtitleWrapWithReadings
+VideoPlaybackTests/testTranslationBrowserKeepsCompletedDialogueUnderALingeringSign
+VideoPlaybackTests/testTranslationBrowserReplaysVisibleLineOlderThanHistoryWindow
+VideoPlaybackTests/testTranslationCardUsesTabletWidthAndStaysInsidePhone
+VideoPlaybackTests/testVideoAnkiCapturesOnlyThePausedCueAndDoesNotMovePlayer
+VideoPlaybackTests/testVideoAnkiHandoffIsOneShotAndPreservesOnlyHealthyPausedFrames
+VideoPlaybackTests/testVideoAnkiJPEGCropsDisplayedPixelsForAllOrientations
+VideoPlaybackTests/testVideoAnkiJPEGKeepsOnlyTheSelectedPicture
+VideoPlaybackTests/testVideoAnkiReturnDoesNotResumeOverAnotherAudioOwnerOrHeadphoneRemoval
+WelcomeMangaInteractionTests/testSyntheticRapidMangaTapsRejectDelayedHighlightsAfterProcessLoss
+""".split()
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+
+
+def verify(log):
+    passed = set(re.findall(r"^Test Case '-\[HoshiReaderTests\.(\w+) (\w+)\]' passed\b", log, re.M))
+    missing = sorted(set(TESTS) - {f"{suite}/{method}" for suite, method in passed})
+    if missing:
+        raise RuntimeError(f"Device tests did not pass or were skipped: {missing}")
+
+
+def stage(files, folder):
+    if not files or files[0].suffix.lower() != ".mp4":
+        raise ValueError("Put a real MP4 with audio first, at least 15 seconds long.")
+    folder.mkdir()
+    for index, clip in enumerate(files, 1):
+        if not clip.is_file() or clip.suffix.lower() not in {".mov", ".mp4", ".mkv", ".m4v", ".webm"}:
+            raise ValueError(f"Expected an individual local video file, item {index}")
+        # Never enumerate or transfer neighbouring files, subtitles or posters.
+        shutil.copyfile(clip, folder / f"{index:03}{clip.suffix.lower()}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", required=True, help="Paired physical iPhone UDID")
+    parser.add_argument("--clips", nargs="+", type=Path, required=True, help="Local test videos, MP4 first")
+    parser.add_argument("--derived-data", type=Path, default=ROOT / "build/DD-phone-checks")
+    parser.add_argument("--packages", type=Path, help="Existing Xcode SourcePackages directory")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}", args.device):
+        parser.error("Use the physical iPhone UDID from xcrun devicectl list devices")
+    derived = args.derived_data.resolve()
+    derived.mkdir(parents=True, exist_ok=True)
+
+    def device(*command, timeout="120"):
+        run("xcrun", "devicectl", "device", *command, "--device", args.device, "--timeout", timeout)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        clips = folder / "clips"
+        stage(args.clips, clips)
+        entitlements = folder / "LocalQA.entitlements"
+        entitlements.write_bytes(plistlib.dumps({}))
+        config = folder / "DeviceTests.xcconfig"
+        config.write_text("PRODUCT_BUNDLE_IDENTIFIER = com.ristache.seiun.qa.$(TARGET_NAME:rfc1034identifier)\n"
+                          f"CODE_SIGN_ENTITLEMENTS = {entitlements}\n"
+                          "CODE_SIGN_STYLE = Automatic\nINFOPLIST_KEY_CFBundleDisplayName = Seiun QA\n")
+        common = ["-project", "Hoshi Reader.xcodeproj", "-scheme", "Hoshi Reader",
+                  "-configuration", "Debug", "-destination", f"platform=iOS,id={args.device}",
+                  "-derivedDataPath", derived, "-xcconfig", config, "-jobs", "5",
+                  "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",
+                  "-IDEPackageEnablePrebuilts=NO", "-onlyUsePackageVersionsFromResolvedFile"]
+        if args.packages:
+            common += ["-clonedSourcePackagesDirPath", args.packages.resolve()]
+        run("xcodebuild", "build-for-testing", *common)
+        app = derived / "Build/Products/Debug-iphoneos/Seiun.app"
+        if plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"] != BUNDLE:
+            raise RuntimeError("Refusing to install anything except the disposable QA bundle")
+        listing = folder / "qa-app.json"
+        device("info", "apps", "--bundle-id", BUNDLE, "--json-output", listing)
+        if json.loads(listing.read_bytes())["result"]["apps"]:
+            raise RuntimeError("A QA installation already exists. Leaving it untouched.")
+        run("codesign", "--verify", "--deep", "--strict", app)
+        device("install", "app", app)
+        try:
+            device("copy", "to", "--domain-type", "appDataContainer", "--domain-identifier", BUNDLE,
+                   "--source", clips, "--destination", "Library/Caches/SeiunTestClips")
+            env = dict(os.environ, TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE="1", TEST_RUNNER_HOSHI_TEST_VIDEO_AUDIO="0",
+                       TEST_RUNNER_SEIUN_EXPECTED_CLIPS=str(len(args.clips)), TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY="1")
+            log = derived / "device-checks.log"
+            print(f"Running {len(TESTS)} tests. XCTest log at {log}", flush=True)
+            try:
+                with log.open("w") as output:
+                    run("xcodebuild", "test-without-building", *common,
+                        *(f"-only-testing:HoshiReaderTests/{name}" for name in TESTS),
+                        env=env, stdout=output, stderr=subprocess.STDOUT, timeout=1200)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                # Xcode also exits nonzero for infrastructure failures after all cases ran.
+                verify(log.read_text(errors="replace"))
+                raise RuntimeError(f"Xcode did not finish successfully. See {log}") from error
+            verify(log.read_text(errors="replace"))
+            print(f"Passed {len(TESTS)} device checks with {len(args.clips)} video fixtures.")
+        finally:
+            device("uninstall", "app", BUNDLE)
+
+
+if __name__ == "__main__":
+    main()
