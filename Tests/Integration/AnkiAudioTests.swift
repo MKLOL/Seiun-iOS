@@ -192,6 +192,27 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testAnkiConnectStopsWhenTheVideoSelectionChangesDuringMediaUpload() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Picture": "{video-screenshot}",
+                            "SentenceAudio": "{sasayaki-audio}"], server: server) {
+            let video = VideoAnkiFields(sentence: "猫です", tokens: [], translation: nil, picture: Data("frame".utf8))
+            let context = MiningContext(sentence: video.sentence, documentTitle: nil, coverURL: nil,
+                                        sasayakiAudioData: Self.recording, video: video)
+            // The server records each request before replying. Invalidate the
+            // source first during the picture upload, then during the final sound.
+            for limit in [1, 2] {
+                let initial = server.requests("storeMediaFile").count
+                let card = await AnkiManager.shared.addNote(content: ["expression": "猫"], context: context,
+                    isSourceCurrent: { server.requests("storeMediaFile").count < initial + limit })
+                XCTAssertFalse(card.added)
+                XCTAssertEqual(server.requests("storeMediaFile").count, initial + limit)
+                XCTAssertTrue(server.requests("addNote").isEmpty)
+            }
+        }
+    }
+
     @MainActor func testOneBatchSeparatesDuplicatesFromValidAndInvalidWords() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }

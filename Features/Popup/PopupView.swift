@@ -499,6 +499,7 @@ struct PopupView: View {
                 sasayakiAudioData: sasayakiAudioData,
                 video: video
             ),
+            isSourceCurrent: { source?.isCurrent != false },
             openAnkiMobile: { url in
                 guard let source else { return await openAnkiMobileURL(url) }
                 return await source.openAnkiMobile { await openAnkiMobileURL(url) }

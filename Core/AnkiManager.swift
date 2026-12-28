@@ -479,6 +479,7 @@ class AnkiManager {
     }
 
     func addNote(content: [String: String], context: MiningContext,
+                 isSourceCurrent: @MainActor () -> Bool = { true },
                  openAnkiMobile: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }) async -> MinedCard {
         guard let deck = selectedDeck,
               let noteType = selectedNoteType else {
@@ -489,8 +490,9 @@ class AnkiManager {
             return MinedCard(pictureFailed: true)
         }
         if useAnkiConnect {
-            guard canAddNotes else { return MinedCard() }
-            return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType)
+            guard canAddNotes, isSourceCurrent() else { return MinedCard() }
+            return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType,
+                                            isSourceCurrent: isSourceCurrent)
         }
 
         let fields = mappings(for: noteType)
@@ -683,7 +685,8 @@ class AnkiManager {
         }
     }
     
-    private func addNoteAnkiConnect(content: [String: String], context: MiningContext, deck: String, noteType: String) async -> MinedCard {
+    private func addNoteAnkiConnect(content: [String: String], context: MiningContext, deck: String, noteType: String,
+                                   isSourceCurrent: @MainActor () -> Bool) async -> MinedCard {
         let singleGlossaries: [String: String]
         if let json = content["singleGlossaries"],
            let data = json.data(using: .utf8),
@@ -726,13 +729,18 @@ class AnkiManager {
                 return MinedCard(pictureFailed: true)
             }
         }
+        // A paused subtitle can change while a media request is in flight.
+        // Stop before sending any more media or committing the old card.
+        guard isSourceCurrent() else { return MinedCard() }
         var wordSound: String?, sentenceSound: String?
         do {
             if needsAudio, let audio = await Self.wordRecording(content) {
                 try Task.checkCancellation()
+                guard isSourceCurrent() else { return MinedCard() }
                 wordSound = try await storeSound(audio.data, at: endpoint, filename: "seiun_audio_\(audio.data.sha1).\(audio.fileExtension)")
             }
             if needsSasayakiAudio, let data = context.sasayakiAudioData {
+                guard isSourceCurrent() else { return MinedCard() }
                 sentenceSound = try await storeSound(data, at: endpoint, filename: "seiun_sasayaki_\(data.sha1).m4a")
             }
         } catch {
@@ -780,6 +788,7 @@ class AnkiManager {
            let dictionaryMedia = try? JSONDecoder().decode([DictionaryMedia].self, from: Data(json.utf8)) {
             for media in dictionaryMedia {
                 guard !media.filename.isEmpty, fields.values.contains(where: { $0.contains(media.filename) }) else { continue }
+                guard isSourceCurrent() else { return MinedCard() }
                 let mediaData = LookupEngine.shared.getMediaFile(dictName: media.dictionary, mediaPath: media.path)
                 let ext = URL(fileURLWithPath: media.path).pathExtension
                 let filename = ext.isEmpty ? "seiun_dict_\(mediaData.sha1)" : "seiun_dict_\(mediaData.sha1).\(ext)"
@@ -804,6 +813,7 @@ class AnkiManager {
         }
         
         do {
+            guard isSourceCurrent() else { return MinedCard() }
             let result = try await ankiConnectRequest(endpoint, action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
             if endpoint.id == endpointID, latestNoteRequest == requestID { connectionMessage = nil }
