@@ -6,6 +6,19 @@ import XCTest
 @testable import Sui_Manga
 
 nonisolated final class DictionaryRankingParityTests: XCTestCase {
+    func testStaleDictionaryEditsCannotMoveOrDeleteReplacementRows() {
+        let a = UUID(), b = UUID(), visible = [a, b]
+        let last = IndexSet(integer: 1)
+        XCTAssertTrue(DictionaryManager.acceptsEdit(last, destination: 2, displayed: visible, current: visible))
+        XCTAssertTrue(DictionaryManager.acceptsEdit(last, displayed: visible, current: visible))
+        XCTAssertFalse(DictionaryManager.acceptsEdit(last, destination: 1, displayed: visible, current: [a]))
+        XCTAssertFalse(DictionaryManager.acceptsEdit(last, displayed: visible, current: [b, a]))
+        XCTAssertFalse(DictionaryManager.acceptsEdit(last, displayed: visible, current: [a, UUID()]))
+        XCTAssertFalse(DictionaryManager.acceptsEdit(last, destination: 3, displayed: nil, current: visible))
+        XCTAssertFalse(DictionaryManager.acceptsEdit(last, destination: 0, displayed: nil, current: []))
+        XCTAssertTrue(DictionaryManager.acceptsEdit(IndexSet(), destination: 0, displayed: nil, current: []))
+    }
+
     @MainActor func testRapidMangaLookupsDiscardRemovedCardsAndStaleHighlights() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

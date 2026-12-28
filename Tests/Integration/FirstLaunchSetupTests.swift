@@ -323,6 +323,24 @@ nonisolated final class FirstLaunchSetupTests: XCTestCase {
 }
 
 nonisolated final class DictionaryDownloadTests: XCTestCase {
+    func testFirstLaunchRequiresValidStarterDictionariesAndKeepsAppleIndex() throws {
+        let live = try HoshiCore.call("dictionary.catalog", payload: [:])
+        let starters = try DictionaryManager.starterDictionaries(from: live)
+        XCTAssertTrue(starters.contains { $0.type == .term && $0.url.hasSuffix("/JMdict_english.json") })
+        XCTAssertTrue(starters.contains { $0.type == .frequency && $0.name == "Jiten" })
+        let term: [String: Any] = ["starter": true, "type": "Term", "name": "Term", "indexUrl": "https://example.org/term"]
+        let frequency: [String: Any] = ["starter": true, "type": "Frequency", "name": "Frequency", "indexUrl": "https://example.org/freq"]
+        XCTAssertEqual(try DictionaryManager.starterDictionaries(from: [term, frequency]).count, 2)
+        XCTAssertThrowsError(try DictionaryManager.starterDictionaries(from: NSNull()))
+        XCTAssertThrowsError(try DictionaryManager.starterDictionaries(from: []))
+        XCTAssertThrowsError(try DictionaryManager.starterDictionaries(from: [term]))
+        for key in ["name", "type", "indexUrl"] {
+            var broken = frequency
+            broken[key] = 42
+            XCTAssertThrowsError(try DictionaryManager.starterDictionaries(from: [term, broken]))
+        }
+    }
+
     func testGitHubArchiveTimeoutFallsBackToOfficialAssetAPIAndCleansErrorFiles() async throws {
         let stub = DictionaryDownloadStub([
             .init(status: 504, body: Data("Gateway timeout".utf8)),
@@ -664,16 +682,21 @@ nonisolated final class DefaultDictionaryLiveTests: XCTestCase {
             throw XCTSkip("Set HOSHI_TEST_LIVE_DICTIONARIES=1 on a disposable simulator to verify public setup")
         }
         let manager = DictionaryManager.shared
-        guard !manager.isImporting, !manager.isUpdating, manager.termDictionaries.isEmpty,
+        // A clean launch installs the tutorial glossary before the tests run.
+        // Keep it in place and refuse to touch any non-tutorial library.
+        guard !manager.isImporting, !manager.isUpdating,
+              manager.termDictionaries.allSatisfy({ $0.index.title == TutorialManga.glossaryTitle }),
               manager.frequencyDictionaries.isEmpty, manager.pitchDictionaries.isEmpty else {
-            throw XCTSkip("Public setup verification requires an empty disposable simulator dictionary library")
+            throw XCTSkip("Public setup verification requires a disposable simulator with no user dictionaries")
         }
+        let welcome = manager.welcomeGlossary
         let root = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries")
         let config = root.appendingPathComponent("config.json")
         let previousConfig = try? Data(contentsOf: config)
         defer {
             if !manager.isImporting {
-                for index in manager.termDictionaries.indices.reversed() {
+                for index in manager.termDictionaries.indices.reversed()
+                    where manager.termDictionaries[index].index.title != TutorialManga.glossaryTitle {
                     manager.deleteDictionary(indexSet: IndexSet(integer: index), type: .term)
                 }
                 for index in manager.frequencyDictionaries.indices.reversed() {
@@ -694,7 +717,8 @@ nonisolated final class DefaultDictionaryLiveTests: XCTestCase {
         try FileManager.default.createDirectory(at: interrupted, withIntermediateDirectories: true)
         try JSONEncoder().encode(index).write(to: interrupted.appendingPathComponent("index.json"))
         manager.loadDictionaries()
-        XCTAssertTrue(manager.termDictionaries.isEmpty)
+        XCTAssertTrue(DictionaryManager.termPaths(manager.termDictionaries).general.isEmpty)
+        XCTAssertEqual(manager.welcomeGlossary, welcome)
         XCTAssertFalse(FileManager.default.fileExists(atPath: interrupted.path), "Interrupted native output must not suppress a retry")
 
         let completed = expectation(description: "Recommended dictionaries installed")
@@ -706,7 +730,9 @@ nonisolated final class DefaultDictionaryLiveTests: XCTestCase {
         XCTAssertFalse(manager.isImporting)
         guard !manager.isImporting else { return }
         XCTAssertTrue(succeeded, manager.errorMessage)
-        XCTAssertEqual(manager.termDictionaries.count, 1)
+        XCTAssertEqual(DictionaryManager.termPaths(manager.termDictionaries).general.count, 1)
+        XCTAssertEqual(manager.welcomeGlossary, welcome)
+        XCTAssertTrue(manager.hasRecommendedDictionaries)
         XCTAssertEqual(manager.frequencyDictionaries.count, 1)
         let results = LookupEngine.shared.lookup("猫")
         XCTAssertTrue(results.contains { !Array($0.term.glossaries).isEmpty }, "Public setup must rebuild the usable shared query")

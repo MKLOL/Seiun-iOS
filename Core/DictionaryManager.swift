@@ -253,13 +253,27 @@ class DictionaryManager {
         }
     }
     
-    nonisolated private static let recommendedDictionaries: [(name: String, url: String, type: DictionaryType)] = {
-        let catalog = try! HoshiCore.call("dictionary.catalog", payload: [:]) as! [[String: Any]]
-        return catalog.filter { $0["starter"] as? Bool == true }.map {
-            ($0["name"] as! String, ($0["appleIndexUrl"] ?? $0["indexUrl"]) as! String,
-             $0["type"] as? String == "Frequency" ? .frequency : .term)
+    typealias StarterDictionary = (name: String, url: String, type: DictionaryType)
+
+    nonisolated static func starterDictionaries(from response: Any) throws -> [StarterDictionary] {
+        let invalid = HoshiCore.Failure(reason: "Couldn’t load the starter dictionary list. You can continue and import dictionaries in Settings.")
+        guard let catalog = response as? [[String: Any]] else { throw invalid }
+        let starters: [StarterDictionary] = try catalog.filter { $0["starter"] as? Bool == true }.map { item in
+            guard let name = item["name"] as? String, !name.isEmpty,
+                  let url = (item["appleIndexUrl"] as? String) ?? (item["indexUrl"] as? String), !url.isEmpty,
+                  let rawType = item["type"] as? String, let type = DictionaryType(rawValue: rawType),
+                  type == .term || type == .frequency else { throw invalid }
+            return (name, url, type)
         }
-    }()
+        // An empty or partial catalog must never make setup report both dictionaries installed.
+        guard starters.contains(where: { $0.type == .term }),
+              starters.contains(where: { $0.type == .frequency }) else { throw invalid }
+        return starters
+    }
+
+    nonisolated private static func recommendedDictionaries() throws -> [StarterDictionary] {
+        try starterDictionaries(from: HoshiCore.call("dictionary.catalog", payload: [:]))
+    }
 
     private func hasRecommendedDictionary(from source: String, type: DictionaryType) -> Bool {
         let dictionaries = type == .term ? termDictionaries : frequencyDictionaries
@@ -280,7 +294,8 @@ class DictionaryManager {
     }
 
     var hasRecommendedDictionaries: Bool {
-        Self.recommendedDictionaries.allSatisfy { hasRecommendedDictionary(from: $0.url, type: $0.type) }
+        guard let starters = try? Self.recommendedDictionaries() else { return false }
+        return starters.allSatisfy { hasRecommendedDictionary(from: $0.url, type: $0.type) }
     }
 
     func importRecommendedDictionaries(completion: (@MainActor (Bool) -> Void)? = nil) {
@@ -299,7 +314,7 @@ class DictionaryManager {
             }
             
             do {
-                for (name, url, type) in Self.recommendedDictionaries {
+                for (name, url, type) in try Self.recommendedDictionaries() {
                     if await self.hasRecommendedDictionary(from: url, type: type) { continue }
                     await MainActor.run {
                         self.currentImport = "Fetching \(name)"
@@ -505,7 +520,25 @@ class DictionaryManager {
         rebuildLookupQuery()
     }
     
-    func moveDictionary(from: IndexSet, to: Int, type: DictionaryType) {
+    /// A drag can finish after the dictionary list has been refreshed. Even an
+    /// in-bounds offset can then point at a different dictionary.
+    nonisolated static func acceptsEdit(_ offsets: IndexSet, destination: Int? = nil,
+                                        displayed: [UUID]?, current: [UUID]) -> Bool {
+        if let displayed, displayed != current { return false }
+        if let destination, !(0...current.count).contains(destination) { return false }
+        return offsets.allSatisfy { current.indices.contains($0) }
+    }
+
+    private func dictionaryIDs(_ type: DictionaryType) -> [UUID] {
+        switch type {
+        case .term: termDictionaries.map(\.id)
+        case .frequency: frequencyDictionaries.map(\.id)
+        case .pitch: pitchDictionaries.map(\.id)
+        }
+    }
+
+    func moveDictionary(from: IndexSet, to: Int, type: DictionaryType, displayed: [UUID]? = nil) {
+        guard Self.acceptsEdit(from, destination: to, displayed: displayed, current: dictionaryIDs(type)) else { return }
         switch type {
         case .term:
             termDictionaries.move(fromOffsets: from, toOffset: to)
@@ -536,7 +569,8 @@ class DictionaryManager {
         }
     }
     
-    func deleteDictionary(indexSet: IndexSet, type: DictionaryType) {
+    func deleteDictionary(indexSet: IndexSet, type: DictionaryType, displayed: [UUID]? = nil) {
+        guard Self.acceptsEdit(indexSet, displayed: displayed, current: dictionaryIDs(type)) else { return }
         switch type {
         case .term:
             for index in indexSet.reversed() where termDictionaries.indices.contains(index) {

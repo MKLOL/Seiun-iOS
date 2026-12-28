@@ -150,17 +150,17 @@ struct PopupWebView: UIViewRepresentable {
         return js
     }()
 
-    static let sharedPopup = try! HoshiCore.call("dictionary.popup", payload: ["platform": "ios"]) as! [String: String]
+    static let sharedPopup = (try? HoshiCore.call("dictionary.popup", payload: ["platform": "ios"]) as? [String: String]) ?? [:]
 
     static let popupJs: String = {
         guard let url = Bundle.main.url(forResource: "popup", withExtension: "js"),
               let js = try? String(contentsOf: url, encoding: .utf8) else {
             return ""
         }
-        return sharedPopup["script"]! + "\n" + js
+        return (sharedPopup["script"] ?? "") + "\n" + js
     }()
 
-    private static let popupCss = sharedPopup["style"]!
+    private static let popupCss = sharedPopup["style"] ?? ""
 
     private static let swipeDismissJs = """
     (function() {
@@ -391,16 +391,21 @@ struct PopupWebView: UIViewRepresentable {
                 return (await AnkiManager.shared.checkDuplicate(word: word), nil)
             }
             if message.name == "lookupRedirect", let query = message.body as? String {
-                selectionTask?.cancel()
-                redirectGeneration += 1
-                let generation = redirectGeneration
-                let redirected = await parent.onLookupRedirect?(query) ?? []
-                guard active, generation == redirectGeneration, !Task.isCancelled, !redirected.isEmpty else {
-                    return ([], nil)
-                }
-                return (redirected, nil)
+                return (await lookupLink(query), nil)
             }
             return (nil, nil)
+        }
+
+        func lookupLink(_ query: String) async -> [[String: Any]] {
+            selectionTask?.cancel()
+            pronunciationTask?.cancel()
+            // WebKit's async callbacks can start in a different order from the taps.
+            // openPopupLookupLink numbers taps before sending them and discards stale
+            // replies. Only invalidate the whole page here on dismissal or selection.
+            let generation = redirectGeneration
+            let entries = await parent.onLookupRedirect?(query) ?? []
+            guard active, generation == redirectGeneration, !Task.isCancelled else { return [] }
+            return entries
         }
         
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

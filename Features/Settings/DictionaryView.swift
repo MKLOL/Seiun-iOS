@@ -28,6 +28,9 @@ struct DictionaryView: View {
     }
     
     var body: some View {
+        let displayedType = selectedType
+        let displayed = dictionaries
+        let displayedIDs = displayed.map(\.id)
         List {
             Section {
                 Button("Download Recommended Dictionaries") {
@@ -68,10 +71,10 @@ struct DictionaryView: View {
             }
             
             Section {
-                ForEach(dictionaries) { dict in
+                ForEach(displayed) { dict in
                     Toggle(isOn: Binding(
                         get: { dict.isEnabled },
-                        set: { dictionaryManager.toggleDictionary(id: dict.id, enabled: $0, type: selectedType) }
+                        set: { dictionaryManager.toggleDictionary(id: dict.id, enabled: $0, type: displayedType) }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(dict.index.title)
@@ -83,11 +86,14 @@ struct DictionaryView: View {
                     }
                 }
                 .onMove { from, to in
-                    dictionaryManager.moveDictionary(from: from, to: to, type: selectedType)
+                    guard displayedType == selectedType else { return }
+                    dictionaryManager.moveDictionary(from: from, to: to, type: displayedType, displayed: displayedIDs)
                 }
                 .onDelete { indexSet in
-                    dictionaryManager.deleteDictionary(indexSet: indexSet, type: selectedType)
+                    guard displayedType == selectedType else { return }
+                    dictionaryManager.deleteDictionary(indexSet: indexSet, type: displayedType, displayed: displayedIDs)
                 }
+                .id(displayedType)
             } header: {
                 Picker("Type", selection: $selectedType) {
                     Text("Term").tag(DictionaryType.term)

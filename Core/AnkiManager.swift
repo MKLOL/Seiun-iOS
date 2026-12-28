@@ -34,6 +34,7 @@ class AnkiManager {
     var errorMessage: String?
     
     var savedWords: Set<String> = []
+    private(set) var isImportingBackup = false
     
     var isConnected: Bool {
         if useAnkiConnect {
@@ -1012,17 +1013,23 @@ class AnkiManager {
     }
     
     func importAnkiBackup(from url: URL) throws {
+        guard !isImportingBackup else { throw ColpkgError.inProgress }
+        isImportingBackup = true
+        defer { isImportingBackup = false }
         let words = try Self.extractWordsFromBackup(url: url)
+        try Self.saveWords(words)
         savedWords = words
-        try Self.saveWords(savedWords)
     }
 
     func importAnkiBackupAsync(from url: URL) async throws {
+        guard !isImportingBackup else { throw ColpkgError.inProgress }
+        isImportingBackup = true
+        defer { isImportingBackup = false }
         let words = try await Task.detached(priority: .userInitiated) {
             try Self.extractWordsFromBackup(url: url)
         }.value
+        try Self.saveWords(words)
         savedWords = words
-        try Self.saveWords(savedWords)
     }
 
     private nonisolated static func extractWordsFromBackup(url: URL) throws -> Set<String> {
@@ -1045,12 +1052,9 @@ class AnkiManager {
             throw ColpkgError.invalidArchive
         }
         
-        let collection = try Data(contentsOf: tempDir.appendingPathComponent("collection.anki21b"))
-        let sqliteData = try Self.decompressZstd(collection)
-        
-        let dbFile = tempDir.appendingPathComponent("collection.db")
-        try sqliteData.write(to: dbFile, options: .atomic)
-        
+        let collection = tempDir.appendingPathComponent("collection.anki21b")
+        let dbFile = tempDir.appendingPathComponent("\(UUID().uuidString).db")
+        try Self.decompressZstd(collection, to: dbFile)
         return try Self.extractExpressionField(from: dbFile)
     }
     
@@ -1084,36 +1088,41 @@ class AnkiManager {
         try JSONEncoder().encode(words).write(to: file, options: .atomic)
     }
     
-    private nonisolated static func decompressZstd(_ data: Data) throws -> Data {
+    /// A collection database can be much larger than the package. Keep only
+    /// one input and output chunk in memory while expanding it for SQLite.
+    private nonisolated static func decompressZstd(_ source: URL, to destination: URL) throws {
+        let reader = try FileHandle(forReadingFrom: source)
+        defer { try? reader.close() }
+        try Data().write(to: destination, options: .withoutOverwriting)
+        let writer = try FileHandle(forWritingTo: destination)
+        defer { try? writer.close() }
         guard let dctx = ZSTD_createDCtx() else { throw ColpkgError.zstd }
         defer { ZSTD_freeDCtx(dctx) }
-        
-        var result = Data()
+
         let blockSize = ZSTD_DStreamOutSize()
-        
-        try data.withUnsafeBytes { src in
-            var input = ZSTD_inBuffer(src: src.baseAddress, size: src.count, pos: 0)
-            let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: blockSize)
-            defer { dst.deallocate() }
-            
-            while true {
-                var outBuf = ZSTD_outBuffer(dst: dst, size: blockSize, pos: 0)
-                let ret = ZSTD_decompressStream(dctx, &outBuf, &input)
-                guard ZSTD_isError(ret) == 0 else {
-                    throw ColpkgError.zstd
-                }
-                if outBuf.pos > 0 {
-                    result.append(dst, count: outBuf.pos)
-                }
-                if ret == 0 && input.pos >= input.size {
-                    break
-                }
-                if input.pos >= input.size && outBuf.pos == 0 {
-                    throw ColpkgError.zstd
+        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: blockSize)
+        defer { dst.deallocate() }
+        var complete = false
+        while let data = try reader.read(upToCount: ZSTD_DStreamInSize()), !data.isEmpty {
+            try data.withUnsafeBytes { src in
+                var input = ZSTD_inBuffer(src: src.baseAddress, size: src.count, pos: 0)
+                while true {
+                    let before = input.pos
+                    var output = ZSTD_outBuffer(dst: dst, size: blockSize, pos: 0)
+                    let result = ZSTD_decompressStream(dctx, &output, &input)
+                    guard ZSTD_isError(result) == 0 else { throw ColpkgError.zstd }
+                    complete = result == 0
+                    if output.pos > 0 {
+                        try writer.write(contentsOf: Data(bytesNoCopy: dst, count: output.pos, deallocator: .none))
+                    }
+                    // Flush a full output buffer before asking for more input.
+                    if input.pos == input.size && (complete || output.pos < blockSize) { break }
+                    if input.pos == before && output.pos == 0 { throw ColpkgError.zstd }
                 }
             }
         }
-        return result
+        guard complete else { throw ColpkgError.zstd }
+        try writer.synchronize()
     }
     
     private nonisolated static func extractExpressionField(from url: URL) throws -> Set<String> {
@@ -1211,12 +1220,14 @@ class AnkiManager {
     }
     
     nonisolated enum ColpkgError: LocalizedError {
+        case inProgress
         case invalidArchive
         case zstd
         case sqlite
         
         var errorDescription: String? {
             switch self {
+            case .inProgress: "An Anki backup is already being imported."
             case .invalidArchive: "Failed to unpack Anki backup archive"
             case .zstd: "Failed to decompress database"
             case .sqlite: "Failed to read notes from Anki database"

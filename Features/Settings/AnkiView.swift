@@ -80,8 +80,12 @@ struct AnkiView: View {
                     }
                     
                     if !ankiManager.useAnkiConnect {
-                        Button("Import Anki Backup (Stored Words: \(ankiManager.savedWords.count.formatted(.number.grouping(.never))))") {
-                            isImporting = true
+                        if ankiManager.isImportingBackup {
+                            ProgressView("Importing Anki backup…")
+                        } else {
+                            Button("Import Anki Backup (Stored Words: \(ankiManager.savedWords.count.formatted(.number.grouping(.never))))") {
+                                isImporting = true
+                            }
                         }
                     }
                 } header: {

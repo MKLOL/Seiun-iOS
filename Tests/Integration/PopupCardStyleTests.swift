@@ -48,6 +48,29 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         """)
     }
 
+    @MainActor func testLinkCallbacksStartingInReverseOrderKeepTheNewestTap() async {
+        let started = expectation(description: "Newest tap reached native code first")
+        var pending: CheckedContinuation<Void, Never>?
+        let popup = PopupWebView(content: "", position: .zero, clearSelection: false, onLookupRedirect: { word in
+            if word == "新" {
+                await withCheckedContinuation { pending = $0; started.fulfill() }
+            }
+            return [["expression": word]]
+        })
+        let bridge = popup.makeCoordinator()
+        let newest = Task { @MainActor in
+            await bridge.lookupLink("新").first?["expression"] as? String
+        }
+        await fulfillment(of: [started], timeout: 3)
+        guard let pending else { newest.cancel(); return }
+        // Simulate the earlier link's native callback being scheduled second.
+        // JS already rejects its reply by tap number. It must not cancel 新 too.
+        _ = await bridge.lookupLink("旧")
+        pending.resume()
+        let reply = await newest.value
+        XCTAssertEqual(reply, "新")
+    }
+
     @MainActor func testNestedLookupPaintsAtomicallyAndResumesInterruptedHistory() async throws {
         func entry(_ word: String) -> [String: Any] {
             ["expression": word, "reading": word, "rules": [], "frequencies": [], "pitches": [],

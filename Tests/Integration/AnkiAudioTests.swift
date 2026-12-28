@@ -4,11 +4,53 @@ import SwiftUI
 import UIKit
 import WebKit
 import XCTest
+import ZipArchive
 @testable import Sui_Manga
 
 /// A word added from the popup takes its pronunciation along. Stands in for the audio source and for Anki
 /// on a computer; nothing here plays a sound or reaches a real Anki.
 nonisolated final class AnkiAudioTests: XCTestCase {
+    @MainActor func testAnkiBackupStreamsMultipleBlocksAndRejectsOverlappingAndTruncatedImports() async throws {
+        let saved = Settings()
+        defer { saved.restore() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let contents = root.appendingPathComponent("contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func archive(_ collection: Data) throws -> URL {
+            let url = root.appendingPathComponent("\(UUID().uuidString).colpkg")
+            try collection.write(to: contents.appendingPathComponent("collection.anki21b"))
+            XCTAssertTrue(SSZipArchive.createZipFile(atPath: url.path, withContentsOfDirectory: contents.path))
+            return url
+        }
+        // Synthetic SQLite notes.flds rows 猫, 犬 and a second 猫, plus a zero
+        // blob. The database expands to exactly three 128 KiB output chunks.
+        let frame = try XCTUnwrap(Data(base64Encoded:
+            "KLUv/aAAAAYA5AUA8sklK4An6isbISqZQpNxSbpoYtC5Ni0tWbIbk2NdjKbEhaDWDsFQvi82WBMicqe0F55C25Z1yITJ59CwLbvIRfXUT6Ftb42ALypEjahfVON/0sQEGDmTlcRsNil2OaeBCiKIm7ZkGEbQExnGBx4MGE3Jac1KoSmBUxTlWOeJ+lCfqPs/uQP4vz/OLHDn3O8wbYsBk3hSKjJACAwgoAK6PC7/UY8hGPYxeF+cfZZToA1F/qx/WPAQdYjD8BhEAQDQDQAAAAHf8QDf8QCMmkQBBJi1DAAEAAAABQADEAD4f70IAP6Mf3UvZQAAAAIA7v8gh/P/XQQC"))
+        // Concatenated empty zstd frames force a second input chunk as well.
+        let padding = try XCTUnwrap(Data(base64Encoded: String(repeating: "KLUv/SAAAQAA", count: 16_384)))
+        let valid = try archive(padding + frame)
+        let truncated = try archive(frame.dropLast())
+        let manager = AnkiManager.shared
+        let pending = Task { try await manager.importAnkiBackupAsync(from: valid) }
+        for _ in 0..<100 where !manager.isImportingBackup { await Task.yield() }
+        XCTAssertTrue(manager.isImportingBackup)
+        do {
+            try await manager.importAnkiBackupAsync(from: truncated)
+            XCTFail("Started two backup imports")
+        } catch AnkiManager.ColpkgError.inProgress {}
+        try await pending.value
+        XCTAssertFalse(manager.isImportingBackup)
+        XCTAssertEqual(manager.savedWords, ["猫", "犬"])
+
+        do {
+            try await manager.importAnkiBackupAsync(from: truncated)
+            XCTFail("Accepted a truncated zstd frame")
+        } catch AnkiManager.ColpkgError.zstd {}
+        XCTAssertFalse(manager.isImportingBackup)
+        XCTAssertEqual(manager.savedWords, ["猫", "犬"])
+    }
+
     private static let recording: Data = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
         defer { try? FileManager.default.removeItem(at: url) }
