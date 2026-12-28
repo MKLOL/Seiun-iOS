@@ -32,11 +32,14 @@ final class SubtitleTapTests: XCTestCase {
         at(2).click();
         const reloaded = window.highlightMatchedWord(1, 0, 1) && at(0).classList.contains('selected');
         at(4).click();
-        const switched = !window.highlightMatchedWord(1, 0, 1) && window.highlightMatchedWord(2, 4, 5);
-        return {taps, revealed, reloaded, switched};
+        const switched = !window.clearSubtitleSelection(1) && !window.highlightMatchedWord(1, 0, 1)
+            && window.highlightMatchedWord(2, 4, 5) && at(4).classList.contains('selected');
+        const dismissed = window.clearSubtitleSelection(2) && !document.querySelector('.selected')
+            && !window.highlightMatchedWord(2, 4, 5);
+        return {taps, revealed, reloaded, switched, dismissed};
         """, arguments: ["html": html], in: nil, contentWorld: .page) as? [String: Any]
         XCTAssertEqual(requests?["taps"] as? [Int], [0, 4])
-        for key in ["revealed", "reloaded", "switched"] {
+        for key in ["revealed", "reloaded", "switched", "dismissed"] {
             XCTAssertEqual(requests?[key] as? Bool, true, key)
         }
     }

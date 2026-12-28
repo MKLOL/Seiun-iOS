@@ -607,6 +607,7 @@ nonisolated enum MangaPageHtml {
     /// the shared `selectText` lookup), or empty artwork (clear reveals + notify native).
     private static let mangaTapHandlerScript: String = """
     (function() {
+      \(wordHighlightScript)
       function handlers() { return window.webkit && window.webkit.messageHandlers; }
       window.hoshiManga = {
         hostScaleValue: 1,
@@ -907,23 +908,12 @@ nonisolated enum MangaPageHtml {
           this.clearWordHighlight();
           var paragraph = ranges[0].startContainer.parentElement.closest('.ocr-box.revealed p');
           if (!paragraph) return false;
-          var origin = paragraph.getBoundingClientRect();
           // Use the glyph rectangles directly. WebKit can retain a custom highlight's DOM
           // range but stop painting it when a vertical or ruby bubble is hidden and reopened.
           var highlight = document.createElement('span');
           highlight.className = 'manga-word-highlight';
           highlight.setAttribute('aria-hidden', 'true');
-          ranges.forEach(function(range) {
-            Array.from(range.getClientRects()).forEach(function(rect) {
-              if (rect.width <= 0 || rect.height <= 0) return;
-              var mark = document.createElement('span');
-              mark.style.left = (rect.left - origin.left + paragraph.scrollLeft) + 'px';
-              mark.style.top = (rect.top - origin.top + paragraph.scrollTop) + 'px';
-              mark.style.width = rect.width + 'px';
-              mark.style.height = rect.height + 'px';
-              highlight.appendChild(mark);
-            });
-          });
+          paintWordRuns(highlight, paragraph, ranges, !!paragraph.closest('.ocr-box.vertical'));
           if (!highlight.firstChild) return false;
           paragraph.appendChild(highlight);
           this.wordHighlight = highlight;

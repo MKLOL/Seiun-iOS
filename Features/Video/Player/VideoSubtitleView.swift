@@ -141,7 +141,9 @@ private struct SubtitleWebContent: UIViewRepresentable {
         // Clear the highlight once when the popup closes, not on every 100 ms clock update.
         if context.coordinator.selectedCue != isSelectedCue {
             context.coordinator.selectedCue = isSelectedCue
-            if !isSelectedCue { view.evaluateJavaScript("document.querySelectorAll('.selected').forEach(e=>e.classList.remove('selected'))") }
+            if !isSelectedCue {
+                view.evaluateJavaScript("window.clearSubtitleSelection?.(\(context.coordinator.lastRequest))")
+            }
         }
         guard context.coordinator.signature != signature else { return }
         context.coordinator.signature = signature
@@ -151,6 +153,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         <!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
         *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
         #subtitle{
+            position:relative;isolation:isolate;
             font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;
             text-align:center;text-shadow:0 1px 3px black;line-height:1.25;
             white-space:pre-wrap;text-wrap:balance;line-break:strict;overflow-wrap:anywhere;
@@ -162,9 +165,16 @@ private struct SubtitleWebContent: UIViewRepresentable {
            bare character spans. Let only the rows with readings grow to accommodate them. */
         :is(.word,[data-offset]):not(:has([data-skip])){display:inline-block;max-width:100%}
         ruby{ruby-position:over}rt{font-size:max(8px,0.4em);line-height:1;font-weight:400;color:#c5cad5;user-select:none}
-        span{cursor:pointer}.selected{color:#efba6b;background:rgba(239,186,107,.16);border-radius:3px}
-        </style></head><body><div id="subtitle" class="measure">\(content)</div><script>
+        span{cursor:pointer}.selected{color:#efba6b}
+        #word-highlight{position:absolute;inset:0;pointer-events:none;z-index:-1}
+        #word-highlight span{position:absolute;background:rgba(239,186,107,.16);border-radius:3px}
+        </style></head><body><div id="subtitle" class="measure">\(content)<span id="word-highlight" aria-hidden="true"></span></div><script>
         const root=document.getElementById('subtitle');
+        const marks=document.getElementById('word-highlight');
+        \(wordHighlightScript)
+        function paintSubtitleSelection(){
+            paintWordRuns(marks, root, root.querySelectorAll('[data-char].selected'), false);
+        }
         \(Furigana.subtitleTapScript)
         // Preserve explicit speaker breaks and the original UTF-16 tap targets. Fit a
         // near miss only if the longest authored line can fit with a small adjustment.
@@ -183,7 +193,11 @@ private struct SubtitleWebContent: UIViewRepresentable {
         }
         fitCaption();
         new ResizeObserver(fitCaption).observe(document.documentElement);
-        const report=()=>{const r=root.getBoundingClientRect();webkit.messageHandlers.size.postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});};
+        const report=()=>{
+            if(marks.firstChild) paintSubtitleSelection();
+            const r=root.getBoundingClientRect();
+            webkit.messageHandlers.size.postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});
+        };
         new ResizeObserver(report).observe(root);report();
         </script></body></html>
         """)
@@ -224,6 +238,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         var parent: SubtitleWebContent
         var signature = ""
         var selectedCue = false
+        var lastRequest = 0
         weak var webView: WKWebView?
         private var html = ""
         private let recovery = LostPageRecovery()
@@ -257,6 +272,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
             } else if message.name == "lookup", let body = message.body as? [String: Any], let request = body["request"] as? Int, let offset = body["offset"] as? Int,
                       let x = body["x"] as? Double, let y = body["y"] as? Double, let width = body["width"] as? Double, let height = body["height"] as? Double, [x, y, width, height].allSatisfy(\.isFinite) {
                 guard let tap = VideoSubtitleTap(text: parent.text, offset: offset, scanLength: parent.scanLength) else { return }
+                lastRequest = request
                 let signature = self.signature
                 parent.onTap(SubtitleWordSelection(tap: tap, rect: CGRect(x: x, y: y, width: width, height: height),
                                                    highlight: { [weak self] end in

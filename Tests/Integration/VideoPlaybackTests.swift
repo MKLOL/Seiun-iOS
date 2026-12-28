@@ -2377,8 +2377,50 @@ extension VideoPlaybackTests {
                     XCTAssertTrue(marked)
                     let highlight = try await web.evaluateJavaScript(#"[...root.querySelectorAll('.selected')].map(s=>s.textContent).join('')"#)
                     XCTAssertEqual(highlight as? String, "食らっていたら")
+                    let continuous = try await web.evaluateJavaScript("""
+                    (() => {
+                        const marks = root.querySelectorAll('#word-highlight span');
+                        if (marks.length !== 1) return false;
+                        const r = marks[0].getBoundingClientRect();
+                        const bases = [...root.querySelectorAll('[data-char].selected')];
+                        const glyphs = bases.map(b => b.getBoundingClientRect());
+                        return Math.abs(r.left - glyphs[0].left) < 1 && Math.abs(r.right - glyphs.at(-1).right) < 1
+                            && glyphs.every(g => g.top >= r.top - 1 && g.bottom <= r.bottom + 1)
+                            && bases.every(b => getComputedStyle(b).backgroundColor === 'rgba(0, 0, 0, 0)')
+                            && getComputedStyle(marks[0]).pointerEvents === 'none';
+                    })()
+                    """)
+                    XCTAssertEqual(continuous as? Bool, true, "\(width) pt, ruby \(ruby), \(text)")
+                    if width == 330 && text == sample {
+                        // Force a word longer than the viewport, then widen it again without
+                        // another tap. A wrap must not paint unrelated characters between rows.
+                        let resized = try await web.callAsyncJavaScript("""
+                        async function resize(width) {
+                            root.style.maxWidth = width;
+                            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                            const marks = [...root.querySelectorAll('#word-highlight span')].map(s=>s.getBoundingClientRect());
+                            const glyphs = [...root.querySelectorAll('[data-char].selected')].map(s=>s.getBoundingClientRect());
+                            const rows = new Set(glyphs.map(r=>Math.round(r.bottom)));
+                            return rows.size === marks.length && glyphs.every(g => marks.some(r =>
+                                Math.abs(r.bottom-g.bottom) < 1 && Math.abs(r.top-g.top) < 1 &&
+                                r.left <= g.left + 1 && r.right >= g.right - 1)) ? marks.length : 0;
+                        }
+                        return (await resize('5em')) > 1 && (await resize('')) === 1;
+                        """, in: nil, contentWorld: .page)
+                        XCTAssertEqual(resized as? Bool, true, "Keep each selected row aligned after reflow")
+                    }
                     let next = try await tap("危")
                     XCTAssertEqual(next.tap.precedingText, "")
+                    let stale = await hit.highlight(hit.tap.endOffset(matched: "食らっていたら"))
+                    XCTAssertFalse(stale)
+                    let changed = await next.highlight(next.tap.endOffset(matched: "危ない"))
+                    XCTAssertTrue(changed)
+                    let selectionText = try await web.evaluateJavaScript("[...root.querySelectorAll('.selected')].map(s=>s.textContent).join('')")
+                    XCTAssertEqual(selectionText as? String, "危ない")
+                    let cleared = try await web.evaluateJavaScript("window.clearSubtitleSelection(selectionRequest) && !root.querySelector('.selected, #word-highlight span')")
+                    XCTAssertEqual(cleared as? Bool, true)
+                    let late = await next.highlight(next.tap.endOffset(matched: "危ない"))
+                    XCTAssertFalse(late, "A late dictionary reply must not paint after dismissal")
                 }
             }
         }

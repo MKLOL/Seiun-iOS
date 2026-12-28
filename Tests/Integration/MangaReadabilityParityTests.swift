@@ -1148,6 +1148,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                 manga.selectBaseHit(hit, 16);
                 if (!selection.highlightSelection(2, undefined, '患')) return false;
                 const marks = p.querySelectorAll('.manga-word-highlight span');
+                if (marks.length !== 1) return false;
                 const first = marks[0].getBoundingClientRect(), last = marks[marks.length-1].getBoundingClientRect();
                 return JSON.stringify(lines()) === before &&
                        Math.abs(first.top - origin.top - 4*em) <= 1 &&
@@ -1190,6 +1191,44 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         }
         XCTAssertGreaterThan(yellow, 100)
         XCTAssertEqual(doubled, 0)
+    }
+
+    @MainActor func testMangaWordHighlightBridgesRubyAndKanaInBothDirections() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 500, height: 500))
+        defer { browser.close() }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 500, imageHeight: 500,
+            textBoxes: [false, true].map { vertical in
+                MokuroTextBox(left: vertical ? 340 : 40, top: 40, width: vertical ? 100 : 270,
+                              height: vertical ? 270 : 100, fontSize: 24, vertical: vertical, lines: ["働いてる。"])
+            })
+        let html = MangaPageHtml.build(page: page, backgroundCssColor: "#fff",
+            selectionScript: try String(contentsOf: url, encoding: .utf8), scanNonJapaneseText: false,
+            viewportCssWidth: 500, viewportCssHeight: 500, enlargeSmallText: false, showFurigana: false)
+        try await load(html, in: browser)
+        let result = try await browser.web.evaluateJavaScript("""
+        (() => [...document.querySelectorAll('.ocr-box')].map(box => {
+            const manga = window.hoshiManga, p = box.querySelector('p');
+            manga.clearRevealed();
+            manga.prepareReveal(box);
+            box.classList.add('revealed', 'has-furigana');
+            p.innerHTML = '<ruby><span>働</span><rt>はたら</rt></ruby><span>いて</span><span>る。</span>';
+            const base = p.querySelector('ruby span'), suffix = p.children[1], next = p.children[2];
+            const before = next.getBoundingClientRect();
+            manga.selectBaseHit({node: base.firstChild, offset: 0}, 16);
+            if (!window.hoshiSelection.highlightSelection(3)) return false;
+            const marks = p.querySelectorAll('.manga-word-highlight span');
+            if (marks.length !== 1) return false;
+            const a = base.getBoundingClientRect(), b = suffix.getBoundingClientRect();
+            const mark = marks[0].getBoundingClientRect(), after = next.getBoundingClientRect();
+            return Math.abs(mark.left - Math.min(a.left, b.left)) < 1 &&
+                   Math.abs(mark.right - Math.max(a.right, b.right)) < 1 &&
+                   Math.abs(mark.top - Math.min(a.top, b.top)) < 1 &&
+                   Math.abs(mark.bottom - Math.max(a.bottom, b.bottom)) < 1 &&
+                   before.left === after.left && before.top === after.top;
+        }))()
+        """)
+        XCTAssertEqual(result as? [Bool], [true, true])
     }
 
     @MainActor func testMangaWordHighlightSurvivesRubyParagraphScrolling() async throws {

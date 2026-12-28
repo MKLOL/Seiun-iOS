@@ -262,6 +262,14 @@ public enum Furigana {
         webkit.messageHandlers.lookup.postMessage({request: ++selectionRequest, offset,
             x: r.x, y: r.y, width: r.width, height: r.height});
     });
+    window.clearSubtitleSelection = request => {
+        // A new tap may already be in WebKit's queue when SwiftUI dismisses the old card.
+        if (request !== selectionRequest) return false;
+        ++selectionRequest;
+        document.querySelectorAll('#subtitle .selected').forEach(base => base.classList.remove('selected'));
+        window.paintSubtitleSelection?.();
+        return true;
+    };
     window.highlightMatchedWord = (request, offset, end) => {
         if (request !== selectionRequest) return false;
         let previousSelected = false;
@@ -276,6 +284,7 @@ public enum Furigana {
             }
             previousSelected = selected;
         }
+        window.paintSubtitleSelection?.();
         return true;
     };
     """
