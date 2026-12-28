@@ -187,6 +187,13 @@ struct BookStorage {
         }
     }
 
+    /// A newly imported book may occupy a folder used by another copy in this launch.
+    /// Both offline stores key by folder, independent of the book's UUID.
+    nonisolated static func invalidateBookTranslations(at root: URL) {
+        PretranslationStore.shared.invalidate(root: root)
+        EpubTranslationStore.shared.invalidate(root: root)
+    }
+
     static func delete(at url: URL) throws {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
             return
@@ -200,6 +207,7 @@ struct BookStorage {
         // gone from the shelf and from backups, and the next launch removes the rest.
         let hidden = url.deletingLastPathComponent().appendingPathComponent("\(deletedPrefix)\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.moveItem(at: url, to: hidden)
+        invalidateBookTranslations(at: url)
         try? FileManager.default.removeItem(at: hidden)
         NotificationCenter.default.post(name: .readingStatisticsChanged, object: nil)
     }

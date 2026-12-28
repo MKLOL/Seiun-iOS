@@ -123,6 +123,8 @@ nonisolated final class EpubTranslationStore: @unchecked Sendable {
             return true
         }
         let generation = generations[folder, default: 0]
+        // invalidateAll() must also see this folder on a first, still-running preload.
+        generations[folder] = generation
         lock.unlock()
 
         // File IO and the multi-megabyte JSON decode deliberately happen without the lock. Reader

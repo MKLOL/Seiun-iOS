@@ -443,6 +443,11 @@ nonisolated func replaceRestoredFolder(staging: URL, destination: URL, fileManag
     do {
         try Task.checkCancellation()
         try fm.moveItem(at: staging, to: destination)
+        if destination.lastPathComponent == "Books" {
+            // The same book ID and folder can now hold different lessons or none.
+            PretranslationStore.shared.invalidateAll()
+            EpubTranslationStore.shared.invalidateAll()
+        }
         if let movedDestination {
             try? fm.removeItem(at: movedDestination)
         }

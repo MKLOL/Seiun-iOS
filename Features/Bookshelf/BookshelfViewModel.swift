@@ -719,6 +719,7 @@ class BookshelfViewModel {
         try BookStorage.save(BookProcessor.process(document: document), inside: root, as: FileNames.bookinfo)
         try files.createDirectory(at: books, withIntermediateDirectories: true)
         try files.moveItem(at: root, to: bookFolder)
+        BookStorage.invalidateBookTranslations(at: bookFolder)
         return metadata
     }
 

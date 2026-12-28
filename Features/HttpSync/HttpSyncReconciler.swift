@@ -982,6 +982,7 @@ struct HttpSyncReconciler {
         try BookStorage.save(metadata, inside: root, as: FileNames.metadata)
         try FileManager.default.moveItem(at: root, to: installed)
         PretranslationStore.invalidate(root: installed)
+        EpubTranslationStore.shared.invalidate(root: installed)
         return installed
     }
 
@@ -1401,6 +1402,7 @@ struct HttpSyncReconciler {
                 return nil
             }
             try FileManager.default.moveItem(at: root, to: installed)
+            BookStorage.invalidateBookTranslations(at: installed)
             return installed
         } catch {
             try? FileManager.default.removeItem(at: root)

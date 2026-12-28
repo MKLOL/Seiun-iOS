@@ -353,6 +353,7 @@ nonisolated struct MokuroImporter {
             try saveSidecar(bookInfo, root: targetRoot, name: FileNames.bookinfo)
             try Task.checkCancellation()
             try fileManager.moveItem(at: targetRoot, to: destinationRoot)
+            BookStorage.invalidateBookTranslations(at: destinationRoot)
 
             return metadata
         } catch {

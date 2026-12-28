@@ -162,10 +162,13 @@ nonisolated final class PretranslationStore: @unchecked Sendable {
     private func load(folder: String) -> Loaded? {
         if let cached = cache[folder] { return cached }
         let generation = generations[folder, default: 0]
+        // Register even the first load so a whole-library restore can invalidate it
+        // while the lock is released for decoding.
+        generations[folder] = generation
         lock.unlock()
         let loaded = readFromDisk(folder: folder)
         lock.lock()
-        guard generations[folder, default: 0] == generation else { return loaded }
+        guard generations[folder, default: 0] == generation else { return nil }
         if let cached = cache[folder] { return cached }
         cache[folder] = loaded
         return loaded

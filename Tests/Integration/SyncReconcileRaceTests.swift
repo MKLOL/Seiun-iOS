@@ -929,6 +929,56 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertFalse(left.isEmpty, "the page could not be removed, so its folder waits for the next launch")
     }
 
+    @MainActor func testBooksRestoreDropsCachedLessonsEvenWhenFoldersAndSpinesMatch() throws {
+        let env = try prepare(), manga = UUID().uuidString, novel = UUID().uuidString
+        let bubbles = PretranslationStore.shared, sentences = EpubTranslationStore.shared
+        defer {
+            BookStorage.invalidateBookTranslations(at: env.books.appendingPathComponent(manga))
+            BookStorage.invalidateBookTranslations(at: env.books.appendingPathComponent(novel))
+        }
+        let source = SentenceTranslationSource(folder: novel, syncId: novel, spineCount: 1)
+        let sentence = ReaderSentence(spine: 0, start: 0, length: 1, text: "猫", paragraph: 0)
+        func writeLessons(in books: URL, translation: String) throws {
+            let comic = books.appendingPathComponent(manga), book = books.appendingPathComponent(novel)
+            for root in [comic, book] { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+            let entry = ["text": "猫", "hash": PretranslationStore.textHash("猫"), "translation": translation, "explanation": ""]
+            try JSONSerialization.data(withJSONObject: ["version": 1, "syncId": manga, "entries": ["p0b0": entry]])
+                .write(to: comic.appendingPathComponent(FileNames.pretranslations))
+            let line: [String: Any] = ["text": "猫", "hash": EpubTranslationStore.textHash("猫"), "translation": translation,
+                                       "explanation": "", "spine": 0, "start": 0, "len": 1]
+            try JSONSerialization.data(withJSONObject: ["version": 1, "kind": "epub", "syncId": novel, "spineCount": 1,
+                                                        "entries": ["c0s0": line]])
+                .write(to: book.appendingPathComponent(FileNames.sentenceTranslations))
+        }
+        try writeLessons(in: env.books, translation: "Cat")
+        XCTAssertTrue(source.preload())
+        XCTAssertEqual(source.translation(for: sentence)?.translation, "Cat")
+        XCTAssertEqual(bubbles.lookup(blockId: "p0b0", bubbleText: "猫", folder: manga)?.translation, "Cat")
+        let revision = bubbles.revision(folder: manga)
+        let staging = env.scratch.appendingPathComponent("staging")
+        try writeLessons(in: staging, translation: "Kitty")
+        try replaceRestoredFolder(staging: staging, destination: env.books, fileManager: .default)
+        XCTAssertNotEqual(bubbles.revision(folder: manga), revision, "Drop HTML cached with the old translation state")
+        XCTAssertEqual(bubbles.lookup(blockId: "p0b0", bubbleText: "猫", folder: manga)?.translation, "Kitty")
+        XCTAssertFalse(sentences.hasTranslations(folder: novel))
+        XCTAssertTrue(source.preload())
+        XCTAssertEqual(source.translation(for: sentence)?.translation, "Kitty")
+    }
+
+    @MainActor func testDeletedBooksDoNotLendOfflineLessonsToReusedFolders() throws {
+        let env = try prepare(), id = UUID().uuidString
+        let root = env.books.appendingPathComponent(id), store = PretranslationStore.shared
+        defer { BookStorage.invalidateBookTranslations(at: root) }
+        _ = try makeBook(id, root: root)
+        try Data(#"{"entries":{"p0b0":{"text":"猫","hash":"","translation":"Cat","explanation":""}}}"#.utf8)
+            .write(to: root.appendingPathComponent(FileNames.pretranslations))
+        XCTAssertEqual(store.lookup(blockId: "p0b0", bubbleText: "猫", folder: id)?.translation, "Cat")
+        try BookStorage.delete(at: root)
+        _ = try makeBook(id, root: root, version: "new")
+        XCTAssertFalse(store.hasPretranslations(folder: id))
+        XCTAssertNil(store.lookup(blockId: "p0b0", bubbleText: "猫", folder: id))
+    }
+
     /// The deletion is newer than the backup's import date, and won over the restored book.
     @MainActor func testSyncDoesNotDeleteARestoredBook() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "restored"
