@@ -2,6 +2,152 @@ import XCTest
 import UIKit
 
 final class VideoPlayerUITests: XCTestCase {
+    #if targetEnvironment(simulator)
+    /// Use a 16-second or longer local movie when provided, with synthetic aligned
+    /// subtitles. Select a known line while paused so startup speed cannot affect history.
+    @MainActor private func launchPausedHistoryFixture() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "history"
+        if let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] {
+            app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"] = path
+        }
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(play.waitForExistence(timeout: 60))
+        let surface = app.otherElements["video-surface"]
+        XCTAssertTrue(wait(15) { (surface.value as? String)?.hasPrefix("Video rendered") == true && play.label == "Pause" })
+        // iPadOS may temporarily cover the transport with its window banner.
+        app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        app.buttons["video-subtitle-list"].tap()
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "出発の時間だ。")).firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 5))
+        cue.tap()
+        let reveal = app.buttons["video-translation"]
+        XCTAssertTrue(wait(10) { reveal.exists && reveal.isHittable &&
+            app.staticTexts["video-time"].label == "0:08" && play.label == "Play" })
+        let video = app.buttons["video-tap-toggle"]
+        let subtitle = app.webViews["current-subtitle"]
+        XCTAssertTrue(wait {
+            let space = video.frame.maxY - subtitle.frame.maxY
+            return space >= -1 && space <= 10 && subtitle.frame.width >= video.frame.width - 74
+        }, "One line uses the bottom of the letterbox and all horizontal space except the button and margins")
+        return app
+    }
+
+    @MainActor private func assertPlayingEarlierSubtitle(_ app: XCUIApplication) {
+        let play = app.buttons["video-play-pause"]
+        let clock = app.staticTexts["video-time"]
+        XCTAssertTrue(wait(10) {
+            !app.buttons["video-translation-done"].exists && play.exists && play.label == "Pause"
+                && ["0:03", "0:04", "0:05", "0:06"].contains(clock.label)
+        }, "Play from here must start the selected line, even after a manual pause")
+        let first = clock.label
+        XCTAssertTrue(wait { clock.label != first && play.label == "Pause" })
+        play.tap()
+    }
+
+    @MainActor func testTranslationHistoryBrowsesWithoutSeekingAndReplaysEarlierLine() {
+        let app = launchPausedHistoryFixture()
+        let reveal = app.buttons["video-translation"]
+        let done = app.buttons["video-translation-done"]
+        let older = app.buttons["translation-previous"]
+        let newer = app.buttons["translation-next"]
+        let ticket = app.staticTexts["I have my ticket."]
+        let departure = app.staticTexts["Time to leave."]
+        let availableWidth = app.buttons["video-tap-toggle"].frame.width
+        reveal.tap()
+        XCTAssertTrue(departure.waitForExistence(timeout: 5))
+        XCTAssertFalse(newer.isEnabled)
+        let earlier = NSPredicate(format: "label CONTAINS %@", "切符がある。")
+        let future = NSPredicate(format: "label CONTAINS %@", "駅に着いた。")
+        if availableWidth >= 560 {
+            let recent = app.scrollViews["recent-subtitles"]
+            let detail = app.scrollViews["translation-detail"]
+            XCTAssertTrue(recent.waitForExistence(timeout: 5))
+            XCTAssertTrue(detail.exists)
+            XCTAssertLessThanOrEqual(recent.frame.maxX, detail.frame.minX + 1)
+            XCTAssertGreaterThanOrEqual(detail.frame.maxX - recent.frame.minX, min(950, availableWidth - 100))
+            XCTAssertEqual(recent.buttons.count, 3)
+            XCTAssertFalse(recent.buttons.matching(future).firstMatch.exists)
+            recent.buttons.matching(earlier).firstMatch.tap()
+        } else {
+            app.buttons["recent-subtitles-menu"].tap()
+            let row = app.buttons.matching(earlier).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons.matching(future).firstMatch.exists)
+            row.tap()
+        }
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        XCTAssertFalse(departure.exists)
+        older.tap()
+        XCTAssertTrue(app.staticTexts["The train is here."].waitForExistence(timeout: 5))
+        XCTAssertFalse(older.isEnabled)
+        newer.tap()
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(wait { reveal.exists && reveal.isHittable && app.buttons["video-play-pause"].label == "Play" })
+        XCTAssertEqual(app.staticTexts["video-time"].label, "0:08", "Browsing must leave the clock where the panel opened")
+        reveal.tap()
+        XCTAssertTrue(departure.waitForExistence(timeout: 5))
+        older.tap()
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        app.buttons["play-translation-subtitle"].tap()
+        assertPlayingEarlierSubtitle(app)
+    }
+
+    @MainActor func testTranslationHistoryKeysStayInsideThePausedPanel() {
+        let app = launchPausedHistoryFixture()
+        let ticket = app.staticTexts["I have my ticket."]
+        let departure = app.staticTexts["Time to leave."]
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(departure.waitForExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(departure.waitForExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(departure.exists)
+        XCTAssertFalse(app.staticTexts["We have arrived."].exists)
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(departure.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["video-play-pause"].label, "Play")
+        XCTAssertEqual(app.staticTexts["video-time"].label, "0:08")
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(departure.waitForExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.enter.rawValue, modifierFlags: [])
+        assertPlayingEarlierSubtitle(app)
+    }
+
+    @MainActor func testTranslationToolsLeavePausedPlaybackInPlace() {
+        let app = launchPausedHistoryFixture()
+        let options = app.buttons["video-player-options"]
+        for (action, title) in [("video-study", "Video statistics"), ("video-prepare", "Prepare translations"),
+                                ("video-history", "Translation history"), ("video-translate-frame", "Translate frame")] {
+            XCTAssertTrue(wait { options.isHittable })
+            options.tap()
+            let item = app.buttons[action]
+            XCTAssertTrue(item.waitForExistence(timeout: 4), "Missing \(action)")
+            item.tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+            if action == "video-translate-frame" {
+                XCTAssertTrue(app.descendants(matching: .any)["captured-frame-preview"].waitForExistence(timeout: 10))
+            } else if action == "video-history" {
+                XCTAssertTrue(app.buttons["video-history-export"].waitForExistence(timeout: 5))
+            }
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(wait { options.isHittable && app.buttons["video-play-pause"].label == "Play"
+                && app.staticTexts["video-time"].label == "0:08" })
+        }
+    }
+    #endif
+
     @MainActor func testReportingFromThePlayerPausesAndAllowsManualResume() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -291,14 +437,23 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertFalse(english.exists, "Pausing the player must not reveal the translation")
         let controls = app.buttons["video-toggle-controls"]
         controls.tap()
-        XCTAssertTrue(wait { !play.isHittable && reveal.isHittable && abs(subtitle.frame.midY - reveal.frame.midY) < 3 })
+        XCTAssertTrue(wait { controls.label == "Show controls" && !app.buttons["video-back"].exists &&
+            reveal.isHittable && abs(subtitle.frame.midY - reveal.frame.midY) < 3 },
+            "Expanding hides the transport and keeps Translate aligned. \(controls.label) \(subtitle.frame) \(reveal.frame)")
+        XCTAssertFalse(app.buttons["video-play-pause"].exists && app.buttons["video-play-pause"].isHittable,
+                       "The hidden transport cannot receive a tap")
         reveal.tap()
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
-        XCTAssertTrue(wait { controls.isHittable })
-        controls.tap()
-        // XCTest can cache the transport's hidden hit target after expanding the picture.
-        XCTAssertTrue(wait { play.label == "Play" && app.frame.contains(play.frame) }, "Paused playback must stay paused")
+        // Resolve the restored control after the modal accessibility tree is gone.
+        let restore = app.buttons["video-toggle-controls"]
+        XCTAssertTrue(wait { !done.exists && restore.exists && restore.label == "Show controls"
+            && restore.frame.width >= 44 && app.frame.contains(restore.frame) })
+        let center = restore.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.midX, dy: center.midY)).tap()
+        // The transport is removed from the view tree while expanded.
+        XCTAssertTrue(wait { play.exists && play.label == "Play" && app.frame.contains(play.frame) },
+                      "Paused playback must stay paused after showing controls at \(center)")
 
         XCTAssertTrue(wait { !english.exists })
         app.buttons["video-subtitle-list"].tap()
@@ -337,6 +492,22 @@ final class VideoPlayerUITests: XCTestCase {
         next.tap()
         XCTAssertTrue(wait { !dismiss.exists && !reveal.exists }, "The new line has no translation or lookup")
         XCTAssertTrue(wait { play.label == "Play" })
+        let unsaved = app.buttons["video-translate-unsaved"]
+        XCTAssertTrue(wait { unsaved.exists && unsaved.isHittable &&
+            subtitle.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "日")).firstMatch.exists })
+        unsaved.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["video-translate-line"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(english.exists, "A missing translation never shows the previous line’s answer")
+        done.tap()
+        XCTAssertTrue(wait { !done.exists && play.label == "Play" && unsaved.exists &&
+            unsaved.frame.width >= 44 && app.frame.contains(unsaved.frame) }, app.debugDescription)
+        // Verify a physical second tap rather than relying on a cached accessibility hit test.
+        let target = unsaved.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: target.midX, dy: target.midY)).tap()
+        XCTAssertTrue(app.buttons["video-translate-line"].waitForExistence(timeout: 5), app.debugDescription)
+        done.tap()
+        XCTAssertTrue(wait { !done.exists && play.label == "Play" })
 
         if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_FIXTURES"] {
             app.terminate()
@@ -461,6 +632,8 @@ final class VideoPlayerUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(wait { app.frame.width > app.frame.height && button.isHittable })
         let longLine = captions.element(boundBy: 1)
+        XCTAssertTrue(wait { longLine.frame.width >= app.buttons["video-tap-toggle"].frame.width - 74 },
+                      "Even on large iPads the long line uses all available width beside Translate")
         XCTAssertTrue(wait { button.frame.minX >= longLine.frame.maxX
             && app.frame.contains(button.frame) && button.frame.minY > captions.firstMatch.frame.minY })
         capture(app, "video-overlap-landscape")
@@ -504,7 +677,7 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.webViews["current-subtitle"].waitForExistence(timeout: 10), "Subtitles stay on screen: \(app.debugDescription)")
         capture(app, "video-landscape")
         let play = app.buttons["video-play-pause"]
-        if !play.isHittable {
+        if !play.exists || !play.isHittable {
             // A phone on its side gives the screen to the picture; one button brings the controls back.
             app.buttons["video-toggle-controls"].tap()
             let restored = app.buttons["video-play-pause"]

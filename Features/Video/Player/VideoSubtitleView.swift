@@ -34,7 +34,7 @@ nonisolated struct VideoCaptionLayout {
     init(width: CGFloat, boxes: [CGRect], translated: Bool) {
         let width = max(0, width)
         let reserve = translated ? Self.reserve : 0
-        viewportWidth = min(1100, max(0, width - reserve))
+        viewportWidth = max(0, width - reserve)
         let widest = min(viewportWidth, boxes.map(\.width).max() ?? viewportWidth)
         // Center the Japanese on the picture unless the button would run off-screen.
         captionOffset = min(0, (width - widest) / 2 - reserve)
@@ -79,9 +79,10 @@ struct TappableSubtitle: View {
     @State private var size = CGSize(width: 0, height: 70)
     @State private var frame: CGRect = .zero
     @State private var boxFrame: CGRect = .zero
-    private let horizontalMargin: CGFloat = 16, verticalMargin: CGFloat = 6
+    static let horizontalMargin: CGFloat = 12
+    private let verticalMargin: CGFloat = 4
     var body: some View {
-        let boxWidth = size.width > 0 ? size.width + 2 * horizontalMargin : nil
+        let boxWidth = size.width > 0 ? size.width + 2 * Self.horizontalMargin : nil
         SubtitleWebContent(text: text, fontSize: fontSize, showFurigana: showFurigana, readings: readings, tokens: tokens, scanLength: scanLength, isLookupActive: isLookupActive, isSelectedCue: isSelectedCue, size: $size, onBackgroundTap: onBackgroundTap) { selection in
             var positioned = selection
             positioned.rect = selection.rect.offsetBy(dx: frame.minX, dy: frame.minY)
@@ -151,7 +152,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         context.coordinator.load("""
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
         *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
-        #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:2.05;white-space:pre-wrap;text-wrap:balance;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - 32px);margin:0 auto;user-select:none;-webkit-user-select:none}
+        #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:\(showFurigana && content.contains("<rt>") ? 1.85 : 1.45);white-space:pre-wrap;-webkit-text-size-adjust:100%;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - \(2 * TappableSubtitle.horizontalMargin)px);margin:0 auto;user-select:none;-webkit-user-select:none}
         ruby{ruby-position:over}rt{font-size:0.45em;font-weight:400;color:#c5cad5;user-select:none}span{cursor:pointer}.selected{color:#efba6b;background:rgba(239,186,107,.16);border-radius:3px}
         </style></head><body><div id="subtitle">\(content)</div><script>
         const root=document.getElementById('subtitle');

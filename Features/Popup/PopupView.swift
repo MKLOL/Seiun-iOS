@@ -178,6 +178,7 @@ struct PopupLayout {
 
 struct PopupView: View {
     @Environment(UserConfig.self) private var userConfig
+    @Environment(\.videoMiningContext) private var videoMiningContext
     private var cardStyle: PopupCardStyle { userConfig.dictionaryCard }
     @Binding var isVisible: Bool
     let selectionData: SelectionData?
@@ -259,11 +260,12 @@ struct PopupView: View {
             return nil
         }
         
+        let videoDefault = videoMiningContext != nil && PopupCardGeometry.isExpandedCanvas(size: screenSize)
         var result = PopupLayout(
             selectionRect: selectionData.rect,
             screenSize: screenSize,
-            maxWidth: cardStyle.normalized.width ?? CGFloat(userConfig.popupWidth),
-            maxHeight: cardStyle.normalized.height ?? CGFloat(userConfig.popupHeight),
+            maxWidth: cardStyle.normalized.width ?? (videoDefault && userConfig.popupWidth == 240 ? 580 : CGFloat(userConfig.popupWidth)),
+            maxHeight: cardStyle.normalized.height ?? (videoDefault && userConfig.popupHeight == 170 ? 420 : CGFloat(userConfig.popupHeight)),
             isVertical: isVertical,
             isFullWidth: isFullWidth,
             topInset: topInset,
@@ -436,6 +438,9 @@ struct PopupView: View {
     }
 
     private func mineEntry(content: [String: String], sentence: String) async -> MinedCard {
+        let source = videoMiningContext
+        let video = await source?.prepare(includePicture: AnkiManager.shared.needsVideoPicture)
+        guard source == nil || video != nil else { return MinedCard() }
         var sasayakiAudioData: Data?, lacksSentence = false
         if AnkiManager.shared.needsSasayakiAudio, let sentenceAudio {
             sasayakiAudioData = await sentenceAudio()
@@ -444,15 +449,16 @@ struct PopupView: View {
             sasayakiAudioData = await player.cueSentenceAudio(cue, sentence: sentence)
             lacksSentence = sasayakiAudioData == nil
         }
-        guard !Task.isCancelled else { return MinedCard() }
+        guard !Task.isCancelled, source?.isCurrent != false else { return MinedCard() }
         
         var card = await AnkiManager.shared.addNote(
             content: content,
             context: MiningContext(
-                sentence: sentence,
+                sentence: video?.sentence ?? sentence,
                 documentTitle: documentTitle,
                 coverURL: coverURL,
-                sasayakiAudioData: sasayakiAudioData
+                sasayakiAudioData: sasayakiAudioData,
+                video: video
             )
         )
         if lacksSentence { card.lacksAudio = true }

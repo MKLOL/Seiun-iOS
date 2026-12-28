@@ -83,6 +83,13 @@ class AnkiManager {
         return active
     }
 
+    private func cardMappings(for noteType: String, context: MiningContext) -> [String: String] {
+        let templates = mappings(for: noteType)
+        guard let video = context.video,
+              let model = availableNoteTypes.first(where: { $0.name == noteType }) else { return templates }
+        return video.mappings(templates, model: model)
+    }
+
     private static let textBasic = ["Front": "{expression}", "Back": "{reading}<br>{glossary}"]
     private static let audioBasic = ["Front": "{expression}", "Back": "{reading}<br>{glossary}{audio}{sasayaki-audio}"]
     static let audioNote = AnkiNoteType(name: "Seiun Audio", fields: ["Word", "Reading", "Meaning", "Sentence", "Word Audio", "Sentence Audio"])
@@ -103,6 +110,8 @@ class AnkiManager {
     var needsSasayakiAudio: Bool {
         mappings(for: selectedNoteType).values.contains { $0.contains(Handlebars.sasayakiAudio.rawValue) }
     }
+
+    var needsVideoPicture: Bool { hasStandaloneField(.bookCover) }
 
     /// Handlebars for sounds as this app fills them in. Templates may already have Anki's own tag around them.
     private static func untaggedSounds(_ template: String) -> String {
@@ -489,14 +498,16 @@ class AnkiManager {
             }
         }
         
-        for (field, mapping) in mappings(for: noteType) {
+        for (field, mapping) in cardMappings(for: noteType, context: context) {
             let fieldContent = Self.untaggedSounds(mapping)
             var template = fieldContent.trimmingCharacters(in: .whitespacesAndNewlines)
-            if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue {
+            if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue,
+               !(context.video != nil && template == Handlebars.bookCover.rawValue) {
                 // Next to other text a sound's address would stay on the card as text.
                 template = fieldContent
                     .replacingOccurrences(of: Handlebars.audio.rawValue, with: "")
                     .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: "")
+                if context.video != nil { template = template.replacingOccurrences(of: Handlebars.bookCover.rawValue, with: "") }
             }
             var value = template.replacing(Self.handlebarRegex) { match in
                 return handlebarToValue(handlebar: String(match.0), context: context, content: content, singleGlossaries: singleGlossaries)
@@ -593,7 +604,7 @@ class AnkiManager {
         let options = duplicateOptions(deck: deck, allowDuplicate: allowDupes)
         let forceSync = ankiConnectConfig?.forceSync == true
         let tagList = tags.split(separator: " ").map(String.init)
-        let fieldsToExport = mappings(for: noteType)
+        let fieldsToExport = cardMappings(for: noteType, context: context)
         let needsAudio = self.needsAudio
         let needsSasayakiAudio = self.needsSasayakiAudio
         var wordSound: String?, sentenceSound: String?
@@ -615,7 +626,8 @@ class AnkiManager {
         var pictureFields: [String] = []
         
         for (field, fieldContent) in fieldsToExport {
-            if fieldContent == Handlebars.bookCover.rawValue {
+            if fieldContent == Handlebars.bookCover.rawValue ||
+                (context.video != nil && fieldContent.trimmingCharacters(in: .whitespacesAndNewlines) == Handlebars.bookCover.rawValue) {
                 pictureFields.append(field)
             } else {
                 let template = Self.untaggedSounds(fieldContent)
@@ -634,7 +646,13 @@ class AnkiManager {
             "options": options
         ]
         
-        if !pictureFields.isEmpty, let coverURL = context.coverURL,
+        if !pictureFields.isEmpty, let jpeg = context.video?.picture {
+            note["picture"] = [[
+                "data": jpeg.base64EncodedString(),
+                "filename": "seiun_frame_\(jpeg.sha1).jpg",
+                "fields": pictureFields
+            ]]
+        } else if !pictureFields.isEmpty, let coverURL = context.coverURL,
            let coverData = try? Data(contentsOf: coverURL) {
             note["picture"] = [[
                 "data": coverData.base64EncodedString(),
@@ -819,13 +837,22 @@ class AnkiManager {
             case .pitchCategories:
                 return content["pitchCategories"] ?? ""
             case .sentence:
+                if let video = context.video { return video.highlighted(content["matched"]) }
                 guard let matched = content["matched"] else { return context.sentence }
                 return context.sentence.replacingOccurrences(of: matched, with: "<b>\(matched)</b>")
+            case .sentenceFurigana:
+                return context.video?.readings ?? context.sentence
+            case .sentenceTranslation:
+                return context.video?.translation ?? ""
             case .documentTitle:
                 return context.documentTitle ?? ""
             case .popupSelectionText:
                 return content["popupSelectionText"] ?? ""
             case .bookCover:
+                if let video = context.video {
+                    guard !useAnkiConnect, let jpeg = video.picture else { return "" }
+                    return LocalFileServer.shared.serveMedia(jpeg, extension: "jpg", type: "image/jpeg")
+                }
                 guard let file = context.coverURL, let bytes = try? Data(contentsOf: file), !bytes.isEmpty else { return "" }
                 return LocalFileServer.shared.serveMedia(bytes, extension: file.pathExtension, type: mimeType(for: file.path))
             case .audio:

@@ -48,6 +48,18 @@ import VLCKit
 nonisolated struct SentenceAudioClip: Sendable {
     let range: CMTimeRange
 
+    /// Video lines need a short lead-in and tail to keep syllables at cue boundaries.
+    /// A mistimed subtitle must never silently become the first minute of a chapter.
+    init?(videoCue cue: SubtitleCue, delay: Double, duration: Double?) {
+        guard cue.start.isFinite, cue.end.isFinite, cue.end > cue.start, delay.isFinite else { return nil }
+        let start = max(0, cue.start + delay - 0.5)
+        let end = min(cue.end + delay + 0.5, duration ?? .infinity)
+        guard end > start, end - start <= 60, start < 36_000_000 else { return nil }
+        range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
+                            duration: CMTime(seconds: end - start, preferredTimescale: 48_000))
+        guard !range.isEmpty else { return nil }
+    }
+
     init?(start: Double, end: Double, duration: Double? = nil) {
         guard start.isFinite, end.isFinite, start < 36_000_000 else { return nil }
         let start = max(0, start)

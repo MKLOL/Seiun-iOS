@@ -86,14 +86,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
     func testTranslationButtonTracksWidestCueWithoutShrinkingShortLinesTwice() {
         let short = CGRect(x: 0, y: 0, width: 105, height: 66)
-        for width: CGFloat in [264, 320, 375, 720, 1200] {
+        for width: CGFloat in [264, 320, 375, 720, 1200, 1600] {
             let original = VideoCaptionLayout(width: width, boxes: [short], translated: false)
             XCTAssertEqual(original.captionOffset, 0)
-            XCTAssertEqual(original.viewportWidth, min(1100, width))
+            XCTAssertEqual(original.viewportWidth, width)
             let single = VideoCaptionLayout(width: width, boxes: [short], translated: true)
             XCTAssertEqual(single.captionOffset, 0)
             XCTAssertEqual(single.buttonOffset, short.width / 2 + 8 + 22)
-            let wrapped = CGRect(x: 0, y: 74, width: min(width - 52, 1100), height: 320)
+            let wrapped = CGRect(x: 0, y: 74, width: width - 52, height: 320)
             let pair = VideoCaptionLayout(width: width, boxes: [short, wrapped], translated: true)
             XCTAssertEqual(single.viewportWidth, pair.viewportWidth, "Measuring a cue must not reflow WebKit")
             XCTAssertEqual(pair.viewportWidth, wrapped.width)
@@ -2782,5 +2782,686 @@ nonisolated final class VideoTransferQueueTests: XCTestCase {
         queue.connect(library)
         XCTAssertTrue(queue.jobs.isEmpty)
         XCTAssertTrue(library.movies.isEmpty)
+    }
+}
+
+
+extension VideoPlaybackTests {
+    func testDriveDownloadCanGrowButEvictionAndContentChangesStopPlayback() {
+        typealias Signature = ExternalVideoAccess.Signature
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        let partial = Signature(size: 8_192, modified: time, allocated: 4_096)
+        let complete = Signature(size: 8_192, modified: time, allocated: 8_192)
+        let unknown = Signature(size: 8_192, modified: time, allocated: nil)
+        XCTAssertTrue(complete.allowsPlayback(after: complete))
+        XCTAssertTrue(complete.allowsPlayback(after: partial))
+        XCTAssertTrue(unknown.allowsPlayback(after: unknown))
+        XCTAssertFalse(partial.allowsPlayback(after: complete))
+        XCTAssertFalse(unknown.allowsPlayback(after: complete))
+        XCTAssertFalse(Signature(size: 4_096, modified: time, allocated: 8_192).allowsPlayback(after: complete))
+        XCTAssertFalse(Signature(size: 8_192, modified: time.addingTimeInterval(1), allocated: 8_192)
+            .allowsPlayback(after: complete))
+    }
+
+    func testDrivePresenterRechecksMetadataOnEveryChange() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        try Data(repeating: 37, count: 32_768).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let changes = DriveLossCounter()
+        let access = try ExternalVideoAccess(url: file, movieID: ContentHash.movie(at: file)) { done in
+            changes.record()
+            done()
+        }
+        defer { access.close() }
+        access.presentedItemDidChange()
+        XCTAssertEqual(changes.count, 0, "An attribute-only notification must leave playback alone")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                                              ofItemAtPath: file.path)
+        access.presentedItemDidChange()
+        XCTAssertGreaterThan(changes.count, 0, "A same-size rewrite must invalidate the read grant")
+    }
+}
+
+private nonisolated final class DriveLossCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var total = 0
+    var count: Int { lock.withLock { total } }
+    func record() { lock.withLock { total += 1 } }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testVideoStudyCountsOnlyActivePlaybackAndPausedStudy() throws {
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("VideoStudy.json")
+        let study = VideoStudy()
+        study.load(from: file)
+        let cue = SubtitleCue(start: 0, end: 1, text: "世界")
+        study.sample(playing: true, cues: [cue], time: 0, now: 100)
+        study.sample(playing: true, cues: [cue], time: 0.5, now: 100.5)
+        study.sample(playing: false, cues: [cue], time: 0.6, now: 101)
+        study.sample(playing: false, cues: [], time: 0.6, now: 141)
+        XCTAssertEqual(study.lifetime, VideoStudyCounts(watched: 1, studied: 16, cues: 1))
+        study.activity(lookup: true, now: 142)
+        study.activity(translation: true, now: 143)
+        study.sample(playing: false, cues: [], time: 0.6, now: 144)
+        XCTAssertEqual(study.lifetime.studied, 18)
+        study.sample(playing: true, cues: [cue], time: 0.6, now: 145)
+        XCTAssertEqual(study.lifetime.cues, 1, "Resuming a paused cue is not a replay")
+        study.sample(playing: true, cues: [cue], time: 1.2, now: 146)
+        XCTAssertEqual(study.lifetime.cues, 1, "Lingering text must not count")
+        study.resetPass()
+        study.sample(playing: true, cues: [cue], time: 0.1, now: 147)
+        study.finish(now: 148)
+        let expected = VideoStudyCounts(watched: 4, studied: 22, cues: 2, lookups: 1, translations: 1)
+        XCTAssertEqual(study.lifetime, expected)
+        let restored = VideoStudy()
+        restored.load(from: file)
+        XCTAssertNil(restored.warning)
+        XCTAssertEqual(restored.lifetime, expected)
+        XCTAssertEqual(restored.recent(days: 7), expected)
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(cue.text))
+    }
+
+    @MainActor func testVideoStudyBackgroundBoundariesAndOverlappingCues() {
+        let study = VideoStudy()
+        let a = SubtitleCue(start: 0, end: 3, text: "一")
+        let b = SubtitleCue(start: 1, end: 2, text: "二")
+        study.sample(playing: true, cues: [a], time: 0, now: 0)
+        study.sample(playing: true, cues: [a, b], time: 1, now: 1)
+        study.finish(reset: false, now: 1.5)
+        study.sample(playing: true, cues: [a, b], time: 1.5, now: 5000)
+        study.sample(playing: true, cues: [a, b], time: 2.2, now: 5001)
+        XCTAssertEqual(study.lifetime, VideoStudyCounts(watched: 2.5, studied: 2.5, cues: 2))
+        study.resetPass()
+        study.sample(playing: true, cues: [a], time: 0.1, now: 5001)
+        XCTAssertEqual(study.lifetime.cues, 3)
+    }
+
+    @MainActor func testVideoStudyPreservesDamagedFile() throws {
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("VideoStudy.json")
+        let original = Data("incomplete".utf8)
+        try original.write(to: file)
+        let study = VideoStudy()
+        study.load(from: file)
+        XCTAssertNotNil(study.warning)
+        study.activity(lookup: true)
+        study.finish()
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testImportedTranslationHistorySearchJumpAndFullExport() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
+        let translations = """
+        1
+        00:00:00,200 --> 00:00:02,800
+        I like cats.
+
+        2
+        00:00:03,400 --> 00:00:05,600
+        Off to school.
+        """
+        for episode in 1...2 {
+            let files = ["mp4", "ja.srt", "translated.srt"].map {
+                root.appendingPathComponent("Episode \(episode)." + $0)
+            }
+            try await VideoTestClip.write(to: files[0], seconds: 5 + episode, framesPerSecond: 6)
+            try Self.subtitles.write(to: files[1], atomically: true, encoding: .utf8)
+            try translations.write(to: files[2], atomically: true, encoding: .utf8)
+            await library.importURLs(files)
+            XCTAssertNil(library.error)
+        }
+        let movie = try XCTUnwrap(library.movies.first)
+        let single = try await VideoTranslationArchive.load(library: library, movieID: movie.id)
+        XCTAssertEqual(single.unavailable, 0)
+        XCTAssertEqual(single.rows.map(\.movieID), [movie.id, movie.id])
+        let english = try await single.matching(" SCHOOL  ")
+        XCTAssertEqual(english.map(\.start), [3.4])
+        let japanese = try await single.matching("学校")
+        XCTAssertEqual(japanese.map(\.id), english.map(\.id))
+        let all = try await VideoTranslationArchive.load(library: library, movieID: nil)
+        XCTAssertEqual(Set(all.rows.map(\.id)).count, 4)
+        let filtered = try await all.matching("猫")
+        XCTAssertEqual(filtered.count, 2)
+        let exported = try JSONDecoder().decode([VideoTranslationArchive.Row].self, from: all.json())
+        XCTAssertEqual(exported.map(\.id), all.rows.map(\.id))
+        XCTAssertEqual(exported.map(\.translation), ["I like cats.", "Off to school.", "I like cats.", "Off to school."])
+        let track = try XCTUnwrap(library.track(for: movie))
+        let partial = try await VideoTranslationArchive.entries(movie: movie, track: track,
+            translations: [track.cues[1].id: "Only the second line", "stale": "Ignore this"])
+        XCTAssertEqual(partial.map(\.cueID), [track.cues[1].id])
+        let template = Data(PretranslatedSRT.render(source: track).utf8)
+        let parsed = try PretranslatedSRT.parse(template, source: track, exported: true)
+        XCTAssertEqual(parsed.map { $0.cue.id }, track.cues.map(\.id))
+    }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testTranslationBrowserLimitsHistoryTo36AndKeepsActiveOverlaps() throws {
+        let srt = (0..<44).map { i in
+            String(format: "%d\n00:00:%02d,000 --> 00:00:%02d,000\n日本語%d\n", i + 1, i, i + 2, i)
+        }.joined(separator: "\n")
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "history.srt")
+        XCTAssertEqual(track.cues.count, 44)
+        let active = track.active(at: 40.5)
+        XCTAssertEqual(active.count, 2)
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "movie", track: track, visible: active,
+            translations: [active[0].id: "Earlier speaker"], pausedAt: 40.5))
+        XCTAssertEqual(page.opened.map(\.cue), active)
+        XCTAssertEqual(page.opened.first?.markdown, "Earlier speaker")
+        XCTAssertNil(page.opened.last?.markdown)
+        XCTAssertEqual(page.recent.map(\.cue), Array(track.cues[5...40]))
+        XCTAssertEqual(page.stepped(from: 35, by: 1), 35)
+        XCTAssertEqual(page.stepped(from: 35, by: -1), 34)
+        XCTAssertEqual(page.stepped(from: 0, by: -1), 0)
+        XCTAssertEqual(page.stepped(from: 0, by: 1), 1)
+        XCTAssertNil(VideoTranslationPage(movieID: "movie", track: track, visible: [], translations: [:], pausedAt: 0))
+    }
+
+    @MainActor func testTranslationCardUsesTabletWidthAndStaysInsidePhone() {
+        for screen in [CGSize(width: 744, height: 1040), CGSize(width: 1366, height: 960),
+                       CGSize(width: 390, height: 800), CGSize(width: 790, height: 315)] {
+            let card = VideoTranslationPage.cardSize(available: screen, style: .init())
+            XCTAssertGreaterThanOrEqual(card.width, screen.width * 0.92)
+            XCTAssertLessThanOrEqual(card.width, screen.width)
+            XCTAssertGreaterThanOrEqual(card.height, screen.height * 0.90)
+            XCTAssertLessThanOrEqual(card.height, screen.height)
+            let picture = PictureLayout.fit(frame: CGSize(width: 480, height: 960), crop: .full, zoom: 1, in: screen)
+            let caption = picture.subtitleBounds(in: screen, includeBottomMargin: true, minimumWidth: screen.width)
+            XCTAssertEqual(caption.width, screen.width, accuracy: 0.5)
+            XCTAssertEqual(caption.maxY, screen.height, accuracy: 0.5)
+        }
+        let custom = VideoTranslationPage.cardSize(available: CGSize(width: 1024, height: 768),
+                                                   style: .init(width: 800, height: 540))
+        XCTAssertEqual(custom, CGSize(width: 800, height: 540))
+    }
+}
+
+
+extension VideoPlaybackTests {
+    @MainActor func testVideoAnkiUsesReadingsTranslationAndLapisFieldsWithoutRewritingCustomTemplates() {
+        let video = VideoAnkiFields(sentence: "猫<&猫", tokens: [RubyToken(surface: "猫", reading: "ねこ", offset: 0)],
+                                    translation: "**Cat** & dog\n<script>bad()</script>", picture: nil)
+        XCTAssertEqual(video.highlighted("猫"), "<b>猫</b>&lt;&amp;<b>猫</b>")
+        XCTAssertTrue(video.readings.contains("<rt>ねこ</rt>"))
+        XCTAssertFalse(video.readings.contains("data-char"))
+        XCTAssertTrue(video.translation.contains("Cat"))
+        XCTAssertFalse(video.translation.contains("<script>"))
+        let original = AnkiNoteType(name: "Lapis", fields: ["Expression", "Sentence", "SentenceFurigana", "Glossary", "Picture"])
+        let expanded = AnkiNoteType(name: "Mining ig · Lapis", fields: original.fields + ["SentenceTranslation"])
+        let defaults = AnkiFieldMapper.automaticMappings(expanded.name, fields: expanded.fields)
+        let fields = video.mappings(defaults, model: expanded)
+        XCTAssertEqual(fields["SentenceFurigana"], "{sentence-furigana}")
+        XCTAssertEqual(fields["SentenceTranslation"], "{sentence-translation}")
+        XCTAssertEqual(fields["Picture"], "{book-cover}")
+        XCTAssertEqual(fields["Glossary"], "{glossary}")
+        XCTAssertNil(defaults["SentenceTranslation"])
+        XCTAssertTrue(video.mappings(defaults, model: original)["Glossary"]?.contains("{sentence-translation}") == true)
+        let untranslated = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: nil)
+        XCTAssertEqual(untranslated.mappings(defaults, model: original)["Glossary"], "{glossary}")
+        XCTAssertNil(untranslated.mappings(defaults, model: expanded)["SentenceTranslation"])
+        var custom = defaults
+        custom["SentenceFurigana"] = "{reading}"
+        custom["SentenceTranslation"] = ""
+        custom["Picture"] = nil
+        XCTAssertEqual(video.mappings(custom, model: expanded), custom)
+    }
+
+    @MainActor func testVideoAnkiCapturesOnlyThePausedCueAndDoesNotMovePlayer() async throws {
+        let (playback, movie, library) = try await playing(seconds: 9)
+        playback.pause()
+        try await Self.wait(12, "paused test clip") { playback.player.state == .paused && playback.hasVideo }
+        let file = library.root.appendingPathComponent("Test.srt")
+        try "1\n00:00:00,000 --> 00:00:08,900\n猫です。\n".write(to: file, atomically: true, encoding: .utf8)
+        try await library.attachSubtitle(file, to: movie.id)
+        playback.reloadSubtitles()
+        try await Self.wait(10, "selected cue loaded") { !playback.displayedCues.isEmpty }
+        let cue = try XCTUnwrap(playback.displayedCues.first)
+        let source = VideoMiningContext(cue: cue, playback: playback, translation: "A cat.")
+        let before = playback.time
+        let textOnly = await source.prepare(includePicture: false)
+        XCTAssertNil(textOnly?.picture)
+        let fields = await source.prepare(includePicture: true)
+        let picture = try XCTUnwrap(fields?.picture)
+        XCTAssertTrue(picture.starts(with: [0xff, 0xd8]))
+        let image = try XCTUnwrap(UIImage(data: picture)?.cgImage)
+        XCTAssertLessThanOrEqual(max(image.width, image.height), 1280)
+        XCTAssertEqual(fields?.sentence, cue.text)
+        XCTAssertTrue(fields?.translation.contains("A cat.") == true)
+        XCTAssertEqual(playback.time, before, accuracy: 0.1)
+        XCTAssertFalse(playback.intendsToPlay)
+        playback.play()
+        let obsolete = await source.prepare(includePicture: true)
+        XCTAssertNil(obsolete)
+    }
+
+    @MainActor func testVideoAnkiJPEGKeepsOnlyTheSelectedPicture() async throws {
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("frame.png")
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 160), format: format).image { context in
+            UIColor.orange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 160))
+        }
+        try XCTUnwrap(image.pngData()).write(to: file)
+        let jpeg = await VideoMiningContext.picture(at: file, crop: PictureCrop(x: 0.25, y: 0, width: 0.5, height: 1))
+        XCTAssertEqual(UIImage(data: try XCTUnwrap(jpeg))?.size, CGSize(width: 200, height: 160))
+        try Data("incomplete".utf8).write(to: file)
+        let incomplete = await VideoMiningContext.picture(at: file, crop: .full)
+        XCTAssertNil(incomplete)
+    }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testContinueWatchingUsesLatestUnfinishedAvailableEpisodeAndRespectsRewinds() {
+        let episodes = (1...4).map { (number: Int) in
+            LocalMovie(id: "\(number)", title: "Trip \(number)", bookmark: Data(), addedAt: .now,
+                       show: "Trip", episode: number)
+        }
+        var checkpoints: [String: (time: Double, date: Double)] = [:]
+        func resume(missing: Set<String> = []) -> (movie: LocalMovie, time: Double)? {
+            VideoLibraryView.resumeEpisode(in: episodes, missing: missing) { movie in
+                var state = MovieState(id: movie.id, title: movie.title)
+                state.duration = Versioned(90)
+                if let point = checkpoints[movie.id] {
+                    state.position = Versioned(point.time, date: Date(timeIntervalSince1970: point.date))
+                }
+                return state
+            }
+        }
+        XCTAssertNil(resume())
+        checkpoints = ["1": (50, 100), "2": (75, 200), "3": (89, 300), "4": (0, 400)]
+        XCTAssertEqual(resume()?.movie.id, "2")
+        XCTAssertEqual(resume(missing: ["2"])?.movie.id, "1")
+        XCTAssertNil(resume(missing: ["1", "2"]))
+        checkpoints["1"] = (3, 500)
+        XCTAssertEqual(resume()?.movie.id, "1")
+        XCTAssertEqual(resume()?.time, 3)
+        checkpoints = [:]
+        XCTAssertNil(resume(), "Switching to an account without progress must remove the shortcut")
+    }
+
+
+}
+
+
+extension VideoPlaybackTests {
+    @MainActor func testSavedVideoTranslationsRespectIdentityImportPriorityAndHistory() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("Library")
+        let library = VideoLibraryStore(directory: directory)
+        let video = root.appendingPathComponent("Episode.mp4")
+        let japanese = root.appendingPathComponent("Episode.ja.srt")
+        try await VideoTestClip.write(to: video, seconds: 6, framesPerSecond: 6)
+        try Self.subtitles.write(to: japanese, atomically: true, encoding: .utf8)
+        await library.importURLs([video, japanese])
+        let movie = try XCTUnwrap(library.movies.first)
+        let track = try XCTUnwrap(library.track(for: movie))
+        let first = track.cues[0], second = track.cues[1]
+        func saved(_ text: String, _ date: Double, cue: SubtitleCue, movieID: String? = nil,
+                   hash: String? = nil, model: String = "saved-model", prompt: String = "explain") -> TranslationEntry {
+            TranslationEntry(movieID: movieID ?? movie.id, subtitleHash: hash ?? track.fingerprint, cue: cue,
+                             translation: text, model: model, prompt: prompt, createdAt: Date(timeIntervalSince1970: date))
+        }
+        let a = saved("First variant", 10, cue: first)
+        let b = saved("Second variant", 10, cue: first, prompt: "short")
+        let expected = a.id > b.id ? a : b
+        let old = saved("Older model", 1, cue: first, model: "old-model")
+        let previousRevision = library.translationRevision
+        try library.save(contentsOf: [
+            b, a, old, saved("Another movie", 20, cue: first, movieID: "other"),
+            saved("Different subtitles", 21, cue: first, hash: "other-track"),
+            saved("Orphan", 22, cue: SubtitleCue(start: 1, end: 2, text: "別")),
+            saved("   ", 23, cue: first, prompt: "blank"),
+            saved("Cached second", 24, cue: second),
+            saved("Imported second", 1, cue: second, model: PretranslatedSRT.model, prompt: PretranslatedSRT.prompt)
+        ])
+        XCTAssertGreaterThan(library.translationRevision, previousRevision)
+        let restored = VideoLibraryStore(directory: directory)
+        let imported = try await restored.translatedLines(for: movie, track: track)
+        XCTAssertEqual(imported, [second.id: "Imported second"])
+        let shown = try await restored.displayTranslations(for: movie, track: track)
+        XCTAssertEqual(shown, [first.id: expected.translation, second.id: "Imported second"])
+        // A cached model result must not block a non-replacing SRT import.
+        let sidecar = root.appendingPathComponent("Episode.translated.srt")
+        try "1\n00:00:00,200 --> 00:00:02,800\nImported first".write(to: sidecar, atomically: true, encoding: .utf8)
+        try await restored.importTranslations(sidecar, for: movie, replacing: false)
+        let after = try await restored.displayTranslations(for: movie, track: track)
+        XCTAssertEqual(after, [first.id: "Imported first", second.id: "Imported second"])
+        let history = try await VideoTranslationArchive.load(library: restored, movieID: nil)
+        XCTAssertEqual(history.rows.count, 6)
+        XCTAssertEqual(Set(history.rows.map(\.id)).count, 6)
+        XCTAssertEqual(history.rows.first?.translation, "Imported first")
+        XCTAssertEqual(history.rows.dropFirst().first?.savedID, expected.id)
+        let match = try await history.matching("old-model")
+        XCTAssertEqual(match.map(\.translation), ["Older model"])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let exported = try decoder.decode([VideoTranslationArchive.Row].self, from: history.json())
+        XCTAssertEqual(exported.map(\.id), history.rows.map(\.id))
+        XCTAssertEqual(exported.first { $0.savedID == old.id }?.createdAt, old.createdAt)
+    }
+}
+
+
+extension VideoPlaybackTests {
+    @MainActor func testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo() async throws {
+        let (playback, _, library) = try await playing(seconds: 9)
+        defer { withExtendedLifetime(library) {} }
+        XCTAssertNil(playback.track)
+        let source = VideoFrameSource(playback)
+        XCTAssertFalse(source.current(playback))
+        playback.pauseForStudy()
+        try await Self.wait(12, "paused frame for OCR") { playback.player.state == .paused && playback.hasVideo }
+        let time = playback.time
+        let captured = await source.capture(playback)
+        let bytes = try XCTUnwrap(captured)
+        XCTAssertTrue(bytes.starts(with: [0xff, 0xd8]))
+        XCTAssertNotNil(UIImage(data: bytes))
+        XCTAssertEqual(playback.time, time, accuracy: 0.1)
+        XCTAssertFalse(playback.intendsToPlay)
+        playback.close()
+        XCTAssertFalse(source.current(playback))
+        let stale = await source.capture(playback)
+        XCTAssertNil(stale)
+    }
+
+    func testVideoFrameSelectionClampsReverseDragsAndIgnoresAccidentalTaps() {
+        let size = CGSize(width: 400, height: 200)
+        let area = VideoFrameOCR.selection(from: CGPoint(x: 310, y: 150), to: CGPoint(x: 110, y: 50), in: size)
+        XCTAssertEqual(area, CGRect(x: 0.275, y: 0.25, width: 0.5, height: 0.5))
+        XCTAssertEqual(VideoFrameOCR.selection(from: .zero, to: CGPoint(x: 500, y: 230), in: size), VideoFrameOCR.full)
+        XCTAssertNil(VideoFrameOCR.selection(from: .zero, to: CGPoint(x: 8, y: 100), in: size))
+        XCTAssertNil(VideoFrameOCR.selection(from: .zero, to: CGPoint(x: 50, y: 100), in: .zero))
+    }
+
+    @MainActor func testVideoFrameRecognitionUsesOnlyTheSelectedPixelsAndKeepsLineBreaks() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 200), format: format).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+        }
+        let bytes = try XCTUnwrap(image.jpegData(compressionQuality: 0.9))
+        let output = try await VideoFrameOCR.read(bytes, area: CGRect(x: 0.25, y: 0, width: 0.5, height: 0.25)) { crop, mode in
+            XCTAssertEqual(crop.width, 200)
+            XCTAssertEqual(crop.height, 50)
+            XCTAssertEqual(mode, .accurate)
+            return ["  日本語 ", " ", "二行目\n"].map { MangaOCR.Line(text: $0, bounds: .zero) }
+        }
+        XCTAssertEqual(output, "日本語\n二行目")
+        let none = try await VideoFrameOCR.read(bytes, area: .zero) { _, _ in
+            XCTFail("An empty selection must never expand to the whole image.")
+            return []
+        }
+        XCTAssertTrue(none.isEmpty)
+    }
+}
+
+
+extension VideoPlaybackTests {
+    @MainActor func testLocalSubtitleTranslationUsesCueIDsAndRejectsMixedBatches() async throws {
+        typealias Local = VideoLocalTranslation
+        let srt = Self.subtitles + "\n\n3\n00:00:06,000 --> 00:00:07,000\n♪ …"
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "Lines.srt")
+        let inputs = try await Local.inputs(for: track, cueID: nil, existing: [:])
+        XCTAssertEqual(inputs.map(\.cue.id), Array(track.cues.prefix(2)).map(\.id))
+        let first = try XCTUnwrap(inputs.first), second = try XCTUnwrap(inputs.last)
+        XCTAssertTrue(second.text.contains("学校"))
+        XCTAssertFalse(second.text.contains("がっこう"))
+        let missing = try await Local.inputs(for: track, cueID: nil, existing: [first.cue.id: "Saved"])
+        XCTAssertEqual(missing.map(\.cue.id), [second.cue.id])
+        let a = Local.Reply(id: first.cue.id, text: " Cats ")
+        let b = Local.Reply(id: second.cue.id, text: "School")
+        let entries = try Local.entries([b, a], for: inputs, movieID: "movie", fingerprint: track.fingerprint)
+        XCTAssertEqual(entries.map(\.cueID), inputs.map(\.cue.id))
+        XCTAssertEqual(entries.map(\.translation), ["Cats", "School"])
+        XCTAssertTrue(entries.allSatisfy { $0.model == Local.model && $0.subtitleHash == track.fingerprint })
+        for replies in [[a], [a, a], [a, Local.Reply(id: "old", text: "No")],
+                        [a, Local.Reply(id: nil, text: "No")], [a, Local.Reply(id: b.id, text: "  ")]] {
+            XCTAssertThrowsError(try Local.entries(replies, for: inputs, movieID: "movie", fingerprint: track.fingerprint))
+        }
+    }
+
+    @MainActor func testLocalSubtitleTranslationCancelsResumesAndProtectsImportedLines() async throws {
+        typealias Local = VideoLocalTranslation
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
+        let video = root.appendingPathComponent("Episode.mp4")
+        let japanese = root.appendingPathComponent("Episode.ja.srt")
+        try await VideoTestClip.write(to: video, seconds: 22, framesPerSecond: 3)
+        let srt = (1...20).map { i in
+            String(format: "%d\n00:00:%02d,000 --> 00:00:%02d,900\n猫%d\n", i, i, i, i)
+        }.joined(separator: "\n")
+        try srt.write(to: japanese, atomically: true, encoding: .utf8)
+        await library.importURLs([video, japanese])
+        let movie = try XCTUnwrap(library.movies.first)
+        let track = try XCTUnwrap(library.track(for: movie))
+        let first = try XCTUnwrap(track.cues.first)
+        let last = try XCTUnwrap(track.cues.last)
+        let sidecar = root.appendingPathComponent("Episode.translated.srt")
+        try "1\n00:00:01,000 --> 00:00:01,900\nImported".write(to: sidecar, atomically: true, encoding: .utf8)
+        let single = try await Local.run(library: library, movie: movie, track: track, cueID: first.id) { batch in
+            XCTAssertEqual(batch.map(\.cue.id), [first.id])
+            try await library.importTranslations(sidecar, for: movie)
+            return [Local.Reply(id: first.id, text: "Too late")]
+        }
+        XCTAssertEqual(single.selected, "Imported")
+        XCTAssertEqual(single.saved, 0)
+        XCTAssertTrue(library.translations.isEmpty)
+        let selected = try await Local.run(library: library, movie: movie, track: track, cueID: last.id) { batch in
+            XCTAssertEqual(batch.map(\.cue.id), [last.id])
+            return [Local.Reply(id: last.id, text: "Last")]
+        }
+        XCTAssertEqual(selected.selected, "Last")
+        XCTAssertEqual(selected.saved, 1)
+        var active = true
+        var batches = 0
+        do {
+            _ = try await Local.run(library: library, movie: movie, track: track, cueID: nil, active: { active }) { batch in
+                batches += 1
+                XCTAssertFalse(batch.contains { $0.cue.id == first.id || $0.cue.id == last.id })
+                if batches == 2 { active = false }
+                return batch.reversed().map { Local.Reply(id: $0.cue.id, text: "First pass") }
+            }
+            XCTFail("A cancelled selection must not save its late response")
+        } catch is CancellationError {}
+        XCTAssertTrue(library.translations.isEmpty)
+        XCTAssertTrue(library.dirtyTranslations.isEmpty)
+        let partial = try await library.localTranslations(for: movie, track: track)
+        let saved = partial.count
+        XCTAssertGreaterThan(saved, 1)
+        XCTAssertLessThan(saved, track.cues.count - 1)
+        let resumed = try await Local.run(library: library, movie: movie, track: track, cueID: nil) { batch in
+            batch.map { Local.Reply(id: $0.cue.id, text: "Resumed") }
+        }
+        XCTAssertEqual(resumed.saved, track.cues.count - saved - 1)
+        let reopened = VideoLibraryStore(directory: library.root)
+        XCTAssertTrue(reopened.translations.isEmpty)
+        XCTAssertTrue(reopened.dirtyTranslations.isEmpty)
+        let local = try await reopened.localTranslations(for: movie, track: track)
+        XCTAssertEqual(local.count, track.cues.count - 1)
+        XCTAssertNil(local[first.id])
+        XCTAssertEqual(local[last.id]?.translation, "Last")
+        let files = try FileManager.default.contentsOfDirectory(atPath: library.root.appendingPathComponent("LocalSubtitleTranslations").path)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".json") }.count, 1)
+        let imported = try await reopened.translatedLines(for: movie, track: track)
+        XCTAssertEqual(imported, [first.id: "Imported"])
+        let history = try await VideoTranslationArchive.load(library: reopened, movieID: movie.id)
+        XCTAssertEqual(history.rows.count, track.cues.count)
+        XCTAssertEqual(history.rows.filter { $0.model == Local.model }.count, local.count)
+        XCTAssertEqual(history.rows.last?.savedID, local[last.id]?.id)
+        let visible = try await reopened.displayTranslations(for: movie, track: track)
+        XCTAssertEqual(visible.count, track.cues.count)
+        XCTAssertEqual(visible[first.id], "Imported")
+        XCTAssertEqual(visible[last.id], "Last")
+        let again = try await Local.run(library: library, movie: movie, track: track, cueID: nil) { _ in
+            XCTFail("A complete track must never request a model")
+            return []
+        }
+        XCTAssertEqual(again.saved, 0)
+        try Self.subtitles.write(to: japanese, atomically: true, encoding: .utf8)
+        try await library.attachSubtitle(japanese, to: movie.id)
+        let replacement = try XCTUnwrap(library.track(for: movie))
+        let before = try await library.localTranslations(for: movie, track: replacement)
+        XCTAssertTrue(before.isEmpty)
+        do {
+            _ = try await Local.run(library: library, movie: movie, track: replacement, cueID: nil) { batch in
+                try srt.write(to: japanese, atomically: true, encoding: .utf8)
+                try await library.attachSubtitle(japanese, to: movie.id)
+                return batch.map { Local.Reply(id: $0.cue.id, text: "Stale") }
+            }
+            XCTFail("A new track must invalidate the old batch")
+        } catch Local.Failure.changed {}
+        let after = try await library.localTranslations(for: movie, track: replacement)
+        XCTAssertEqual(after, before)
+        XCTAssertTrue(library.translations.isEmpty)
+        XCTAssertTrue(library.dirtyTranslations.isEmpty)
+    }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testVideoStreakCreditsPlaybackEndingExactlyAtMidnightToYesterday() {
+        let midnight = Calendar.current.startOfDay(for: .now)
+        var date = midnight.addingTimeInterval(-60)
+        let study = VideoStudy(wallClock: { date })
+        study.setGoalMinutes(1)
+        for tick in 0..<60 {
+            study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick))
+            date.addTimeInterval(1)
+        }
+        study.finish(now: 60)
+        XCTAssertEqual(study.streak().current, 1)
+        XCTAssertEqual(study.streak().todaySeconds, 0)
+        XCTAssertEqual(study.recent(days: 1, now: midnight).watched, 0)
+        XCTAssertEqual(study.recent(days: 2, now: midnight).watched, 60)
+    }
+
+    @MainActor func testVideoStreakAdoptsLegacyCountsAndChangesOnlyTodaysGoal() throws {
+        struct Legacy: Encodable {
+            let lifetime: VideoStudyCounts
+            let days: [Date: VideoStudyCounts]
+        }
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("VideoStudy.json")
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
+        let before = try XCTUnwrap(calendar.date(byAdding: .day, value: -2, to: today))
+        var now = today.addingTimeInterval(3600)
+        let counts = VideoStudyCounts(watched: 600, studied: 1200, lookups: 20)
+        let original = Legacy(lifetime: VideoStudyCounts(watched: 1800, studied: 3600, lookups: 60),
+                              days: [before: counts, yesterday: counts, today: counts])
+        try JSONEncoder().encode(original).write(to: file)
+        let study = VideoStudy(wallClock: { now })
+        study.load(from: file)
+        XCTAssertNil(study.warning)
+        XCTAssertEqual(study.goalMinutes, 10)
+        XCTAssertEqual(study.streak().current, 3)
+        study.setGoalMinutes(15)
+        XCTAssertEqual(study.streak().todaySeconds, 600, "Paused study must never count as listening")
+        XCTAssertEqual(study.streak().todayGoal, 900)
+        XCTAssertEqual(study.streak().current, 2, "There is still time to meet today's higher goal")
+        XCTAssertEqual(study.streak().longest, 2)
+        study.finish()
+        now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now))
+        let reopened = VideoStudy(wallClock: { now })
+        reopened.load(from: file)
+        XCTAssertNil(reopened.warning)
+        XCTAssertEqual(reopened.goalMinutes, 15)
+        XCTAssertEqual(reopened.lifetime, original.lifetime)
+        XCTAssertEqual(reopened.recent(days: 3, now: today), original.lifetime)
+        reopened.setGoalMinutes(0)
+        XCTAssertEqual(reopened.goalMinutes, 1)
+        XCTAssertEqual(reopened.streak().todayGoal, 60)
+        XCTAssertEqual(reopened.streak().current, 0, "Lowering the goal must not restore yesterday")
+        XCTAssertEqual(reopened.streak().longest, 2)
+        XCTAssertEqual(reopened.streak().qualifyingDays, 2)
+        reopened.setGoalMinutes(601)
+        XCTAssertEqual(reopened.goalMinutes, 600)
+        reopened.finish()
+    }
+
+    @MainActor func testVideoStreakSurvivesMonthlyRolloverReloadAndAMissedDay() throws {
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("VideoStudy.json")
+        let calendar = Calendar.current
+        var now = calendar.startOfDay(for: .now).addingTimeInterval(12 * 3600)
+        let study = VideoStudy(wallClock: { now })
+        study.load(from: file)
+        study.setGoalMinutes(1)
+        for index in 1...40 {
+            if index > 1 { now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now)) }
+            for tick in 0..<60 { study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick)) }
+            study.finish(now: 60)
+            XCTAssertEqual(study.streak().current, index)
+        }
+        XCTAssertEqual(study.recent(days: 30, now: now).watched, 1800)
+        XCTAssertEqual(study.lifetime.watched, 2400)
+        let reopened = VideoStudy(wallClock: { now })
+        reopened.load(from: file)
+        XCTAssertNil(reopened.warning)
+        XCTAssertEqual(reopened.streak().current, 40)
+        XCTAssertEqual(reopened.streak().qualifyingDays, 40)
+        now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now))
+        XCTAssertEqual(reopened.streak().current, 40)
+        XCTAssertEqual(reopened.streak().todaySeconds, 0)
+        now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now))
+        XCTAssertEqual(reopened.streak().current, 0)
+        XCTAssertEqual(reopened.streak().longest, 40)
+    }
+}
+
+extension VideoPlaybackTests {
+    func testVideoSentencePaddingClampsToTheMovieAndRejectsOversizedClips() throws {
+        let cue = SubtitleCue(start: 1, end: 2.5, text: "駅")
+        let clip = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: 0.2, duration: 90))
+        XCTAssertEqual(clip.range.start.seconds, 0.7, accuracy: 0.001)
+        XCTAssertEqual(clip.range.end.seconds, 3.2, accuracy: 0.001)
+        let short = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: -0.8, duration: 1.9))
+        XCTAssertEqual(short.range.start.seconds, 0, accuracy: 0.001)
+        XCTAssertEqual(short.range.end.seconds, 1.9, accuracy: 0.001)
+        XCTAssertNil(SentenceAudioClip(videoCue: cue, delay: .nan, duration: nil))
+        XCTAssertNil(SentenceAudioClip(videoCue: SubtitleCue(start: 1, end: 80, text: "駅"), delay: 0, duration: nil))
+    }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testModalCommandsRouteReturnAndKeypadEnterButNeverTransportSeek() throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let view = VideoPlayerKeyCommands.KeyView()
+        var steps: [Int] = [], plays = 0, closes = 0
+        view.enabled = true
+        view.translationPlay = { plays += 1 }
+        view.translationClose = { closes += 1 }
+        view.seek = { steps.append($0) }
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+        let commands = try XCTUnwrap(view.keyCommands)
+        XCTAssertFalse(commands.contains { [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"].contains($0.input ?? "") })
+        for key in [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\u{3}", "x", UIKeyCommand.inputEscape] {
+            let command = try XCTUnwrap(commands.first { $0.input == key })
+            XCTAssertTrue(command.wantsPriorityOverSystemBehavior)
+            let action = try XCTUnwrap(command.action)
+            XCTAssertTrue(UIApplication.shared.sendAction(action, to: view, from: command, for: nil))
+        }
+        XCTAssertEqual(plays, 2)
+        XCTAssertEqual(closes, 2)
+        XCTAssertEqual(steps, [-1, 1])
+        view.enabled = false
+        XCTAssertNil(view.keyCommands)
     }
 }

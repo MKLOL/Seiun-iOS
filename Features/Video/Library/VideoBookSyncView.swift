@@ -52,6 +52,8 @@ struct VideoBookSyncView: View {
     @State private var candidate: LocalMovie?
     @State private var path: [String] = []
     @State private var selected: [String: String] = [:]
+    @State private var syncingPositions = false
+    @State private var positionStatus: String?
     private var settings: HttpSyncSettingsStore { .shared }
     private var sync: VideoTransfers { library.videoTransfers }
     private var groups: [VideoShowGroup<BookSyncVideo>] { VideoShowGroup.group(sync.remote) }
@@ -67,6 +69,24 @@ struct VideoBookSyncView: View {
                         Text("Connect your Book Sync account to transfer a video, its Japanese subtitles and its translated SRT together.")
                     }
                 } else {
+                    if let config = library.progressSync.config,
+                       !library.movies.isEmpty || library.progressJournal.pending[config.account]?.isEmpty == false {
+                        Section {
+                            Button("Sync playback positions now", systemImage: "arrow.triangle.2.circlepath") {
+                                syncPositions()
+                            }
+                            .accessibilityIdentifier("video-sync-positions")
+                            .disabled(syncingPositions || library.writesBlocked)
+                        } footer: {
+                            if library.writesBlocked {
+                                Text("Playback positions can’t sync while the video library is read-only.")
+                            } else if syncingPositions {
+                                ProgressView("Syncing playback positions…")
+                            } else if let positionStatus {
+                                Text(positionStatus).accessibilityIdentifier("video-sync-positions-status")
+                            }
+                        }
+                    }
                     if sync.refreshing && !sync.loaded { ProgressView("Checking Book Sync…") }
                     if let error = sync.listingError {
                         Section {
@@ -101,11 +121,32 @@ struct VideoBookSyncView: View {
             }
         }
         .task(id: settings.currentConfig().generation) {
+            syncingPositions = false
+            positionStatus = nil
             candidate = nil
             selected = [:]
             path = []
             sync.connect(library)
             if settings.isConfigured { await sync.refresh(library) }
+        }
+    }
+
+    private func syncPositions() {
+        guard !syncingPositions, !library.writesBlocked, let config = library.progressSync.config else { return }
+        syncingPositions = true
+        positionStatus = nil
+        Task {
+            let errors = await library.progressSync.reconcile(library, config: config)
+            // A reconnect resets the controls. Never publish the previous account’s result.
+            guard config == library.progressSync.config else { return }
+            syncingPositions = false
+            if let error = errors.first {
+                positionStatus = error
+            } else if library.progressJournal.pending[config.account]?.isEmpty == false {
+                positionStatus = "Some playback positions are still waiting to sync."
+            } else {
+                positionStatus = "Playback positions synced at \(Date.now.formatted(date: .omitted, time: .shortened))."
+            }
         }
     }
 

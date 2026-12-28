@@ -16,6 +16,11 @@ private enum VideoPlayerOptions: String, Identifiable {
     var id: String { rawValue }
 }
 
+private enum VideoStudySheet: String, Identifiable {
+    case history, statistics, prepare, frame
+    var id: String { rawValue }
+}
+
 /// The dictionary, translation and subtitle list share the same resume behavior.
 @MainActor struct VideoPopupResume {
     private let session: UUID
@@ -53,12 +58,15 @@ struct VideoPlayerView: View {
     @State private var lookupTask: Task<Void, Never>?
     /// The cue whose word is being looked up. Set at the tap, before the dictionary answers.
     @State private var selectedCueID: String?
+    @State private var lookupID = UUID()
     @State private var popupResume: VideoPopupResume?
     @State private var importingSubtitle = false
     @State private var pendingSubtitleImport = false
     @State private var showingOptions: VideoPlayerOptions?
     @State private var showingTranscript = false
+    @State private var studySheet: VideoStudySheet?
     @State private var translatedLines: [String: String] = [:]
+    @State private var loadedTranslationTrack: String?
     @State private var translationError: String?
     @State private var translationPage: VideoTranslationPage?
     @State private var controlsVisible = true
@@ -88,11 +96,48 @@ struct VideoPlayerView: View {
             .onChange(of: library.movies.first(where: { $0.id == movie.id })?.subtitleFile) { _, _ in
                 if playback.movie?.id == movie.id { playback.reloadSubtitles() }
             }
-            .task(id: VideoTranslationKey(track: playback.track?.fingerprint, revision: library.translationRevision)) {
+            .task(id: VideoTranslationKey(track: playback.track?.fingerprint,
+                                          revision: studySheet == .prepare ? -1 : library.translationRevision)) {
+                guard studySheet != .prepare else { return }
                 await loadTranslations()
             }
-            .sheet(item: $translationPage, onDismiss: resumeFromPopup) { page in
-                VideoTranslationSheet(page: page)
+            .background {
+                VideoStudyInputMonitor { playback.noteVideoStudyActivity() }.frame(width: 0, height: 0)
+            }
+            .sheet(item: $studySheet, onDismiss: resumeFromPopup) { sheet in
+                switch sheet {
+                case .history:
+                    VideoTranslationHistory(library: library, movie: movie) { start in
+                        playback.seek(start + playback.delay + 0.02)
+                    }
+                case .statistics: VideoStudyView(playback: playback)
+                case .frame: VideoFrameTranslation(playback: playback)
+                case .prepare:
+                    if let track = playback.track {
+                        VideoPrepareTranslations(library: library, movie: movie, track: track)
+                    } else {
+                        ContentUnavailableView("No subtitles", systemImage: "captions.bubble")
+                    }
+                }
+            }
+            // The modal backdrop consumes taps. Keep UIKit's underlying video and web
+            // views attached and interactive across dismissal, including full screen.
+            .accessibilityHidden(translationPage != nil)
+            .overlay {
+                if let page = translationPage {
+                    VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
+                        close: { finishTranslation(page) },
+                        play: { finishTranslation(page, replay: $0) })
+                        .id(page.id)
+                        .transaction { $0.disablesAnimations = true }
+                        .transition(.identity)
+                }
+            }
+            .onChange(of: playback.track?.fingerprint) { _, track in
+                if let page = translationPage, page.fingerprint != track {
+                    popupResume = nil
+                    translationPage = nil
+                }
             }
     }
 
@@ -105,10 +150,10 @@ struct VideoPlayerView: View {
                 // the visible picture horizontally and never participate in its sizing.
                 let layout = PictureLayout.fit(frame: playback.videoSize, crop: playback.crop, zoom: playback.zoom, in: geometry.size)
                 let fitted = layout.visible.size
-                // Allow room for a line of Japanese, furigana and padding even on portrait footage.
-                let translated = currentTranslations
+                // Use the whole lower letterbox, including the side margins of narrow footage.
+                let canBrowse = !playback.displayedCues.isEmpty && loadedTranslationTrack == playback.track?.fingerprint
                 let subtitleBounds = layout.subtitleBounds(in: geometry.size, includeBottomMargin: true,
-                    minimumWidth: 400 + (translated.isEmpty ? 0 : VideoCaptionLayout.reserve))
+                    minimumWidth: geometry.size.width)
                 let inset = min(playback.subtitleInset, max(0, subtitleBounds.height - 160))
                 ZStack(alignment: .topTrailing) {
                     Color.black
@@ -148,12 +193,16 @@ struct VideoPlayerView: View {
                         // Subtitles can use the lower letterbox without resizing the video.
                         .overlay(alignment: .bottom) {
                             captionViewport(bounds: subtitleBounds, inset: inset, halfWidth: geometry.size.width / 2,
-                                            translations: translated)
+                                            canBrowse: canBrowse)
                                 .padding(.bottom, inset)
                         }
                         .position(x: subtitleBounds.midX, y: subtitleBounds.midY)
                     if playback.isOpening { ProgressView("Opening video…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    expandButton.padding(12)
+                    // In full screen the top-right corner belongs to Control Center.
+                    // Keep the return target below that gesture area on iPad.
+                    expandButton
+                        .padding(.top, !controlsVisible && sizeClass == .regular ? 40 : 12)
+                        .padding(.trailing, 12)
                     if let notice = playback.pictureNotice {
                         autoCropNotice(notice)
                             .padding(.top, 12)
@@ -162,7 +211,7 @@ struct VideoPlayerView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
                 }
-                .overlay(alignment: .bottomLeading) {
+                .overlay(alignment: .topLeading) {
                     if playbackStateVisible {
                         // This shows the current state, rather than the transport button's action.
                         // Briefly confirm each change, including while expanded; let taps pass through.
@@ -181,14 +230,12 @@ struct VideoPlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black).clipped()
-            // Keep hardware-keyboard shortcuts registered while the picture is expanded.
-            transport.opacity(controlsVisible ? 1 : 0)
-                .frame(height: controlsVisible ? nil : 0).clipped()
-                .allowsHitTesting(controlsVisible).accessibilityHidden(!controlsVisible)
+            if controlsVisible { transport }
         }
         // Everything around the picture, including the safe areas, is black: on OLED a lit grey
         // strip under the video costs power and shows as a bar.
         .background(Color.black).preferredColorScheme(.dark)
+        .background { playerKeys }
         // A lookup shifts first responder from keyboard shortcuts to the card. Keep
         // the video viewport fixed when the iPad shortcut bar appears or disappears.
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -246,6 +293,7 @@ struct VideoPlayerView: View {
                         bottomInset: captionFrame.isEmpty ? 0 : max(0, geometry.size.height - captionFrame.minY),
                         onTextSelected: { await lookup.show($0, config: config) },
                         onDismiss: closeDictionary, onCloseChildren: lookup.closeChildren)
+                        .environment(\.videoMiningContext, selectedMiningContext)
                 }
                 .onChange(of: geometry.size) { oldSize, newSize in
                     if oldSize != .zero && oldSize != newSize && lookupActive {
@@ -254,7 +302,8 @@ struct VideoPlayerView: View {
                 }
             }
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            playback.setVideoStudyActive(phase == .active)
             // iOS can discard the video renderer while the app is away: stop the decoder before
             // suspension and come back paused on the same frame.
             if phase == .active { playback.restoreAfterBackground() }
@@ -281,49 +330,74 @@ struct VideoPlayerView: View {
 
     private var keyboardControlsEnabled: Bool {
         !BugReportPresenter.shared.presented && playback.error == nil && showingOptions == nil &&
-            !showingTranscript && !importingSubtitle && translationPage == nil
+            !showingTranscript && studySheet == nil && !importingSubtitle && translationPage == nil
     }
 
     // MARK: Translations
 
     private func loadTranslations() async {
+        loadedTranslationTrack = nil
         translatedLines = [:]
         translationError = nil
         guard let track = playback.track, playback.movie?.id == movie.id else { return }
         do {
-            let lines = try await library.translatedLines(for: movie, track: track)
+            let lines = try await library.displayTranslations(for: movie, track: track)
             guard !Task.isCancelled, playback.track?.fingerprint == track.fingerprint else { return }
             translatedLines = lines
+            loadedTranslationTrack = track.fingerprint
         } catch {
             if !Task.isCancelled { translationError = error.localizedDescription }
         }
     }
 
-    private var currentTranslations: [VideoTranslationPage.Line] {
-        playback.displayedCues.compactMap { cue in
-            guard let markdown = translatedLines[cue.id] else { return nil }
-            return .init(cue: cue, markdown: markdown)
+    private func openTranslation() {
+        // Snapshot before pausing. The decoder may finish a frame on the cue boundary.
+        guard keyboardControlsEnabled, playback.movie?.id == movie.id, let track = playback.track,
+              track.fingerprint == loadedTranslationTrack else { return }
+        let active = playback.displayedCues
+        let visible = active.isEmpty ? track.active(at: playback.time, delay: playback.delay, keepLast: true) : active
+        guard let page = VideoTranslationPage(movieID: movie.id, track: track, visible: visible,
+                                              translations: translatedLines, pausedAt: playback.time) else { return }
+        pauseForPanel()
+        translationPage = page
+        if page.opened.contains(where: { $0.markdown != nil }) { playback.recordVideoTranslation() }
+    }
+
+    private func finishTranslation(_ page: VideoTranslationPage, replay cue: SubtitleCue? = nil) {
+        guard translationPage?.id == page.id else { return }
+        translationPage = nil
+        guard playback.movie?.id == page.movieID, playback.track?.fingerprint == page.fingerprint,
+              scenePhase == .active, playback.error == nil else { popupResume = nil; return }
+        if let cue {
+            popupResume = nil
+            playback.playSubtitle(cue)
+        } else {
+            resumeFromPopup()
         }
     }
 
-    private func translationButton(_ lines: [VideoTranslationPage.Line]) -> some View {
-        Button {
-            // Snapshot overlapping cues before VLC settles into pause. A fold, background
-            // recovery or cue boundary must not change the text while the sheet is open.
-            pauseForPanel()
-            translationPage = VideoTranslationPage(lines: lines)
-        } label: {
+    private var translationButton: some View {
+        let saved = playback.displayedCues.contains { translatedLines[$0.id] != nil }
+        return Button(action: openTranslation) {
             Image(systemName: "character.bubble").font(.title3)
                 .frame(width: VideoCaptionLayout.buttonSize, height: VideoCaptionLayout.buttonSize)
                 .background(.black.opacity(0.65), in: Circle())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Show translation")
-        .accessibilityIdentifier("video-translation")
+        .accessibilityLabel(saved ? "Show translation" : "Translate subtitle")
+        .accessibilityIdentifier(saved ? "video-translation" : "video-translate-unsaved")
     }
 
     // MARK: Lookup
+
+    private var selectedMiningContext: VideoMiningContext? {
+        guard let selectedCueID, let cue = playback.displayedCues.first(where: { $0.id == selectedCueID }) else { return nil }
+        let request = lookupID
+        return VideoMiningContext(cue: cue, playback: playback, translation: translatedLines[cue.id]) {
+            lookupID == request && self.selectedCueID == cue.id
+        }
+    }
 
     /// Bind the clip to the tapped subtitle, even during overlapping or lingering lines.
     /// Don't touch the live decoder or open the file until the card requests sound.
@@ -333,7 +407,7 @@ struct VideoPlayerView: View {
         return { [playback, movie, library] in
             guard let current = playback.movie, current.id == movie.id,
                   let selection = playback.audioChoices.first(where: \.selected)?.id,
-                  let clip = SentenceAudioClip(start: cue.start + delay, end: cue.end + delay,
+                  let clip = SentenceAudioClip(videoCue: cue, delay: delay,
                                                duration: playback.duration > 0 ? playback.duration : nil) else { return nil }
             return await clip.record(movie: current, root: library.root, selection: selection)
         }
@@ -344,6 +418,8 @@ struct VideoPlayerView: View {
         // Pause before dispatching the lookup task so the clock cannot advance to another
         // cue while waiting for it to start. Switching words keeps the original intent.
         if !lookupActive { popupResume = VideoPopupResume(pausing: playback) }
+        playback.recordVideoLookup()
+        lookupID = UUID()
         Diagnostics.record("study.lookup_pressed", ["movie": .id(movie.id)])
         selectedCueID = cue.id
         let anchor = VideoCaptionLayout.lookupAnchor(word: selected.rect, line: selected.line, viewport: captionFrame)
@@ -478,7 +554,7 @@ struct VideoPlayerView: View {
         Button { controlsVisible.toggle() } label: {
             Image(systemName: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "chevron.down")
                 .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
-                .contentShape(Circle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(controlsVisible ? "Expand video" : "Show controls")
@@ -486,6 +562,12 @@ struct VideoPlayerView: View {
     }
 
     // MARK: Chrome
+
+    private func openStudySheet(_ sheet: VideoStudySheet) {
+        guard studySheet == nil, translationPage == nil else { return }
+        pauseForPanel()
+        studySheet = sheet
+    }
 
     private var header: some View {
         HStack(spacing: sizeClass == .compact ? 6 : 18) {
@@ -496,12 +578,25 @@ struct VideoPlayerView: View {
                 Image(systemName: "list.bullet.rectangle").frame(width: VideoPlayerChrome.iconSize, height: VideoPlayerChrome.iconSize).videoTouchTarget()
             }
             .accessibilityLabel("Subtitle list").accessibilityIdentifier("video-subtitle-list").disabled(playback.track == nil)
+            if sizeClass == .regular {
+                Button { openStudySheet(.history) } label: {
+                    Image(systemName: "clock.arrow.circlepath").videoTouchTarget()
+                }
+                .accessibilityLabel("Translation history").accessibilityIdentifier("player-history")
+                Button { openStudySheet(.prepare) } label: {
+                    Image(systemName: "sparkles").videoTouchTarget()
+                }
+                .accessibilityLabel("Prepare translations").accessibilityIdentifier("prepare-translations")
+                .disabled(playback.track == nil)
+            }
             VideoPlayerOptionsMenu(hasSubtitles: playback.track != nil,
                 audio: playback.audioChoices) { action in
                     switch action {
                     case .picture: showingOptions = .picture
                     case .subtitles: showingOptions = .subtitles
                     case .audio(let index): playback.setAudioTrack(index)
+                    case .recent: openTranslation()
+                    case .study(let sheet): openStudySheet(sheet)
                     }
                 }.equatable()
         }
@@ -511,16 +606,16 @@ struct VideoPlayerView: View {
     /// Keep the translation button outside both the scrolling text and the picture gesture
     /// overlay. A long cue or multiple overlapping speakers still have one reachable button.
     private func captionViewport(bounds: CGRect, inset: CGFloat, halfWidth: CGFloat,
-                                 translations: [VideoTranslationPage.Line]) -> some View {
-        let width = max(0, bounds.width - (sizeClass == .compact ? 16 : 40))
+                                 canBrowse: Bool) -> some View {
+        let width = max(0, bounds.width - (sizeClass == .compact ? 12 : 20))
         // Leave room for a dictionary card above even a many-line caption in landscape.
         let maxHeight = max(80, min(bounds.height - inset - 58, bounds.maxY - inset - 128))
         let height = min(subtitleHeight, maxHeight)
         let visibleBoxes = subtitleHitRegions.filter { $0.minY < height && $0.maxY > 0 }
-        let layout = VideoCaptionLayout(width: width, boxes: visibleBoxes, translated: !translations.isEmpty)
+        let layout = VideoCaptionLayout(width: width, boxes: visibleBoxes, translated: canBrowse)
         // Measure relative to the bottom center. A new cue can briefly report a placeholder
         // height while WebKit loads. Keep the button tappable there until the new box is ready.
-        let position = captionsMeasured && !translations.isEmpty && height >= VideoCaptionLayout.buttonSize
+        let position = captionsMeasured && canBrowse && height >= VideoCaptionLayout.buttonSize
             ? CGPoint(x: layout.buttonOffset, y: height / 2) : nil
         return ScrollView {
             subtitlePanel.fixedSize(horizontal: false, vertical: true)
@@ -541,8 +636,8 @@ struct VideoPlayerView: View {
         .offset(x: layout.captionOffset)
         .frame(width: width)
         .overlay {
-            if !translations.isEmpty, let point = position ?? previousTranslationPosition {
-                translationButton(translations)
+            if canBrowse, let point = position ?? previousTranslationPosition {
+                translationButton
                     .offset(x: min(point.x, (width - VideoCaptionLayout.buttonSize) / 2),
                             y: height / 2 - min(point.y, maxHeight / 2))
             }
@@ -550,8 +645,8 @@ struct VideoPlayerView: View {
         .onChange(of: position) { _, value in
             if let value { previousTranslationPosition = value }
         }
-        .onChange(of: translations.isEmpty) { _, empty in
-            if empty { previousTranslationPosition = nil }
+        .onChange(of: canBrowse) { _, available in
+            if !available { previousTranslationPosition = nil }
         }
         // A failed lookup must not push the line or its button away from the next tap.
         .overlay(alignment: .top) {
@@ -613,7 +708,6 @@ struct VideoPlayerView: View {
                     playback.toggle()
                 } label: { Image(systemName: playback.intendsToPlay ? "pause.fill" : "play.fill").font(.title).frame(width: 46, height: 42).videoTouchTarget() }
                     .accessibilityLabel(playback.intendsToPlay ? "Pause" : "Play").accessibilityIdentifier("video-play-pause")
-                    .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
                 Button { prepareForTransportAction(); playback.seek(playback.time + 10) } label: { Image(systemName: "goforward.10").videoTouchTarget() }.accessibilityLabel("Forward 10 seconds")
                 Button { prepareForTransportAction(); playback.adjacentCue(1) } label: { Image(systemName: "forward.end").videoTouchTarget() }.accessibilityLabel("Next subtitle")
                 Spacer(minLength: 0)
@@ -621,13 +715,31 @@ struct VideoPlayerView: View {
             }.font(.title3)
         }
         .padding(.horizontal, sizeClass == .compact ? 10 : 24).padding(.top, 10).padding(.bottom, 14)
-        .background {
+    }
+
+    // Keep shortcuts registered when the controls are hidden, without leaving an invisible transport.
+    private var playerKeys: some View {
+        ZStack {
+            Button("Toggle playback") {
+                prepareForTransportAction()
+                playback.toggle()
+            }
+            .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
+            .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
             // Focus navigation consumes bare arrows before SwiftUI shortcuts. A priority key
             // command handles them while the unobstructed player is active.
             VideoPlayerKeyCommands(enabled: keyboardControlsEnabled && !lookupActive, seek: { direction in
                 playback.seek(playback.time + Double(direction * min(60, max(1, doubleTapSeekSeconds))))
             }, previousSubtitle: playback.playPreviousSubtitle)
                 .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+            if lookupActive {
+                Button("Close dictionary", action: closeDictionary)
+                    .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
+                    .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            Button("Recent subtitles", action: openTranslation)
+                .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut("x", modifiers: []) : nil)
+                .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 
@@ -647,6 +759,12 @@ struct VideoPlayerView: View {
     }
 
     @ViewBuilder private var subtitleOptions: some View {
+        Section("Playback") {
+            Stepper("Double-tap seek: \(doubleTapSeekSeconds) seconds", value: $doubleTapSeekSeconds, in: 1...60)
+                .accessibilityIdentifier("video-seek-interval")
+            NavigationLink("Popup Cards") { PopupCardsView(userConfig: config, videoPreview: true) }
+            if let track = playback.track { VideoSubtitleTemplateButton(track: track) }
+        }
         if library.movies.first(where: { $0.id == movie.id })?.subtitleFile == nil,
            LocalPodcastTranscriptions.shared.isSupported {
             Section {
@@ -702,7 +820,7 @@ struct VideoPlayerView: View {
             Slider(value: Binding(get: { playback.subtitleOpacity }, set: { playback.setSubtitleOpacity($0) }), in: 0...1, step: 0.05,
                    onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Background opacity").accessibilityValue("\(Int((playback.subtitleOpacity * 100).rounded()))%")
-            Button("Reset subtitle appearance") { playback.setFontSize(28); playback.setSubtitleInset(16); playback.setFurigana(true); playback.setSubtitleOpacity(0.58) }
+            Button("Reset subtitle appearance") { playback.setFontSize(28); playback.setSubtitleInset(MovieState.defaultSubtitleInset); playback.setFurigana(true); playback.setSubtitleOpacity(0.58) }
         }
         Section {
             Button("Add or replace Japanese subtitles…") {
@@ -752,8 +870,7 @@ struct VideoPlayerView: View {
             ScrollViewReader { proxy in
                 List(playback.track?.cues ?? []) { cue in
                     Button {
-                        // Choosing a line replaces the intent captured when the list opened.
-                        popupResume = nil
+                        // Dismissal restores the playback state from before the list opened.
                         playback.seek(cue.start + playback.delay + 0.02); showingTranscript = false
                     } label: {
                         HStack(alignment: .top, spacing: 18) {
@@ -776,17 +893,6 @@ private struct VideoTranslationKey: Equatable {
     let revision: Int
 }
 
-private struct VideoTranslationPage: Identifiable {
-    let id = UUID()
-    let lines: [Line]
-
-    struct Line: Identifiable {
-        let cue: SubtitleCue
-        let markdown: String
-        var id: String { cue.id }
-    }
-}
-
 /// Each original line in a study SRT is meaningful. Keep the Markdown library’s
 /// tables and styles while preserving breaks between vocabulary notes.
 struct VideoStudyNotesParser: MarkupParser {
@@ -794,43 +900,6 @@ struct VideoStudyNotesParser: MarkupParser {
         // Foundation replaces a soft break with a literal space during parsing.
         // Request Markdown hard breaks up front so Textual receives real newlines.
         try TranslationMarkdownParser().attributedString(for: input.replacingOccurrences(of: "\n", with: "  \n"))
-    }
-}
-
-private struct VideoTranslationSheet: View {
-    let page: VideoTranslationPage
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    ForEach(page.lines) { line in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
-                                .font(.headline)
-                            // Share the reader’s Markdown parser, which strips links and image URLs.
-                            StructuredText(line.markdown, parser: VideoStudyNotesParser())
-                                .textual.structuredTextStyle(
-                                    HoshiMarkdownStyle(useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize)
-                                )
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .frame(maxWidth: 600, alignment: .leading)
-                .padding(20)
-            }
-            .navigationTitle("Translation")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.accessibilityIdentifier("video-translation-done")
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -906,7 +975,7 @@ nonisolated private struct PunchedRectangle: Shape {
 }
 
 private enum VideoPlayerMenuAction {
-    case picture, subtitles, audio(Int)
+    case picture, subtitles, audio(Int), recent, study(VideoStudySheet)
 }
 
 /// A running VLC clock invalidates the player view frequently. Rebuilding an open UIKit menu
@@ -926,6 +995,18 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
                 .accessibilityIdentifier("video-picture-options")
             Button("Subtitle Settings…", systemImage: "captions.bubble") { action(.subtitles) }
                 .accessibilityIdentifier("video-subtitle-options")
+            if hasSubtitles {
+                Button("Recent subtitles", systemImage: "text.line.first.and.arrowtriangle.forward") { action(.recent) }
+                    .accessibilityIdentifier("video-recent")
+                Button("Prepare translations", systemImage: "sparkles") { action(.study(.prepare)) }
+                    .accessibilityIdentifier("video-prepare")
+                Button("Translation history", systemImage: "clock.arrow.circlepath") { action(.study(.history)) }
+                    .accessibilityIdentifier("video-history")
+            }
+            Button("Translate video frame", systemImage: "text.viewfinder") { action(.study(.frame)) }
+                .accessibilityIdentifier("video-translate-frame")
+            Button("Video statistics", systemImage: "chart.bar") { action(.study(.statistics)) }
+                .accessibilityIdentifier("video-study")
             Menu("Audio Track", systemImage: "speaker.wave.2") {
                 Picker("Audio Track", selection: Binding(get: { audio.first(where: \.selected)?.id ?? -1 }, set: { action(.audio($0)) })) {
                     ForEach(audio) { track in Text(track.title).tag(track.id) }

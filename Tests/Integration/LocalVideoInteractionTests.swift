@@ -67,7 +67,8 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
     /// local, seekable clips with sound. Only copies inside the test directory are imported.
     @MainActor func testImportedVideosResumeAfterPausedSeeksAndRateChanges() async throws {
         var sources: [URL] = []
-        if let sample = Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4") {
+        if ProcessInfo.processInfo.environment["SEIUN_EXTERNAL_CLIPS_ONLY"] != "1",
+           let sample = Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4") {
             sources.append(sample)
         }
         if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_PLAYBACK_DIRECTORY"], !path.isEmpty {

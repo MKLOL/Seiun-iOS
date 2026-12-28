@@ -88,6 +88,7 @@ struct MiningContext {
     let documentTitle: String?
     let coverURL: URL?
     var sasayakiAudioData: Data? = nil
+    var video: VideoAnkiFields? = nil
 }
 
 /// What became of a word sent to Anki.
@@ -116,6 +117,8 @@ enum Handlebars: String, CaseIterable {
     case selectedGlossary = "{selected-glossary}"
     case popupSelectionText = "{popup-selection-text}"
     case sentence = "{sentence}"
+    case sentenceFurigana = "{sentence-furigana}"
+    case sentenceTranslation = "{sentence-translation}"
     case frequencies = "{frequencies}"
     case frequencyHarmonicRank = "{frequency-harmonic-rank}"
     case pitchPositions = "{pitch-accent-positions}"

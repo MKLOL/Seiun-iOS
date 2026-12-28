@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adapted from JP Video Viewer's TranslationViews and TextKit subtitle header.
+
+import SwiftUI
+import Textual
+import ViewerCore
+
+/// A bounded snapshot of the paused track. Navigation never moves the playback clock
+/// or advances the end of the list, even if the decoder completes another frame.
+struct VideoTranslationPage: Identifiable {
+    struct Line: Identifiable {
+        let cue: SubtitleCue
+        let markdown: String?
+        var id: String { cue.id }
+    }
+
+    let id = UUID()
+    let movieID: String
+    let fingerprint: String
+    let pausedAt: Double
+    let recent: [Line]
+    let opened: [Line]
+
+    init?(movieID: String, track: SubtitleTrack, visible: [SubtitleCue],
+          translations: [String: String], pausedAt: Double) {
+        guard let anchor = visible.last,
+              let end = track.cues.firstIndex(where: { $0.id == anchor.id }) else { return nil }
+        self.movieID = movieID
+        self.fingerprint = track.fingerprint
+        self.pausedAt = pausedAt
+        func line(_ cue: SubtitleCue) -> Line { Line(cue: cue, markdown: translations[cue.id]) }
+        recent = track.cues[max(0, end - 35)...end].map(line)
+        opened = visible.map(line)
+    }
+
+    func stepped(from index: Int, by direction: Int) -> Int {
+        min(recent.count - 1, max(0, index + direction.signum()))
+    }
+
+    static func cardSize(available: CGSize, style: PopupCardStyle) -> CGSize {
+        let margin: CGFloat = min(available.width, available.height) < 520 ? 8 : 18
+        let defaults = CGSize(width: min(1600, max(1000, available.width * 0.94)), height: available.height * 0.94)
+        let desired = style.size(defaults: defaults, available: available, margin: margin)
+        // Leave space for dismissal, browsing and play even with very small saved settings.
+        return CGSize(width: min(available.width, max(320, desired.width)),
+                      height: min(available.height, max(260, desired.height)))
+    }
+}
+
+struct VideoTranslationPanel: View {
+    let page: VideoTranslationPage
+    let playback: VideoPlaybackController
+    let library: VideoLibraryStore
+    let movie: LocalMovie
+    let close: () -> Void
+    let play: (SubtitleCue) -> Void
+    @Environment(UserConfig.self) private var config
+    @State private var selection: Int?
+    @State private var newTranslations: [String: String] = [:]
+    private var index: Int { selection ?? page.recent.count - 1 }
+    private var current: VideoTranslationPage.Line { page.recent[index] }
+    private var style: PopupCardStyle { config.translationCard.normalized }
+    private var lines: [VideoTranslationPage.Line] { selection == nil ? page.opened : [current] }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = VideoTranslationPage.cardSize(available: geometry.size, style: style)
+            ZStack {
+                Color.black.opacity(0.53).ignoresSafeArea()
+                    .contentShape(Rectangle()).onTapGesture(perform: close).accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    header
+                    Divider()
+                    ScaledCardContent(scale: style.scale ?? 1) {
+                        GeometryReader { area in
+                            if area.size.width >= 520 {
+                                HStack(spacing: 0) {
+                                    sidebar.frame(width: min(270, max(142, area.size.width * 0.26)))
+                                    Divider()
+                                    detail
+                                }
+                            } else {
+                                VStack(spacing: 0) {
+                                    compactHistory
+                                    Divider()
+                                    detail
+                                }
+                            }
+                        }
+                    }
+                    .environment(\.cardFontScale, style.fontScale ?? 1)
+                    Divider()
+                    footer
+                }
+                .frame(width: size.width, height: size.height)
+                .background(Color(uiColor: .secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.12)))
+                .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("video-translation-card")
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape, close)
+                .background {
+                    VideoPlayerKeyCommands(enabled: !BugReportPresenter.shared.presented, seek: step,
+                        previousSubtitle: {}, translationClose: close, translationPlay: { play(current.cue) })
+                        .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Translation").font(.headline).lineLimit(1)
+            Spacer()
+            ViewThatFits(in: .horizontal) {
+                Label("Paused at \(TimeLabel.format(page.pausedAt))", systemImage: "pause.circle").fixedSize()
+                Text(TimeLabel.format(page.pausedAt)).fixedSize()
+                EmptyView()
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .accessibilityIdentifier("popup-playback-time")
+            Spacer()
+            Button("Done", action: close).fontWeight(.semibold)
+                .frame(minHeight: 44).accessibilityIdentifier("video-translation-done")
+        }
+        .padding(.horizontal, 18).padding(.vertical, 4)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Recent subtitles").modifier(CardFont(style: .caption)).fontWeight(.semibold)
+                .foregroundStyle(.secondary).padding(.horizontal, 14)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(page.recent.indices, id: \.self) { i in
+                            let line = page.recent[i]
+                            Button { select(i) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(TimeLabel.format(line.cue.start)).modifier(CardFont(style: .caption))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                    Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
+                                        .modifier(CardFont(style: .callout)).lineLimit(4)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(9)
+                                .background(index == i ? Color.accentColor.opacity(0.24) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).id(i)
+                            .accessibilityIdentifier("recent-subtitle-\(line.id)")
+                            .accessibilityAddTraits(index == i ? .isSelected : [])
+                        }
+                    }.padding(.horizontal, 6)
+                }
+                .defaultScrollAnchor(.bottom)
+                .accessibilityIdentifier("recent-subtitles")
+                .onAppear { proxy.scrollTo(index, anchor: .center) }
+                .onChange(of: index) { _, target in proxy.scrollTo(target, anchor: .center) }
+            }
+        }
+        .padding(.top, 12)
+        .background(.black.opacity(0.15))
+    }
+
+    private var compactHistory: some View {
+        Menu {
+            ForEach(page.recent.indices.reversed(), id: \.self) { i in
+                let cue = page.recent[i].cue
+                Button { select(i) } label: {
+                    let title = "\(TimeLabel.format(cue.start)) · \(Furigana.stripInlineReadings(cue.text))"
+                    if i == index { Label(title, systemImage: "checkmark") } else { Text(verbatim: title) }
+                }
+            }
+        } label: {
+            Label("Recent subtitles", systemImage: "list.bullet")
+                .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .accessibilityIdentifier("recent-subtitles-menu")
+    }
+
+    private var detail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ForEach(lines) { line in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(TimeLabel.format(line.cue.start), systemImage: "captions.bubble")
+                            .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
+                        VideoFuriganaText(tokens: playback.subtitleTokens(for: line.cue),
+                                          fontSize: 22 * (style.fontScale ?? 1), showFurigana: playback.showFurigana)
+                            .accessibilityLabel(Furigana.stripInlineReadings(line.cue.text))
+                            .accessibilityIdentifier("translation-japanese")
+                        Divider()
+                        if let markdown = line.markdown ?? newTranslations[line.id] {
+                            StructuredText(markdown, parser: VideoStudyNotesParser())
+                                .modifier(CardFont(style: .body))
+                                .textual.structuredTextStyle(
+                                    HoshiMarkdownStyle(useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize)
+                                )
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("No translation saved for this subtitle.").foregroundStyle(.secondary)
+                            if let track = playback.track, track.fingerprint == page.fingerprint {
+                                VideoTranslateLineButton(library: library, movie: movie, track: track, cue: line.cue) { text in
+                                    newTranslations[line.id] = text
+                                    playback.recordVideoTranslation()
+                                }
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .id(current.id)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("translation-detail")
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button { step(-1) } label: { Image(systemName: "chevron.up").videoTouchTarget() }
+                .accessibilityLabel("Earlier subtitle").accessibilityIdentifier("translation-previous")
+                .disabled(index == 0)
+            Button { step(1) } label: { Image(systemName: "chevron.down").videoTouchTarget() }
+                .accessibilityLabel("Later subtitle").accessibilityIdentifier("translation-next")
+                .disabled(index == page.recent.count - 1)
+            Spacer(minLength: 0)
+            Button { play(current.cue) } label: {
+                Label("Play from here", systemImage: "play.fill")
+                    .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 30)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("play-translation-subtitle")
+            .help("Play the selected subtitle (Return)")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
+    }
+
+    private func step(_ direction: Int) {
+        select(page.stepped(from: index, by: direction))
+    }
+
+    private func select(_ target: Int) {
+        guard page.recent.indices.contains(target), target != index else { return }
+        selection = target
+        if page.recent[target].markdown != nil || newTranslations[page.recent[target].id] != nil { playback.recordVideoTranslation() }
+        else { playback.noteVideoStudyActivity() }
+    }
+}
+
+/// The translation header uses native TextKit 2 ruby: base text and readings are laid out
+/// synchronously in the same frame, without creating/loading a WebView when the sheet opens.
+private struct VideoFuriganaText: View {
+    let tokens: [RubyToken]
+    let fontSize: Double
+    var showFurigana = true
+    var body: some View {
+        SubtitleRubyView(source: SubtitleRubyContent(tokens: tokens, fontSize: fontSize, showFurigana: showFurigana))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Annotation ranges belong to the displayed surfaces. Source offsets can include inline
+/// readings that have been folded away, so do not use them as attributed-string ranges.
+private struct SubtitleRubyContent: Equatable {
+    let tokens: [RubyToken]
+    let fontSize: Double
+    let showFurigana: Bool
+    var rubyInset: CGFloat { showFurigana ? fontSize * 0.65 : 2 }
+    func attributedString() -> NSAttributedString {
+        let font = UIFont.systemFont(ofSize: fontSize)
+        let color = UIColor.white
+        let rubyColor = UIColor(red: 197.0 / 255, green: 202.0 / 255, blue: 213.0 / 255, alpha: 1).cgColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = fontSize * 0.4
+        let result = NSMutableAttributedString(string: "")
+        for token in tokens.flatMap({ Furigana.displaySegments(for: $0) }) {
+            let part = NSMutableAttributedString(string: token.surface, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+            if showFurigana, let reading = token.reading, !reading.isEmpty, part.length > 0 {
+                let ruby = CTRubyAnnotationCreateWithAttributes(.auto, .none, .before, reading as CFString,
+                    [kCTRubyAnnotationSizeFactorAttributeName: 0.5, kCTForegroundColorAttributeName: rubyColor] as CFDictionary)
+                part.addAttribute(NSAttributedString.Key(kCTRubyAnnotationAttributeName as String), value: ruby,
+                                  range: NSRange(location: 0, length: part.length))
+            }
+            result.append(part)
+        }
+        return result
+    }
+}
+
+// CTRubyAnnotation has identity-based equality, so rebuilding/comparing attributed strings
+// would replace text storage on unrelated updates and discard the user's selection.
+private final class SubtitleRubyCoordinator { var source: SubtitleRubyContent? }
+
+private struct SubtitleRubyView: UIViewRepresentable {
+    let source: SubtitleRubyContent
+    func makeCoordinator() -> SubtitleRubyCoordinator { SubtitleRubyCoordinator() }
+    func makeUIView(context: Context) -> UITextView {
+        // TextKit 1 silently ignores ruby on iOS. Keep TextKit 2 and never access layoutManager,
+        // which would switch this view back to the compatibility renderer.
+        let view = UITextView(usingTextLayoutManager: true)
+        view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
+        view.backgroundColor = .clear; view.dataDetectorTypes = []
+        view.textContainer.lineFragmentPadding = 0
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {
+        if context.coordinator.source != source {
+            context.coordinator.source = source
+            view.attributedText = source.attributedString()
+        }
+        view.textContainerInset = UIEdgeInsets(top: source.rubyInset, left: 0, bottom: 2, right: 0)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        let width = max(1, proposal.width ?? 544)
+        return CGSize(width: width, height: ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+    }
+}

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#if os(iOS)
+import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+/// Reports every touch and hardware key press in the window, including inside the dictionary
+/// popup's web view and presented sheets, so an idle paused player can stop counting study
+/// time. The recognizer fails immediately and never cancels, delays, or prevents anything, so
+/// controls, scrolling, and text selection behave exactly as before.
+final class VideoStudyInputRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var onInput: () -> Void
+    init(onInput: @escaping () -> Void) {
+        self.onInput = onInput
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false; delaysTouchesBegan = false; delaysTouchesEnded = false
+        delegate = self
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { onInput(); state = .failed }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) { onInput(); state = .failed }
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+/// Invisible view that attaches one `VideoStudyInputRecognizer` to whichever window hosts it.
+struct VideoStudyInputMonitor: UIViewRepresentable {
+    let onInput: () -> Void
+    func makeUIView(context: Context) -> HostView { HostView(onInput: onInput) }
+    func updateUIView(_ view: HostView, context: Context) { view.onInput = onInput }
+    final class HostView: UIView {
+        var onInput: () -> Void
+        private var recognizer: VideoStudyInputRecognizer?
+        init(onInput: @escaping () -> Void) {
+            self.onInput = onInput
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false; backgroundColor = .clear
+        }
+        @available(*, unavailable) required init?(coder: NSCoder) { nil }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer); self.recognizer = nil }
+            guard let window else { return }
+            let recognizer = VideoStudyInputRecognizer { [weak self] in self?.onInput() }
+            window.addGestureRecognizer(recognizer)
+            self.recognizer = recognizer
+        }
+    }
+}
+#endif

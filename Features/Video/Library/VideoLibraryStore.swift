@@ -26,6 +26,43 @@ nonisolated struct LocalMovie: Codable, Identifiable, Sendable {
     var isExternal: Bool { localVideoFile == nil && !bookmark.isEmpty }
 }
 
+/// An on-demand index of saved model responses. Separate from SRT imports so a
+/// cached reply never creates an import conflict or gets uploaded as an SRT.
+nonisolated struct VideoTranslationCache: Sendable {
+    private nonisolated struct Key: Hashable, Sendable {
+        let movieID: String
+        let subtitleHash: String
+        let cueID: String
+    }
+
+    private var byCue: [Key: [TranslationEntry]] = [:]
+    var isEmpty: Bool { byCue.isEmpty }
+
+    init() {}
+
+    @concurrent static func load(_ records: [String: TranslationEntry], movieID: String?) async throws -> Self {
+        var cache = Self()
+        for entry in records.values {
+            try Task.checkCancellation()
+            guard entry.model != PretranslatedSRT.model, movieID == nil || movieID == entry.movieID,
+                  !entry.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let key = Key(movieID: entry.movieID, subtitleHash: entry.subtitleHash, cueID: entry.cueID)
+            cache.byCue[key, default: []].append(entry)
+        }
+        return cache
+    }
+
+    func responses(movieID: String, track: SubtitleTrack, cue: SubtitleCue,
+                   local: TranslationEntry? = nil) -> [TranslationEntry] {
+        let key = Key(movieID: movieID, subtitleHash: track.fingerprint, cueID: cue.id)
+        var responses = byCue[key] ?? []
+        if let local, !responses.contains(where: { $0.id == local.id }) { responses.append(local) }
+        guard responses.count > 1 else { return responses }
+        // Multiple prompts may have the same save time. Keep the choice stable after restart.
+        return responses.sorted { $0.createdAt == $1.createdAt ? $0.id > $1.id : $0.createdAt > $1.createdAt }
+    }
+}
+
 /// Videos, their subtitles and their saved state live in one folder of the app's own storage.
 nonisolated enum VideoFiles {
     static func directory() throws -> URL {
@@ -365,6 +402,7 @@ final class VideoLibraryStore {
         }
         try JSONEncoder().encode(entry).write(to: directory.appendingPathComponent(entry.id + ".json"), options: .atomic)
         translations[entry.id] = entry
+        translationRevision &+= 1
         if !fromCloud { dirtyTranslations.insert(entry.id) }
         return true
     }
@@ -730,13 +768,49 @@ final class VideoLibraryStore {
     }
 
     func translatedLines(for movie: LocalMovie, track: SubtitleTrack) async throws -> [String: String] {
-        var lines = try await sidecars.read(root: root, movieID: movie.id, fingerprint: track.fingerprint)
-        // Libraries transferred from Hoshi Video may already have individual imported entries.
-        if !translations.isEmpty {
-            for cue in track.cues where lines[cue.id] == nil {
-                let key = PretranslatedSRT.key(movieID: movie.id, track: track, cue: cue)
-                lines[cue.id] = translations[key]?.translation
-            }
+        let lines = try await sidecars.read(root: root, movieID: movie.id, fingerprint: track.fingerprint)
+        guard !translations.isEmpty else { return lines }
+        return try await Self.addingImportedEntries(to: lines, records: translations, movieID: movie.id, track: track)
+    }
+
+    // Older libraries can have individual imported entries. Keep per-cue hashing
+    // off the main actor when history visits many tracks in succession.
+    @concurrent private static func addingImportedEntries(to imported: [String: String],
+        records: [String: TranslationEntry], movieID: String, track: SubtitleTrack) async throws -> [String: String] {
+        var lines = imported
+        for cue in track.cues where lines[cue.id] == nil {
+            try Task.checkCancellation()
+            let key = PretranslatedSRT.key(movieID: movieID, track: track, cue: cue)
+            if let entry = records[key] { lines[cue.id] = entry.translation }
+        }
+        return lines
+    }
+
+    func localTranslations(for movie: LocalMovie, track: SubtitleTrack) async throws -> [String: TranslationEntry] {
+        try await sidecars.readLocal(root: root, movieID: movie.id, fingerprint: track.fingerprint)
+    }
+
+    func saveLocalTranslations(_ batch: [TranslationEntry], for source: LocalMovie,
+                               track: SubtitleTrack) async throws -> [TranslationEntry] {
+        guard !writesBlocked else { throw VideoLocalTranslation.Failure.notWritable }
+        guard let movie = movies.first(where: { $0.id == source.id }),
+              movie.addedAt == source.addedAt, movie.subtitleFile == source.subtitleFile else {
+            throw VideoLocalTranslation.Failure.changed
+        }
+        let inserted = try await sidecars.saveLocal(batch, root: root, movieID: movie.id, fingerprint: track.fingerprint)
+        if !inserted.isEmpty { translationRevision &+= 1 }
+        return inserted
+    }
+
+    /// An imported line always takes priority. Only fill missing cues with a
+    /// previously saved response for this exact movie and subtitle track.
+    func displayTranslations(for movie: LocalMovie, track: SubtitleTrack) async throws -> [String: String] {
+        var lines = try await translatedLines(for: movie, track: track)
+        let local = try await localTranslations(for: movie, track: track)
+        guard !translations.isEmpty || !local.isEmpty else { return lines }
+        let cache = try await VideoTranslationCache.load(translations, movieID: movie.id)
+        for cue in track.cues where lines[cue.id] == nil {
+            lines[cue.id] = cache.responses(movieID: movie.id, track: track, cue: cue, local: local[cue.id]).first?.translation
         }
         return lines
     }

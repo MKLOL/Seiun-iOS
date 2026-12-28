@@ -25,9 +25,13 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(before.merged(with: changed).subtitleInset?.value, 80)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(before)) as? [String: Any])
         json.removeValue(forKey: "subtitleInset")
-        let legacy = try JSONDecoder().decode(MovieState.self, from: JSONSerialization.data(withJSONObject: json))
+        var legacy = try JSONDecoder().decode(MovieState.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertNil(legacy.subtitleInset)
-        XCTAssertEqual(legacy.merged(with: before).subtitleInset?.value, 16)
+        XCTAssertEqual(legacy.merged(with: before).subtitleInset?.value, 4)
+        legacy.subtitleInset = Versioned(16)
+        XCTAssertEqual(legacy.effectiveSubtitleInset, 4)
+        legacy.subtitleInset = Versioned(16, date: Date(timeIntervalSince1970: 33), writer: "tablet")
+        XCTAssertEqual(legacy.effectiveSubtitleInset, 16)
     }
     func testConcurrentSettingsAndPositionMergeWithoutLoss() throws {
         var phone = MovieState(id: "same", title: "Episode")

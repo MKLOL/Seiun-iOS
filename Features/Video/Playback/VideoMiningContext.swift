@@ -1,0 +1,153 @@
+import Foundation
+import ImageIO
+import SwiftUI
+import ViewerCore
+import VLCKit
+
+extension EnvironmentValues {
+    @Entry var videoMiningContext: VideoMiningContext? = nil
+}
+
+/// Only the active subtitle lookup tree receives the current picture. Never seek, start playback,
+/// re-open an external file, or capture the screen (which also contains the dictionary).
+@MainActor struct VideoMiningContext {
+    private weak var playback: VideoPlaybackController?
+    private let session: UUID
+    private let track: String?
+    private let cue: SubtitleCue
+    private let translation: String?
+    private let remainsSelected: @MainActor () -> Bool
+
+    init(cue: SubtitleCue, playback: VideoPlaybackController, translation: String?,
+         remainsSelected: @escaping @MainActor () -> Bool = { true }) {
+        self.remainsSelected = remainsSelected
+        self.playback = playback
+        session = playback.playbackSessionID
+        track = playback.track?.fingerprint
+        self.cue = cue
+        self.translation = translation
+    }
+
+    var isCurrent: Bool {
+        guard let playback else { return false }
+        return !Task.isCancelled && remainsSelected() && playback.playbackSessionID == session && playback.movie != nil
+            && !playback.intendsToPlay && !playback.isBackgroundSuspended
+            && playback.track?.fingerprint == track && playback.displayedCues.contains(cue)
+    }
+
+    func prepare(includePicture: Bool) async -> VideoAnkiFields? {
+        guard let playback, isCurrent else { return nil }
+        let image = includePicture ? await Self.capture(playback, isCurrent: { isCurrent }) : nil
+        guard isCurrent else { return nil }
+        return VideoAnkiFields(sentence: Furigana.stripInlineReadings(cue.text), tokens: playback.subtitleTokens(for: cue),
+                               translation: translation, picture: image)
+    }
+
+    /// The caller binds the capture to either a subtitle lookup or an explicit frame request.
+    /// Both paths validate the original playback session before and after VLC writes its frame.
+    static func capture(_ playback: VideoPlaybackController, isCurrent: @MainActor () -> Bool) async -> Data? {
+        // VLC can take a moment to acknowledge a pause at a cue boundary.
+        for _ in 0..<20 {
+            guard isCurrent(), !Task.isCancelled else { return nil }
+            if playback.player.state == .paused && !playback.isOpening { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let player = playback.player
+        guard isCurrent(), !Task.isCancelled, !playback.isOpening, player.state == .paused, player.hasVideoOut else { return nil }
+        let time = playback.time
+        let size = player.videoSize
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        let scale = min(1, 1280 / max(size.width, size.height))
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("seiun-card-\(UUID().uuidString).png")
+        defer {
+            try? FileManager.default.removeItem(at: path)
+            // A cancelled request can still finish writing after the popup is gone.
+            Task.detached {
+                try? await Task.sleep(for: .seconds(5))
+                try? FileManager.default.removeItem(at: path)
+            }
+        }
+        player.saveVideoSnapshot(at: path.path, withWidth: Int32(max(1, size.width * scale)),
+                                 andHeight: Int32(max(1, size.height * scale)))
+        for _ in 0..<60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard isCurrent(), !Task.isCancelled, playback.player === player, abs(playback.time - time) <= 0.05 else { return nil }
+            if FileManager.default.fileExists(atPath: path.path),
+               let jpeg = await Self.picture(at: path, crop: playback.crop) {
+                guard isCurrent(), !Task.isCancelled, playback.player === player,
+                      abs(playback.time - time) <= 0.05 else { return nil }
+                return jpeg
+            }
+        }
+        return nil
+    }
+
+    /// Preserve the chosen crop, without applying transient player zoom. The VLC request
+    /// bounds both dimensions. Wait for a complete PNG before decoding it off the main actor.
+    @concurrent static func picture(at url: URL, crop: PictureCrop) async -> Data? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let region = crop.rect(in: bounds.size).integral.intersection(bounds)
+        guard region.width > 1, region.height > 1, let cropped = image.cropping(to: region) else { return nil }
+        let data = NSMutableData()
+        guard let output = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(output, cropped, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(output) ? data as Data : nil
+    }
+}
+
+struct VideoAnkiFields {
+    let sentence: String
+    let readings: String
+    let translation: String
+    let picture: Data?
+
+    init(sentence: String, tokens: [RubyToken], translation: String?, picture: Data?) {
+        self.sentence = sentence
+        self.readings = Furigana.html(tokens, showReadings: true)
+        self.translation = Self.translationHTML(translation ?? "")
+        self.picture = picture
+    }
+
+    /// Resolve only untouched Lapis defaults for this one card. Custom templates, other
+    /// sources and the saved mapping dictionary remain unchanged.
+    func mappings(_ templates: [String: String], model: AnkiNoteType) -> [String: String] {
+        guard !templates.isEmpty, AnkiFieldMapper.isLapis(model.name, fields: model.fields),
+              AnkiFieldMapper.automaticMappings(model.name, fields: model.fields) == templates else { return templates }
+        var fields = templates
+        if let field = model.fields.first(where: { AnkiFieldMapper.role($0) == "SentenceFurigana" }) {
+            fields[field] = Handlebars.sentenceFurigana.rawValue
+        }
+        if !translation.isEmpty {
+            if let field = model.fields.first(where: { AnkiFieldMapper.role($0) == "SentenceTranslation" }) {
+                fields[field] = Handlebars.sentenceTranslation.rawValue
+            } else if let field = model.fields.first(where: { AnkiFieldMapper.role($0) == "Glossary" }) {
+                fields[field] = "{glossary}<br><b>Sentence translation</b><br>{sentence-translation}"
+            }
+        }
+        return fields
+    }
+
+    func highlighted(_ matched: String?) -> String {
+        guard let matched, !matched.isEmpty else { return Furigana.escape(sentence) }
+        return sentence.components(separatedBy: matched).map(Furigana.escape)
+            .joined(separator: "<b>\(Furigana.escape(matched))</b>")
+    }
+
+    /// Reuse the translation panel's Markdown parser. Never export raw markup or links
+    /// from imported subtitle files as executable Anki HTML.
+    private static func translationHTML(_ markdown: String) -> String {
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        guard let parsed = try? VideoStudyNotesParser().attributedString(for: markdown) else {
+            return Furigana.escape(markdown).replacingOccurrences(of: "\n", with: "<br>")
+        }
+        return parsed.runs.map { run in
+            var text = Furigana.escape(String(parsed.characters[run.range])).replacingOccurrences(of: "\n", with: "<br>")
+            if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { text = "<b>\(text)</b>" }
+            if run.inlinePresentationIntent?.contains(.emphasized) == true { text = "<i>\(text)</i>" }
+            return text
+        }.joined()
+    }
+}

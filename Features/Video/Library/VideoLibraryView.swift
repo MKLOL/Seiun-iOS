@@ -33,6 +33,7 @@ struct VideoLibraryView: View {
     var makeLookup: () -> PodcastTranscriptLookup = { PodcastTranscriptLookup() }
     @State private var unlabelled: [URL] = []
     @State private var showingBookSync = false
+    @State private var showingHistory = false
     @State private var syncSelection: LocalMovie?
     @State private var openShow: String?
     @State private var importing = false
@@ -43,7 +44,7 @@ struct VideoLibraryView: View {
     @State private var search = ""
 
     /// A player cannot be put on screen over a picker, alert, or first-launch sheet; a finished import waits.
-    private var canPresentPlayback: Bool { unlabelled.isEmpty && !showingBookSync && !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
+    private var canPresentPlayback: Bool { unlabelled.isEmpty && !showingBookSync && !showingHistory && !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation }
 
     /// Keep shows on the shelf when browsing. A search result opens the matching episode
     /// directly instead of opening its entire show and losing the filter.
@@ -55,6 +56,42 @@ struct VideoLibraryView: View {
             return movie.title.localizedCaseInsensitiveContains(term)
                 || info.show?.localizedCaseInsensitiveContains(term) == true
                 || info.label?.localizedCaseInsensitiveContains(term) == true
+        }
+    }
+
+    /// Prefer the last episode actually watched, even after an intentional rewind.
+    /// The player restarts finished videos, so never offer one as a resume target.
+    static func resumeEpisode(in episodes: [LocalMovie], missing: Set<String>,
+                              state: (LocalMovie) -> MovieState) -> (movie: LocalMovie, time: Double)? {
+        var latest: (movie: LocalMovie, time: Double)?
+        var stamp = Date.distantPast
+        for movie in episodes where !missing.contains(movie.id) {
+            let saved = state(movie)
+            let time = VideoProgress.resumeTime(saved)
+            guard time > 0, saved.position.date >= stamp else { continue }
+            latest = (movie, time)
+            stamp = saved.position.date
+        }
+        return latest
+    }
+
+    private func showTile(_ group: VideoShowGroup<LocalMovie>) -> some View {
+        let resume = Self.resumeEpisode(in: group.items, missing: library.videoTransfers.missing,
+                                        state: library.state(for:))
+        let count = group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes"
+        let caption = resume.map { "Continue · \($0.movie.episodeInfo.label ?? TimeLabel.format($0.time))" } ?? count
+        return VideoShowTile(artwork: library.artwork, show: group.id, name: group.name ?? "",
+                             caption: caption, identifier: "video-local-show-\(group.id)", remote: false,
+                             open: { openShow = group.id }) {
+            if let resume {
+                Button { selectedMovie = resume.movie } label: {
+                    Image(systemName: "play.circle.fill").font(.title).frame(width: 44, height: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Continue watching \(resume.movie.title)")
+                .accessibilityValue(TimeLabel.format(resume.time))
+                .accessibilityIdentifier("video-continue-\(group.id)")
+            }
         }
     }
 
@@ -84,12 +121,7 @@ struct VideoLibraryView: View {
                 if !folders.isEmpty {
                     Section("Shows") {
                         VideoShowShelf {
-                            ForEach(folders) { group in
-                                VideoShowTile(artwork: library.artwork, show: group.id, name: group.name ?? "",
-                                              caption: group.items.count == 1 ? "1 episode" : "\(group.items.count) episodes",
-                                              identifier: "video-local-show-\(group.id)", remote: false,
-                                              open: { openShow = group.id }) { EmptyView() }
-                            }
+                            ForEach(folders) { group in showTile(group) }
                         }
                     }
                 }
@@ -134,6 +166,10 @@ struct VideoLibraryView: View {
             .navigationTitle("Video")
             .searchable(text: $search, prompt: "Find a video")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Translation history", systemImage: "clock.arrow.circlepath") { showingHistory = true }
+                        .accessibilityIdentifier("video-library-history")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Book Sync", systemImage: "icloud") { showingBookSync = true }
                         .accessibilityIdentifier("video-book-sync")
@@ -152,6 +188,9 @@ struct VideoLibraryView: View {
                     .accessibilityIdentifier("video-add-menu")
                 }
             }
+        }
+        .sheet(isPresented: $showingHistory) {
+            VideoTranslationHistory(library: library)
         }
         .sheet(isPresented: $showingBookSync, onDismiss: {
             if let selection = syncSelection {

@@ -139,20 +139,27 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
     let enabled: Bool
     let seek: (Int) -> Void
     let previousSubtitle: () -> Void
+    var translationClose: (() -> Void)? = nil
+    var translationPlay: (() -> Void)? = nil
     func makeUIView(context: Context) -> KeyView { KeyView() }
     func updateUIView(_ view: KeyView, context: Context) {
         view.seek = seek
         view.previousSubtitle = previousSubtitle
+        view.translationClose = translationClose
+        view.translationPlay = translationPlay
         view.enabled = enabled
         view.updateFocus()
     }
     static func dismantleUIView(_ view: KeyView, coordinator: ()) {
         view.enabled = false; view.seek = nil; view.previousSubtitle = nil; view.resignFirstResponder()
+        view.translationClose = nil; view.translationPlay = nil
     }
     final class KeyView: UIView {
         var enabled = false
         var seek: ((Int) -> Void)?
         var previousSubtitle: (() -> Void)?
+        var translationClose: (() -> Void)?
+        var translationPlay: (() -> Void)?
         override var canBecomeFirstResponder: Bool { enabled }
         override func didMoveToWindow() { super.didMoveToWindow(); updateFocus() }
         func updateFocus() {
@@ -172,15 +179,42 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         }
         override var keyCommands: [UIKeyCommand]? {
             guard enabled, window?.isKeyWindow == true, !menuIsActive else { return nil }
-            return [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"].map { input in
+            let inputs = translationClose == nil
+                ? [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
+                : [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "x", "\r", "\n", "\u{3}", " ", UIKeyCommand.inputEscape]
+            return inputs.map { input in
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(playerKey(_:)))
                 command.wantsPriorityOverSystemBehavior = true
                 command.allowsAutomaticMirroring = false
                 return command
             }
         }
+        // UIKit can route Return to the focused view as a hardware press instead
+        // of resolving a key command, especially inside a scrollable card.
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if enabled, let translationPlay, window?.isKeyWindow == true, !menuIsActive,
+               presses.contains(where: { press in
+                   guard let key = press.key,
+                         key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty else { return false }
+                   return key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter
+               }) {
+                translationPlay()
+                return
+            }
+            super.pressesBegan(presses, with: event)
+        }
         @objc private func playerKey(_ command: UIKeyCommand) {
             guard enabled, window?.isKeyWindow == true, !menuIsActive else { return }
+            if let translationClose {
+                switch command.input {
+                case UIKeyCommand.inputUpArrow: seek?(-1)
+                case UIKeyCommand.inputDownArrow: seek?(1)
+                case "\r", "\n", "\u{3}": translationPlay?()
+                case "x", " ", UIKeyCommand.inputEscape: translationClose()
+                default: break
+                }
+                return
+            }
             switch command.input {
             case "b": previousSubtitle?()
             case UIKeyCommand.inputLeftArrow: seek?(-1)

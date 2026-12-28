@@ -17,14 +17,20 @@ reader already has one.
   For two unlabelled SRTs, select the translated one when prompted. The Japanese file may have
   a different name. Translations use UTF-8 with the source cue numbers and exact timestamps.
   Partial translations merge by cue. Mistimed or duplicate entries are rejected.
-- Use **Show translation** on a translated line for its offline text and notes. Dismissing the
-  sheet restores the prior playback state. Use **Subtitle Settings → Import translated SRT** to
-  attach a file later.
+- Tap the speech bubble next to a caption to open its translation and recent subtitles.
+  A missing translation offers **Translate on device**. **Prepare translations** fills
+  missing lines in batches using Apple Translate. A language download may be needed.
+  A user action starts translation. Browsing never makes a request.
+- Use **Subtitle Settings → Import translated SRT** to bring in existing study notes.
+  Imports take priority over saved translations. **Prepare translations** also exports a
+  Japanese SRT template. **Translation history** searches Japanese and English and offers JSON export.
+- **Translate video frame** pauses the video and reads Japanese text locally.
+  Drag to select a smaller region. **Translate text** opens the system translator.
 - A video without Japanese subtitles offers optional on-device recognition on iOS 26 or later.
   Declining leaves playback available. Choose **Generate Japanese subtitles** in Subtitle Settings
   to try later. First use can require a language model download. Native audio extraction falls
   back to VLC for containers such as MKV and WebM. Recognition makes a timed Japanese track.
-  A translated SRT is supplied separately.
+  Use **Prepare translations** for English or import a translated SRT separately.
 - Add a folder: every video in it is added, and a subtitle file with the same name as a video is
   attached to it.
 - Open a video or subtitle file from Files, a share sheet or, on a Mac, Finder: it is added to
@@ -35,7 +41,17 @@ reader already has one.
 - Open the subtitle list to read every line and jump to one.
 - Per video, remembered between launches: position, subtitle delay (positive is later), playback
   speed, subtitle size, furigana, height and background, picture crop and zoom, audio track.
-- With a keyboard: space plays and pauses, the arrow keys seek, **B** replays the previous line.
+- Space plays and pauses. Left and Right follow the double-tap seek interval in **Subtitle Settings**.
+  **B** replays the previous line. **X** opens the translation panel. Up and Down browse
+  its last 36 lines. **X** or Escape dismisses the panel and restores the earlier playback state.
+  **Play from here** or Return plays the selected subtitle, including its timing adjustment.
+- The panel shows the recent list on the left or in a menu on narrow screens. The opening
+  snapshot preserves simultaneous speakers. Browsing never changes playback position.
+  **Subtitle Settings → Popup Cards** opens the shared size and text controls, even without
+  a translation provider key.
+- Long captions use the whole player width beside the speech bubble, including side margins
+  around portrait footage. The background rests four points above the player bottom by default.
+  An existing manual adjustment wins. The picture is sized independently of text.
 - Turn an iPhone sideways and the picture takes the whole screen; the button in the corner brings
   the controls back. The rest of the app stays upright on an iPhone, as before.
 
@@ -86,7 +102,9 @@ With Book Sync connected, the latest playback position follows the same video ac
 This also works for matching local copies and linked files. Only an explicit upload transfers media.
 Pausing, leaving the player or backgrounding the app sends the latest position. Offline changes
 stay queued for the same account. A rewind on one device also moves the resume point back on the others. The player checks for a newer save before starting, with a 1.5-second offline
-fallback. A video within one second of its end starts over.
+fallback. A video within one second of its end starts over. **Sync playback positions now**
+in the Book Sync sheet reports the result of a manual pass. A local series tile offers a
+shortcut to its most recently watched unfinished episode.
 
 Each installation writes one small JSON record per movie under
 `sync/maps/video-progress/v1/<movieId>/<writer>.json`. Position and duration use milliseconds.
@@ -142,17 +160,34 @@ The app leaves linked drives and existing video copies alone.
 
 The file layout and `library.json` format are the ones Hoshi Video used.
 
-## What Hoshi Video had
+## JP Video Viewer port audit
 
-Hoshi Video is retired. It had these and the Video tab does not:
+The last source tree on the merged viewer line is `af73d9c8`, before the removal in
+`e1940258`. The tag `jp-video-viewer-final` points to `28aefec1` on a different line.
+Use both trees when checking for missing changes.
 
-- Study statistics and the streak. Watching and lookups in Video are not counted anywhere.
-- Automatic translation requests and image translation.
-- Anki cards with a screenshot and the sentence's audio. The card's **+** adds a card the way it
-  does elsewhere in the reader, without picture or audio.
-- The diagnostics recorder. `Diagnostics.record` calls remain in the code and do nothing until
-  `Diagnostics.start` is called, which nothing does yet.
-- A native Mac app. The iPad app runs on Apple-silicon Macs as it is.
+| Original work | Seiun implementation |
+| --- | --- |
+| Lower letterbox (`d9e1bcce`) | Picture geometry, caption viewport, and the per-video inset |
+| Recent subtitles (`b20be6f7`, `be33f62c`) | Bounded history in `VideoTranslationPanel`, including untranslated lines |
+| Wider card and live sizing (`e91e7fce`, `7ca32dab`) | Responsive panel and shared translation-card preferences |
+| Arrow keys, X and Return (`528b07b6`, `eefbe014`, `c9fc70a0`, `fdc2f291`) | Player shortcut bindings and modal key commands |
+| Configurable seek (`842118a0`) | One interval for double taps and keyboard seeks |
+| Drive provider changes (`1121d66c`, `ccc7a30a`, `98866e7a`) | Recheck external content and allocation before continuing playback |
+| Study and streaks | Local listening goals, playback time, study time, subtitle, lookup and translation counts |
+| Video mining | Paused frame, cropped to the picture, and padded subtitle audio for mapped fields. Lapis defaults include sentence readings and a saved translation when available. User mappings remain intact. |
+
+### Differences from the standalone viewer
+
+- Video translation uses Apple Translate and Vision. It does not forward media to a cloud chat
+  model or recreate a provider's custom explanatory notes. Imported Markdown notes remain available.
+- Book Sync shares playback positions. Local video settings and the listening streak stay on this
+  device. Older viewing sessions without records cannot be reconstructed.
+- The reader supplies the dictionary and its settings. Rotating during a lookup clears the
+  selection and keeps playback paused. The translation panel adapts in place.
+- UHD auto-crop samples the playing decoder to avoid competing for video memory. The player
+  still offers manual detection. The standalone native Mac UI and diagnostic recorder differ
+  from Seiun's iPad app on Apple silicon and its issue reporter.
 
 ## Dependencies
 
@@ -212,6 +247,20 @@ Two optional environment variables add local fixtures to that command.
   it plays in the Video tab, and removes it again. `HOSHI_UI_TESTING_VIDEO_SIZE=1920x1080` and
   `HOSHI_UI_TESTING_VIDEO_SECONDS` change the clip.
 - `tools/test_ios_parity.py` runs these with the rest of the UI gate.
+
+For a realistic test of the recent list, keyboard controls and frame capture, set
+`TEST_RUNNER_SEIUN_REPORT_MOVIE` to a seekable clip at least 16 seconds long. The
+history fixture supplies its own Japanese lines and translations. It checks that seeking
+to 8 seconds and browsing backward leaves the player paused there until the selected
+3-second cue is explicitly replayed. The keyboard test sends the hardware Enter event.
+The hosted key command test dispatches Return and keypad Enter separately.
+
+Set `TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY=1` together with
+`TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY` for a playback run using only the specified
+test files. The tests check rendered frames and played audio buffers after seeking and
+changing speed. Apple translation tests inject responses to exercise cancellation,
+out-of-order replies, imports during translation, and reopening saved batches. They
+do not download languages or verify the system model's translations.
 
 To exercise additional media, point `TEST_RUNNER_HOSHI_VIDEO_FIXTURES` at a local directory
 containing one trio per video. Each trio should share a stem, for example `Episode.mkv`,

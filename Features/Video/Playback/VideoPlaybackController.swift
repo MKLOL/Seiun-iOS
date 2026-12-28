@@ -196,6 +196,27 @@ final class VideoPlaybackController: NSObject {
         didSet { syncDisplayedCues() }
     }
     private(set) var duration = 0.0
+    @ObservationIgnored let videoStudy = VideoStudy()
+    @ObservationIgnored private var videoStudyActive = true
+
+    private var trackingVideoStudy: Bool {
+        movie != nil && videoStudyActive && !suspendedForBackground && !externalUnavailable
+    }
+    func noteVideoStudyActivity() {
+        if trackingVideoStudy { videoStudy.activity() }
+    }
+    func recordVideoLookup() {
+        if trackingVideoStudy { videoStudy.activity(lookup: true) }
+    }
+    func recordVideoTranslation() {
+        if trackingVideoStudy { videoStudy.activity(translation: true) }
+    }
+    func setVideoStudyActive(_ active: Bool) {
+        guard videoStudyActive != active else { return }
+        videoStudyActive = active
+        if !active { videoStudy.finish(reset: false) }
+    }
+
     private(set) var isPlaying = false
     private(set) var isOpening = false
     private(set) var hasVideo = false
@@ -226,6 +247,7 @@ final class VideoPlaybackController: NSObject {
     }
     var track: SubtitleTrack? {
         didSet {
+            if oldValue?.fingerprint != track?.fingerprint { videoStudy.resetPass() }
             previousSubtitleTarget = nil
             subtitlePreparation?.cancel()
             preparedFurigana.clear()
@@ -245,7 +267,7 @@ final class VideoPlaybackController: NSObject {
     var speed = 1.0
     var fontSize = 28.0
     var showFurigana = true
-    var subtitleInset = 16.0
+    var subtitleInset = MovieState.defaultSubtitleInset
     var subtitleOpacity = 0.58
     /// Global display preference; movies never override it. Opening or closing leaves it alone.
     var keepLastSubtitle = VideoDefaults.keepLastSubtitle {
@@ -347,6 +369,7 @@ final class VideoPlaybackController: NSObject {
         hadAttachedSurface = hadSurface
         if !reuseDrawable { attachedSurfaceID = nil }
         self.movie = movie; self.store = store
+        videoStudy.load(from: VideoDefaults.isTestRun ? nil : store.root.appendingPathComponent("VideoStudy.json"))
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0
         observeAudioSession()
@@ -363,7 +386,7 @@ final class VideoPlaybackController: NSObject {
         time = position ?? VideoProgress.resumeTime(state)
         delay = state.delay.value; speed = state.speed.value; fontSize = state.fontSize.value
         showFurigana = state.furigana?.value ?? true
-        subtitleInset = state.subtitleInset?.value ?? 16
+        subtitleInset = state.effectiveSubtitleInset
         crop = state.crop?.value ?? .full; pictureStatus = nil; pictureNotice = nil
         zoom = min(1.5, max(1, (state.zoom?.value ?? 1).isFinite ? state.zoom?.value ?? 1 : 1))
         subtitleOpacity = min(1, max(0, (state.subtitleOpacity?.value ?? 0.58).isFinite ? state.subtitleOpacity?.value ?? 0.58 : 0.58))
@@ -498,6 +521,7 @@ final class VideoPlaybackController: NSObject {
     }
     private func externalVideoBecameUnavailable(message: String = ExternalVideoAccess.reconnectMessage) {
         guard movie?.isExternal == true, !externalUnavailable else { return }
+        videoStudy.finish()
         logStatus("playback.external_unavailable", level: "error")
         // Freeze the last good clock before VLC clears it during an I/O failure or forced unmount.
         saveProgress(force: true)
@@ -541,6 +565,7 @@ final class VideoPlaybackController: NSObject {
     /// keep the movie, grant, chosen seek target, and open panels until a fresh foreground session.
     func suspendForBackground() {
         guard movie != nil, !suspendedForBackground else { return }
+        videoStudy.finish(reset: false)
         suspendedForBackground = true
         sliderEditingChanged(false)
         previousSubtitleTarget = nil
@@ -634,6 +659,7 @@ final class VideoPlaybackController: NSObject {
     }
 
     private func finishPlayback(failed: Bool) {
+        videoStudy.finish()
         stopDeadline = nil; awaitingReplayAudio = false
         previousSubtitleTarget = nil
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
@@ -849,6 +875,10 @@ final class VideoPlaybackController: NSObject {
         if abs(time - lastSavedTime) >= Self.periodicSaveInterval { saveProgress() }
         let signature = "\(state.rawValue)|\(isPlaying)|\(isOpening)|\(hasVideo)|\(videoSize)"
         let now = ProcessInfo.processInfo.systemUptime
+        if trackingVideoStudy && hasStarted {
+            videoStudy.sample(playing: isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil,
+                              cues: displayedCues, time: time - delay, now: now)
+        }
         if signature != lastDiagnosticState {
             lastDiagnosticState = signature; lastDiagnosticTick = now
             logStatus("playback.state_changed")
@@ -1029,6 +1059,7 @@ final class VideoPlaybackController: NSObject {
         logStatus("playback.play_pressed")
         outputProgress = VideoOutputProgress()
         guard !suspendedForBackground else { return }
+        noteVideoStudyActivity()
         if needsFreshPlaybackAfterRecovery, let movie, let store {
             let position = reachedEnd ? 0 : time
             videoSurfaceID = UUID()
@@ -1111,6 +1142,9 @@ final class VideoPlaybackController: NSObject {
             player.pause()
         }
         isPlaying = false
+        if trackingVideoStudy && hasStarted {
+            videoStudy.sample(playing: false, cues: [], time: time - delay)
+        }
         if keep { retainedAudioForResume = true }
         else { releaseAudioSession() }
         saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
@@ -1125,6 +1159,7 @@ final class VideoPlaybackController: NSObject {
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
         reachedEnd = false
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
+        if target < time { videoStudy.resetPass() }
         if player.media == nil {
             if isOpening { time = target }
             return
@@ -1409,6 +1444,7 @@ final class VideoPlaybackController: NSObject {
         while !isStopped(retiringPlayer), .now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
     }
     func close(preserveSurfaceTracking: Bool = false) {
+        videoStudy.finish()
         sliderEditingChanged(false)
         if movie != nil { logStatus("playback.close_requested") }
         openingTask?.cancel(); openingTask = nil

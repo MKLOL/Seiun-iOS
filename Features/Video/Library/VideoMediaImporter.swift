@@ -87,6 +87,35 @@ nonisolated final class ExternalVideoAccess: NSObject, NSFilePresenter, @uncheck
     private let unavailable: @Sendable (@escaping @Sendable () -> Void) -> Void
     private var hasScope = false
     private var registered = false
+    // Set before registration, then only touched by the serial file-presenter queue.
+    private var lastReadable: Signature?
+
+    struct Signature: Sendable {
+        let size: Int
+        let modified: Date
+        let allocated: Int?
+
+        static func read(_ url: URL) -> Self? {
+            var fresh = url
+            fresh.removeAllCachedResourceValues()
+            guard let values = try? fresh.resourceValues(forKeys: [
+                .fileSizeKey, .contentModificationDateKey, .fileAllocatedSizeKey, .isReadableKey,
+            ]), values.isReadable == true, let size = values.fileSize,
+                let modified = values.contentModificationDate else { return nil }
+            return Self(size: size, modified: modified, allocated: values.fileAllocatedSize)
+        }
+
+        func allowsPlayback(after old: Self) -> Bool {
+            guard size == old.size, modified == old.modified else { return false }
+            // Streaming providers can allocate more storage as bytes arrive. An eviction
+            // can leave the size and modification date unchanged while releasing blocks.
+            // Some providers never report an allocation. Once reported, losing it
+            // is treated conservatively like an eviction.
+            guard let previous = old.allocated else { return true }
+            guard let allocated else { return false }
+            return allocated >= previous
+        }
+    }
     static let reconnectMessage = "The video is unavailable. Reconnect its drive and press Play. If the file moved or access changed, use Play from drive… to select it again. Your progress and study data are saved."
 
     init(url: URL, movieID: String, unavailable: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) throws {
@@ -105,10 +134,16 @@ nonisolated final class ExternalVideoAccess: NSObject, NSFilePresenter, @uncheck
             }
             if let coordinationError { throw coordinationError }
             if let failure { throw failure }
+            lastReadable = Signature.read(url)
             NSFileCoordinator.addFilePresenter(self); registered = true
         } catch { close(); throw error }
     }
-    func presentedItemDidChange() { unavailable({}) }
+    func presentedItemDidChange() {
+        // Sync status notifications alone must not disconnect a readable external video.
+        guard let previous = lastReadable, let current = Signature.read(url),
+              current.allowsPlayback(after: previous) else { unavailable({}); return }
+        lastReadable = current
+    }
     func presentedItemDidMove(to newURL: URL) { unavailable({}) }
     func accommodatePresentedItemDeletion(completionHandler: @escaping (Error?) -> Void) {
         // Foundation does not mark this handler Sendable; it is called once, after VLC has stopped.

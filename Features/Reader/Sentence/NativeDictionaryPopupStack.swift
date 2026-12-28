@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The same recursive dictionary cards for native sentence text and podcast transcripts.
 struct NativeDictionaryPopupStack: View {
+    @Environment(\.videoMiningContext) private var videoMiningContext
     let userConfig: UserConfig
     @Binding var popups: [PopupItem]
     let screenSize: CGSize
@@ -28,8 +29,9 @@ struct NativeDictionaryPopupStack: View {
                 bottomInset: bottomInset,
                 coverURL: coverURL,
                 documentTitle: documentTitle,
-                // A nested lookup is a new sentence from a dictionary definition.
-                sentenceAudio: popups.first?.id == popupId ? sentenceAudio : nil,
+                // Video mining keeps the paused line and frame across nested lookups.
+                // In a reader or podcast the child definition is a separate sentence.
+                sentenceAudio: videoMiningContext != nil || popups.first?.id == popupId ? sentenceAudio : nil,
                 clearSelection: popup.clearSelection,
                 onTextSelected: { selection in
                     if let index = popups.firstIndex(where: { $0.id == popupId }) {

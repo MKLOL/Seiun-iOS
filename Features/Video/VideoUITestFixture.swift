@@ -27,6 +27,20 @@ struct VideoUITestFixture: View {
     日本語を勉強します。
     """
 
+    /// Reuse the same timing for the Japanese and translated sidecars. The player
+    /// opens the third cue for these tests, so the fourth must stay out of Recents.
+    private static func historySRT(english: Bool) -> String {
+        let lines = [
+            ("00:00:00,100 --> 00:00:03,000", "電車が来た。", "The train is here."),
+            ("00:00:03,000 --> 00:00:08,000", "切符がある。", "I have my ticket."),
+            ("00:00:08,000 --> 00:00:12,000", "出発の時間だ。", "Time to leave."),
+            ("00:00:12,000 --> 00:00:15,000", "駅に着いた。", "We have arrived.")
+        ]
+        return lines.enumerated().map { index, line in
+            "\(index + 1)\n\(line.0)\n\(english ? line.2 : line.1)"
+        }.joined(separator: "\n\n")
+    }
+
     var body: some View {
         Group {
             if let library {
@@ -66,11 +80,17 @@ struct VideoUITestFixture: View {
                 if let error = prepared.error { failure = error } else { library = prepared }
                 return
             }
-            let video = source.appendingPathComponent("Test Clip.mp4"), subtitle = source.appendingPathComponent("Test Clip.srt")
+            let translationMode = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"]
+            let history = translationMode == "history"
+            let realClip = history ? HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"]
+                .map { URL(fileURLWithPath: $0) } : nil
+            let video = source.appendingPathComponent("Test Clip").appendingPathExtension(realClip?.pathExtension ?? "mp4")
+            let subtitle = source.appendingPathComponent("Test Clip.srt")
             // "1920x1080" and the like: the picture's shape for this run.
             let size = (HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SIZE"] ?? "").split(separator: "x").compactMap { Int($0) }
             let seconds = Int(HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] ?? "") ?? 60
-            if size.count == 2 { try await VideoTestClip.write(to: video, seconds: seconds, width: size[0], height: size[1]) }
+            if let realClip { try FileManager.default.copyItem(at: realClip, to: video) }
+            else if size.count == 2 { try await VideoTestClip.write(to: video, seconds: seconds, width: size[0], height: size[1]) }
             else { try await VideoTestClip.write(to: video, seconds: seconds) }
             if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_SYNC_URL"] != nil {
                 // Use a valid 4 MiB MP4 free-space box so a background URLSession
@@ -81,20 +101,19 @@ struct VideoUITestFixture: View {
                 try file.write(contentsOf: Data([0, 0x40, 0, 0]) + Data("free".utf8))
                 try file.write(contentsOf: Data(count: 4 * 1_024 * 1_024 - 8))
             }
-            let translationMode = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"]
             let overlap = translationMode == "overlap"
             let second = "\n\n2\n00:00:00,400 --> 00:00:50,000\n"
             let captions = overlap
                 ? "1\n00:00:00,300 --> 00:00:50,000\n本を読みます。" + second + String(repeating: "学校の図書館で日本語を勉強します。", count: 5)
-                : Self.subtitles
+                : (history ? Self.historySRT(english: false) : Self.subtitles)
             try captions.write(to: subtitle, atomically: true, encoding: .utf8)
             let suite = "video-ui-fixture"
             UserDefaults.standard.removePersistentDomain(forName: suite)
             let prepared = VideoLibraryStore(directory: store, defaults: UserDefaults(suiteName: suite) ?? .standard)
             var files = [video, subtitle]
-            if translationMode == "1" || overlap {
+            if translationMode == "1" || overlap || history {
                 let translation = source.appendingPathComponent("Test Clip.translated.srt")
-                let text = "1\n00:00:00,300 --> 00:00:50,000\nI read a book."
+                let text = history ? Self.historySRT(english: true) : "1\n00:00:00,300 --> 00:00:50,000\nI read a book."
                     + (overlap ? second + "I study Japanese in the school library." : "")
                 try text.write(to: translation, atomically: true, encoding: .utf8)
                 files.append(translation)

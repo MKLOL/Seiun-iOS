@@ -3,6 +3,14 @@ import UIKit
 
 struct PopupCardsView: View {
     let userConfig: UserConfig
+    private let videoPreview: Bool
+
+    init(userConfig: UserConfig, videoPreview: Bool = false) {
+        self.userConfig = userConfig
+        self.videoPreview = videoPreview
+        _dictionary = State(initialValue: !videoPreview)
+    }
+
     @State private var previewController = MangaAiController()
     @State private var dictionary = true
     @State private var fullPreview = false
@@ -16,14 +24,18 @@ struct PopupCardsView: View {
                 isVertical: false, isFullWidth: userConfig.popupFullWidth, preferTallPopup: isExpandedCanvas)
             return CGSize(width: layout.width, height: layout.height)
         }
+        if videoPreview { return VideoTranslationPage.cardSize(available: windowSize, style: .init()) }
         return PopupCardGeometry.translationDefaults(in: windowSize, isPad: isExpandedCanvas)
     }
-    private var size: CGSize { style.size(defaults: defaults, available: windowSize, margin: dictionary ? 6 : (isExpandedCanvas ? 36 : 16)) }
+    private var size: CGSize {
+        if videoPreview && !dictionary { return VideoTranslationPage.cardSize(available: windowSize, style: style) }
+        return style.size(defaults: defaults, available: windowSize, margin: dictionary ? 6 : (isExpandedCanvas ? 36 : 16))
+    }
 
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                if AiChatSettingsStore.shared.showsReaderTranslationControls {
+                if videoPreview || AiChatSettingsStore.shared.showsReaderTranslationControls {
                     Picker("Card", selection: $dictionary) {
                         Text("Dictionary").tag(true)
                         Text("Translation").tag(false)

@@ -20,6 +20,51 @@ actor VideoTranslationFiles {
         }
     }
 
+    // Device-generated replies stay separate from user-imported SRTs, the
+    // legacy per-line store and its upload journal. Only open the active track.
+    private func localFile(root: URL, movieID: String, fingerprint: String) -> URL {
+        let key = ContentHash.text(movieID + "|" + fingerprint)
+        return root.appendingPathComponent("LocalSubtitleTranslations").appendingPathComponent(key + ".json")
+    }
+
+    func readLocal(root: URL, movieID: String, fingerprint: String) throws -> [String: TranslationEntry] {
+        let url = localFile(root: root, movieID: movieID, fingerprint: fingerprint)
+        do {
+            let entries = try JSONDecoder().decode([String: TranslationEntry].self, from: Data(contentsOf: url))
+            guard entries.allSatisfy({ id, entry in
+                id == entry.cueID && entry.movieID == movieID && entry.subtitleHash == fingerprint &&
+                entry.model == VideoLocalTranslation.model
+            }) else { throw CocoaError(.fileReadCorruptFile) }
+            return entries
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:]
+        }
+    }
+
+    /// Recheck both files in one actor turn. If another translator or an import
+    /// got here first, keep its text and let the caller refresh the visible lines.
+    func saveLocal(_ batch: [TranslationEntry], root: URL, movieID: String,
+                   fingerprint: String) throws -> [TranslationEntry] {
+        try Task.checkCancellation()
+        let imported = try read(root: root, movieID: movieID, fingerprint: fingerprint)
+        var local = try readLocal(root: root, movieID: movieID, fingerprint: fingerprint)
+        var inserted: [TranslationEntry] = []
+        for entry in batch {
+            guard entry.movieID == movieID, entry.subtitleHash == fingerprint,
+                  entry.model == VideoLocalTranslation.model else { throw CocoaError(.fileWriteUnknown) }
+            guard imported[entry.cueID] == nil, local[entry.cueID] == nil else { continue }
+            local[entry.cueID] = entry
+            inserted.append(entry)
+        }
+        guard !inserted.isEmpty else { return [] }
+        let url = localFile(root: root, movieID: movieID, fingerprint: fingerprint)
+        let data = try JSONEncoder().encode(local)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Task.checkCancellation()
+        try data.write(to: url, options: .atomic)
+        return inserted
+    }
+
     func merge(_ source: URL, root: URL, movieID: String, japanese: String) throws -> Int {
         let url = root.appendingPathComponent("Subtitles").appendingPathComponent(japanese)
         let track = try SubtitleTrack(data: Data(contentsOf: url), filename: japanese)

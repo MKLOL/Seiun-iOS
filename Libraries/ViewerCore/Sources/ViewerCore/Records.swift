@@ -24,7 +24,13 @@ public struct MovieState: Codable, Sendable, Identifiable, Equatable {
     public var speed = Versioned(1.0)
     public var fontSize = Versioned(28.0)
     public var furigana: Versioned<Bool>? = Versioned(true)
-    public var subtitleInset: Versioned<Double>? = Versioned(16.0)
+    public static let defaultSubtitleInset = 4.0
+    public var subtitleInset: Versioned<Double>? = Versioned(defaultSubtitleInset)
+    /// Upgrade the old, unstamped factory default while preserving even a manual 16 pt choice.
+    public var effectiveSubtitleInset: Double {
+        guard let subtitleInset, subtitleInset != Versioned(16.0) else { return Self.defaultSubtitleInset }
+        return subtitleInset.value
+    }
     public var audioTrack = Versioned("")
     public var subtitleHash = Versioned("")
     /// Visible region of the frame and an extra zoom; optional so older records and builds interoperate.
@@ -53,7 +59,8 @@ public struct MovieState: Codable, Sendable, Identifiable, Equatable {
         result.speed = speed.merged(with: other.speed)
         result.fontSize = fontSize.merged(with: other.fontSize)
         result.furigana = (furigana ?? Versioned(true)).merged(with: other.furigana ?? Versioned(true))
-        result.subtitleInset = (subtitleInset ?? Versioned(16.0)).merged(with: other.subtitleInset ?? Versioned(16.0))
+        result.subtitleInset = (subtitleInset ?? Versioned(Self.defaultSubtitleInset))
+            .merged(with: other.subtitleInset ?? Versioned(Self.defaultSubtitleInset))
         result.audioTrack = audioTrack.merged(with: other.audioTrack)
         result.subtitleHash = subtitleHash.merged(with: other.subtitleHash)
         result.crop = (crop ?? Versioned(.full)).merged(with: other.crop ?? Versioned(.full))
