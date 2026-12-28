@@ -15,6 +15,11 @@ extension EnvironmentValues {
     private weak var playback: VideoPlaybackController?
     private let session: UUID
     private let track: String?
+    private let time: Double
+    private let delay: Double
+    private let seekRevision: Int?
+    private let audioTrack: VideoSentenceTrack?
+    private let audioTrackRevision: Int
     private let cue: SubtitleCue
     private let translation: String?
     private let remainsSelected: @MainActor () -> Bool
@@ -25,15 +30,42 @@ extension EnvironmentValues {
         self.playback = playback
         session = playback.playbackSessionID
         track = playback.track?.fingerprint
+        time = playback.time
+        delay = playback.delay
+        seekRevision = playback.settledSeekRevision
+        audioTrack = VideoSentenceTrack(player: playback.player)
+        audioTrackRevision = playback.audioTrackRevision
         self.cue = cue
         self.translation = translation
     }
 
+    /// The card's source uses movie time, including pauses on a lingering
+    /// subtitle. Subtitle delay only changes the boundaries of the sound.
+    func sourceTitle(_ title: String) -> String {
+        let seconds = Int(min(1_000_000_000, max(0, time.isFinite ? time : 0)))
+        return "\(title) · \(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+
     var isCurrent: Bool {
-        guard let playback else { return false }
+        guard let playback, let seekRevision, playback.error == nil else { return false }
         return !Task.isCancelled && remainsSelected() && playback.playbackSessionID == session && playback.movie != nil
-            && !playback.intendsToPlay && !playback.isBackgroundSuspended
+            && !playback.intendsToPlay && !playback.isPlaying && !playback.isBackgroundSuspended
+            && playback.settledSeekRevision == seekRevision && abs(playback.time - time) <= 0.05 && playback.delay == delay
             && playback.track?.fingerprint == track && playback.displayedCues.contains(cue)
+            && playback.audioTrackRevision == audioTrackRevision
+            && VideoSentenceTrack(player: playback.player) == audioTrack
+    }
+
+    /// A card may request sound after waiting for its picture. Use the same paused
+    /// cue, offset and audio selection for both, even when several subtitles overlap.
+    func sentenceAudio(root: URL) -> @MainActor () async -> Data? {
+        { [self] in
+            guard isCurrent, let playback, let movie = playback.movie, let audioTrack,
+                  let clip = SentenceAudioClip(videoCue: cue, delay: delay,
+                                               duration: playback.duration > 0 ? playback.duration : nil) else { return nil }
+            let recording = await clip.record(movie: movie, root: root, track: audioTrack)
+            return isCurrent ? recording : nil
+        }
     }
 
     /// Anki can finish handing off a draft after the popup disappears or the scene

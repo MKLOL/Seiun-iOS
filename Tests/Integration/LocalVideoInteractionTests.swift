@@ -7,6 +7,77 @@ import VLCKit
 @testable import Sui_Manga
 
 nonisolated final class LocalVideoInteractionTests: XCTestCase {
+    #if targetEnvironment(simulator)
+    @MainActor func testMeasureSentenceTiming() async throws {
+        guard let output = ProcessInfo.processInfo.environment["SEIUN_AUDIO_RESULTS"] else {
+            throw XCTSkip("Set SEIUN_AUDIO_RESULTS to run the waveform comparison.")
+        }
+        let results = URL(fileURLWithPath: output, isDirectory: true)
+        let manifest = results.deletingLastPathComponent().appendingPathComponent("manifest.tsv")
+        let cases = try String(contentsOf: manifest, encoding: .utf8).split(separator: "\n")
+        try FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
+        XCTAssertFalse(cases.isEmpty)
+        let library = VLCLibrary(options: ["--quiet", "--no-metadata-network-access"])
+        defer { withExtendedLifetime(library) {} }
+        let parser = VLCMediaParser(library: library, timeout: 3000)
+        for (index, row) in cases.enumerated() {
+            let values = row.components(separatedBy: "\t")
+            guard values.count == 5, !values[0].isEmpty, !values[0].contains("/"),
+                  let stream = Int(values[2]), let start = Double(values[3]), let end = Double(values[4]) else {
+                return XCTFail("Malformed timing case")
+            }
+            // Exercise both subtitle delay signs and the real half-second margins.
+            let delay = index.isMultiple(of: 2) ? 0.35 : -0.25
+            let cue = SubtitleCue(start: start + 0.5 - delay, end: end - 0.5 - delay, text: "駅")
+            let clip = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: delay, duration: nil))
+            XCTAssertEqual(clip.range.start.seconds, start, accuracy: 0.0001)
+            XCTAssertEqual(clip.range.end.seconds, end, accuracy: 0.0001)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let media = folder.appendingPathComponent("Media")
+            try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let source = URL(fileURLWithPath: values[1])
+            let local = media.appendingPathComponent(source.lastPathComponent)
+            try FileManager.default.copyItem(at: source, to: local)
+            let movie = LocalMovie(id: try ContentHash.movie(at: local), title: "Timing", bookmark: Data(),
+                                   localVideoFile: local.lastPathComponent, addedAt: Date())
+            let probe = try XCTUnwrap(VLCMedia(url: local))
+            XCTAssertEqual(parser.queue(probe, options: VLCMediaParsingOptions(rawValue: 1)), 0)
+            for _ in 0..<350 {
+                if probe.parsedStatus == .done && probe.audioTracks.indices.contains(stream) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let track = try XCTUnwrap(VideoSentenceTrack(tracks: probe.audioTracks, index: stream), values[0])
+            if values[0] == "mkv48000-long" {
+                // Stop a live decoder and immediately retry on the same source.
+                let pending = Task { await clip.record(movie: movie, root: folder, track: track) }
+                for _ in 0..<500 {
+                    if VideoSentenceDecoder.busy { break }
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                XCTAssertTrue(VideoSentenceDecoder.busy)
+                pending.cancel()
+                let cancelled = await pending.value
+                XCTAssertNil(cancelled)
+                XCTAssertFalse(VideoSentenceDecoder.busy)
+            }
+            let bytes = await clip.record(movie: movie, root: folder, track: track)
+            guard let bytes else { XCTFail("No sentence for \(values[0])"); continue }
+            let url = folder.appendingPathComponent("Card.m4a")
+            try bytes.write(to: url)
+            let audio = try AVAudioFile(forReading: url)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.length)))
+            try audio.read(into: buffer)
+            XCTAssertEqual(Double(buffer.frameLength) / audio.processingFormat.sampleRate, end - start, accuracy: 0.03)
+            var settings = audio.processingFormat.settings
+            settings[AVLinearPCMIsNonInterleaved] = false
+            let target = results.appendingPathComponent(values[0] + ".wav")
+            let wav = try AVAudioFile(forWriting: target, settings: settings)
+            try wav.write(from: buffer)
+        }
+    }
+    #endif
+
     func testSentenceAudioOnlyIncludesTheSelectedPodcastLine() async throws {
         XCTAssertNil(SentenceAudioClip(start: .nan, end: 1))
         XCTAssertNil(SentenceAudioClip(start: 1, end: .infinity))
@@ -52,6 +123,14 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         XCTAssertLessThan(peak(0.15), 0.01)
         XCTAssertGreaterThan(peak(0.95), 0.2)
         XCTAssertLessThan(peak(1.8), 0.01)
+
+        // Transcript end may include silence beyond the end of the recording.
+        let last = try XCTUnwrap(SentenceAudioClip(start: 2.5, end: 4.2))
+        let finalBytes = await last.record(recording: source)
+        let endFile = folder.appendingPathComponent("Final.m4a")
+        try XCTUnwrap(finalBytes).write(to: endFile)
+        let final = try AVAudioFile(forReading: endFile)
+        XCTAssertEqual(Double(final.length) / final.fileFormat.sampleRate, 1.5, accuracy: 0.03)
     }
 
     func testResumeKeepsThePresentedTimeThroughShortDecoderCorrections() {
@@ -250,7 +329,9 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         // decoder must leave the live player, selected track and clock alone.
         let audioChoice = try XCTUnwrap(playback.audioChoices.first(where: \.selected)?.id)
         let clip = try XCTUnwrap(SentenceAudioClip(start: duration * 0.25, end: duration * 0.25 + 1.5))
-        let bytes = await clip.record(movie: movie, root: library.root, selection: audioChoice)
+        let track = try XCTUnwrap(VideoSentenceTrack(player: playback.player))
+        XCTAssertEqual(track.index, audioChoice)
+        let bytes = await clip.record(movie: movie, root: library.root, track: track)
         let cardFile = root.appendingPathComponent("Card.m4a")
         try XCTUnwrap(bytes, asset).write(to: cardFile)
         let sound = try AVAudioFile(forReading: cardFile)

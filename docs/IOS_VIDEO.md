@@ -306,6 +306,40 @@ Two optional environment variables add local fixtures to that command.
   Book Sync test server. The UI check verifies the cover before and after download.
   With no path set, the test uses a generated image.
 
+### Timing of video cards
+
+The source title includes the paused movie time. The sentence starts half a second
+before the tapped subtitle and ends half a second after it, with subtitle delay
+applied once. The player stays paused. Changing the selected line, seeking,
+switching audio or changing the delay invalidates an unfinished card.
+
+AVFoundation clips supported tracks on the movie timeline. When it cannot see
+the same number of tracks as the player, or cannot export the requested audio,
+a silent VLC decoder captures stereo samples at their native rate. The decoder
+discards preroll by timestamp and checks coverage before encoding M4A. Cutting
+the last N seconds of a transcoded file was unreliable because packet boundaries
+vary. The pinned VLC FLAC packetizer also advances timestamps by one initial
+block, even when the final block is shorter. Recheck this when upgrading VLC.
+
+Run the callback tests without a simulator or VLC installation on the Mac.
+
+```sh
+bridge=Libraries/VideoSnapshot/Sources/VideoSnapshot
+out=$(mktemp -d)
+clang -std=c11 -DSEIUN_PCM_TEST -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I"$bridge/include" "$bridge/MinedAudioBridge.c" tools/MinedAudioBridgeRegression.c -o "$out/pcm"
+"$out/pcm"
+```
+
+For the end-to-end check, follow the commands in `tools/test_video_audio_timing.py`.
+The script builds a manifest from five local video fixtures and additional
+deterministic audio tracks. The hosted simulator test exports real cards' audio
+with both signs of subtitle delay, exercises cancellation, and decodes the M4A
+with AVAudioFile. The scorer compares those samples with an independent decode
+of the selected track at the beginning, middle and end of each clip. It requires
+at most 10 ms of shift, 30 ms of duration error and correlation of at least 0.85.
+Use a new temporary directory for each run. Keep all video and audio outside Git.
+
 ### Playback and transfer coverage
 
 - `Libraries/ViewerCore`: `tools/test-viewer-core.sh`, which builds the shared core for the Mac and runs `swift test`.

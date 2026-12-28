@@ -308,17 +308,18 @@ struct VideoPlayerView: View {
         }
         .overlay {
             GeometryReader { geometry in
+                let source = selectedMiningContext
                 ZStack {
                     NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
-                        screenSize: geometry.size, documentTitle: movie.title,
-                        sentenceAudio: selectedSentenceAudio,
+                        screenSize: geometry.size, documentTitle: source?.sourceTitle(movie.title) ?? movie.title,
+                        sentenceAudio: source?.sentenceAudio(root: library.root),
                         bottomInset: captionFrame.isEmpty ? 0 : max(0, geometry.size.height - captionFrame.minY),
                         onTextSelected: { selection in
-                            selectedMiningContext?.record(.dictionaryTap, source: "definition")
+                            source?.record(.dictionaryTap, source: "definition")
                             return await lookup.show(selection, config: config)
                         },
                         onDismiss: closeDictionary, onCloseChildren: lookup.closeChildren)
-                        .environment(\.videoMiningContext, selectedMiningContext)
+                        .environment(\.videoMiningContext, source)
                 }
                 .onChange(of: geometry.size) { oldSize, newSize in
                     if oldSize != .zero && oldSize != newSize && lookupActive {
@@ -429,20 +430,6 @@ struct VideoPlayerView: View {
         let request = lookupID
         return VideoMiningContext(cue: cue, playback: playback, translation: translatedLines[cue.id]) {
             lookupID == request && self.selectedCueID == cue.id
-        }
-    }
-
-    /// Bind the clip to the tapped subtitle, even during overlapping or lingering lines.
-    /// Don't touch the live decoder or open the file until the card requests sound.
-    private var selectedSentenceAudio: (@MainActor () async -> Data?)? {
-        guard let selectedCueID, let cue = playback.displayedCues.first(where: { $0.id == selectedCueID }) else { return nil }
-        let delay = playback.delay
-        return { [playback, movie, library] in
-            guard let current = playback.movie, current.id == movie.id,
-                  let selection = playback.audioChoices.first(where: \.selected)?.id,
-                  let clip = SentenceAudioClip(videoCue: cue, delay: delay,
-                                               duration: playback.duration > 0 ? playback.duration : nil) else { return nil }
-            return await clip.record(movie: current, root: library.root, selection: selection)
         }
     }
 
@@ -640,7 +627,9 @@ struct VideoPlayerView: View {
                     switch action {
                     case .picture: showingOptions = .picture
                     case .subtitles: showingOptions = .subtitles
-                    case .audio(let index): playback.setAudioTrack(index)
+                    case .audio(let index):
+                        prepareForTransportAction()
+                        playback.setAudioTrack(index)
                     case .recent: openTranslation(source: "menu")
                     case .study(let sheet): openStudySheet(sheet)
                     }

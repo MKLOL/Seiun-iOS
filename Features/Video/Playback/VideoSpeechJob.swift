@@ -43,6 +43,27 @@ import VLCKit
     }
 }
 
+/// Capture the index in VLC's track list, including its original codec.
+nonisolated struct VideoSentenceTrack: Sendable, Equatable {
+    let index: Int
+    let count: Int
+    let codec: UInt32
+
+    init?(tracks: [VLCMedia.Track], index: Int?) {
+        guard let index, tracks.indices.contains(index) else { return nil }
+        self.index = index
+        count = tracks.count
+        codec = tracks[index].codec
+    }
+
+    @MainActor init?(player: VLCMediaPlayer) {
+        let tracks = player.audioTracks
+        self.init(tracks: tracks, index: tracks.firstIndex { $0.isSelected })
+    }
+
+    var isFLAC: Bool { withUnsafeBytes(of: codec) { $0.elementsEqual("flac".utf8) } }
+}
+
 /// A single timed line for a card. Reject invalid times and bound even an
 /// accidentally chapter-long subtitle before it reaches either decoder.
 nonisolated struct SentenceAudioClip: Sendable {
@@ -70,9 +91,10 @@ nonisolated struct SentenceAudioClip: Sendable {
         guard !range.isEmpty else { return nil }
     }
 
-    @concurrent func record(movie: LocalMovie, root: URL, selection: Int) async -> Data? {
+    @concurrent func record(movie: LocalMovie, root: URL, track: VideoSentenceTrack) async -> Data? {
         await recording { folder in
-            try await VideoSpeechAudio.prepare(movie, root: root, folder: folder, selection: selection, clip: self)
+            try await VideoSpeechAudio.prepare(movie, root: root, folder: folder, selection: track.index,
+                                               clip: self, track: track)
         }
     }
 
@@ -91,19 +113,26 @@ nonisolated struct SentenceAudioClip: Sendable {
             defer { try? FileManager.default.removeItem(at: folder) }
             let url = try await extract(folder)
             try Task.checkCancellation()
-            let audio = try AVAudioFile(forReading: url)
-            let length = Double(audio.length) / audio.fileFormat.sampleRate
-            guard length > 0, length <= range.duration.seconds + 0.2 else { return nil }
             return try Data(contentsOf: url)
         } catch { return nil }
     }
 }
 
 nonisolated enum VideoSpeechAudio {
+    /// Check audible frames after AAC priming. A final subtitle's padding may
+    /// extend past the selected track, so use its actual timeline intersection.
+    private static func validate(_ url: URL, expected: Double?) throws {
+        let audio = try AVAudioFile(forReading: url)
+        let length = Double(audio.length) / audio.fileFormat.sampleRate
+        guard length.isFinite, length > 0, expected.map({ abs(length - $0) <= 0.030 }) ?? true else {
+            throw SpeechTranscriptionError.unreadableAudio
+        }
+    }
+
     /// Keep a linked file's grant only for extraction. Recheck its bounded fingerprint so a
     /// replacement file on a drive cannot silently supply a different recording.
     @concurrent static func prepare(_ movie: LocalMovie, root: URL, folder: URL, selection: Int?,
-                                    clip: SentenceAudioClip? = nil) async throws -> URL {
+                                    clip: SentenceAudioClip? = nil, track: VideoSentenceTrack? = nil) async throws -> URL {
         let source: URL
         if let name = movie.localVideoFile {
             source = root.appendingPathComponent("Media").appendingPathComponent(name)
@@ -115,7 +144,7 @@ nonisolated enum VideoSpeechAudio {
         guard source.isFileURL, try ContentHash.movie(at: source) == movie.id else {
             throw SpeechTranscriptionError.unreadableAudio
         }
-        let audio = try await extract(source, folder: folder, selection: selection, clip: clip)
+        let audio = try await extract(source, folder: folder, selection: selection, clip: clip, track: track)
         // Losing a drive can truncate the recording without reporting an export error.
         guard (try? ContentHash.movie(at: source)) == movie.id else { throw SpeechTranscriptionError.unreadableAudio }
         return audio
@@ -124,11 +153,14 @@ nonisolated enum VideoSpeechAudio {
     /// Export only the audio track. AVFoundation handles native containers and preserves
     /// track timing. VLC can demux the reader's MKV and WebM files on the same device.
     @concurrent static func extract(_ source: URL, folder: URL, selection: Int?, clip: SentenceAudioClip? = nil,
-                                    polling: Duration = .milliseconds(150)) async throws -> URL {
+                                    track: VideoSentenceTrack? = nil, polling: Duration = .milliseconds(150)) async throws -> URL {
         try Task.checkCancellation()
         let asset = AVURLAsset(url: source, options: clip == nil ? nil : [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let output = folder.appendingPathComponent("Speech.m4a")
-        if let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty {
+        // If an earlier codec is absent from AVFoundation's list, a valid
+        // index can still identify the wrong language. Keep VLC's ordering.
+        if let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
+           track == nil || tracks.count == track?.count {
             var selected = tracks[0]
             if let selection, tracks.indices.contains(selection) {
                 selected = tracks[selection]
@@ -152,40 +184,36 @@ nonisolated enum VideoSpeechAudio {
                 else { throw SpeechTranscriptionError.unreadableAudio }
                 let segment = clip.map { CMTimeRangeGetIntersection($0.range, otherRange: range) } ?? range
                 guard segment.isValid, !segment.isEmpty else { throw SpeechTranscriptionError.unreadableAudio }
-                try audio.insertTimeRange(segment, of: selected, at: clip == nil ? CMTimeMaximum(.zero, range.start) : .zero)
+                let offset = clip.map { CMTimeSubtract(segment.start, $0.range.start) } ?? CMTimeMaximum(.zero, range.start)
+                try audio.insertTimeRange(segment, of: selected, at: offset)
                 guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A)
                 else { throw SpeechTranscriptionError.unreadableAudio }
                 try await exporter.export(to: output, as: .m4a)
-                if try AVAudioFile(forReading: output).length > 0 { return output }
+                try validate(output, expected: clip.map { CMTimeSubtract(segment.end, $0.range.start).seconds })
+                return output
             } catch {
                 try Task.checkCancellation()
             }
         }
         try Task.checkCancellation()
+        if let clip {
+            let m4a = folder.appendingPathComponent("Sentence.m4a")
+            try await VideoSentenceDecoder.extract(source, clip: clip, selection: selection, isFLAC: track?.isFLAC == true, to: m4a)
+            try validate(m4a, expected: clip.range.duration.seconds)
+            return m4a
+        }
         let wav = folder.appendingPathComponent("Speech.wav")
-        try await exportWithVLC(source, output: wav, selection: selection, clip: clip, polling: polling)
+        try await exportWithVLC(source, output: wav, selection: selection, polling: polling)
         guard let file = try? AVAudioFile(forReading: wav), file.length > 0 else {
             throw SpeechTranscriptionError.unreadableAudio
         }
-        guard let clip else { return wav }
-        // VLC starts decoding at the preceding keyframe and stops at the
-        // requested end. Trim that preroll from the *front* of the WAV.
-        let decoded = Double(file.length) / file.fileFormat.sampleRate
-        let length = min(clip.range.duration.seconds, decoded)
-        guard length > 0, decoded - length <= 30 else { throw SpeechTranscriptionError.unreadableAudio }
-        let m4a = folder.appendingPathComponent("Sentence.m4a")
-        guard let exporter = AVAssetExportSession(asset: AVURLAsset(url: wav), presetName: AVAssetExportPresetAppleM4A)
-        else { throw SpeechTranscriptionError.unreadableAudio }
-        exporter.timeRange = CMTimeRange(start: CMTime(seconds: decoded - length, preferredTimescale: 16_000),
-                                         duration: CMTime(seconds: length, preferredTimescale: 16_000))
-        try await exporter.export(to: m4a, as: .m4a)
-        return m4a
+        return wav
     }
 
     @MainActor private static let audioLibrary = VLCLibrary(options: ["--quiet", "--aout=adummy,none", "--no-video"])
 
     @MainActor private static func exportWithVLC(_ source: URL, output: URL, selection: Int?,
-                                                 clip: SentenceAudioClip?, polling: Duration) async throws {
+                                                 polling: Duration) async throws {
         guard let media = VLCMedia(url: source), !output.path.contains("'") else {
             throw SpeechTranscriptionError.unreadableAudio
         }
@@ -195,13 +223,6 @@ nonisolated enum VideoSpeechAudio {
                        ":no-sout-keep", ":no-sub-autodetect-file"] { media.addOption(option) }
         if let selection, selection >= 0 { media.addOption(":audio-track=\(selection)") }
         else { media.addOption(":audio-language=ja,jpn,any") }
-        if let clip {
-            // The default Matroska demuxer can run from the beginning for a
-            // timed export. avformat seeks to a keyframe near the selected cue.
-            if ["mkv", "webm"].contains(source.pathExtension.lowercased()) { media.addOption(":demux=avformat") }
-            media.addOption(":start-time=\(clip.range.start.seconds)")
-            media.addOption(":stop-time=\(clip.range.end.seconds)")
-        }
         let player = VLCMediaPlayer(library: audioLibrary)
         player.media = media
         player.play()
@@ -213,9 +234,6 @@ nonisolated enum VideoSpeechAudio {
                 try await Task.sleep(for: polling)
                 // VLC still reports stopped for a moment after play. Only a file that was opened has
                 // a length, so a stop before that is the end only if nothing follows.
-                if clip != nil, began.duration(to: .now) > .seconds(10) {
-                    throw SpeechTranscriptionError.unreadableAudio
-                }
                 let state = player.state
                 if state != .stopped || media.length.intValue > 0 { opened = true }
                 if state == .stopped, opened || began.duration(to: .now) > .seconds(2) { break }

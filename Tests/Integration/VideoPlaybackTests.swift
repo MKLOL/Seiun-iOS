@@ -2360,7 +2360,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     /// A generated clip or an isolated copy of the supplied MP4, already playing in a visible surface.
     @MainActor private func playing(seconds: Int, storage: VideoStorage = .copy, source: URL? = nil) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
         let folder = try Self.folder()
-        let video = folder.appendingPathComponent("Clip.mp4")
+        let video = folder.appendingPathComponent("Clip").appendingPathExtension(source?.pathExtension ?? "mp4")
         if let source { try FileManager.default.copyItem(at: source, to: video) }
         else { try await VideoTestClip.write(to: video, seconds: seconds) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
@@ -3830,9 +3830,7 @@ extension VideoPlaybackTests {
         XCTAssertTrue(fields?.translation.contains("A cat.") == true)
         var sentenceAudio: Data?
         if realClip != nil {
-            let clip = try XCTUnwrap(SentenceAudioClip(videoCue: cue, delay: playback.delay, duration: playback.duration))
-            let selection = try XCTUnwrap(playback.audioChoices.first(where: \.selected)?.id)
-            let recording = await clip.record(movie: movie, root: library.root, selection: selection)
+            let recording = await source.sentenceAudio(root: library.root)()
             sentenceAudio = try XCTUnwrap(recording)
         }
         let original = playback.player, surface = playback.videoSurfaceID
@@ -3849,6 +3847,63 @@ extension VideoPlaybackTests {
         XCTAssertFalse(opened)
         try await Self.wait(6, "resumed video") { playback.isPlaying && playback.time > before + 0.5 }
         XCTAssertTrue(playback.player === original)
+    }
+
+    @MainActor func testVideoAnkiRejectsChangesWithinTheSamePausedCue() async throws {
+        let (playback, movie, library) = try await playing(seconds: 9, source: Self.localMovie)
+        playback.pause()
+        try await Self.wait(12, "paused test clip") { playback.player.state == .paused && playback.hasVideo }
+        let file = library.root.appendingPathComponent("Test.srt")
+        try "1\n00:00:00,000 --> 00:00:08,900\n猫です。\n".write(to: file, atomically: true, encoding: .utf8)
+        try await library.attachSubtitle(file, to: movie.id)
+        playback.reloadSubtitles()
+        try await Self.wait(10, "selected cue loaded") { !playback.displayedCues.isEmpty }
+        let cue = try XCTUnwrap(playback.displayedCues.first)
+        func snapshot() -> VideoMiningContext {
+            VideoMiningContext(cue: cue, playback: playback, translation: nil)
+        }
+        func assertObsolete(_ source: VideoMiningContext) async {
+            XCTAssertTrue(playback.displayedCues.contains(cue))
+            XCTAssertFalse(source.isCurrent)
+            let audio = await source.sentenceAudio(root: library.root)()
+            XCTAssertNil(audio)
+            let opened = await source.openAnkiMobile { XCTFail("A changed source must not open Anki"); return true }
+            XCTAssertFalse(opened)
+        }
+
+        let original = snapshot()
+        let pausedTitle = "Example · 0:" + String(format: "%02d", Int(playback.time))
+        XCTAssertEqual(original.sourceTitle("Example"), pausedTitle)
+        let fields = await original.prepare(includePicture: true)
+        XCTAssertNotNil(fields?.picture)
+        playback.setDelay(-0.1)
+        await assertObsolete(original)
+
+        let retimed = snapshot()
+        XCTAssertTrue(retimed.isCurrent)
+        playback.seek(playback.time + 1)
+        let duringSeek = snapshot()
+        XCTAssertFalse(duringSeek.isCurrent, "VLC can still show the previous picture")
+        try await Self.wait(6, "same-cue seek") { playback.settledSeekRevision != nil }
+        await assertObsolete(retimed)
+        XCTAssertEqual(original.sourceTitle("Example"), pausedTitle)
+        await assertObsolete(duringSeek)
+        let repositioned = snapshot()
+        XCTAssertTrue(repositioned.isCurrent)
+        if Self.localMovie != nil {
+            let newFrame = await repositioned.prepare(includePicture: true)
+            XCTAssertNotNil(newFrame?.picture)
+            XCTAssertFalse(newFrame?.picture == fields?.picture, "The old paused frame survived a seek")
+        }
+
+        // Use a two-track SEIUN_REPORT_MOVIE to exercise a real language switch.
+        if let alternate = playback.audioChoices.first(where: { !$0.selected }) {
+            playback.setAudioTrack(alternate.id)
+            await assertObsolete(repositioned)
+            try await Self.wait(6, "new audio track") { playback.audioChoices.first(where: \.selected)?.id == alternate.id }
+            let recording = await snapshot().sentenceAudio(root: library.root)()
+            XCTAssertNotNil(recording)
+        }
     }
 
     @MainActor func testVideoAnkiHandoffIsOneShotAndPreservesOnlyHealthyPausedFrames() async throws {

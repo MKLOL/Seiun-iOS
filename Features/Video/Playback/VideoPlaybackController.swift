@@ -435,6 +435,8 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private var previousSubtitleTarget: Double?
     @ObservationIgnored private var lastSavedTime = -1.0
     @ObservationIgnored private var seekRevision = 0
+    /// A seek immediately moves the subtitle clock but the decoder may still show the old frame.
+    var settledSeekRevision: Int? { pendingSeek == nil && resumeTime == nil ? seekRevision : nil }
     @ObservationIgnored private var playbackAccount: String?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var quietTicks = 0
