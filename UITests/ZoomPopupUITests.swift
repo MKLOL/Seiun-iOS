@@ -336,16 +336,30 @@ final class ZoomPopupUITests: XCTestCase {
         app.buttons["manga-options-menu"].tap()
         app.buttons["Manga"].tap()
         let toggle = app.switches["manga-hide-copy-for-saved-translation"].firstMatch
-        for _ in 0..<3 {
-            if toggle.exists && toggle.isHittable { break }
-            app.collectionViews.firstMatch.swipeUp()
+        let list = app.collectionViews["manga-settings"].firstMatch
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        // A full flick can put the switch end of an otherwise hittable row
+        // directly under the floating Done button on the mini.
+        func exposed() -> Bool {
+            guard toggle.exists, toggle.isHittable else { return false }
+            let row = toggle.frame
+            return row.minY > done.frame.maxY + 8 && row.maxY < list.frame.maxY - 8
         }
-        XCTAssertTrue(toggle.isHittable)
-        if toggle.value as? String != "0" {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        for _ in 0..<6 {
+            if exposed() { break }
+            let moveDown = toggle.exists && toggle.frame.minY <= done.frame.maxY + 8
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: moveDown ? 0.35 : 0.73))
+            let offset = CGVector(dx: 0, dy: list.frame.height * (moveDown ? 0.28 : -0.28))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(offset), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
+        XCTAssertTrue(exposed())
+        XCTAssertEqual(toggle.value as? String, "1")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(list.exists && done.exists)
         XCTAssertEqual(toggle.value as? String, "0")
-        app.buttons["Done"].tap()
+        done.tap()
         let translated = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "日本語")).firstMatch
         let copy = app.buttons["Copy bubble text"].firstMatch
         let english = app.buttons["Show translation"].firstMatch

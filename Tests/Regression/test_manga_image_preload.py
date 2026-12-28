@@ -114,9 +114,20 @@ global.Image = class {
   }
   removeAttribute() { this.value = null; }
 };
-eval(fs.readFileSync(process.argv[1],'utf8'));
-setTimeout(() => {
+const script = fs.readFileSync(process.argv[1],'utf8');
+async function waitFor(check) {
+  const deadline = performance.now() + 1500;
+  while (!check() && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(check(), 'timed out waiting for image work');
+}
+(async () => {
+  eval(script);
   const state = window.hoshiMangaImageCache;
+  // This checks ordering and memory use. A loaded CI host can spend more
+  // than 50 ms between the individual decode timers.
+  await waitFor(() => state.done);
   assert.equal(state.done, true);
   assert.deepEqual(state.decoded, ['one','two']);
   assert.deepEqual(state.failed, ['broken','oversize']);
@@ -126,7 +137,24 @@ setTimeout(() => {
   events.get('pagehide')();
   assert.equal(state.bytes,0);
   assert.equal(state.images.length,0);
-},50);
+
+  // Lose the page while a decode is in flight. Its eventual completion
+  // must neither restore the image nor start work on the next page.
+  let finish;
+  let started = 0;
+  Image.prototype.decode = () => new Promise(resolve => { started++; finish = resolve; });
+  eval(script);
+  const next = window.hoshiMangaImageCache;
+  await waitFor(() => started > 0);
+  events.get('pagehide')();
+  finish();
+  await waitFor(() => next.done);
+  assert.equal(started, 1);
+  assert.equal(next.bytes, 0);
+  assert.deepEqual(next.images, []);
+  assert.deepEqual(next.decoded, []);
+  assert.deepEqual(next.failed, []);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 '''
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
