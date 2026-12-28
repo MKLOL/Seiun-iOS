@@ -92,6 +92,8 @@ nonisolated private struct HttpSyncCachedMapState: Codable, Equatable, Sendable 
     var ownedBookmarks: [String: HttpSyncBookmarkMapEntry]
     var legacyEtags: [String: String]
     var initialized: Bool
+    /// Listed maps that could not be decoded, passed over until their ETag changes.
+    var unreadableShards: Set<String>?
 
     init(
         scope: String? = nil,
@@ -101,7 +103,8 @@ nonisolated private struct HttpSyncCachedMapState: Codable, Equatable, Sendable 
         bookmarkShards: [String: [String: HttpSyncBookmarkMapEntry]] = [:],
         ownedBookmarks: [String: HttpSyncBookmarkMapEntry] = [:],
         legacyEtags: [String: String] = [:],
-        initialized: Bool = false
+        initialized: Bool = false,
+        unreadableShards: Set<String>? = nil
     ) {
         self.scope = scope
         self.booksEtag = booksEtag
@@ -111,6 +114,7 @@ nonisolated private struct HttpSyncCachedMapState: Codable, Equatable, Sendable 
         self.ownedBookmarks = ownedBookmarks
         self.legacyEtags = legacyEtags
         self.initialized = initialized
+        self.unreadableShards = unreadableShards
     }
 }
 
@@ -369,10 +373,12 @@ final class HttpSyncBatchState {
         }
 
         var shards: [String: [String: HttpSyncBookmarkMapEntry]] = [:]
+        var unreadable = Set<String>()
         for meta in bookmarkMetas {
             if before.initialized, let etag = meta.etag, !etag.isEmpty,
                before.bookmarkEtags[meta.key] == etag, let cached = before.bookmarkShards[meta.key] {
                 shards[meta.key] = cached
+                if before.unreadableShards?.contains(meta.key) == true { unreadable.insert(meta.key) }
             } else {
                 guard let fetched = try await transport.get(key: meta.key) else {
                     throw HttpSyncError("A bookmark-map shard disappeared during sync.")
@@ -384,7 +390,9 @@ final class HttpSyncBatchState {
                         parseRfc3339(entry.lastModified) != nil && (entry.value?.isValid ?? true)
                     }
                 } catch {
-                    throw HttpSyncError("A server bookmark-map shard is malformed.")
+                    // One device's damaged map must not keep every other device from syncing.
+                    shards[meta.key] = [:]
+                    unreadable.insert(meta.key)
                 }
             }
         }
@@ -418,7 +426,10 @@ final class HttpSyncBatchState {
         for key in ambiguous { owned[key] = nil }
         var ownEtag = bookmarkMetas.first(where: { $0.key == deviceKey })?.etag
         var uploaded = 0
-        if owned != serverOwned {
+        // A map of this device that cannot be read may hold places it no longer has. Leave it as it
+        // is and keep the turns queued. The position histories still carry them to other devices.
+        let ownUnreadable = unreadable.contains(deviceKey)
+        if owned != serverOwned, !ownUnreadable {
             let response = try await transport.put(
                 key: deviceKey,
                 contentType: "application/json; charset=utf-8",
@@ -429,7 +440,7 @@ final class HttpSyncBatchState {
             shards[deviceKey] = owned
             uploaded = pending.count
         }
-        acknowledge(captured, scope: scope)
+        if !ownUnreadable { acknowledge(captured, scope: scope) }
         var latest = loadState(scope: scope)
         for key in ambiguous.union(samples) { latest.ownedBookmarks[key] = nil }
         let acknowledgedLegacy = legacyChangedBeforeWrites
@@ -447,7 +458,8 @@ final class HttpSyncBatchState {
             bookmarkShards: shards,
             ownedBookmarks: merge(remote: owned, local: latest.ownedBookmarks),
             legacyEtags: acknowledgedLegacy,
-            initialized: before.initialized
+            initialized: before.initialized,
+            unreadableShards: unreadable
         ))
 
         let ids = Set(localBooks.compactMap { syncId(for: $0) })
@@ -531,26 +543,30 @@ final class HttpSyncBatchState {
             body: try encoder.encode(books)
         )
         try ensureCurrent(stillCurrent)
-        let bookmarksResponse = try await transport.put(
-            key: deviceKey,
-            contentType: "application/json; charset=utf-8",
-            body: try encoder.encode(owned)
-        )
-        try ensureCurrent(stillCurrent)
+        let ownUnreadable = before.unreadableShards?.contains(deviceKey) == true
         var bookmarkEtags = before.bookmarkEtags
-        if let responseEtag = bookmarksResponse.etag { bookmarkEtags[deviceKey] = responseEtag }
+        if !ownUnreadable {
+            let response = try await transport.put(
+                key: deviceKey,
+                contentType: "application/json; charset=utf-8",
+                body: try encoder.encode(owned)
+            )
+            try ensureCurrent(stillCurrent)
+            if let responseEtag = response.etag { bookmarkEtags[deviceKey] = responseEtag }
+        }
         saveState(HttpSyncCachedMapState(
             scope: scope,
             booksEtag: booksResponse.etag,
             books: books,
             bookmarkEtags: bookmarkEtags,
-            bookmarkShards: before.bookmarkShards.merging([deviceKey: owned]) { _, new in new },
+            bookmarkShards: ownUnreadable ? before.bookmarkShards : before.bookmarkShards.merging([deviceKey: owned]) { _, new in new },
             ownedBookmarks: owned,
             // Never acknowledge a write that arrived after preflight and was not reconciled.
             legacyEtags: acknowledgedLegacyEtags,
-            initialized: true
+            initialized: true,
+            unreadableShards: before.unreadableShards
         ))
-        acknowledge(captured, scope: scope)
+        if !ownUnreadable { acknowledge(captured, scope: scope) }
         return HttpSyncMapChanges(uploadedBookmarks: local.count, downloadedBookmarks: applied)
     }
 

@@ -767,6 +767,31 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(protected.map(\.etag), before.keys.map(\.etag))
     }
 
+    /// Android 0.11 stored novels under the manga keys and nothing removes them.
+    @MainActor func testANovelUnderTheOldMangaKeysIsNoConflict() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), codec = HttpSyncPayloadCodec()
+        let root = env.books.appendingPathComponent("novel"), key = SyncKeys.payloadManifest("novel")
+        try Self.makeNovel("novel", at: root)
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: "novel", bookRoot: root, originalName: "novel", format: .epub)
+        await transport.seed(SyncKeys.metadata("novel"), body: try JSONEncoder().encode(
+            HttpSyncMetadataBlob(title: "novel", contentType: .epub, importedAt: "2026-01-01T00:00:00Z")))
+        let legacy = Data(#"{"sha256":"sha256:00","sizeBytes":1,"originalName":"novel","format":"epub"}"#.utf8)
+        await transport.seed(key, body: legacy)
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(result.downloadedPayloads, 0)
+        XCTAssertEqual(ContentType.detect(bookDir: root), .epub)
+        let kept = try await transport.get(key: key)
+        XCTAssertEqual(kept?.body, legacy, "an old Android may still read it")
+
+        // One that cannot be read may be a manga: both stay as they are.
+        await transport.seed(key, body: Data("not json".utf8))
+        let unclear = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(unclear.errors.contains { $0.contains("malformed") }, "\(unclear.errors)")
+        XCTAssertEqual(ContentType.detect(bookDir: root), .epub)
+        XCTAssertEqual(unclear.downloadedPayloads + unclear.uploadedPayloads, 0)
+    }
+
     @MainActor func testCrossFormatTombstonesCannotDeleteEitherBook() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), deleted = "2026-05-01T00:00:00Z"
         let root = env.books.appendingPathComponent("local")

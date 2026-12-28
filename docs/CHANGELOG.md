@@ -105,6 +105,8 @@
 - A file opened from another app no longer waits until the app is restarted if a reader could not be shown over a closing sheet.
 - Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; for an EPUB the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
 - Books deleted while signed out, or under another sync account, are no longer deleted from the account you connect next. A book another device imported after you deleted it here comes back instead of being deleted again.
+- One damaged bookmark list on the server no longer stops syncing on all of your devices.
+- A novel uploaded by an early Android version syncs again. It was reported as sharing its ID with a manga, and both were skipped.
 - A backup can be restored when it holds a book that was still syncing, or a damaged one. The rest is restored, damaged books are named, and an intact copy on this device is kept in their place. Backups also leave out partial downloads, which could be gigabytes.
 - A book you bring back by restoring a backup stays: sync no longer deletes it again, and your other devices get it back too.
 - Dictionaries are no longer deleted when iOS starts the app before the device is first unlocked after a restart.

@@ -490,9 +490,31 @@ struct HttpSyncReconciler {
         for id in stagedCloudIds { noteFormat(id, .mokuro) }
         for (id, record) in pendingTombstones { noteFormat(id, record.contentType) }
         // For a remote-only book with two old manifests, metadata still selects the format below.
+        // Android 0.11 stored novels under the manga keys, and nothing removes them. Such a manifest
+        // names its format, and the novel also has keys of its own: it is no manga with this ID.
+        var legacyNovels = Set<String>()
         for meta in payloadManifests {
-            if let id = parseBookKey(meta.key)?.syncId, cursor.formats[id] != nil { noteFormat(id, .mokuro) }
+            guard let id = parseBookKey(meta.key)?.syncId, let known = cursor.formats[id] else { continue }
+            if known == .epub {
+                do {
+                    let manifest = try await payloadCodec.fetchManifest(
+                        transport: transport, keys: .forFormat(.mokuro, syncId: id, split: cursor.splitManifests.contains(meta.key))
+                    )
+                    guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
+                    if manifest?.format == .epub {
+                        legacyNovels.insert(meta.key)
+                        markHandled(meta)
+                        continue
+                    }
+                } catch {
+                    guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
+                    // Until it can be read, both copies stay as they are.
+                    result.errors.append("payload \(id): \(errorText(error))")
+                }
+            }
+            noteFormat(id, .mokuro)
         }
+        payloadManifests.removeAll { legacyNovels.contains($0.key) }
         for meta in epubManifests {
             if let id = parseBookKey(meta.key)?.syncId, cursor.formats[id] != nil { noteFormat(id, .epub) }
         }

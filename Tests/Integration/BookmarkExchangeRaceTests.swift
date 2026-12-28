@@ -215,6 +215,35 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertFalse(reopened.hasPending)
     }
 
+    @MainActor func testOneUnreadableMapStopsNeitherOtherDevicesNorIsReplaced() async throws {
+        let (directory, book) = try fixture(), kv = BookmarkRaceKV(), broken = Data("not json".utf8)
+        let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
+        _ = try await exchange.publishMaps(transport: kv, scope: "account")
+        let writes = await kv.writes
+        let ownKey = try XCTUnwrap(writes.last), foreign = httpSyncBookmarksMapPrefix + "broken.json"
+        await kv.seed(foreign, broken)
+        try save(1, book: book, directory: directory)
+        try await kv.setRemoteBookmark(HttpSyncBookmarkBlob(chapterIndex: 7, progress: 0, characterCount: 7, lastModified: "2030-01-01T00:00:00Z"))
+        let changes = try await exchange.syncMaps(transport: kv, scope: "account")
+        XCTAssertEqual(changes.downloadedBookmarks, 1)
+        XCTAssertEqual(BookStorage.loadBookmark(root: directory.appendingPathComponent("book"))?.chapterIndex, 7)
+        let before = await kv.requestCounts().gets
+        _ = try await exchange.syncMaps(transport: kv, scope: "account")
+        let after = await kv.requestCounts().gets
+        XCTAssertEqual(after, before, "an unreadable map is not fetched again until it changes")
+
+        // This device's own map may hold places it no longer has. A fresh install must not replace it.
+        await kv.seed(ownKey, broken)
+        let fresh = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "other install" })
+        fresh.queueBookmark(book: book)
+        for _ in 0..<2 { _ = try await fresh.syncMaps(transport: kv, scope: "other install") }
+        _ = try await fresh.publishMaps(transport: kv, scope: "other install")
+        let bodies = await kv.bodies
+        XCTAssertEqual(bodies[ownKey], broken)
+        XCTAssertEqual(bodies[foreign], broken)
+        XCTAssertTrue(fresh.hasPending, "the page turn waits for a readable map")
+    }
+
     @MainActor func testMissingBookmarkETagIsNeverAnEmptyCachedShard() async throws {
         let (directory, book) = try fixture(), kv = BookmarkRaceKV()
         let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
@@ -591,6 +620,7 @@ private actor BookmarkRaceKV: HttpSyncKvTransport {
     private var lists = 0
     private var missingETag: String?
     func omitETag(for key: String) { missingETag = key }
+    func seed(_ key: String, _ body: Data) { bodies[key] = body }
     private var gets = 0
     private var getGate: BookmarkRaceGate?
     private var putGate: BookmarkRaceGate?
