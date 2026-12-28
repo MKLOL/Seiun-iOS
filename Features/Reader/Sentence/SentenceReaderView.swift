@@ -43,6 +43,7 @@ struct SentenceReaderView: View {
     @State private var showAppearance = false
     @State private var popups: [PopupItem] = []
     @State private var highlight: NSRange?
+    @State private var sentenceAudio: (@MainActor () async -> Data?)?
     @State private var textFrame: CGRect = .zero
 
     /// Longest query handed to the dictionary from a tap; `scanLength` trims it further.
@@ -436,6 +437,8 @@ struct SentenceReaderView: View {
             ),
             precedingText: JapaneseTap.context(prefix)
         )
+        sentenceAudio = Self.miningAudio(for: sentence, offset: selection.normalizedOffset,
+                                         player: readerModel?.sasayakiPlayer)
         let generation = lookupGeneration
         Task {
             guard generation == lookupGeneration else { return }
@@ -451,9 +454,22 @@ struct SentenceReaderView: View {
         }
     }
 
+    /// Sentence mode may be a chapter ahead of the underlying web reader. Pin the cue to
+    /// the tapped text and reject a changed alignment or recording before exporting it.
+    static func miningAudio(for sentence: ReaderSentence, offset: Int?, player: SasayakiPlayer?) -> (@MainActor () async -> Data?)? {
+        guard let player, player.hasAudio, let url = player.audioURL, let offset,
+              let cue = player.findCue(chapterIndex: sentence.spine, offset: offset) else { return nil }
+        return { [weak player] in
+            guard let player, player.audioURL == url,
+                  player.findCue(chapterIndex: sentence.spine, offset: offset) == cue else { return nil }
+            return await player.cueSentenceAudio(cue, sentence: sentence.text)
+        }
+    }
+
     private func popupStack(screenSize: CGSize) -> some View {
         NativeDictionaryPopupStack(userConfig: userConfig, popups: $popups, screenSize: screenSize,
-            coverURL: coverURL, documentTitle: document.title, onTextSelected: handleTextSelection,
+            coverURL: coverURL, documentTitle: document.title, sentenceAudio: sentenceAudio,
+            onTextSelected: handleTextSelection,
             onDismiss: dismissPopups, onCloseChildren: { closeChildPopups(parent: $0) })
     }
 
@@ -477,26 +493,16 @@ struct SentenceReaderView: View {
         usage?.record(.lookup, text: lookupResults.first.map { cxxStringToSwift($0.matched) } ?? selection.text,
             term: lookupResults.first.map { cxxStringToSwift($0.term.expression) },
             source: popups.contains { $0.showPopup } ? "popup" : "page", found: !lookupResults.isEmpty)
-        guard !lookupResults.isEmpty else { return nil }
-        let popup = PopupItem(
-            showPopup: false,
+        guard let firstResult = lookupResults.first else { return nil }
+        popups.append(PopupItem(
+            showPopup: true,
             currentSelection: selection,
             lookupResults: lookupResults,
             dictionaryStyles: snapshot.styles,
             isVertical: false,
             isFullWidth: userConfig.popupFullWidth,
             clearSelection: false
-        )
-        popups.append(popup)
-
-        guard let firstResult = lookupResults.first else { return nil }
-        withAnimation(.default.speed(2.2)) {
-            popups = popups.map {
-                var updated = $0
-                if updated.id == popup.id { updated.showPopup = true }
-                return updated
-            }
-        }
+        ))
         // `String(firstResult.matched)` stops resolving in heavy files — the documented
         // CHoshiDicts interop fallback (see CxxStringInterop.swift).
         return cxxStringToSwift(firstResult.matched).unicodeScalars.count
@@ -505,33 +511,21 @@ struct SentenceReaderView: View {
     /// What a tap anywhere outside the popup does: the reader's `onTapOutside`, minus the web view.
     private func dismissPopups() {
         highlight = nil
+        sentenceAudio = nil
         closePopups()
     }
 
     private func closePopups() {
         lookupGeneration += 1
         isLookingUp = false
-        guard !popups.isEmpty else { return }
-        let popupIds = Set(popups.map(\.id))
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices { popups[index].showPopup = false }
-        } completion: {
-            popups.removeAll { popupIds.contains($0.id) }
-        }
+        popups.removeAll()
     }
 
     private func closeChildPopups(parent: Int) {
+        guard popups.indices.contains(parent) else { return }
         lookupGeneration += 1
         isLookingUp = false
-        var popupIds: Set<UUID> = []
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices.dropFirst(parent + 1) {
-                popups[index].showPopup = false
-                popupIds.insert(popups[index].id)
-            }
-        } completion: {
-            popups.removeAll { popupIds.contains($0.id) }
-        }
+        popups = Array(popups.prefix(parent + 1))
     }
 }
 

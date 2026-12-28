@@ -275,7 +275,10 @@ struct ScrollReaderWebView: UIViewRepresentable {
                 }
             }
             if message.name == "textSelected" {
-                guard let body = message.body as? [String: Any],
+                guard !isDismantled, isInPlace, currentURL == parent.bridge.chapterURL,
+                      message.frameInfo.isMainFrame, message.webView === webView,
+                      let body = message.body as? [String: Any],
+                      let selectionID = body["selectionId"] as? Int,
                       let text = body["text"] as? String,
                       let sentence = body["sentence"] as? String,
                       let rectData = body["rect"] as? [String: Any],
@@ -292,8 +295,12 @@ struct ScrollReaderWebView: UIViewRepresentable {
                                                   precedingText: body["precedingText"] as? String ?? "")
                 
                 selectionTask?.cancel()
+                let number = layout
                 selectionTask = Task {
-                    if let count = await parent.onTextSelected(selectionData), !Task.isCancelled { highlightSelection(count: count) }
+                    guard !Task.isCancelled, layout == number, currentURL == parent.bridge.chapterURL,
+                          let count = await parent.onTextSelected(selectionData),
+                          !Task.isCancelled, layout == number, currentURL == parent.bridge.chapterURL else { return }
+                    highlightSelection(count: count, selectionID: selectionID)
                 }
             }
         }
@@ -376,6 +383,8 @@ struct ScrollReaderWebView: UIViewRepresentable {
         }
         
         func load(_ url: URL, in webView: WKWebView) {
+            selectionTask?.cancel()
+            selectionTask = nil
             isRestoring = true
             webView.scrollView.delegate = nil
             hasDocument = false
@@ -805,19 +814,20 @@ struct ScrollReaderWebView: UIViewRepresentable {
         @discardableResult
         private func handleInternalLink(url: URL) -> Bool {
             if url.isFileURL {
-                return parent.onInternalLink(url)
+                // Let WebKit open other local resources, but never navigate to a missing file.
+                return parent.onInternalLink(url) || (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true
             }
             
             // Consume outbound links from book content while preserving EPUB navigation.
             return true
         }
         
-        func highlightSelection(count: Int) {
+        func highlightSelection(count: Int, selectionID: Int) {
             guard let webView = webView else {
                 return
             }
             
-            webView.evaluateJavaScript("window.hoshiSelection.highlightSelection(\(count))") { _, _ in }
+            webView.evaluateJavaScript("window.hoshiSelection.highlightSelection(\(count), \(selectionID))") { _, _ in }
         }
         
         func clearSelection() {

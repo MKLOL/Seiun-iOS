@@ -257,7 +257,6 @@ struct ReaderView: View {
                             onInternalLink: viewModel.jumpToLink,
                             onInternalJump: viewModel.syncProgressAfterLinkJump,
                             onTextSelected: {
-                                viewModel.closePopups()
                                 return await viewModel.handleTextSelection($0, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength, isVertical: userConfig.verticalWriting, isFullWidth: userConfig.popupFullWidth, autoPause: userConfig.sasayakiAutoPause)
                             },
                             onTapOutside: viewModel.closePopups,
@@ -317,7 +316,6 @@ struct ReaderView: View {
                             onInternalLink: viewModel.jumpToLink,
                             onInternalJump: viewModel.syncProgressAfterLinkJump,
                             onTextSelected: {
-                                viewModel.closePopups()
                                 return await viewModel.handleTextSelection($0, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength, isVertical: userConfig.verticalWriting, isFullWidth: userConfig.popupFullWidth, autoPause: userConfig.sasayakiAutoPause)
                             },
                             onTapOutside: viewModel.closePopups,
@@ -361,11 +359,11 @@ struct ReaderView: View {
                         .frame(width: viewSize.width, height: viewSize.height)
                     }
                     
-                    ForEach($viewModel.popups) { $popup in
+                    ForEach(viewModel.popups) { popup in
                         let popupId = popup.id
                         PopupView(
                             userConfig: userConfig,
-                            isVisible: $popup.showPopup,
+                            isVisible: .constant(popup.showPopup),
                             selectionData: popup.currentSelection,
                             lookupResults: popup.lookupResults,
                             dictionaryStyles: popup.dictionaryStyles,
@@ -376,30 +374,14 @@ struct ReaderView: View {
                             documentTitle: viewModel.document.title,
                             clearSelection: popup.clearSelection,
                             onTextSelected: {
-                                if let index = viewModel.popups.firstIndex(where: { $0.id == popupId }) {
-                                    viewModel.closeChildPopups(parent: index)
-                                }
-                                return await viewModel.handleTextSelection($0, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength, isVertical: false, isFullWidth: false, autoPause: userConfig.sasayakiAutoPause)
+                                await viewModel.handleTextSelection($0, maxResults: userConfig.maxResults,
+                                    scanLength: userConfig.scanLength, isVertical: false, isFullWidth: false,
+                                    autoPause: userConfig.sasayakiAutoPause, parentID: popupId)
                             },
-                            onTapOutside: {
-                                if let index = viewModel.popups.firstIndex(where: { $0.id == popupId }) {
-                                    viewModel.closeChildPopups(parent: index)
-                                }
-                            },
-                            onSwipeDismiss: {
-                                guard let index = viewModel.popups.firstIndex(where: { $0.id == popupId }),
-                                      viewModel.popups.indices.contains(index) else {
-                                    return
-                                }
-                                if index == 0 {
-                                    viewModel.clearSelection()
-                                    viewModel.closePopups()
-                                } else if viewModel.popups.indices.contains(index - 1) {
-                                    viewModel.popups[index - 1].clearSelection.toggle()
-                                    viewModel.closeChildPopups(parent: index - 1)
-                                }
-                            },
+                            onTapOutside: { viewModel.closeChildPopups(of: popupId) },
+                            onSwipeDismiss: { viewModel.dismissPopup(popupId) },
                             onPause: {
+                                guard viewModel.popups.visiblePopupIndex(popupId) != nil else { return }
                                 viewModel.wasPaused = false
                             },
                             sasayakiCue: popup.sasayakiCue,

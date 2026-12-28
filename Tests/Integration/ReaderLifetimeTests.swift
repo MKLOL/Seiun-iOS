@@ -130,6 +130,227 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         XCTAssertEqual(Set(events.compactMap(\.session)).count, 1)
     }
 
+    @MainActor func testStaleEPUBBookmarkRecoversOnOpenAndNeverReplacesAReadableChapter() throws {
+        let id = UUID().uuidString.lowercased()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(id, isDirectory: true)
+        let repository = ReadingPositionRepository.shared
+        let journal = ReadingPositionRepository.journalURL(id, in: repository.directory)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: journal)
+        }
+        try OpenBook.write(["<p>春です。</p>", "<p>夏です。</p>"], to: root)
+        let book = BookMetadata(title: "Stale bookmark", cover: nil, folder: id, lastAccess: .now, contentType: .epub, syncId: id)
+        let time = Date()
+        func bookmark(_ chapter: Int, _ sequence: Int) -> Bookmark {
+            Bookmark(chapterIndex: chapter, progress: 0.75, characterCount: 6,
+                     lastModified: time.addingTimeInterval(Double(sequence)))
+        }
+        try BookStorage.save(bookmark(99, 0), inside: root, as: FileNames.bookmark)
+        let model = ReaderViewModel(book: book, document: try EPUBParser().parse(documentAt: root), rootURL: root,
+                                    enableStatistics: false, autostartStatistics: false, showSentenceTranslations: false,
+                                    usageLog: UsageLog(directory: root.appendingPathComponent("usage")))
+        defer { model.finish() }
+        model.start()
+        model.loadOnOpen()
+        XCTAssertEqual(model.index, 0)
+        XCTAssertEqual(model.currentProgress, 0)
+        XCTAssertEqual(model.bridge.chapterURL?.lastPathComponent, "chapter0.xhtml")
+        XCTAssertEqual(BookStorage.loadBookmark(root: root)?.chapterIndex, 99, "Recovery must not manufacture a turn")
+        model.handleRestoreCompleted()
+        _ = repository.saveLegacy(bookId: id, root: root, bookmark: bookmark(1, 1))
+        model.reloadAfterHttpBookmark()
+        XCTAssertEqual(model.bridge.chapterURL?.lastPathComponent, "chapter1.xhtml")
+        XCTAssertEqual(model.index, 1)
+        let count = model.bridge.pendingCommands.count
+        _ = repository.saveLegacy(bookId: id, root: root, bookmark: bookmark(99, 2))
+        model.reloadAfterHttpBookmark()
+        XCTAssertEqual(model.index, 1)
+        XCTAssertEqual(model.currentProgress, 0.75)
+        XCTAssertEqual(model.bridge.pendingCommands.count, count)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    @MainActor func testMissingEPUBSpineFilesSkipToRealPagesOrOfferClose() async throws {
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent("spine-\(UUID())", isDirectory: true)
+        try OpenBook.write(["<p>一</p>", "<p>二</p>", "<p>三</p>", "<p>四</p>"], to: root)
+        var book = BookMetadata(title: "Missing pages", cover: nil, folder: root.lastPathComponent,
+                                lastAccess: .now, contentType: .epub)
+        book.isBundledSample = true
+        defer { try? FileManager.default.removeItem(at: root) }
+        for chapter in [0, 2] { try FileManager.default.removeItem(at: root.appendingPathComponent("chapter\(chapter).xhtml")) }
+        let log = UsageLog(directory: root.appendingPathComponent("usage"))
+        let reader = ReaderLoaderViewModel(book: book, usageLog: log)
+        await reader.loadBook(userConfig: UserConfig())
+        let model = try XCTUnwrap(reader.readerModel)
+        model.loadOnOpen()
+        XCTAssertEqual(model.bridge.chapterURL?.lastPathComponent, "chapter1.xhtml")
+        XCTAssertTrue(model.nextChapter())
+        XCTAssertEqual(model.index, 3)
+        XCTAssertTrue(model.previousChapter())
+        XCTAssertEqual(model.index, 1)
+        XCTAssertFalse(model.previousChapter())
+        XCTAssertTrue(model.jumpToLink(root.appendingPathComponent("chapter3.xhtml")))
+        model.navigateBackwards()
+        model.handleRestoreCompleted()
+        XCTAssertEqual(model.index, 1)
+        XCTAssertNil(model.backTarget)
+        let forward = try XCTUnwrap(model.forwardTarget)
+        let pending = model.bridge.pendingCommands.count
+        XCTAssertFalse(model.jumpToLink(root.appendingPathComponent("chapter2.xhtml")))
+        model.jumpToChapter(index: 2, fragment: "missing")
+        model.jumpToChapter(index: Int.max)
+        XCTAssertNil(model.backTarget)
+        XCTAssertEqual(model.forwardTarget, forward)
+        XCTAssertEqual(model.bridge.pendingCommands.count, pending)
+        XCTAssertFalse(model.isLoading)
+        model.navigateForwards()
+        XCTAssertEqual(model.index, 3)
+        model.finish()
+        for chapter in [1, 3] { try FileManager.default.removeItem(at: root.appendingPathComponent("chapter\(chapter).xhtml")) }
+        let unavailable = ReaderLoaderViewModel(book: book, usageLog: log)
+        await unavailable.loadBook(userConfig: UserConfig())
+        XCTAssertTrue(unavailable.loadFailed)
+        XCTAssertNil(unavailable.readerModel)
+    }
+
+    @MainActor func testRapidEPUBLookupsRejectRemovedParentsAndPreserveAudioPause() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("epub-taps-\(UUID())", isDirectory: true)
+        try makeBook(root)
+        defer {
+            DictionaryManager.shared.rebuildLookupQuery()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let archive = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Terms", withExtension: "zip", subdirectory: "dictionary-ranking"))
+        let terms = try DictionaryDownloads.importArchive(at: archive, to: root)
+        LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(terms)], freqPaths: [], pitchPaths: [])
+        let book = BookMetadata(title: "Lookup fixture", cover: nil, folder: root.lastPathComponent, lastAccess: .now)
+        let model = ReaderViewModel(book: book, document: try EPUBParser().parse(documentAt: root), rootURL: root,
+                                    enableStatistics: false, autostartStatistics: false, showSentenceTranslations: false)
+        let selection = SelectionData(text: "橋を渡る", sentence: "橋を渡る", rect: .zero)
+        func tap(_ parent: UUID? = nil) async -> Int? {
+            await model.handleTextSelection(selection, maxResults: 4, scanLength: 16, isVertical: false,
+                                            isFullWidth: false, autoPause: true, parentID: parent)
+        }
+        model.wasPaused = true
+        for _ in 0..<30 {
+            let match = await tap()
+            XCTAssertEqual(match, 1)
+            XCTAssertEqual(model.popups.count, 1)
+            XCTAssertTrue(model.wasPaused)
+        }
+        let parent = try XCTUnwrap(model.popups.first?.id)
+        _ = await tap(parent)
+        let child = try XCTUnwrap(model.popups.last?.id)
+        _ = await tap(child)
+        XCTAssertEqual(model.popups.count, 3)
+        model.dismissPopup(child)
+        XCTAssertEqual(model.popups.map(\.id), [parent])
+        XCTAssertTrue(try XCTUnwrap(model.popups.first?.clearSelection))
+        _ = await tap()
+        let replacement = try XCTUnwrap(model.popups.first?.id)
+        model.dismissPopup(parent)
+        model.closeChildPopups(of: parent)
+        let stale = await tap(parent)
+        XCTAssertNil(stale)
+        XCTAssertEqual(model.popups.map(\.id), [replacement])
+        XCTAssertTrue(model.wasPaused)
+        model.dismissPopup(replacement)
+        XCTAssertTrue(model.popups.isEmpty)
+        XCTAssertFalse(model.wasPaused)
+        model.finish()
+        let late = await tap()
+        XCTAssertNil(late)
+    }
+
+    @MainActor func testEPUBAudiobookChapterTurnDropsOldCardsAndRejectsSelectionsDuringLoad() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "sasayakiAutoScroll")
+        defaults.set(true, forKey: "sasayakiAutoScroll")
+        defer { defaults.set(previous, forKey: "sasayakiAutoScroll") }
+        let dictionary = FileManager.default.temporaryDirectory.appendingPathComponent("epub-audio-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: dictionary, withIntermediateDirectories: true)
+        defer {
+            DictionaryManager.shared.rebuildLookupQuery()
+            try? FileManager.default.removeItem(at: dictionary)
+        }
+        let archive = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Terms", withExtension: "zip", subdirectory: "dictionary-ranking"))
+        let terms = try DictionaryDownloads.importArchive(at: archive, to: dictionary)
+        LookupEngine.shared.buildQuery(termPaths: [dictionary.appendingPathComponent(terms)], freqPaths: [], pitchPaths: [])
+
+        for continuous in [false, true] {
+            let reader = try await OpenBook(chapters: ["<p>橋を渡る。駅に向かって歩く。</p>", "<p>次の章では朝から雨が降っている。</p>"],
+                                            continuous: continuous, vertical: false, size: CGSize(width: 390, height: 760))
+            defer { reader.close() }
+            try await reader.listen(to: [(0, 0), (1, 0)])
+            let page = try reader.page()
+            // postMessage has no serializable result for async evaluateJavaScript.
+            // An explicit marker also proves the early tap ran in the next document.
+            let tap = """
+                window.webkit.messageHandlers.textSelected.postMessage({selectionId: 37, text: '橋を渡る',
+                    sentence: '橋を渡る。', normalizedOffset: 0, rect: {x: 20, y: 20, width: 20, height: 20}});
+                window.epubLookupProbe = 37;
+                """
+            let posted = try await page.evaluateJavaScript("""
+                window.hoshiSelection.highlightSelection = (count, id) => { window.highlighted = [count, id].join(':'); };
+                \(tap)
+                """) as? Int
+            XCTAssertEqual(posted, 37)
+            try await reader.settle("highlight for the tapped word") {
+                try await page.evaluateJavaScript("window.highlighted || ''") as? String == "1:37"
+            }
+            let popup = try XCTUnwrap(reader.model.popups.first)
+            XCTAssertEqual(popup.sasayakiCue?.chapterIndex, 0)
+            // Deliver a selection while the replacement page is still hidden, before restore.
+            page.configuration.userContentController.addUserScript(
+                WKUserScript(source: tap, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            reader.read(sentence: 1)
+            XCTAssertEqual(reader.model.index, 1)
+            XCTAssertTrue(reader.model.popups.isEmpty)
+            try await reader.shown()
+            let probe = try await reader.page().evaluateJavaScript("window.epubLookupProbe || 0") as? Int
+            XCTAssertEqual(probe, 37)
+            if continuous {
+                XCTAssertNil(try reader.scrollCoordinator().selectionTask)
+            } else {
+                XCTAssertNil(try reader.pageCoordinator().selectionTask)
+            }
+            XCTAssertFalse(reader.model.isLookingUp)
+            XCTAssertTrue(reader.model.popups.isEmpty)
+        }
+    }
+
+    @MainActor func testNativeDefinitionCallbacksIgnoreRemovedAndHiddenParents() async throws {
+        func item() -> PopupItem {
+            PopupItem(showPopup: true, currentSelection: nil, isVertical: false, isFullWidth: false, clearSelection: false)
+        }
+        let old = item(), root = item(), child = item()
+        var cards = [old]
+        var lookups = 0
+        var closed: [Int] = []
+        let stack = NativeDictionaryPopupStack(userConfig: UserConfig(),
+            popups: Binding(get: { cards }, set: { cards = $0 }), screenSize: CGSize(width: 400, height: 800),
+            onTextSelected: { _ in lookups += 1; return 1 }, onDismiss: { cards = [] },
+            onCloseChildren: { closed.append($0) })
+        let selection = SelectionData(text: "猫", sentence: "猫です", rect: .zero)
+        cards = [root, child]
+        stack.dismissPopup(old.id)
+        let stale = await stack.select(selection, in: old.id)
+        XCTAssertNil(stale)
+        XCTAssertTrue(closed.isEmpty)
+        XCTAssertEqual(cards.map(\.id), [root.id, child.id])
+        stack.dismissPopup(child.id)
+        XCTAssertEqual(cards.map(\.id), [root.id])
+        XCTAssertTrue(try XCTUnwrap(cards.first?.clearSelection))
+        let valid = await stack.select(selection, in: root.id)
+        XCTAssertEqual(valid, 1)
+        cards[0].showPopup = false
+        let hidden = await stack.select(selection, in: root.id)
+        XCTAssertNil(hidden)
+        XCTAssertEqual(lookups, 1)
+        XCTAssertEqual(closed, [0, 0])
+    }
+
     @MainActor func testUnusedModelHasNoSessionAndSentenceAutostartUsesItsConfiguration() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("reader-start-\(UUID())", isDirectory: true)
         try makeBook(root)
@@ -370,7 +591,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             try await shown()
         }
 
-        private static func write(_ chapters: [String], to root: URL) throws {
+        static func write(_ chapters: [String], to root: URL) throws {
             let names = chapters.indices.map { "chapter\($0)" }
             var files = [
                 "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>",

@@ -32,6 +32,13 @@ struct PopupItem: Identifiable {
     var sasayakiCue: SasayakiMatch?
 }
 
+extension Array where Element == PopupItem {
+    // WebKit can deliver a nested tap after its card was dismissed or replaced.
+    func visiblePopupIndex(_ id: UUID) -> Int? {
+        firstIndex { $0.id == id && $0.showPopup }
+    }
+}
+
 private struct Position {
     var index: Int
     var progress: Double
@@ -80,11 +87,16 @@ class ReaderLoaderViewModel {
         bookCopy.lastAccess = Date()
         try? BookStorage.save(bookCopy, inside: root, as: FileNames.metadata)
         
-        readerModel = ReaderViewModel(book: book, document: doc, rootURL: root,
+        let reader = ReaderViewModel(book: book, document: doc, rootURL: root,
             enableStatistics: userConfig.enableStatistics,
             autostartStatistics: userConfig.statisticsAutostartMode == .on,
             showSentenceTranslations: userConfig.readerShowSentenceTranslations,
             statisticsAutostartMode: userConfig.statisticsAutostartMode, usageLog: usageLog)
+        guard reader.currentChapterURL != nil else {
+            loadFailed = true
+            return
+        }
+        readerModel = reader
         self.document = doc
     }
 }
@@ -107,7 +119,7 @@ class ReaderViewModel {
     let bridge = WebViewBridge()
     
     // lookups
-    var popups: [PopupItem] = []
+    private(set) var popups: [PopupItem] = []
     
     // stats
     var isTracking = false
@@ -171,14 +183,16 @@ class ReaderViewModel {
         self.showSentenceTranslations = showSentenceTranslations
         self.usageLog = usageLog
         
-        if let bookmark = BookStorage.loadBookmark(root: rootURL) {
+        // A synced bookmark may describe a different edition. A fallback is local
+        // presentation state, never a navigation event in the shared journal.
+        if let bookmark = BookStorage.loadBookmark(root: rootURL),
+           Self.chapterURL(in: document, at: bookmark.chapterIndex) != nil {
             index = bookmark.chapterIndex
-            currentProgress = bookmark.progress
+            currentProgress = Self.restoredProgress(bookmark.progress)
         } else {
-            index = 0
-            currentProgress = 0.0
+            index = document.spine.items.indices.first { Self.chapterURL(in: document, at: $0) != nil } ?? 0
         }
-        
+
         if let b = BookStorage.loadBookInfo(root: rootURL) {
             bookInfo = b
         } else {
@@ -211,9 +225,10 @@ class ReaderViewModel {
 
         if let id = syncId(for: book) {
             positionSession = ReadingPositionRepository.shared.open(bookId: id, root: rootURL)
-            if let restored = positionSession?.initialBookmark {
+            if let restored = positionSession?.initialBookmark,
+               Self.chapterURL(in: document, at: restored.chapterIndex) != nil {
                 index = restored.chapterIndex
-                currentProgress = restored.progress
+                currentProgress = Self.restoredProgress(restored.progress)
             }
             resetTrackingBaseline()
         }
@@ -262,18 +277,22 @@ class ReaderViewModel {
         return nil
     }
     
-    private var currentChapterURL: URL? {
-        guard document.spine.items.indices.contains(index) else {
-            return nil
-        }
-        
-        let item = document.spine.items[index]
-        guard let manifestItem = document.manifest.items[item.idref] else {
-            return nil
-        }
-        return document.resourceURL(for: manifestItem.path)
+    private static func restoredProgress(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(0, value)) : 0
     }
-    
+
+    private static func chapterURL(in document: EPUBDocument, at index: Int) -> URL? {
+        guard document.spine.items.indices.contains(index),
+              let item = document.manifest.items[document.spine.items[index].idref],
+              let url = document.resourceURL(for: item.path),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+        return url
+    }
+
+    fileprivate var currentChapterURL: URL? {
+        Self.chapterURL(in: document, at: index)
+    }
+
     private var chapterRange: (start: Int, end: Int)? {
         guard document.spine.items.indices.contains(index),
               let manifestItem = document.manifest.items[document.spine.items[index].idref],
@@ -396,23 +415,23 @@ class ReaderViewModel {
     }
 
     func jumpToCharacter(_ characterCount: Int) {
-        guard let result = bookInfo.resolveCharacterPosition(characterCount) else { return }
-        recordPosition()
+        guard let result = bookInfo.resolveCharacterPosition(characterCount),
+              recordPositionBeforeJump(to: result.spineIndex) else { return }
         navigate(to: Position(index: result.spineIndex, progress: result.progress))
     }
     
     func jumpToChapter(index: Int, fragment: String? = nil) {
-        recordPosition()
+        guard recordPositionBeforeJump(to: index) else { return }
         navigate(to: Position(index: index, progress: 0), fragment: fragment)
     }
     
     func jumpToLink(_ url: URL) -> Bool {
-        guard let destination = resolveSpineDestination(for: url) else {
+        guard let destination = resolveSpineDestination(for: url),
+              recordPositionBeforeJump(to: destination.spineIndex) else {
             return false
         }
         
         usageJumpPending = true
-        recordPosition()
         flushStats()
         
         if destination.spineIndex == self.index {
@@ -440,26 +459,47 @@ class ReaderViewModel {
     
     func nextChapter() -> Bool {
         guard index < document.spine.items.count - 1 else { return false }
-        loadChapter(index: index + 1, progress: 0)
-        flushStats()
-        return true
+        for candidate in (index + 1)..<document.spine.items.count {
+            if loadChapter(index: candidate, progress: 0) {
+                flushStats()
+                return true
+            }
+        }
+        return false
     }
     
     func previousChapter() -> Bool {
         guard index > 0 else { return false }
-        loadChapter(index: index - 1, progress: 1)
-        flushStats()
-        return true
+        for candidate in (0..<index).reversed() {
+            if loadChapter(index: candidate, progress: 1) {
+                flushStats()
+                return true
+            }
+        }
+        return false
     }
     
     private var lookupGeneration = 0
     private(set) var isLookingUp = false
-    func handleTextSelection(_ selection: SelectionData, maxResults: Int, scanLength: Int, isVertical: Bool, isFullWidth: Bool, autoPause: Bool) async -> Int? {
-        guard !Task.isCancelled else { return nil }
+    func handleTextSelection(_ selection: SelectionData, maxResults: Int, scanLength: Int, isVertical: Bool, isFullWidth: Bool,
+                             autoPause: Bool, parentID: UUID? = nil) async -> Int? {
+        guard !Task.isCancelled, !hasFinished, !sentenceModeActive else { return nil }
+        if let parentID {
+            guard let parent = popups.visiblePopupIndex(parentID) else { return nil }
+            popups = Array(popups.prefix(parent + 1))
+        } else {
+            // Replacing the root must not restart an audiobook between taps.
+            popups.removeAll()
+        }
         lookupGeneration += 1
         let generation = lookupGeneration
         isLookingUp = true
-        defer { if lookupGeneration == generation { isLookingUp = false } }
+        defer {
+            if lookupGeneration == generation {
+                isLookingUp = false
+                if popups.isEmpty { resumeAfterLookup() }
+            }
+        }
         if autoPause, sasayakiPlayer.isPlaying { sasayakiPlayer.togglePlayback(); wasPaused = true }
         let snapshot = await LookupEngine.shared.lookupTapAsync(
             selection.text, maxResults: maxResults, scanLength: scanLength, precedingText: selection.precedingText
@@ -474,14 +514,9 @@ class ReaderViewModel {
         if sasayakiPlayer.hasAudio, let offset = selection.normalizedOffset {
             cue = sasayakiPlayer.findCue(chapterIndex: index, offset: offset)
         }
-        guard !lookupResults.isEmpty else {
-            if wasPaused, !popups.contains(where: { $0.showPopup }), !sasayakiPlayer.isPlaying {
-                sasayakiPlayer.togglePlayback(); wasPaused = false
-            }
-            return nil
-        }
-        let popup = PopupItem(
-            showPopup: false,
+        guard let firstResult = lookupResults.first else { return nil }
+        popups.append(PopupItem(
+            showPopup: true,
             currentSelection: selection,
             lookupResults: lookupResults,
             dictionaryStyles: dictionaryStyles,
@@ -489,58 +524,42 @@ class ReaderViewModel {
             isFullWidth: isFullWidth,
             clearSelection: false,
             sasayakiCue: cue
-        )
-        popups.append(popup)
-        
-        if let firstResult = lookupResults.first {
-            withAnimation(.default.speed(2.2)) {
-                popups = popups.map {
-                    var p = $0
-                    if p.id == popup.id {
-                        p.showPopup = true
-                    }
-                    return p
-                }
-            }
-            return cxxStringToSwift(firstResult.matched).unicodeScalars.count
-        }
-        return nil
+        ))
+        return cxxStringToSwift(firstResult.matched).unicodeScalars.count
     }
-    
+
+    private func resumeAfterLookup() {
+        guard wasPaused else { return }
+        wasPaused = false
+        if !hasFinished && !sasayakiPlayer.isPlaying { sasayakiPlayer.togglePlayback() }
+    }
+
     func closePopups() {
         lookupGeneration += 1
         isLookingUp = false
-        let generation = lookupGeneration
-        let popupIds = Set(popups.map(\.id))
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices {
-                popups[index].showPopup = false
-            }
-        } completion: {
-            self.popups.removeAll { popupIds.contains($0.id) }
-            if self.popups.isEmpty, self.lookupGeneration == generation {
-                if self.wasPaused, !self.sasayakiPlayer.isPlaying {
-                    self.sasayakiPlayer.togglePlayback()
-                }
-                self.wasPaused = false
-            }
-        }
+        popups.removeAll()
+        resumeAfterLookup()
     }
-    
-    func closeChildPopups(parent: Int) {
+
+    func closeChildPopups(of id: UUID, clearSelection: Bool = false) {
+        guard let parent = popups.visiblePopupIndex(id) else { return }
         lookupGeneration += 1
         isLookingUp = false
-        var popupIds: Set<UUID> = []
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices.dropFirst(parent + 1) {
-                popups[index].showPopup = false
-                popupIds.insert(popups[index].id)
-            }
-        } completion: {
-            self.popups.removeAll { popupIds.contains($0.id) }
+        var kept = Array(popups.prefix(parent + 1))
+        if clearSelection { kept[parent].clearSelection.toggle() }
+        popups = kept
+    }
+
+    func dismissPopup(_ id: UUID) {
+        guard let index = popups.visiblePopupIndex(id) else { return }
+        if index == 0 {
+            clearSelection()
+            closePopups()
+        } else {
+            closeChildPopups(of: popups[index - 1].id, clearSelection: true)
         }
     }
-    
+
     func clearSelection() {
         bridge.send(.clearSelection)
     }
@@ -619,13 +638,15 @@ class ReaderViewModel {
     }
     
     func navigateBackwards() {
-        guard let target = backHistory.popLast() else { return }
+        guard let target = backHistory.last, Self.chapterURL(in: document, at: target.index) != nil else { return }
+        backHistory.removeLast()
         forwardHistory.append(currentPosition)
         navigate(to: target)
     }
     
     func navigateForwards() {
-        guard let target = forwardHistory.popLast() else { return }
+        guard let target = forwardHistory.last, Self.chapterURL(in: document, at: target.index) != nil else { return }
+        forwardHistory.removeLast()
         backHistory.append(currentPosition)
         navigate(to: target)
     }
@@ -667,22 +688,26 @@ class ReaderViewModel {
         HttpSyncManager.shared.onPageTurnPersisted(book: book)
     }
 
-    private func loadChapter(index: Int, progress: Double, fragment: String? = nil) {
+    @discardableResult
+    private func loadChapter(index: Int, progress: Double, fragment: String? = nil) -> Bool {
+        guard let url = Self.chapterURL(in: document, at: index) else { return false }
+        // Audiobook auto-scroll can cross a chapter boundary without a page-turn gesture.
+        // The previous chapter's selections and audio offsets no longer apply.
+        if self.index != index { closePopups() }
         isLoading = true
         sasayakiPlayer.prepareTransition()
         self.index = index
         hasHistoryLine = !backHistory.isEmpty || !forwardHistory.isEmpty
         persistBookmark(progress: progress)
         pendingPageTurn = false
-        if let url = currentChapterURL {
-            let cues = sasayakiPlayer.hasMatch ? sasayakiPlayer.cues(for: index) : nil
-            let highlights = chapterHighlights()
-            let anchors = chapterSentenceAnchors()
-            bridge.updateState(url: url, progress: progress, fragment: fragment, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors)
-            bridge.send(.loadChapter(url: url, progress: progress, fragment: fragment, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors))
-        }
+        let cues = sasayakiPlayer.hasMatch ? sasayakiPlayer.cues(for: index) : nil
+        let highlights = chapterHighlights()
+        let anchors = chapterSentenceAnchors()
+        bridge.updateState(url: url, progress: progress, fragment: fragment, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors)
+        bridge.send(.loadChapter(url: url, progress: progress, fragment: fragment, sasayakiCues: cues, highlights: highlights, sentenceAnchors: anchors))
+        return true
     }
-    
+
     private func loadCurrentChapter() {
         if let url = currentChapterURL {
             let cues = sasayakiPlayer.hasMatch ? sasayakiPlayer.cues(for: index) : nil
@@ -695,11 +720,13 @@ class ReaderViewModel {
     
     func reloadAfterHttpBookmark() {
         if let id = syncId(for: book) { positionSession = ReadingPositionRepository.shared.open(bookId: id, root: rootURL) }
-        guard let bookmark = positionSession?.initialBookmark ?? BookStorage.loadBookmark(root: rootURL) else { return }
+        guard let bookmark = positionSession?.initialBookmark ?? BookStorage.loadBookmark(root: rootURL),
+              Self.chapterURL(in: document, at: bookmark.chapterIndex) != nil else { return }
         // Already showing this place: reloading would only drop the popup and selection.
-        guard bookmark.chapterIndex != index || bookmark.progress != currentProgress else { return }
+        let progress = Self.restoredProgress(bookmark.progress)
+        guard bookmark.chapterIndex != index || progress != currentProgress else { return }
         index = bookmark.chapterIndex
-        currentProgress = bookmark.progress
+        currentProgress = progress
         sentenceCharacter = nil
         // A lookup left open would point at text this jump replaces.
         closePopups()
@@ -861,10 +888,13 @@ class ReaderViewModel {
         bridge.updateHighlights(chapterHighlights())
     }
     
-    private func recordPosition() {
+    private func recordPositionBeforeJump(to chapter: Int) -> Bool {
+        // The spine and table of contents can both refer to missing chapter files.
+        guard Self.chapterURL(in: document, at: chapter) != nil else { return false }
         backHistory.append(currentPosition)
         forwardHistory.removeAll()
         hasHistoryLine = true
+        return true
     }
     
     private func calculateCharacterProgress(for position: Position) -> Int {

@@ -286,6 +286,28 @@ nonisolated final class PodcastParityTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
     }
 
+    @MainActor func testSentenceModeExportsOnlyTheTappedChaptersAudiobookCue() async throws {
+        let player = try audiobook(cues: [])
+        let sentence = ReaderSentence(spine: 1, start: 4, length: 2, text: "夜空", paragraph: 0)
+        let first = SasayakiMatch(id: "a", startTime: 0, endTime: 0.5, text: "星空", chapterIndex: 0, start: 4, length: 2)
+        let second = SasayakiMatch(id: "b", startTime: 1, endTime: 3, text: "夜空", chapterIndex: 1, start: 4, length: 2)
+        player.matchData = SasayakiMatchData(matches: [first, second], unmatched: 0)
+        XCTAssertNil(SentenceReaderView.miningAudio(for: sentence, offset: 5, player: player))
+        try record(player, seconds: 4)
+        XCTAssertNil(SentenceReaderView.miningAudio(for: sentence, offset: 6, player: player))
+        XCTAssertNil(SentenceReaderView.miningAudio(for: sentence, offset: nil, player: player))
+        let export = try XCTUnwrap(SentenceReaderView.miningAudio(for: sentence, offset: 5, player: player))
+        let bytes = await export()
+        let file = player.rootURL.appendingPathComponent("sentence.m4a")
+        try XCTUnwrap(bytes).write(to: file)
+        let duration = try await AVURLAsset(url: file).load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.1)
+        player.matchData = SasayakiMatchData(matches: [first], unmatched: 0)
+        let stale = await export()
+        XCTAssertNil(stale)
+        XCTAssertNil(SentenceReaderView.miningAudio(for: sentence, offset: 5, player: player))
+    }
+
     @MainActor private func record(_ player: SasayakiPlayer, seconds: Int) throws {
         let recording = player.rootURL.appendingPathComponent("recording.wav")
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))

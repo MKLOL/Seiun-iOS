@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The same recursive dictionary cards for native sentence text and podcast transcripts.
+/// Shared nested dictionary cards for search, sentence mode, podcasts and video.
 struct NativeDictionaryPopupStack: View {
     @Environment(\.videoMiningContext) private var videoMiningContext
     let userConfig: UserConfig
@@ -9,23 +9,43 @@ struct NativeDictionaryPopupStack: View {
     var coverURL: URL? = nil
     var documentTitle: String? = nil
     var sentenceAudio: (@MainActor () async -> Data?)? = nil
+    var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     let onTextSelected: (SelectionData) async -> Int?
     let onDismiss: () -> Void
     let onCloseChildren: (Int) -> Void
 
+    func select(_ selection: SelectionData, in id: UUID) async -> Int? {
+        guard !Task.isCancelled, let index = popups.visiblePopupIndex(id) else { return nil }
+        onCloseChildren(index)
+        return await onTextSelected(selection)
+    }
+
+    func dismissPopup(_ id: UUID) {
+        guard let index = popups.visiblePopupIndex(id) else { return }
+        if index == 0 {
+            onDismiss()
+        } else {
+            var kept = Array(popups.prefix(index))
+            kept[index - 1].clearSelection.toggle()
+            popups = kept
+            onCloseChildren(index - 1)
+        }
+    }
+
     var body: some View {
-        ForEach($popups) { $popup in
+        ForEach(popups) { popup in
             let popupId = popup.id
             PopupView(
                 userConfig: userConfig,
-                isVisible: $popup.showPopup,
+                isVisible: .constant(popup.showPopup),
                 selectionData: popup.currentSelection,
                 lookupResults: popup.lookupResults,
                 dictionaryStyles: popup.dictionaryStyles,
                 screenSize: screenSize,
                 isVertical: popup.isVertical,
                 isFullWidth: popup.isFullWidth,
+                topInset: topInset,
                 bottomInset: bottomInset,
                 coverURL: coverURL,
                 documentTitle: documentTitle,
@@ -33,29 +53,15 @@ struct NativeDictionaryPopupStack: View {
                 // In a reader or podcast the child definition is a separate sentence.
                 sentenceAudio: videoMiningContext != nil || popups.first?.id == popupId ? sentenceAudio : nil,
                 clearSelection: popup.clearSelection,
-                onTextSelected: { selection in
-                    if let index = popups.firstIndex(where: { $0.id == popupId }) {
-                        onCloseChildren(index)
-                    }
-                    return await onTextSelected(selection)
-                },
+                onTextSelected: { await select($0, in: popupId) },
                 onTapOutside: {
-                    if let index = popups.firstIndex(where: { $0.id == popupId }) {
+                    if let index = popups.visiblePopupIndex(popupId) {
                         onCloseChildren(index)
                     }
                 },
-                onSwipeDismiss: {
-                    guard let index = popups.firstIndex(where: { $0.id == popupId }),
-                          popups.indices.contains(index) else { return }
-                    if index == 0 {
-                        onDismiss()
-                    } else if popups.indices.contains(index - 1) {
-                        popups[index - 1].clearSelection.toggle()
-                        onCloseChildren(index - 1)
-                    }
-                }
+                onSwipeDismiss: { dismissPopup(popupId) }
             )
-            .zIndex(Double(100 + (popups.firstIndex(where: { $0.id == popupId }) ?? 0)))
+            .zIndex(Double(100 + (popups.visiblePopupIndex(popupId) ?? 0)))
         }
     }
 }
