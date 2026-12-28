@@ -146,22 +146,76 @@ private struct SubtitleWebContent: UIViewRepresentable {
         guard context.coordinator.signature != signature else { return }
         context.coordinator.signature = signature
         let resolvedTokens = tokens?() ?? Furigana.tokens(text, readings: readings)
-        let content = Furigana.html(resolvedTokens, showReadings: showFurigana, interactive: true) {
-            !JapaneseTap.scan($0, limit: 1).isEmpty
-        }
+        let content = captionHTML(resolvedTokens)
         context.coordinator.load("""
-        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
+        <!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no"><style>
         *{box-sizing:border-box}html,body{padding:0;margin:0;background:transparent;color:white;overflow:hidden;touch-action:manipulation}
-        #subtitle{font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;text-align:center;text-shadow:0 1px 3px black;line-height:\(showFurigana && content.contains("<rt>") ? 1.85 : 1.45);white-space:pre-wrap;-webkit-text-size-adjust:100%;overflow-wrap:anywhere;padding:3px 0 4px;width:fit-content;max-width:calc(100% - \(2 * TappableSubtitle.horizontalMargin)px);margin:0 auto;user-select:none;-webkit-user-select:none}
-        ruby{ruby-position:over}rt{font-size:0.45em;font-weight:400;color:#c5cad5;user-select:none}span{cursor:pointer}.selected{color:#efba6b;background:rgba(239,186,107,.16);border-radius:3px}
-        </style></head><body><div id="subtitle">\(content)</div><script>
+        #subtitle{
+            font-family:-apple-system,'Hiragino Sans',sans-serif;font-size:\(fontSize)px;
+            text-align:center;text-shadow:0 1px 3px black;line-height:1.25;
+            white-space:pre-wrap;text-wrap:balance;line-break:strict;overflow-wrap:anywhere;
+            padding:3px 0 4px;width:fit-content;max-width:calc(100% - \(2 * TappableSubtitle.horizontalMargin)px);
+            margin:0 auto;-webkit-text-size-adjust:100%;user-select:none;-webkit-user-select:none
+        }
+        #subtitle.measure{white-space:pre;width:max-content;max-width:none}
+        /* Balance around complete words. WebKit overcounts inline ruby when balancing
+           bare character spans. Let only the rows with readings grow to accommodate them. */
+        :is(.word,[data-offset]):not(:has([data-skip])){display:inline-block;max-width:100%}
+        ruby{ruby-position:over}rt{font-size:max(8px,0.4em);line-height:1;font-weight:400;color:#c5cad5;user-select:none}
+        span{cursor:pointer}.selected{color:#efba6b;background:rgba(239,186,107,.16);border-radius:3px}
+        </style></head><body><div id="subtitle" class="measure">\(content)</div><script>
         const root=document.getElementById('subtitle');
         \(Furigana.subtitleTapScript)
+        // Preserve explicit speaker breaks and the original UTF-16 tap targets. Fit a
+        // near miss only if the longest authored line can fit with a small adjustment.
+        const naturalWidth=root.getBoundingClientRect().width;
+        root.classList.remove('measure');
+        const requested=\(fontSize);
+        let previousWidth;
+        function fitCaption(){
+            const width=document.documentElement.clientWidth;
+            if(width === previousWidth) return;
+            previousWidth=width;
+            const available=width - \(2 * TappableSubtitle.horizontalMargin);
+            const fitted=naturalWidth > available ? requested * (available - 1) / naturalWidth : requested;
+            root.style.fontSize=fitted < requested && fitted >= Math.max(18, requested * 0.875)
+                ? fitted+'px' : '';
+        }
+        fitCaption();
+        new ResizeObserver(fitCaption).observe(document.documentElement);
         const report=()=>{const r=root.getBoundingClientRect();webkit.messageHandlers.size.postMessage({width:Math.ceil(r.width),height:Math.ceil(r.height)});};
         new ResizeObserver(report).observe(root);report();
         </script></body></html>
         """)
     }
+
+    /// Supplied ruby can stop at the kanji of a verb. Ask the same tokenizer for
+    /// boundaries on the visible text so the kana ending wraps with that kanji.
+    /// Keep each original tap target, including its offset past any inline readings.
+    private func captionHTML(_ tokens: [RubyToken]) -> String {
+        func render(_ tokens: [RubyToken]) -> String {
+            Furigana.html(tokens, showReadings: showFurigana, interactive: true) {
+                !JapaneseTap.scan($0, limit: 1).isEmpty
+            }
+        }
+        guard tokens.contains(where: { !$0.isAutomaticReading && $0.reading != nil }) else {
+            return render(tokens)
+        }
+        let visible = tokens.map(\.surface).joined()
+        let starts = Set(Furigana.tokens(visible).map(\.offset))
+        var offset = 0, start = 0
+        var html = ""
+        for (index, token) in tokens.enumerated() {
+            offset += token.surface.utf16.count
+            let end = index + 1
+            guard end == tokens.count || starts.contains(offset) else { continue }
+            let part = render(Array(tokens[start..<end]))
+            html += end - start == 1 ? part : "<span class=\"word\">\(part)</span>"
+            start = end
+        }
+        return html
+    }
+
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         view.navigationDelegate = nil
         view.configuration.userContentController.removeAllScriptMessageHandlers()

@@ -43,7 +43,7 @@ struct VideoUITestFixture: View {
             ("00:00:00,100 --> 00:00:03,000", "電車が来た。", arrival),
             ("00:00:03,000 --> 00:00:08,000", "切符がある。", "I have my ticket."),
             ("00:00:08,000 --> 00:00:12,000", "出発の時間だ。", "Time to leave."),
-            ("00:00:12,000 --> 00:00:15,000", "駅に着いた。", "We have arrived.")
+            ("00:00:12,000 --> 00:00:15,000", "私も 本を読み続けていたら\n駅に着いた。", "I kept reading until we reached the station.")
         ]
         return lines.enumerated().map { index, line in
             "\(index + 1)\n\(line.0)\n\(english ? line.2 : line.1)"

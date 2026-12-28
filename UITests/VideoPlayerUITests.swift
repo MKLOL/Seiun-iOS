@@ -109,6 +109,30 @@ final class VideoPlayerUITests: XCTestCase {
         assertPlayingEarlierSubtitle(app)
     }
 
+    @MainActor func testWrappedSubtitleKeepsLookupClearOnRotation() {
+        let app = launchPausedHistoryFixture()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        app.buttons["video-subtitle-list"].tap()
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "駅に着いた。")).firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 5))
+        cue.tap()
+        let line = app.webViews["current-subtitle"]
+        let word = line.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
+        let translate = app.buttons["video-translation"]
+        XCTAssertTrue(word.waitForExistence(timeout: 10))
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(wait {
+                line.frame.height > 55 && line.frame.height <= 108 && word.isHittable &&
+                    translate.isHittable && abs(line.frame.midY - translate.frame.midY) < 3
+            }, "Keep this two-line caption compact and tappable after resizing, got \(line.frame)")
+        }
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.75)).tap()
+        let card = app.webViews.matching(NSPredicate(format: "identifier != %@", "current-subtitle")).firstMatch
+        XCTAssertTrue(wait { card.exists && card.frame.maxY <= line.frame.minY && translate.isHittable })
+        XCTAssertEqual(app.staticTexts["video-time"].label, "0:12")
+    }
+
     @MainActor func testTranslationHistoryKeysStayInsideThePausedPanel() {
         let app = launchPausedHistoryFixture()
         let ticket = app.staticTexts["I have my ticket."]

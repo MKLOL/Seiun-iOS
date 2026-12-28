@@ -2264,6 +2264,104 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 }
 
+extension VideoPlaybackTests {
+    /// Use real WebKit metrics. Counting code points misses ruby overhang and Japanese line breaking.
+    @MainActor func testSubtitleWrapWithReadings() async throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let sample = "私も 直撃を食らっていたら\n危ないところでした"
+        func page(in view: UIView) -> WKWebView? {
+            view as? WKWebView ?? view.subviews.lazy.compactMap { page(in: $0) }.first
+        }
+        for (font, ruby, widths, text): (Double, Bool, [Int], String) in [
+            (28, true, [672, 330, 304, 364, 672], sample),
+            (46, true, [672, 510, 440], sample),
+            (28, false, [330, 304, 672], sample),
+            (18, true, [224, 320], sample),
+            (28, true, [292, 310, 324, 330, 350, 672], sample.replacingOccurrences(of: " ", with: "")),
+            (28, true, [304, 330, 672], "私(わたし)も 直撃(ちょくげき)を食(く)らっていたら\n危(あぶ)ないところでした")
+        ] {
+            var selection: SubtitleWordSelection?
+            let host = UIHostingController(rootView: TappableSubtitle(text: text, fontSize: font,
+                showFurigana: ruby, onTap: { selection = $0 }))
+            host.view.frame = CGRect(x: 0, y: 80, width: CGFloat(widths[0]), height: 480)
+            window.addSubview(host.view)
+            defer { host.view.removeFromSuperview() }
+            for width in widths {
+                host.view.frame.size.width = CGFloat(width)
+                host.view.layoutIfNeeded()
+                for _ in 0..<150 {
+                    if let web = page(in: host.view),
+                       (try? await web.evaluateJavaScript("!!document.querySelector('[data-char]') && innerWidth === \(width) && Math.abs(innerHeight - root.offsetHeight) <= 1") as? Bool) == true { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                let web = try XCTUnwrap(page(in: host.view))
+                let result = try await web.evaluateJavaScript(#"""
+                (()=>{
+                    const rows = new Map();
+                    for (const s of root.querySelectorAll('[data-char]')) {
+                        if (!s.textContent.trim()) continue;
+                        const y = Math.round(s.getBoundingClientRect().bottom);
+                        rows.set(y, (rows.get(y) || '') + s.textContent);
+                    }
+                    const readings = [...root.querySelectorAll('rt')].map(s=>Math.round(s.getBoundingClientRect().top));
+                    return {lines:[...rows.values()], bottoms:[...rows.keys()], readings,
+                            width:root.scrollWidth, size:parseFloat(getComputedStyle(root).fontSize),
+                            height:root.offsetHeight, view:innerWidth,
+                            contained:[...root.querySelectorAll('[data-char],rt')].every(e=>{
+                                const r=e.getBoundingClientRect();
+                                return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight + 1;
+                            })};
+                })()
+                """#)
+                let layout = try XCTUnwrap(result as? [String: Any])
+                XCTAssertEqual(layout["view"] as? Int, width)
+                XCTAssertEqual(layout["contained"] as? Bool, true, "\(width) pt at \(font)")
+                let rows = try XCTUnwrap(layout["lines"] as? [String])
+                XCTAssertEqual(rows.joined(), "私も直撃を食らっていたら危ないところでした")
+                XCTAssertTrue(rows.contains { $0.contains("食らっていたら") }, "\(font), \(ruby), \(width) for \(text): \(rows)")
+                XCTAssertLessThanOrEqual(rows.count, 3)
+                XCTAssertGreaterThan(try XCTUnwrap(rows.map(\.count).min()), 2)
+                XCTAssertLessThanOrEqual(try XCTUnwrap(layout["width"] as? Int), width - 23)
+                let size = try XCTUnwrap(layout["size"] as? Double)
+                XCTAssertGreaterThanOrEqual(size, max(18, font * 0.875) - 0.01)
+                XCTAssertLessThanOrEqual(size, font)
+                if width == 672 || width == 330 {
+                    XCTAssertEqual(rows.count, 2)
+                    if width == 672 { XCTAssertEqual(size, font) }
+                }
+                let height = try XCTUnwrap(layout["height"] as? Double)
+                XCTAssertLessThanOrEqual(height, Double(rows.count) * size * (ruby ? 1.89 : 1.3) + 7)
+                let readings = try XCTUnwrap(layout["readings"] as? [Int])
+                XCTAssertEqual(readings.isEmpty, !ruby)
+                let bottoms = try XCTUnwrap(layout["bottoms"] as? [Int])
+                for top in readings {
+                    XCTAssertGreaterThanOrEqual(top, 0)
+                    XCTAssertFalse(bottoms.contains { $0 > top && Double($0 - top) < size })
+                }
+                if font == 28 && [304, 330].contains(width) {
+                    func tap(_ character: String) async throws -> SubtitleWordSelection {
+                        selection = nil
+                        let offset = (text as NSString).range(of: character).location
+                        _ = try await web.evaluateJavaScript("root.querySelector('[data-char=\"\(offset)\"]').click()")
+                        for _ in 0..<50 where selection == nil { try await Task.sleep(for: .milliseconds(10)) }
+                        let hit = try XCTUnwrap(selection)
+                        XCTAssertEqual(hit.tap.offset, offset)
+                        return hit
+                    }
+                    let hit = try await tap("食")
+                    let marked = await hit.highlight(hit.tap.endOffset(matched: "食らっていたら"))
+                    XCTAssertTrue(marked)
+                    let highlight = try await web.evaluateJavaScript(#"[...root.querySelectorAll('.selected')].map(s=>s.textContent).join('')"#)
+                    XCTAssertEqual(highlight as? String, "食らっていたら")
+                    let next = try await tap("危")
+                    XCTAssertEqual(next.tap.precedingText, "")
+                }
+            }
+        }
+    }
+}
+
 /// What VLC sometimes does by itself: a player that was stopped and never says so.
 private nonisolated final class StuckPlayer: VLCMediaPlayer, @unchecked Sendable {
     override var state: VLCMediaPlayerState { .stopping }
