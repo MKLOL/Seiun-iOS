@@ -762,6 +762,62 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testTallEdgeColumnsKeepSavedTranslationAndCopyReachableAtFitAndZoom() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 744, height: 1133))
+        defer { browser.close() }
+        let script = try String(contentsOf: XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js")),
+                                encoding: .utf8)
+        let sample = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 744, imageHeight: 1133,
+            textBoxes: [MokuroTextBox(left: 4, top: 4, width: 28, height: 1125, fontSize: 20, vertical: true,
+                                     lines: [String(repeating: "あ", count: 55)])])
+        for copy in [false, true] {
+            let html = MangaPageHtml.build(page: sample, backgroundCssColor: "#000", selectionScript: script,
+                scanNonJapaneseText: false, viewportCssWidth: 744, viewportCssHeight: 1133,
+                showCopyButton: true, showTranslationButton: false, showFurigana: false,
+                savedBlocks: ["p0b0"], hideCopyForSavedTranslation: !copy)
+            try await load(html, in: browser)
+            let value = try await browser.web.evaluateJavaScript("""
+            (() => {
+              const manga = window.hoshiManga, box = document.querySelector('.ocr-box');
+              const row = document.querySelector('.ocr-actions');
+              const results = [];
+              for (const scale of [1, 2]) for (const leftEdge of [true, false]) {
+                manga.setHostViewport(scale, 0, 0, 44);
+                const x = (leftEdge ? 4 : 712) / scale;
+                box.style.cssText = `left:${x}px;top:${4/scale}px;width:${28/scale}px;height:${1125/scale}px;font-size:${20/scale}px`;
+                const tap = () => manga.handleTap(x + 14/scale, 315/scale, 16);
+                if (tap() !== '__revealed__') throw new Error('Reveal failed');
+                const first = row.getBoundingClientRect();
+                if (!first.width) throw new Error('Missing actions on a tall column');
+                if (!tap()) throw new Error('Lookup failed');
+                const bubble = window.hoshiSelection.lastMangaBubbleRect;
+                const bounds = row.getBoundingClientRect();
+                const rect = box.getBoundingClientRect();
+                const buttons = [...row.querySelectorAll('button')].filter(b => b.offsetWidth);
+                const tappable = buttons.every(button => {
+                  const r = button.getBoundingClientRect();
+                  return document.elementFromPoint(r.x+r.width/2, r.y+r.height/2)?.closest('button') === button;
+                });
+                results.push({
+                  stable: first.x === bounds.x && first.y === bounds.y,
+                  clear: leftEdge ? bounds.left >= rect.right : bounds.right <= rect.left,
+                  reserved: leftEdge ? bubble.x + bubble.width >= bounds.right * scale : bubble.x <= bounds.left * scale,
+                  side: window.hoshiSelection.lastMangaLookupOnRight === leftEdge,
+                  tappable: tappable && buttons.length === \(copy ? 2 : 1)
+                });
+                manga.clearRevealed();
+              }
+              return results;
+            })()
+            """)
+            let results = try XCTUnwrap(value as? [[String: Bool]])
+            XCTAssertEqual(results.count, 4)
+            for result in results {
+                for (name, passed) in result { XCTAssertTrue(passed, name) }
+            }
+        }
+    }
+
     @MainActor func testSoloTranslateHasThirtyPercentMoreAreaAndKeepsClearOfRevealedText() async throws {
         let cache = MangaPageRenderCache()
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))

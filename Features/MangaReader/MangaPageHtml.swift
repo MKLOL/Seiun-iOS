@@ -650,6 +650,7 @@ nonisolated enum MangaPageHtml {
         },
         hideActions: function(actions) {
           if (!actions) return;
+          if (this.innerActions === actions) this.innerActions = null;
           actions.classList.remove('is-visible');
           actions.setAttribute('aria-hidden', 'true');
           actions.dataset.placement = 'hidden';
@@ -694,9 +695,17 @@ nonisolated enum MangaPageHtml {
         },
         lookupBubbleRect: function(box) {
           var rect = this.renderedBoxRect(box);
+          var left = rect.left, right = rect.right;
+          // A tall edge column may need the controls on the dictionary side.
+          // Reserve that row for the lookup, never for its own next placement.
+          if (this.actionBox === box && this.innerActions) {
+            var controls = this.innerActions.getBoundingClientRect();
+            left = Math.min(left, controls.left);
+            right = Math.max(right, controls.right);
+          }
           // Leave a little space outside the OCR plate for the drawn balloon outline.
           return this.hostRectFromViewportRect({
-            x: rect.left - 8, y: rect.top - 8, width: rect.width + 16, height: rect.height + 16
+            x: left - 8, y: rect.top - 8, width: right - left + 16, height: rect.height + 16
           });
         },
         lookupOpensOnRight: function(bubble) {
@@ -1107,6 +1116,7 @@ nonisolated enum MangaPageHtml {
           var actions = frame && frame.querySelector('.ocr-actions');
           if (!actions) return;
           this.actionBox = box;
+          this.innerActions = null;
           var gap = 4;
           var bubbleText = box.querySelector('p');
           actions.dataset.bubbleText = this.bubbleText(box);
@@ -1304,6 +1314,17 @@ nonisolated enum MangaPageHtml {
               if (candidates[c].overlap <= 0 && (!requiresFreeTop || !candidates[c].topClamped)) {
                 selected = candidates[c];
                 break;
+              }
+            }
+            // At the page edge, a full-height column can block all three
+            // preferred positions even with ample room on its inner side.
+            if (!selected && !tightLane) {
+              var inner = actionsOnLeft
+                ? makeCandidate('inner-right', rightLeft, sideTop)
+                : makeCandidate('inner-left', leftLeft, sideTop);
+              if (inner.overlap === 0) {
+                selected = inner;
+                this.innerActions = actions;
               }
             }
             var useViewportEdge = !selected && tightLane && scale > 1;
