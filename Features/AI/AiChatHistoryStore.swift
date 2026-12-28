@@ -10,8 +10,7 @@
 //  features/ai/AiChatHistoryStore.kt. Standalone (not on the shared `BookStorage`) so the ChatGPT
 //  fork addition never touches upstream files.
 //
-//  The chat graph types (`AiChatLog` etc.) are MainActor-isolated, and the whole app persists its
-//  sidecar JSON on the main actor (see `BookStorage`), so this store is `@MainActor` too. That also
+//  Both local replies and Book Sync persist sidecar JSON on the main actor. This
 //  makes the load-modify-write append naturally serial — the main actor is a serial executor, so
 //  two appends finishing close together can't interleave and clobber an entry. Writes are atomic
 //  (temp file + rename), and entries are deduped by content (bubbleText + timestampSeconds +
@@ -27,7 +26,9 @@ final class AiChatHistoryStore {
 
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted]
+        // Base64 contains many slashes. Leaving them literal keeps large
+        // screenshots on JSONDecoder's unescaped string path on the next read.
+        e.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         return e
     }()
 
@@ -35,11 +36,26 @@ final class AiChatHistoryStore {
 
     /// The book's chat history, or an empty log if there is none yet / it cannot be read.
     func load(folder: String) -> AiChatLog {
-        loadWithStatus(folder: folder).log
+        Self.loadWithStatus(logURL(folder: folder)).log
     }
 
-    private func loadWithStatus(folder: String) -> (log: AiChatLog, unreadable: Bool) {
-        guard let url = logURL(folder: folder),
+    /// Display reads never write a snapshot back. Serialize their decoding so
+    /// rapidly reopening history cannot hold several large screenshot logs.
+    private actor DisplayReader {
+        func read(_ url: URL?) -> AiChatLog? {
+            guard !Task.isCancelled else { return nil }
+            let log = AiChatHistoryStore.loadWithStatus(url).log
+            return Task.isCancelled ? nil : log
+        }
+    }
+    private let displayReader = DisplayReader()
+
+    func loadForDisplay(folder: String) async -> AiChatLog? {
+        await displayReader.read(logURL(folder: folder))
+    }
+
+    private nonisolated static func loadWithStatus(_ url: URL?) -> (log: AiChatLog, unreadable: Bool) {
+        guard let url,
               FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
               let data = try? Data(contentsOf: url),
               !data.isEmpty else {
@@ -56,7 +72,7 @@ final class AiChatHistoryStore {
     /// response) is a no-op (`added == false`) that returns the existing log unchanged.
     @discardableResult
     func append(_ entry: AiChatEntry, folder: String) -> (log: AiChatLog, added: Bool) {
-        let (existing, unreadable) = loadWithStatus(folder: folder)
+        let (existing, unreadable) = Self.loadWithStatus(logURL(folder: folder))
         if existing.entries.contains(where: { Self.matchesEntry($0, entry) }) {
             return (existing, false)
         }

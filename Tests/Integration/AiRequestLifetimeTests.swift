@@ -2,6 +2,44 @@ import XCTest
 @testable import Sui_Manga
 
 nonisolated final class AiRequestLifetimeTests: XCTestCase {
+    @MainActor func testScreenshotHistoryDisplayPreservesOrderAndCancelsWithoutRewritingSync() async throws {
+        let folder = "HistoryRead-\(UUID())"
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = BookMetadata(title: "Fixture", cover: nil, folder: folder, lastAccess: .now, contentType: .mokuro)
+        try BookStorage.save(book, inside: root, as: FileNames.metadata)
+        let image = AiChatImage(mimeType: "image/png", base64Data: Data(repeating: 255, count: 256 * 1024).base64EncodedString())
+        let crop = AiChatEntry(bubbleText: "Screenshot", prompt: "Translate", model: "Fixture",
+                               response: "猫", timestampSeconds: 1, screenshotImage: image)
+        let text = AiChatEntry(bubbleText: "犬", prompt: "Translate", model: "Fixture",
+                               response: "Dog", timestampSeconds: 2)
+        let file = root.appendingPathComponent(FileNames.aiChatLog)
+        let legacy = try JSONEncoder().encode(AiChatLog(entries: [crop]))
+        try legacy.write(to: file, options: .atomic)
+        let store = AiChatHistoryStore()
+        let original = await store.loadForDisplay(folder: folder)
+        XCTAssertEqual(original?.entries, [crop])
+        XCTAssertEqual(try Data(contentsOf: file), legacy)
+
+        XCTAssertTrue(store.append(text, folder: folder).added)
+        XCTAssertFalse(store.append(crop, folder: folder).added)
+        let appended = await store.loadForDisplay(folder: folder)
+        XCTAssertEqual(appended?.entries, [crop, text])
+        XCTAssertEqual(appended, store.load(folder: folder))
+        XCTAssertLessThan(try Data(contentsOf: file).count, image.base64Data.utf8.count + 2048)
+
+        let cancelled = Task { @MainActor in await store.loadForDisplay(folder: folder) }
+        cancelled.cancel()
+        let synced = AiChatLog(entries: [text])
+        try BookStorage.save(synced, inside: root, as: FileNames.aiChatLog)
+        let result = await cancelled.value
+        XCTAssertNil(result)
+        let reloaded = await store.loadForDisplay(folder: folder)
+        XCTAssertEqual(reloaded, synced)
+        XCTAssertEqual(store.load(folder: folder), synced)
+    }
+
     @MainActor func testDismissalLeavesRequestRunningAndReplyDoesNotReopenPopup() {
         let registry = AiChatRequests()
         let item = registry.request(key: "book:bubble", bookKey: "book", bubbleText: "猫") { _ in }

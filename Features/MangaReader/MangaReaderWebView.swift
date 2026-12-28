@@ -117,9 +117,11 @@ final class MangaWebViewController {
 
     /// Hides any revealed OCR plates/buttons before a raw page crop.
     func clearRevealedBubbles() {
-        webView?.evaluateJavaScript(
-            "window.hoshiManga && window.hoshiManga.clearRevealed && window.hoshiManga.clearRevealed()"
-        ) { _, _ in }
+        webView?.evaluateJavaScript("""
+            if (window.hoshiMangaDocumentIdentity === '\(documentIdentity)') {
+                window.hoshiManga?.clearRevealed?.();
+            }
+            """) { _, _ in }
     }
 
     /// Snapshots the currently-rendered page into a `UIImage` so it can be slid off-screen while
@@ -139,17 +141,20 @@ final class MangaWebViewController {
 
     /// Maps a host-pixel drag rectangle to an image-pixel crop using the page script.
     func imageCropRect(for rect: MangaScreenshotCropRect) async -> MangaImageCropRect? {
-        guard let webView else { return nil }
-        let hostWidth = Int(webView.bounds.width.rounded())
-        let hostHeight = Int(webView.bounds.height.rounded())
-        guard hostWidth > 0, hostHeight > 0 else { return nil }
+        guard let webView, !Task.isCancelled, isCurrentPageReady,
+              let hostWidth = Int(exactly: webView.bounds.width.rounded()),
+              let hostHeight = Int(exactly: webView.bounds.height.rounded()),
+              hostWidth > 0, hostHeight > 0 else { return nil }
+        let identity = documentIdentity
         let script = """
         (function() {
+          if (window.hoshiMangaDocumentIdentity !== '\(identity)') { return null; }
           if (!window.hoshiManga || !window.hoshiManga.imageCropFromHostRect) { return null; }
           return window.hoshiManga.imageCropFromHostRect(\(rect.left), \(rect.top), \(rect.right), \(rect.bottom), \(hostWidth), \(hostHeight));
         })();
         """
         let result = try? await webView.evaluateJavaScript(script)
+        guard !Task.isCancelled, identity == documentIdentity, self.webView === webView else { return nil }
         return parseMangaImageCropRect(result as? [String: Any])
     }
 

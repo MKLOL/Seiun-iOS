@@ -32,7 +32,7 @@ struct MangaAiPopupView: View {
 
     @State private var settings = AiChatSettingsStore.shared
     @State private var showHistory = false
-    @State private var historyEntries: [AiChatEntry] = []
+    @State private var historyEntries: [AiChatEntry]?
     /// Screenshot opened in the fullscreen pinch-zoom viewer, if any.
     @State private var zoomedScreenshot: UIImage?
 
@@ -76,15 +76,14 @@ struct MangaAiPopupView: View {
             guard previewEntry == nil else { return }
             // Opened from the reader's "Chat history" menu item → start in the history list.
             if controller.state == .browsingHistory { showHistory = true }
-            reloadHistory()
         }
-        .onChange(of: AiChatRequests.shared.revision) { _, _ in
-            guard previewEntry == nil else { return }
-            reloadHistory()
-        }
-        .onChange(of: controller.state == .browsingHistory) { _, browsing in
-            guard previewEntry == nil, browsing else { return }
-            reloadHistory()
+        .task(id: historyRequest) {
+            guard let request = historyRequest else { historyEntries = nil; return }
+            guard let folder = request.folder else { historyEntries = []; return }
+            guard let log = await AiChatHistoryStore.shared.loadForDisplay(folder: folder),
+                  !Task.isCancelled, request == historyRequest else { return }
+            historyEntries = log.entries
+            for item in AiChatRequests.shared.forBook(book) where !item.isRunning { item.seen = true }
         }
     }
 
@@ -153,7 +152,6 @@ struct MangaAiPopupView: View {
             if controller.state != .browsingHistory {
                 Button {
                     showHistory.toggle()
-                    if showHistory { reloadHistory() }
                 } label: {
                     Image(systemName: showHistory ? "bubble.left.and.bubble.right" : "clock.arrow.circlepath")
                 }
@@ -279,7 +277,10 @@ struct MangaAiPopupView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
         }
-        if historyEntries.isEmpty && pendingRequests.isEmpty {
+        if historyEntries == nil && pendingRequests.isEmpty {
+            ProgressView("Loading translation history…")
+                .frame(maxWidth: .infinity)
+        } else if historyEntries?.isEmpty == true && pendingRequests.isEmpty {
             Text("No translation history for this book yet.")
                 .modifier(CardFont(style: .subheadline))
                 .foregroundStyle(.secondary)
@@ -287,7 +288,7 @@ struct MangaAiPopupView: View {
                 .padding(.vertical, 24)
                 .accessibilityIdentifier("translation-history-empty")
         }
-        ForEach(historyEntries.reversed()) { entry in
+        ForEach((historyEntries ?? []).reversed()) { entry in
             VStack(alignment: .leading, spacing: 8) {
                 entryView(entry)
                 HStack {
@@ -339,13 +340,14 @@ struct MangaAiPopupView: View {
 
     // MARK: - Helpers
 
-    private func reloadHistory() {
-        // Only the history list shows the saved exchanges. The log holds every one of the book,
-        // screenshots included, and is decoded on the main thread: a translation popup that
-        // never opens its history does not read it.
-        guard let folder = book.folder, showHistory || controller.state == .browsingHistory else { return }
-        historyEntries = AiChatHistoryStore.shared.load(folder: folder).entries
-        for request in AiChatRequests.shared.forBook(book) where !request.isRunning { request.seen = true }
+    private struct HistoryRequest: Equatable {
+        let folder: String?
+        let revision: Int
+    }
+
+    private var historyRequest: HistoryRequest? {
+        guard previewEntry == nil, showHistory || controller.state == .browsingHistory else { return nil }
+        return HistoryRequest(folder: book.folder, revision: AiChatRequests.shared.revision)
     }
 
     private func dismiss() {

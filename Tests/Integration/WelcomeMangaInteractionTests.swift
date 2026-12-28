@@ -10,6 +10,88 @@ import XCTest
 @testable import Sui_Manga
 
 nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
+    /// Exercise WebKit's production reload delegate without killing a process. A lookup
+    /// from the old page may complete after the new page reuses the same selection ID.
+    @MainActor func testSyntheticRapidMangaTapsRejectDelayedHighlightsAfterProcessLoss() async throws {
+        let reader = try WelcomeReader()
+        defer { reader.close() }
+        try await reader.installSyntheticPage()
+        try await reader.load(page: 0, welcome: false)
+        let web = try reader.web
+
+        func tap(_ offsets: [Int]) async throws -> Int {
+            let value = try await web.callAsyncJavaScript("""
+                const node = document.querySelector('[data-hoshi-block="p0b0"] p').firstChild;
+                const range = document.createRange();
+                for (const offset of offsets) {
+                    range.setStart(node, offset); range.setEnd(node, offset + 1);
+                    const r = range.getBoundingClientRect();
+                    window.hoshiManga.handleTap(r.x + r.width/2, r.y + r.height/2, 16);
+                    if (window.hoshiSelection.selection?.startOffset !== offset) return -1;
+                }
+                return window.hoshiSelection.selection.id;
+                """, arguments: ["offsets": offsets], contentWorld: .page)
+            return try XCTUnwrap(value as? Int)
+        }
+        func checkMark(_ word: String) async throws {
+            let visible = try await web.callAsyncJavaScript("""
+                const selection = [...(CSS.highlights.get('hoshi-selection') || [])];
+                const marks = document.querySelectorAll('.manga-word-highlight span');
+                if (marks.length !== 1 || !marks[0].getBoundingClientRect().width) return null;
+                return selection.map(range => range.toString()).join('');
+                """, contentWorld: .page)
+            XCTAssertEqual(visible as? String, word)
+        }
+
+        try await reader.reveal("p0b0")
+        let started = expectation(description: "First lookup reached the native bridge")
+        var delayed: ((Int, String) async -> Bool)?
+        reader.onSelection = { selection, highlight in
+            XCTAssertEqual(selection.mangaWordContext?.offset, 0)
+            delayed = highlight
+            started.fulfill()
+        }
+        let firstID = try await tap([0])
+        XCTAssertGreaterThan(firstID, 0)
+        await fulfillment(of: [started], timeout: 5)
+        let lateReply = try XCTUnwrap(delayed)
+        let previous = reader.controller.loadToken
+        web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        XCTAssertGreaterThan(reader.controller.loadToken, previous)
+        try await reader.waitForPage(0)
+        XCTAssertTrue(try reader.web === web)
+        try await reader.assertNoActions()
+        try await reader.reveal("p0b0")
+        let fresh = expectation(description: "First lookup after recovery painted")
+        reader.onSelection = { selection, highlight in
+            XCTAssertEqual(selection.mangaWordContext?.offset, 1)
+            let painted = await highlight(1, "")
+            XCTAssertTrue(painted)
+            fresh.fulfill()
+        }
+        let nextID = try await tap([1])
+        XCTAssertEqual(firstID, nextID, "The reload must exercise a reused selection ID")
+        await fulfillment(of: [fresh], timeout: 5)
+        let stale = await lateReply(2, "")
+        XCTAssertFalse(stale, "The old document must not overwrite a new selection")
+        try await checkMark("犬")
+
+        // Burst calls share one document and use real glyph geometry. A native
+        // callback can be superseded before it runs, so wait for the final tap.
+        for _ in 0..<3 {
+            let final = expectation(description: "Newest selection survived the burst")
+            reader.onSelection = { selection, highlight in
+                let painted = await highlight(1, "")
+                if painted && selection.mangaWordContext?.offset == 2 { final.fulfill() }
+            }
+            let lastID = try await tap((0..<32).map { $0 % 2 } + [2])
+            XCTAssertGreaterThan(lastID, nextID)
+            await fulfillment(of: [final], timeout: 5)
+            try await checkMark("鳥")
+        }
+        XCTAssertEqual(reader.artworkTaps, 0)
+    }
+
     /// Use the shipped OCR and glossary even on a machine with no installed dictionaries.
     /// Tapping 語 has to send the offset of that glyph, then paint back to the start of 単語.
     @MainActor func testWelcomeWordLookupFromEitherGlyphAndSingleTapAfterReload() async throws {
@@ -294,6 +376,25 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
         let root = books.appendingPathComponent(try XCTUnwrap(book.folder))
         pages = try MokuroBookParser.shared.parse(bookRoot: root).pages
         guard pages.count == 3 else { throw CocoaError(.fileReadCorruptFile) }
+        await attach(root: root)
+    }
+
+    func installSyntheticPage() async throws {
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 900), format: format).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 900))
+        }
+        try data.write(to: scratch.appendingPathComponent("fixture.png"))
+        let block = MokuroTextBox(left: 120, top: 360, width: 360, height: 180, fontSize: 80,
+                                  vertical: false, lines: ["猫犬鳥"])
+        pages = [MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 600, imageHeight: 900, textBoxes: [block])]
+        await attach(root: scratch)
+    }
+
+    private func attach(root: URL) async {
         controller.bookRootForScheme = root
         controller.imageLoader = loader
         await loader.configure(root: root, declaredPaths: Set(pages.map { $0.imagePath.trimmingPrefixSlash() }))
@@ -320,19 +421,24 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
         host.view.layoutIfNeeded()
     }
 
-    func load(page: Int, spread: Bool = false, singleTap: Bool = false, preserving: MangaViewportState? = nil) async throws {
+    func load(page: Int, spread: Bool = false, singleTap: Bool = false, preserving: MangaViewportState? = nil,
+              welcome: Bool = true) async throws {
         let script = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
         let size = try web.bounds.size
         let config = MangaPageRenderConfig(backgroundCssColor: "#000", scanNonJapaneseText: false,
             viewportCssWidth: Int(size.width), viewportCssHeight: Int(size.height),
             singleTapLookup: singleTap, useNotoSansJpFont: false, showActionButtons: true,
             selectionScript: try String(contentsOf: script, encoding: .utf8),
-            showCopyButton: true, showTranslationButton: false, showFurigana: false, welcomeManga: true)
+            showCopyButton: true, showTranslationButton: false, showFurigana: false, welcomeManga: welcome)
         let left = spread ? pages[page + 1] : nil
         let paths = [pages[page], left].compactMap { $0 }.map { $0.imagePath.trimmingPrefixSlash() }
         await loader.setWindow(paths)
         let html = await cache.htmlFor(page: pages[page], leftPage: left, config: config)
         controller.load(html: html, allowedImagePaths: Set(paths), preservingViewport: preserving)
+        try await waitForPage(page, spread: spread)
+    }
+
+    func waitForPage(_ page: Int, spread: Bool = false) async throws {
         let deadline = ContinuousClock.now + .seconds(12)
         while !controller.isCurrentPageReady {
             guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }

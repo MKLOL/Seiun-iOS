@@ -1218,6 +1218,44 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertFalse(selection.text.contains("上段"), probe.label)
     }
 
+    func testCancelledCropCannotCarryItsSelectionIntoTheNextPage() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(aiStub: true)
+        let page = app.webViews.firstMatch
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let output = app.descendants(matching: .any)["manga-crop-probe"].firstMatch
+        let camera = app.buttons["manga-screenshot-button"].firstMatch
+        let translate = app.buttons["Translate"].firstMatch
+        func selectArea() {
+            let from = page.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.40))
+            let to = page.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.60))
+            from.press(forDuration: 0.1, thenDragTo: to)
+            XCTAssertTrue(translate.isEnabled)
+        }
+        XCTAssertTrue(camera.waitForExistence(timeout: 5))
+        camera.tap()
+        XCTAssertTrue(translate.waitForExistence(timeout: 3))
+        selectArea()
+        app.typeKey(XCUIKeyboardKey.leftArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(viewport.label.contains("page=1;"), viewport.label)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(translate.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(output.label, "none")
+
+        app.typeKey(XCUIKeyboardKey.leftArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=2;"), viewport.label)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: camera)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        camera.tap()
+        XCTAssertTrue(translate.waitForExistence(timeout: 3))
+        XCTAssertFalse(translate.isEnabled, "The cancelled rectangle belongs to the previous page")
+        selectArea()
+        translate.tap()
+        XCTAssertTrue(waitForCropProbe(output, timeout: 5), output.label)
+        XCTAssertEqual(try parseCropProbe(output.label).page, 1, output.label)
+        XCTAssertTrue(translate.waitForNonExistence(timeout: 3))
+    }
+
     func testScreenshotCropProducesPngAfterZoomedPan() throws {
         let app = try launchZoomFixture(aiStub: true)
 

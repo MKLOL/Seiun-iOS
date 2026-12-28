@@ -15,6 +15,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Observation
 import UniformTypeIdentifiers
 
 /// Minimum side of a usable crop, in both host and image pixels (matches Android).
@@ -69,6 +70,61 @@ nonisolated struct MangaImageCropRect: Equatable {
 
     var width: Int { right - left }
     var height: Int { bottom - top }
+}
+
+/// A drag belongs to one rendering of one page or spread. Keep the overlay in
+/// control until the pixels are ready so a second tap cannot start another export.
+@MainActor @Observable
+final class MangaScreenshotCropSession {
+    let page: Int
+    let loadToken: Int
+    private(set) var preparing = false
+    private(set) var failed = false
+    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var ended = false
+
+    init(page: Int, loadToken: Int) {
+        self.page = page
+        self.loadToken = loadToken
+    }
+
+    func cancel() {
+        ended = true
+        preparing = false
+        request?.cancel()
+        request = nil
+    }
+
+    @discardableResult
+    func confirm(prepare: @escaping @MainActor () async -> (MangaImageCropRect, AiChatImage)?,
+                 deliver: @escaping @MainActor (MangaImageCropRect, AiChatImage) -> Void) -> Task<Void, Never>? {
+        guard !ended, !preparing else { return nil }
+        preparing = true
+        failed = false
+        request = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = await prepare()
+            guard let self, !self.ended, !Task.isCancelled else { return }
+            self.request = nil
+            self.preparing = false
+            guard let (crop, image) = result else { self.failed = true; return }
+            self.ended = true
+            deliver(crop, image)
+        }
+        return request
+    }
+}
+
+/// ImageIO cannot interrupt a decode in progress. Limit memory to one page
+/// even when the reader cancels and immediately selects a different area.
+actor MangaScreenshotDecoder {
+    static let shared = MangaScreenshotDecoder()
+
+    func image(file: URL, crop: MangaImageCropRect) -> AiChatImage? {
+        guard !Task.isCancelled, let png = cropMangaImageFilePng(imageFile: file, crop: crop),
+              !Task.isCancelled else { return nil }
+        return mangaScreenshotAiImage(pngData: png)
+    }
 }
 
 /// Parses the JSON the page script's `imageCropFromHostRect` returns, returning `nil` when the

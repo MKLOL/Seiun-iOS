@@ -110,6 +110,15 @@ final class MangaReaderViewModel {
     /// newer render started in the meantime (the user flicked again before the build finished).
     private var renderGeneration = 0
 
+    // The old WebKit document remains ready during a page-turn snapshot and
+    // while the new HTML is being built. Only crop pages in the matching load.
+    private var cropDocument: (page: Int, spread: Bool, pages: Range<Int>)?
+    var cropPages: Range<Int> {
+        guard let cropDocument, cropDocument.page == pageIndex,
+              cropDocument.spread == twoPageActive else { return 0..<0 }
+        return cropDocument.pages
+    }
+
     var pageCount: Int { book?.pages.count ?? 0 }
     var title: String? { book?.title ?? metadata.title }
 
@@ -345,6 +354,7 @@ final class MangaReaderViewModel {
         let priorityIndexes = Array(imageIndexes.dropFirst(twoPage && leftPage != nil ? 2 : 1).prefix(twoPage ? 2 : 1)) + imageIndexes
         let wantedPaths = priorityIndexes.map { book.pages[$0].imagePath.trimmingPrefixSlash() }
         preloadTask?.cancel()
+        cropDocument = nil
         renderGeneration += 1
         let generation = renderGeneration
 
@@ -360,6 +370,7 @@ final class MangaReaderViewModel {
             guard self.renderGeneration == generation else { return }
             let loadToken = controller.load(html: html, allowedImagePaths: allowedPaths,
                 preservingViewport: preserveViewport ? controller.viewportForReload() : nil)
+            self.cropDocument = (index, twoPage, rightIndex..<(rightIndex + (leftPage == nil ? 1 : 2)))
             onLoadToken?(loadToken)
             self.preloadAdjacentPages(config: config, controller: controller, loadToken: loadToken, generation: generation)
         }

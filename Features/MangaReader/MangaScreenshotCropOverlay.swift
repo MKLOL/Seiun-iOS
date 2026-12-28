@@ -20,6 +20,7 @@ import SwiftUI
 struct MangaScreenshotCropOverlay: View {
     let containerSize: CGSize
     var topSafeArea: CGFloat = UIApplication.topSafeArea
+    let session: MangaScreenshotCropSession
     let onCancel: () -> Void
     let onConfirm: (MangaScreenshotCropRect) -> Void
 
@@ -57,6 +58,7 @@ struct MangaScreenshotCropOverlay: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
+                            guard !session.preparing else { return }
                             dragStart = value.startLocation
                             dragEnd = value.location
                         }
@@ -79,7 +81,18 @@ struct MangaScreenshotCropOverlay: View {
                     .allowsHitTesting(false)
             }
 
-            actionBar
+            VStack(spacing: 6) {
+                actionBar
+                if session.failed {
+                    Text("Couldn’t capture this area. Try selecting inside the page.")
+                        .font(.footnote)
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 10))
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("manga-crop-error")
+                }
+            }
         }
         .ignoresSafeArea()
         .onChange(of: containerSize) { _, _ in
@@ -107,12 +120,18 @@ struct MangaScreenshotCropOverlay: View {
                 Text("Translate")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.black)
+                    .opacity(session.preparing ? 0 : 1)
+                    .overlay {
+                        if session.preparing {
+                            ProgressView().tint(.black).accessibilityLabel("Preparing screenshot")
+                        }
+                    }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
                     .background(currentRect == nil ? Color.white.opacity(0.4) : Color.white, in: Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(currentRect == nil)
+            .disabled(currentRect == nil || session.preparing)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

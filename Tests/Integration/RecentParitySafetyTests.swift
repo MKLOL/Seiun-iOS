@@ -748,6 +748,110 @@ nonisolated final class MangaOCRTests: XCTestCase {
         }
     }
 
+    @MainActor func testMangaCropRejectsOutgoingPageUntilTheNewSpreadLoads() async throws {
+        let folder = "CropTurn-\(UUID())"
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages: [[String: Any]] = (0..<3).map { index in
+            ["img_path": "\(index).png", "img_width": 400, "img_height": 600, "blocks": []]
+        }
+        try JSONSerialization.data(withJSONObject: ["pages": pages]).write(to: root.appendingPathComponent(FileNames.mokuro))
+        let book = BookMetadata(title: folder, cover: nil, folder: folder, lastAccess: .now, contentType: .mokuro)
+        let model = MangaReaderViewModel(metadata: book), controller = MangaWebViewController(), config = UserConfig()
+        defer {
+            model.cancelPreload()
+            model.usage?.close()
+            UserDefaults.standard.removeObject(forKey: "mangaTwoPage.\(book.id.uuidString)")
+        }
+        await model.load(controller: controller, userConfig: config, bookmarkRefresh: { _ in })
+        XCTAssertEqual(model.pageCount, 3)
+        func render() async {
+            let loaded = expectation(description: "New HTML given to the page controller")
+            model.renderCurrentPage(controller: controller, screenSize: CGSize(width: 900, height: 600),
+                                    userConfig: config, onLoadToken: { _ in loaded.fulfill() })
+            XCTAssertTrue(model.cropPages.isEmpty, "An outstanding render still has the previous document")
+            await fulfillment(of: [loaded], timeout: 5)
+        }
+        await render()
+        XCTAssertEqual(model.cropPages, 0..<1)
+        let outgoing = controller.loadToken
+        model.pageIndex = 1
+        XCTAssertEqual(controller.loadToken, outgoing)
+        XCTAssertTrue(model.cropPages.isEmpty, "The outgoing snapshot can still be on screen")
+        await render()
+        XCTAssertEqual(model.cropPages, 1..<2)
+
+        model.isLandscape = true
+        model.twoPageEnabled = true
+        XCTAssertTrue(model.cropPages.isEmpty)
+        await render()
+        XCTAssertEqual(model.cropPages, 0..<2, "Either side of the loaded spread can be cropped")
+        model.pageIndex = 2
+        XCTAssertTrue(model.cropPages.isEmpty)
+        await render()
+        XCTAssertEqual(model.cropPages, 2..<3, "No phantom partner on a final unpaired page")
+    }
+
+    @MainActor func testMangaCropIgnoresDuplicateConfirmationAndLatePixelsAfterCancellation() async throws {
+        let rect = MangaImageCropRect(left: 0, top: 0, right: 64, bottom: 64, pageIndex: 1)
+        let image = AiChatImage(mimeType: "image/png", base64Data: "AA==")
+        let stale = MangaScreenshotCropSession(page: 0, loadToken: 1)
+        let started = expectation(description: "First crop is decoding")
+        var hold: CheckedContinuation<Void, Never>?
+        var deliveries: [Int] = []
+        let first = try XCTUnwrap(stale.confirm {
+            await withCheckedContinuation { hold = $0; started.fulfill() }
+            // ImageIO can finish after the reader has already cancelled the crop.
+            return (rect, image)
+        } deliver: { _, _ in deliveries.append(1) })
+        XCTAssertNil(stale.confirm(prepare: { (rect, image) }, deliver: { _, _ in deliveries.append(2) }))
+        await fulfillment(of: [started], timeout: 3)
+        let resume = try XCTUnwrap(hold)
+        XCTAssertTrue(stale.preparing)
+        stale.cancel()
+        XCTAssertTrue(first.isCancelled)
+        let current = MangaScreenshotCropSession(page: 0, loadToken: 2)
+        let replacement = current.confirm(prepare: { (rect, image) }, deliver: { _, _ in deliveries.append(3) })
+        await replacement?.value
+        resume.resume()
+        await first.value
+        XCTAssertEqual(deliveries, [3])
+        XCTAssertNil(stale.confirm(prepare: { (rect, image) }, deliver: { _, _ in XCTFail() }))
+        XCTAssertNil(current.confirm(prepare: { (rect, image) }, deliver: { _, _ in XCTFail() }))
+    }
+
+    @MainActor func testMangaCropCanRetryAnEmptySelectionAndExportRealPixels() async throws {
+        let session = MangaScreenshotCropSession(page: 0, loadToken: 1)
+        let failed = session.confirm(prepare: { nil }, deliver: { _, _ in XCTFail() })
+        await failed?.value
+        XCTAssertTrue(session.failed)
+        XCTAssertFalse(session.preparing)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80))
+        try renderer.pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
+        }.write(to: url)
+        let rect = MangaImageCropRect(left: 0, top: 0, right: 64, bottom: 32, pageIndex: 1)
+        var result: AiChatImage?
+        let retry = session.confirm {
+            guard let image = await MangaScreenshotDecoder.shared.image(file: url, crop: rect) else { return nil }
+            return (rect, image)
+        } deliver: { crop, image in
+            XCTAssertEqual(crop.pageIndex, 1, "A spread can select its second page")
+            result = image
+        }
+        await retry?.value
+        XCTAssertFalse(session.failed)
+        XCTAssertFalse(session.preparing)
+        let image = try XCTUnwrap(result)
+        XCTAssertEqual(image.mimeType, "image/png")
+        let bytes = try XCTUnwrap(Data(base64Encoded: image.base64Data))
+        XCTAssertEqual(UIImage(data: bytes)?.size, CGSize(width: 64, height: 32))
+    }
+
     func testMangaCropBoundsFullPageDecodeEvenForTinySelections() {
         func edge(_ w: Int, _ h: Int, _ cropWidth: Int, _ cropHeight: Int) -> Int {
             mangaScreenshotDecodeEdge(imageWidth: w, imageHeight: h, cropWidth: cropWidth, cropHeight: cropHeight)

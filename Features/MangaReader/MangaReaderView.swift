@@ -40,7 +40,8 @@ struct MangaReaderView: View {
     @State private var aiController = MangaAiController()
     @State private var focusMode = false
     @State private var showGoToPageDialog = false
-    @State private var screenshotCropMode = false
+    @State private var cropSession: MangaScreenshotCropSession?
+    private var screenshotCropMode: Bool { cropSession != nil }
     @State private var showMangaSettings = false
     @State private var showTextPreview = false
     @State private var showStatisticsSheet = false
@@ -286,8 +287,12 @@ struct MangaReaderView: View {
         .persistentSystemOverlays(.hidden)
         .task { await model.load(controller: controller, userConfig: userConfig) }
         .onChange(of: model.pageIndex) { oldIndex, newIndex in
+            cancelCrop()
             if controller.hasFinishedPage { beginPageTurn(from: oldIndex, to: newIndex) }
             else { renderInitialPageIfNeeded(size: lastSize) }
+        }
+        .onChange(of: controller.loadToken) { _, token in
+            if let cropSession, cropSession.loadToken != token { cancelCrop() }
         }
         .onChange(of: model.isReady) { _, ready in
             if ready { renderInitialPageIfNeeded(size: lastSize) }
@@ -306,6 +311,7 @@ struct MangaReaderView: View {
             model.resumeStatistics()
         }
         .onDisappear {
+            cancelCrop()
             // ReaderWindow owns the final flush, even if dismissed over a preview.
             if readerWindowLifetime == nil, !showTextPreview { finishReading() }
             else { model.covered() }
@@ -322,6 +328,7 @@ struct MangaReaderView: View {
     }
 
     private func finishReading() {
+        cancelCrop()
         guard model.finishReading() else { return }
         pageReadyTimeoutTask?.cancel()
         pageReadyTimeoutTask = nil
@@ -410,15 +417,13 @@ struct MangaReaderView: View {
                             .zIndex(Double(100 + (model.popups.firstIndex(where: { $0.id == popupId }) ?? 0)))
                         }
 
-                        if screenshotCropMode {
+                        if let cropSession {
                             MangaScreenshotCropOverlay(
                                 containerSize: geometry.size,
                                 topSafeArea: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea),
-                                onCancel: { screenshotCropMode = false },
-                                onConfirm: { rect in
-                                    screenshotCropMode = false
-                                    Task { await translateCrop(rect) }
-                                }
+                                session: cropSession,
+                                onCancel: cancelCrop,
+                                onConfirm: { rect in translateCrop(rect, session: cropSession) }
                             )
                             .zIndex(500)
                         }
@@ -541,7 +546,7 @@ struct MangaReaderView: View {
         }
         .onChange(of: geometry.size) { _, newSize in
             model.closePopups()
-            screenshotCropMode = false
+            cancelCrop()
             slideGeneration += 1
             pageReadyTimeoutTask?.cancel()
             clearSlide()
@@ -577,7 +582,7 @@ struct MangaReaderView: View {
             model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
         }
         .onChange(of: AiChatSettingsStore.shared.showsReaderTranslationControls) { _, available in
-            if !available { aiController.dismiss(); screenshotCropMode = false }
+            if !available { aiController.dismiss(); cancelCrop() }
             model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
         }
         .onChange(of: userConfig.mangaHideCopyForSavedTranslation) { _, _ in
@@ -822,6 +827,7 @@ struct MangaReaderView: View {
                         Button {
                             startScreenshotCrop()
                         } label: { Label("Screenshot translate", systemImage: "camera.viewfinder") }
+                        .disabled(!canStartScreenshotCrop)
                         Button {
                             dismissPageLookup()
                             aiController.browseHistory()
@@ -861,6 +867,7 @@ struct MangaReaderView: View {
                         mangaControlIcon("camera.viewfinder")
                     }
                     .buttonStyle(.plain)
+                    .disabled(!canStartScreenshotCrop)
                     .accessibilityIdentifier("manga-screenshot-button")
                     .accessibilityLabel("Screenshot translate")
                 }
@@ -982,30 +989,44 @@ struct MangaReaderView: View {
 
     // MARK: Screenshot crop
 
-    private func startScreenshotCrop() {
-        model.closePopups()
-        controller.clearRevealedBubbles()
-        screenshotCropMode = true
+    private var canStartScreenshotCrop: Bool {
+        cropSession == nil && !model.cropPages.isEmpty && controller.isCurrentPageReady && slideSnapshot == nil
     }
 
-    private func translateCrop(_ rect: MangaScreenshotCropRect) async {
-        model.usage?.record(.screenshot, page: model.pageIndex + 1)
+    private func startScreenshotCrop() {
+        guard canStartScreenshotCrop else { return }
+        model.closePopups()
         controller.clearRevealedBubbles()
-        guard let crop = await controller.imageCropRect(for: rect),
-              let imageFile = model.imageFile(forPageIndex: crop.pageIndex) else {
-            return
+        cropSession = MangaScreenshotCropSession(page: model.pageIndex, loadToken: controller.loadToken)
+    }
+
+    private func cancelCrop() {
+        cropSession?.cancel()
+        cropSession = nil
+    }
+
+    private func translateCrop(_ rect: MangaScreenshotCropRect, session: MangaScreenshotCropSession) {
+        session.confirm {
+            guard session === cropSession, controller.loadToken == session.loadToken,
+                  let crop = await controller.imageCropRect(for: rect),
+                  model.cropPages.contains(crop.pageIndex),
+                  let file = model.imageFile(forPageIndex: crop.pageIndex),
+                  let image = await MangaScreenshotDecoder.shared.image(file: file, crop: crop) else { return nil }
+            return (crop, image)
+        } deliver: { crop, image in
+            guard session === cropSession else { return }
+            cropSession = nil
+            guard model.pageIndex == session.page, controller.loadToken == session.loadToken,
+                  model.cropPages.contains(crop.pageIndex),
+                  readerWindowLifetime?.isClosed != true else { return }
+            model.usage?.record(.screenshot, page: crop.pageIndex + 1)
+            if uiTestingEnabled {
+                uiTestCropProbe = uiTestCropProbeLabel(crop: crop, image: image)
+                return
+            }
+            if let onTranslateCrop { onTranslateCrop(image) }
+            else { aiController.translateCrop(image: image, book: metadata) }
         }
-        let png = await Task.detached(priority: .userInitiated) {
-            cropMangaImageFilePng(imageFile: imageFile, crop: crop)
-        }.value
-        guard let png else { return }
-        let image = mangaScreenshotAiImage(pngData: png)
-        if uiTestingEnabled {
-            uiTestCropProbe = uiTestCropProbeLabel(crop: crop, image: image)
-            return
-        }
-        if let onTranslateCrop { onTranslateCrop(image) }
-        else { aiController.translateCrop(image: image, book: metadata) }
     }
 
     private func uiTestCropProbeLabel(crop: MangaImageCropRect, image: AiChatImage) -> String {
