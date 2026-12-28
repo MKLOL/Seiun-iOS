@@ -6,6 +6,69 @@ import XCTest
 @testable import Sui_Manga
 
 nonisolated final class DictionaryRankingParityTests: XCTestCase {
+    @MainActor func testRapidMangaLookupsDiscardRemovedCardsAndStaleHighlights() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DictionaryManager.shared.rebuildLookupQuery()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let terms = try importFixture(root, "Terms")
+        LookupEngine.shared.buildQuery(termPaths: [terms], freqPaths: [], pitchPaths: [])
+        let book = BookMetadata(title: "Rapid taps", cover: nil, folder: root.lastPathComponent,
+                                lastAccess: .now, contentType: .mokuro)
+        let reader = MangaReaderViewModel(metadata: book)
+        let controller = MangaWebViewController()
+        let selection = SelectionData(text: "橋を渡る", sentence: "橋を渡る", rect: CGRect(x: 20, y: 40, width: 18, height: 18))
+        func tap(parent: UUID? = nil, highlight: ((Int, String) async -> Bool)? = nil) async -> Int? {
+            await reader.handleTextSelection(selection, maxResults: 4, scanLength: 16, isVertical: false,
+                                              isFullWidth: false, parentID: parent, highlight: highlight)
+        }
+
+        for _ in 0..<100 {
+            let match = await tap()
+            XCTAssertEqual(match, 1)
+            XCTAssertEqual(reader.popups.count, 1)
+            XCTAssertTrue(try XCTUnwrap(reader.popups.first).showPopup)
+        }
+        let parent = try XCTUnwrap(reader.popups.first?.id)
+        _ = await tap(parent: parent)
+        let child = try XCTUnwrap(reader.popups.last?.id)
+        XCTAssertNotEqual(parent, child)
+        _ = await tap(parent: child)
+        XCTAssertEqual(reader.popups.count, 3)
+        reader.dismissPopup(child, in: controller)
+        XCTAssertEqual(reader.popups.map(\.id), [parent])
+        XCTAssertTrue(try XCTUnwrap(reader.popups.first).clearSelection)
+
+        // WebKit can still deliver callbacks for a removed parent while the new page
+        // selection waits for its highlight. Those callbacks cannot cancel the new tap.
+        let latest = await tap { _, _ in
+            XCTAssertTrue(reader.popups.isEmpty)
+            reader.dismissPopup(parent, in: controller)
+            XCTAssertFalse(reader.closeChildPopups(of: child))
+            let stale = await tap(parent: parent)
+            XCTAssertNil(stale)
+            return true
+        }
+        XCTAssertEqual(latest, 1)
+        XCTAssertEqual(reader.popups.count, 1)
+        XCTAssertNotEqual(reader.popups.first?.id, parent)
+
+        let superseded = await tap { _, _ in
+            _ = await tap()
+            return true
+        }
+        XCTAssertNil(superseded)
+        XCTAssertEqual(reader.popups.count, 1)
+        let dismissed = await tap { _, _ in
+            reader.closePopups()
+            return true
+        }
+        XCTAssertNil(dismissed)
+        XCTAssertTrue(reader.popups.isEmpty)
+    }
+
     /// Same fixture as Android's native DictionaryRankingParityTest.
     func testEqualMinimumFrequencyUsesNextDictionary() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

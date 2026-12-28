@@ -133,6 +133,7 @@ def main():
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack",
+            "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testRapidRepeatedMangaWordTapsKeepLookupResponsive",
             "-only-testing:HoshiReaderUITests/ZoomPopupUITests/testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit",
         ]
         if family == "iPhone Duo":
@@ -178,6 +179,7 @@ def main():
             ("ZoomPopupUITests", "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault"),
             ("ZoomPopupUITests", "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider"),
             ("ZoomPopupUITests", "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack"),
+            ("ZoomPopupUITests", "testRapidRepeatedMangaWordTapsKeepLookupResponsive"),
             ("ZoomPopupUITests", "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit"),
             ("BookshelfNavigationUITests", "testMangaLinkImportRejectsUntrustedURLBeforeDownloading"),
             ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),

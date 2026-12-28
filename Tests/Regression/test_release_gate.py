@@ -149,6 +149,8 @@ class ReleaseGateTests(unittest.TestCase):
         cloud = statistics + "\nTest Case '-[HoshiReaderUITests.CloudMangaDownloadUITests testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage]' passed"
         thin = cloud + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testUltraThinActionButtonsStayVisibleAndTappable]' passed"
         success = thin + "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testSelectionRectStaysNearZoomedMangaTap]' passed"
+        rapid_taps = "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testRapidRepeatedMangaWordTapsKeepLookupResponsive]' passed"
+        success += rapid_taps
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations]' passed"
         without_import = success
         without_low_lookup = success + "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions]' passed"
@@ -168,7 +170,8 @@ class ReleaseGateTests(unittest.TestCase):
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testBooksOpensThreePageWelcomeWithoutSetup]' passed"
         without_credits = success
         success += "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testCreditsAndBookSyncAccountLinks]' passed"
-        for log, status, expected in [(without_menu, 0, 1), (without_credits, 0, 1), (without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
+        without_rapid_taps = success.replace(rapid_taps, "")
+        for log, status, expected in [(without_rapid_taps, 0, 1), (without_menu, 0, 1), (without_credits, 0, 1), (without_translation, 0, 1), (without_import, 0, 1), (without_low_lookup, 0, 1), (without_video, 0, 1), (success, 0, 0), (thin, 0, 1), (cloud, 0, 1), (statistics, 0, 1), (podcasts_only, 0, 1), (playback_only, 0, 1), ("** TEST SUCCEEDED **", 0, 1), (success, 65, 65)]:
             with self.subTest(status=status, log=log), tempfile.TemporaryDirectory() as directory:
                 calls = []
                 def run(command, **kwargs):
@@ -203,6 +206,7 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testUltraThinActionButtonsStayVisibleAndTappable", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testSelectionRectStaysNearZoomedMangaTap", calls[4])
                 self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide", calls[4])
+                self.assertIn("-only-testing:HoshiReaderUITests/ZoomPopupUITests/testRapidRepeatedMangaWordTapsKeepLookupResponsive", calls[4])
                 self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", "owned-device"])
 
         fresh = "Test Case '-[HoshiReaderUITests.BookshelfNavigationUITests testAutomaticWelcomeLibrariesAndMangaDeletion]' passed\n** TEST SUCCEEDED **"

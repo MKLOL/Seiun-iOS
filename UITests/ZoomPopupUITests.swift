@@ -582,6 +582,53 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(requestedDog.evaluate(with: probe), probe.label)
     }
 
+    /// Single tap() calls let XCTest wait for idle between touches. Send a complete burst
+    /// in one gesture to exercise overlapping dismissal and replacement of the card.
+    @MainActor func testRapidRepeatedMangaWordTapsKeepLookupResponsive() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(chromeFixture: true, lookupFixture: true)
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        bubble.tap()
+        let cat = app.staticTexts["Fixture cat definition"].firstMatch
+        let dog = app.staticTexts["Fixture dog definition"].firstMatch
+        let catPoint = bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.32))
+        catPoint.tap()
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        let catX = try XCTUnwrap(yellowHighlightCenterX(in: bubble.frame, app: app))
+
+        // Tapping the same character again dismisses its card. An even burst on
+        // the next character should clear it, and an odd burst should leave it open.
+        let probe = app.descendants(matching: .any)["manga-selection-probe"].firstMatch
+        for _ in 0..<3 {
+            bubble.tap(withNumberOfTaps: 10, numberOfTouches: 1)
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertTrue(probe.label.hasPrefix("text=犬;"), probe.label)
+            XCTAssertTrue(cat.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(dog.waitForNonExistence(timeout: 3))
+            XCTAssertFalse(try hasYellowHighlight(in: bubble.frame, app: app))
+
+            bubble.tap(withNumberOfTaps: 9, numberOfTouches: 1)
+            XCTAssertTrue(dog.waitForExistence(timeout: 5), probe.label)
+            XCTAssertTrue(cat.waitForNonExistence(timeout: 3))
+            let dogX = try XCTUnwrap(yellowHighlightCenterX(in: bubble.frame, app: app))
+            XCTAssertGreaterThan(dogX, catX + 2)
+
+            catPoint.tap()
+            XCTAssertTrue(cat.waitForExistence(timeout: 5))
+            XCTAssertTrue(dog.waitForNonExistence(timeout: 3))
+            XCTAssertEqual(try XCTUnwrap(yellowHighlightCenterX(in: bubble.frame, app: app)), catX, accuracy: 2)
+        }
+        let other = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "学校")).firstMatch
+        other.tap()
+        XCTAssertTrue(cat.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(try hasYellowHighlight(in: bubble.frame, app: app))
+        bubble.tap()
+        catPoint.tap()
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testSwitchingMangaWordsMasksThePreviousDefinitionWhileLookingUp() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture(chromeFixture: true, lookupFixture: true, delayDogLookup: true)

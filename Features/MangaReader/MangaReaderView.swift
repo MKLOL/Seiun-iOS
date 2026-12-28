@@ -371,11 +371,11 @@ struct MangaReaderView: View {
                 readerSurface(geometry: geometry)
 
                         // Shared dictionary popups — identical presentation to the EPUB reader.
-                        ForEach($model.popups) { $popup in
+                        ForEach(model.popups) { popup in
                             let popupId = popup.id
                             PopupView(
                                 userConfig: userConfig,
-                                isVisible: $popup.showPopup,
+                                isVisible: .constant(popup.showPopup),
                                 selectionData: popup.currentSelection,
                                 lookupResults: popup.lookupResults,
                                 dictionaryStyles: popup.dictionaryStyles,
@@ -395,33 +395,17 @@ struct MangaReaderView: View {
                                         childSelection.mangaBubbleRect = selection.rect
                                         childSelection.mangaLookupOnRight = side
                                     }
-                                    if let index = model.popups.firstIndex(where: { $0.id == popupId }) {
-                                        model.closeChildPopups(parent: index)
-                                    }
                                     return await model.handleTextSelection(
                                         childSelection,
                                         maxResults: userConfig.maxResults,
                                         scanLength: userConfig.scanLength,
                                         isVertical: false,
-                                        isFullWidth: false
+                                        isFullWidth: false,
+                                        parentID: popupId
                                     )
                                 },
-                                onTapOutside: {
-                                    if let index = model.popups.firstIndex(where: { $0.id == popupId }) {
-                                        model.closeChildPopups(parent: index)
-                                    }
-                                },
-                                onSwipeDismiss: {
-                                    guard let index = model.popups.firstIndex(where: { $0.id == popupId }),
-                                          model.popups.indices.contains(index) else { return }
-                                    if index == 0 {
-                                        model.clearSelection(in: controller)
-                                        model.closePopups()
-                                    } else if model.popups.indices.contains(index - 1) {
-                                        model.popups[index - 1].clearSelection.toggle()
-                                        model.closeChildPopups(parent: index - 1)
-                                    }
-                                }
+                                onTapOutside: { model.closeChildPopups(of: popupId) },
+                                onSwipeDismiss: { model.dismissPopup(popupId, in: controller) }
                             )
                             .zIndex(Double(100 + (model.popups.firstIndex(where: { $0.id == popupId }) ?? 0)))
                         }
@@ -466,10 +450,10 @@ struct MangaReaderView: View {
                     if uiTestingEnabled {
                         uiTestSelectionProbe = uiTestProbeLabel(for: selection)
                     }
-                    model.closePopups()
                     #if DEBUG
                     if uiTestingEnabled, selection.text.hasPrefix("犬"),
                        ProcessInfo.processInfo.environment["HOSHI_UI_TESTING_DELAY_DOG_LOOKUP"] == "1" {
+                        model.closePopups()
                         try? await Task.sleep(for: .seconds(3))
                     }
                     #endif

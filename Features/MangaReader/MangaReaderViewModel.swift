@@ -80,7 +80,7 @@ final class MangaReaderViewModel {
     static func spreadStart(_ index: Int) -> Int { index - (index % 2) }
 
     /// Shared dictionary popups, mirroring `ReaderViewModel.popups`.
-    var popups: [PopupItem] = []
+    private(set) var popups: [PopupItem] = []
 
     /// Reading statistics tracker (page/time based). `nil` until the book loads.
     private(set) var usage: ReaderUsageSession?
@@ -483,9 +483,15 @@ final class MangaReaderViewModel {
     private var lookupGeneration = 0
     func handleTextSelection(_ selection: SelectionData, maxResults: Int, scanLength: Int,
                              isVertical: Bool, isFullWidth: Bool,
+                             parentID: UUID? = nil,
                              highlight: ((Int, String) async -> Bool)? = nil) async -> Int? {
-        guard !Task.isCancelled else { return nil }
-        lookupGeneration += 1
+        guard !Task.isCancelled, presentation != .closed else { return nil }
+        if let parentID {
+            // A retiring dictionary WebView may still deliver a queued tap.
+            guard closeChildPopups(of: parentID) else { return nil }
+        } else {
+            closePopups()
+        }
         let generation = lookupGeneration
         let study = await selection.mangaWordContext?.word(folder: metadata.folder, scan: selection.text)
         let candidate = study == nil
@@ -522,8 +528,10 @@ final class MangaReaderViewModel {
         if let highlight {
             guard await highlight(matchedLength, prefix), !Task.isCancelled, lookupGeneration == generation else { return nil }
         }
-        let popup = PopupItem(
-            showPopup: false,
+        // Publish the complete card once. A pending SwiftUI dismissal could previously
+        // remove a card between reading count and writing popups[count - 1].
+        popups.append(PopupItem(
+            showPopup: true,
             currentSelection: selection,
             lookupResults: lookupResults,
             dictionaryStyles: dictionaryStyles,
@@ -531,35 +539,34 @@ final class MangaReaderViewModel {
             isFullWidth: isFullWidth,
             clearSelection: false,
             sasayakiCue: nil
-        )
-        popups.append(popup)
-
-        withAnimation(.default.speed(2.2)) {
-            popups[popups.count - 1].showPopup = true
-        }
+        ))
         return matchedLength
     }
 
     func closePopups() {
         lookupGeneration += 1
-        let popupIds = Set(popups.map(\.id))
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices { popups[index].showPopup = false }
-        } completion: {
-            self.popups.removeAll { popupIds.contains($0.id) }
-        }
+        // PopupView uses an identity transition. There is no exit animation to wait for.
+        if !popups.isEmpty { popups.removeAll() }
     }
 
-    func closeChildPopups(parent: Int) {
+    @discardableResult
+    func closeChildPopups(of parentID: UUID) -> Bool {
+        guard let parent = popups.firstIndex(where: { $0.id == parentID }) else { return false }
         lookupGeneration += 1
-        var popupIds: Set<UUID> = []
-        withAnimation(.default.speed(2.4)) {
-            for index in popups.indices.dropFirst(parent + 1) {
-                popups[index].showPopup = false
-                popupIds.insert(popups[index].id)
-            }
-        } completion: {
-            self.popups.removeAll { popupIds.contains($0.id) }
+        if parent + 1 < popups.count { popups = Array(popups.prefix(parent + 1)) }
+        return true
+    }
+
+    func dismissPopup(_ id: UUID, in controller: MangaWebViewController) {
+        guard let index = popups.firstIndex(where: { $0.id == id }) else { return }
+        if index == 0 {
+            clearSelection(in: controller)
+            closePopups()
+        } else {
+            lookupGeneration += 1
+            var remaining = Array(popups.prefix(index))
+            remaining[index - 1].clearSelection.toggle()
+            popups = remaining
         }
     }
 

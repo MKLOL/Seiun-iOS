@@ -64,6 +64,7 @@
 
 ### Fixed
 
+- Fixed a crash when tapping manga words in quick succession while a dictionary card was closing.
 - Tapping inside a Japanese word in a manga bubble can now find and highlight the whole word when the dictionary confirms it.
 - A previous lookup can no longer change the audio for the current Anki card. Audio setup problems are shown before saving.
 - Recording restores refresh changed transcripts. Reconnecting keeps late results from a previous library out of the new one.
