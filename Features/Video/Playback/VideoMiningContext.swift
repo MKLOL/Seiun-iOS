@@ -205,12 +205,6 @@ struct VideoAnkiFields {
         return fields
     }
 
-    func highlighted(_ matched: String?) -> String {
-        guard let matched, !matched.isEmpty else { return Furigana.escape(sentence) }
-        return sentence.components(separatedBy: matched).map(Furigana.escape)
-            .joined(separator: "<b>\(Furigana.escape(matched))</b>")
-    }
-
     /// Reuse the translation panel's Markdown parser. Never export raw markup or links
     /// from imported subtitle files as executable Anki HTML.
     private static func translationHTML(_ markdown: String) -> String {

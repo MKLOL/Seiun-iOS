@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import ViewerCore
 
 struct AnkiResponse: Decodable {
     let profiles: [NameItem]
@@ -89,6 +90,13 @@ struct MiningContext {
     let coverURL: URL?
     var sasayakiAudioData: Data? = nil
     var video: VideoAnkiFields? = nil
+
+    /// Anki fields are HTML. In a book, on a page or in a subtitle, `<` and `&` are only characters.
+    static func highlighted(_ matched: String?, in sentence: String) -> String {
+        guard let matched, !matched.isEmpty else { return Furigana.escape(sentence) }
+        return sentence.components(separatedBy: matched).map(Furigana.escape)
+            .joined(separator: "<b>\(Furigana.escape(matched))</b>")
+    }
 }
 
 /// What became of a word sent to Anki.

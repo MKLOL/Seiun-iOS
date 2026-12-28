@@ -334,10 +334,16 @@ class SasayakiPlayer {
         let range = expandCue(cue, sentence: sentence)
         // Never export an entire chapter when a subtitle or a restored match
         // has the wrong end time. Preserve valid sentence boundaries.
-        guard let clip = Self.miningClip(start: range.start + delay, end: range.end + delay) else { return nil }
+        guard let clip = Self.miningClip(sentence: range, cue: (cue.startTime, cue.endTime), delay: delay) else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         return await clip.record(recording: url)
+    }
+
+    /// The whole sentence, or of one that is too long for a card only the line that was looked up.
+    nonisolated static func miningClip(sentence: (start: Double, end: Double), cue: (start: Double, end: Double),
+                                       delay: Double) -> SentenceAudioClip? {
+        miningClip(start: sentence.start + delay, end: sentence.end + delay) ?? miningClip(start: cue.start + delay, end: cue.end + delay)
     }
 
     nonisolated static func miningClip(start: Double, end: Double) -> SentenceAudioClip? {

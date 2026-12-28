@@ -39,16 +39,34 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             try await manager.importAnkiBackupAsync(from: truncated)
             XCTFail("Started two backup imports")
         } catch AnkiManager.ColpkgError.inProgress {}
+        manager.addWord("鳥") // a card added while the backup is being read
         try await pending.value
         XCTAssertFalse(manager.isImportingBackup)
-        XCTAssertEqual(manager.savedWords, ["猫", "犬"])
+        XCTAssertEqual(manager.savedWords, ["猫", "犬", "鳥"])
 
         do {
             try await manager.importAnkiBackupAsync(from: truncated)
             XCTFail("Accepted a truncated zstd frame")
         } catch AnkiManager.ColpkgError.zstd {}
         XCTAssertFalse(manager.isImportingBackup)
-        XCTAssertEqual(manager.savedWords, ["猫", "犬"])
+        XCTAssertEqual(manager.savedWords, ["猫", "犬", "鳥"])
+        try await manager.importAnkiBackupAsync(from: valid)
+        XCTAssertEqual(manager.savedWords, ["猫", "犬"], "a word from before the import is replaced by it")
+    }
+
+    func testARecordingAskedForBeforeTheSentenceWasReplayedStaysQuiet() async {
+        let player = WordAudioPlayer.shared, card = UUID()
+        let asked = await player.silences
+        await player.stop(id: UUID())
+        let other = await player.silences
+        XCTAssertEqual(other, asked, "closing another card silences nothing")
+        await player.stop()
+        let late = await player.playRecording(Self.recording, extension: "wav", requestedMode: .mix, id: card, silences: asked)
+        XCTAssertFalse(late)
+        let now = await player.silences
+        let wanted = await player.playRecording(Self.recording, extension: "wav", requestedMode: .mix, id: card, silences: now)
+        XCTAssertTrue(wanted)
+        await player.stop()
     }
 
     private static let recording: Data = {
@@ -1045,6 +1063,15 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(anki.fieldMappings, ["Word": "{expression}"])
             anki.editField("My answer", value: "{document-title}")
             XCTAssertTrue(anki.shouldSuggestAnswer)
+            // Anki shows fields as HTML, where a bare < hides the rest of a sentence.
+            anki.editField("My answer", value: "{sentence}|{sentence-furigana}|{document-title}")
+            let typed = MiningContext(sentence: "猫 <3 & 犬", documentTitle: "Q&A <1>", coverURL: nil)
+            for (matched, sentence) in [("犬", "猫 &lt;3 &amp; <b>犬</b>"), ("<3", "猫 <b>&lt;3</b> &amp; 犬"), ("", "猫 &lt;3 &amp; 犬")] {
+                let url = try XCTUnwrap(anki.ankiMobileURL(content: ["expression": "猫", "matched": matched], context: typed,
+                                                           deck: "Japanese", noteType: unknown.name))
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(items?.first { $0.name == "fldMy answer" }?.value, sentence + "|猫 &lt;3 &amp; 犬|Q&amp;A &lt;1&gt;")
+            }
             anki.editField("My answer", value: "{reading}")
             XCTAssertFalse(anki.shouldSuggestAnswer)
         }

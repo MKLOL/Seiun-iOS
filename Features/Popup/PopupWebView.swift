@@ -350,11 +350,12 @@ struct PopupWebView: UIViewRepresentable {
                 pronunciationTask?.cancel()
                 let generation = redirectGeneration
                 let task = Task { [weak self] in
+                    let silences = await WordAudioPlayer.shared.silences
                     guard let sound = await AnkiManager.wordRecording(content), !Task.isCancelled,
                           let self, self.active, self.redirectGeneration == generation else { return false }
                     let mode = content["mode"].flatMap(AudioPlaybackMode.init) ?? .interrupt
                     return await WordAudioPlayer.shared.playRecording(sound.data, extension: sound.fileExtension,
-                                                                      requestedMode: mode, id: self.id)
+                                                                      requestedMode: mode, id: self.id, silences: silences)
                 }
                 pronunciationTask = task
                 return (await task.value, nil)

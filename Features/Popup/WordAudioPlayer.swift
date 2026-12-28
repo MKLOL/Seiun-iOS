@@ -139,6 +139,8 @@ actor WordAudioPlayer {
     private var failedToEndObserver: NSObjectProtocol?
     private var id: UUID?
     private var playToken: UInt64 = 0
+    /// Counts requests for silence, so that a recording still being fetched can tell it is unwanted.
+    private(set) var silences: UInt64 = 0
     private var temporaryAudio: URL?
     
     private init() {}
@@ -148,9 +150,16 @@ actor WordAudioPlayer {
             return
         }
         cleanupPlayback(token: playToken)
+        if id == nil {
+            silences &+= 1
+            playToken &+= 1 // also one that is about to start
+        }
     }
     
-    func playRecording(_ data: Data, extension ext: String, requestedMode: AudioPlaybackMode, id: UUID) async -> Bool {
+    /// `silences` is their number when the recording was asked for. It stays quiet after another.
+    func playRecording(_ data: Data, extension ext: String, requestedMode: AudioPlaybackMode, id: UUID,
+                       silences: UInt64? = nil) async -> Bool {
+        guard silences == nil || silences == self.silences else { return false }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("seiun-preview-\(UUID()).\(ext)")
         guard !Task.isCancelled, (try? data.write(to: url)) != nil else { return false }
         guard await play(urlString: url.absoluteString, requestedMode: requestedMode, id: id, temporary: true) else {

@@ -75,6 +75,10 @@
 - Reading activity is no longer counted twice when another device had saved an event under a neighbouring day, or when one day could not be downloaded during a restore.
 - Statistics no longer says that other devices were checked before their activity has arrived, and shows a problem with an activity log right after the sync. Your first recorded day is found even when older activity logs are empty.
 - Cards saved to Anki keep the word's pronunciation when `{audio}` shares a field with other text (AnkiConnect), and when the audio source's link does not end in a file name (AnkiMobile). If a card is saved without its sound or its audiobook sentence, the ♪ button shows ✕ for a moment, and **Settings → Anki** says when no audio source is set up.
+- Sentences and titles that contain `<` or `&` reach Anki as they are written. Anki hid the text after a `<`.
+- Words added while an Anki backup is being imported stay marked as added.
+- An audiobook sentence longer than 30 seconds adds the sound of the line you looked up instead of none.
+- Playing the audiobook from a dictionary card also silences a pronunciation that is still loading.
 - On a new device, books and reading positions arrive before the activity history of your other devices, which needs a request per device and day. If the app is closed during that first download, the next sync continues where it stopped.
 - Reading activity synced from another device or an older month is no longer copied again on each sync in rare cases, and a deleted or empty activity log no longer leaves an error or is asked for on every sync.
 - A reading history too large to upload no longer stops the clean-up of expired downloads.

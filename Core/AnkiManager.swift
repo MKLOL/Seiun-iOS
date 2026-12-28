@@ -975,15 +975,13 @@ class AnkiManager {
             case .pitchCategories:
                 return content["pitchCategories"] ?? ""
             case .sentence:
-                if let video = context.video { return video.highlighted(content["matched"]) }
-                guard let matched = content["matched"] else { return context.sentence }
-                return context.sentence.replacingOccurrences(of: matched, with: "<b>\(matched)</b>")
+                return MiningContext.highlighted(content["matched"], in: context.video?.sentence ?? context.sentence)
             case .sentenceFurigana:
-                return context.video?.readings ?? context.sentence
+                return context.video?.readings ?? MiningContext.highlighted(nil, in: context.sentence)
             case .sentenceTranslation:
                 return context.video?.translation ?? ""
             case .documentTitle:
-                return context.documentTitle ?? ""
+                return MiningContext.highlighted(nil, in: context.documentTitle ?? "")
             case .popupSelectionText:
                 return content["popupSelectionText"] ?? ""
             case .videoScreenshot, .bookCover:
@@ -1043,9 +1041,12 @@ class AnkiManager {
         guard !isImportingBackup else { throw ColpkgError.inProgress }
         isImportingBackup = true
         defer { isImportingBackup = false }
-        let words = try await Task.detached(priority: .userInitiated) {
+        let before = savedWords
+        let imported = try await Task.detached(priority: .userInitiated) {
             try Self.extractWordsFromBackup(url: url)
         }.value
+        // A large collection takes minutes. Cards added meanwhile are not in the backup.
+        let words = imported.union(savedWords.subtracting(before))
         try Self.saveWords(words)
         savedWords = words
     }
@@ -1121,7 +1122,9 @@ class AnkiManager {
         let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: blockSize)
         defer { dst.deallocate() }
         var complete = false
-        while let data = try reader.read(upToCount: ZSTD_DStreamInSize()), !data.isEmpty {
+        // Without a pool of its own, each chunk stays in memory until the whole file is read.
+        while try autoreleasepool(invoking: {
+            guard let data = try reader.read(upToCount: ZSTD_DStreamInSize()), !data.isEmpty else { return false }
             try data.withUnsafeBytes { src in
                 var input = ZSTD_inBuffer(src: src.baseAddress, size: src.count, pos: 0)
                 while true {
@@ -1138,7 +1141,8 @@ class AnkiManager {
                     if input.pos == before && output.pos == 0 { throw ColpkgError.zstd }
                 }
             }
-        }
+            return true
+        }) {}
         guard complete else { throw ColpkgError.zstd }
         try writer.synchronize()
     }

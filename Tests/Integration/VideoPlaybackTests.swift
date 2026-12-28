@@ -3888,7 +3888,7 @@ extension VideoPlaybackTests {
     @MainActor func testVideoAnkiUsesReadingsTranslationAndLapisFieldsWithoutRewritingCustomTemplates() {
         let video = VideoAnkiFields(sentence: "猫<&猫", tokens: [RubyToken(surface: "猫", reading: "ねこ", offset: 0)],
                                     translation: "**Cat** & dog\n<script>bad()</script>", picture: nil)
-        XCTAssertEqual(video.highlighted("猫"), "<b>猫</b>&lt;&amp;<b>猫</b>")
+        XCTAssertEqual(MiningContext.highlighted("猫", in: video.sentence), "<b>猫</b>&lt;&amp;<b>猫</b>")
         XCTAssertTrue(video.readings.contains("<rt>ねこ</rt>"))
         XCTAssertFalse(video.readings.contains("data-char"))
         XCTAssertTrue(video.translation.contains("Cat"))
