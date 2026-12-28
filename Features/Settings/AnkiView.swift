@@ -162,6 +162,10 @@ struct AnkiView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
+                    if ankiManager.shouldSuggestAnswer {
+                        Text("The back of this card may be blank. To include a definition, put {glossary} in the answer field.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if !ankiManager.suggestedFields.isEmpty {
                         Button("Fill empty fields") { ankiManager.fillEmptyFields() }
                     }

@@ -64,6 +64,14 @@ class AnkiManager {
         (!useAnkiConnect || isAnkiConnectReachable) && hasCardDestination
     }
 
+    /// A saved word-only choice stays usable, even when its model has other fields.
+    var shouldSuggestAnswer: Bool {
+        guard let fields = availableNoteTypes.first(where: { $0.name == selectedNoteType })?.fields,
+              fields.count > 1, let first = fields.first,
+              (fieldMappings[first] ?? suggestedFields[first]) == Handlebars.expression.rawValue else { return false }
+        return !fields.dropFirst().contains { AnkiFieldMapper.isAnswerTemplate(fieldMappings[$0] ?? "") }
+    }
+
     private var hasCardDestination: Bool {
         guard selectedDeck != nil, selectedNoteType != nil else { return false }
         // Old configurations may not have the model catalog yet.
@@ -481,7 +489,7 @@ class AnkiManager {
     func addNote(content: [String: String], context: MiningContext,
                  isSourceCurrent: @MainActor () -> Bool = { true },
                  openAnkiMobile: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }) async -> MinedCard {
-        guard let deck = selectedDeck,
+        guard canAddNotes, let deck = selectedDeck,
               let noteType = selectedNoteType else {
             return MinedCard()
         }
@@ -490,7 +498,7 @@ class AnkiManager {
             return MinedCard(pictureFailed: true)
         }
         if useAnkiConnect {
-            guard canAddNotes, isSourceCurrent() else { return MinedCard() }
+            guard isSourceCurrent() else { return MinedCard() }
             return await addNoteAnkiConnect(content: content, context: context, deck: deck, noteType: noteType,
                                             isSourceCurrent: isSourceCurrent)
         }

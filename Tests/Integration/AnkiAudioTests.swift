@@ -1004,6 +1004,52 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         return ("", "")
     }
 
+    @MainActor func testAutomaticEnglishDefinitionAndUnrecognizedAnswerFields() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki([:], server: server) {
+            let anki = AnkiManager.shared
+            anki.selectedNoteType = nil
+            let unknown = AnkiNoteType(name: "Japanese", fields: ["Word", "My answer"])
+            let known = AnkiNoteType(name: "Vocabulary", fields: ["Word", "English Definition"])
+            let models = [unknown, known]
+            anki.applyFetchedOptions(decks: ["Japanese"], noteTypes: models)
+            XCTAssertEqual(anki.selectedNoteType, unknown.name)
+            XCTAssertFalse(anki.canAddNotes)
+            XCTAssertTrue(anki.shouldSuggestAnswer)
+            let context = MiningContext(sentence: "星が光る", documentTitle: nil, coverURL: nil)
+            let content = ["expression": "星", "glossary": "star"]
+            let blocked = await anki.addNote(content: content, context: context)
+            XCTAssertFalse(blocked.added)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
+
+            anki.selectModel(known.name)
+            XCTAssertTrue(anki.canAddNotes)
+            XCTAssertFalse(anki.shouldSuggestAnswer)
+            let card = await anki.addNote(content: content, context: context)
+            XCTAssertTrue(card.added)
+            let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
+            XCTAssertEqual(note["fields"] as? [String: String], ["Word": "星", "English Definition": "star"])
+
+            anki.useAnkiConnect = false
+            anki.selectModel(unknown.name)
+            let mobile = await anki.addNote(content: content, context: context, openAnkiMobile: { _ in
+                XCTFail("Opened AnkiMobile with no mapped answer or word")
+                return true
+            })
+            XCTAssertEqual(mobile.status, .unconfirmed)
+            anki.editField("Word", value: "{expression}")
+            anki.applyFetchedOptions(decks: ["Japanese"], noteTypes: models)
+            XCTAssertTrue(anki.canAddNotes)
+            XCTAssertTrue(anki.shouldSuggestAnswer)
+            XCTAssertEqual(anki.fieldMappings, ["Word": "{expression}"])
+            anki.editField("My answer", value: "{document-title}")
+            XCTAssertTrue(anki.shouldSuggestAnswer)
+            anki.editField("My answer", value: "{reading}")
+            XCTAssertFalse(anki.shouldSuggestAnswer)
+        }
+    }
+
     @MainActor func testDeckChoiceFillsExpandedLapisAndExportsTwoSounds() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }
