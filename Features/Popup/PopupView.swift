@@ -10,6 +10,17 @@ import SwiftUI
 import UIKit
 import CHoshiDicts
 
+private struct AnkiMobileURLKey: EnvironmentKey {
+    static let defaultValue: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }
+}
+
+extension EnvironmentValues {
+    var openAnkiMobileURL: @MainActor (URL) async -> Bool {
+        get { self[AnkiMobileURLKey.self] }
+        set { self[AnkiMobileURLKey.self] = newValue }
+    }
+}
+
 struct PopupLayout {
     let selectionRect: CGRect
     let screenSize: CGSize
@@ -179,6 +190,7 @@ struct PopupLayout {
 struct PopupView: View {
     @Environment(UserConfig.self) private var userConfig
     @Environment(\.videoMiningContext) private var videoMiningContext
+    @Environment(\.openAnkiMobileURL) private var openAnkiMobileURL
     private var cardStyle: PopupCardStyle { userConfig.dictionaryCard }
     @Binding var isVisible: Bool
     let selectionData: SelectionData?
@@ -459,7 +471,11 @@ struct PopupView: View {
                 coverURL: coverURL,
                 sasayakiAudioData: sasayakiAudioData,
                 video: video
-            )
+            ),
+            openAnkiMobile: { url in
+                guard let source else { return await openAnkiMobileURL(url) }
+                return await source.openAnkiMobile { await openAnkiMobileURL(url) }
+            }
         )
         if lacksSentence { card.lacksAudio = true }
         return card

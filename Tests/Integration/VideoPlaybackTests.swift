@@ -8,6 +8,10 @@ import VLCKit
 @testable import Sui_Manga
 
 nonisolated final class VideoPlaybackTests: XCTestCase {
+    private static var localMovie: URL? {
+        ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"].map { URL(fileURLWithPath: $0) }
+    }
+
     private static let subtitles = """
     1
     00:00:00,200 --> 00:00:02,800
@@ -921,7 +925,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 
     @MainActor func testVideoPopupDismissalRespectsHeadphoneRemovalAndInterruptions() async throws {
-        let (playback, _, _) = try await playing(seconds: 30)
+        let (playback, _, _) = try await playing(seconds: 30, source: Self.localMovie)
         let normal = try XCTUnwrap(VideoPopupResume(pausing: playback))
         XCTAssertFalse(playback.intendsToPlay)
         normal.resume(playback)
@@ -1032,34 +1036,53 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.error)
     }
 
-    /// After the app was left, VLC now and then stops the paused preview by itself. That is not the end of the movie.
+    /// Direct UIKit test hosts must mirror VideoSurface.id(videoSurfaceID) on recovery.
+    /// Without a new drawable VLC can fail to allocate H.264 output buffers.
+    @MainActor private func replaceSurface(_ previous: UIView, for playback: VideoPlaybackController) throws -> UIView {
+        let window = try XCTUnwrap(previous.window)
+        let view = VLCVideoContainer(frame: previous.frame)
+        previous.removeFromSuperview()
+        window.addSubview(view)
+        addTeardownBlock { @MainActor in view.removeFromSuperview() }
+        playback.draw(in: view, surfaceID: playback.videoSurfaceID)
+        return view
+    }
+
+    /// VLC can stop the paused preview by itself before reaching the end of the movie.
     @MainActor func testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself() async throws {
-        let (playback, _, _) = try await playing(seconds: 60)
-        playback.seek(20)
-        try await Self.wait(15, "the chosen place") { playback.isPlaying && playback.time > 20.3 && playback.time < 30 }
+        let (playback, _, _) = try await playing(seconds: 60, source: Self.localMovie)
+        let initial = try XCTUnwrap(playback.player.drawable as? UIView)
+        let target = Self.localMovie == nil ? 20.0 : playback.duration / 3
+        playback.seek(target)
+        try await Self.wait(15, "the chosen place") { playback.isPlaying && playback.time > target + 0.3 && playback.time < target + 10 }
         playback.suspendForBackground()
         let place = playback.time
         playback.restoreAfterBackground()
+        let preview = try replaceSurface(initial, for: playback)
         try await Self.wait(15, "the paused preview") { playback.player.state == .paused && playback.hasVideo }
         playback.player.stop()
         try await Self.wait(15, "the preview to stop") { !playback.hasVideo }
         XCTAssertEqual(playback.time, place)
         playback.play()
-        try await Self.wait(15, "playback to start") { playback.isPlaying && playback.time > 0.3 }
+        _ = try replaceSurface(preview, for: playback)
+        try await Self.wait(15, "playback to start") { playback.isPlaying && playback.time > place + 0.3 && playback.displayedPictures >= 3 }
         XCTAssertGreaterThan(playback.time, place - 1)
     }
 
     /// VLC can leave the old player in `stopping` for good. Opening again must not wait for it for ever.
     @MainActor func testPlayStartsWhenTheOldPlayerNeverReportsThatItStopped() async throws {
-        let (playback, _, _) = try await playing(seconds: 60)
+        let (playback, _, _) = try await playing(seconds: 60, source: Self.localMovie)
+        let initial = try XCTUnwrap(playback.player.drawable as? UIView)
         playback.suspendForBackground()
         playback.restoreAfterBackground()
+        let preview = try replaceSurface(initial, for: playback)
         try await Self.wait(15, "the paused preview") { playback.player.state == .paused }
         let old = playback.player
         object_setClass(old, StuckPlayer.self)
         defer { object_setClass(old, VLCMediaPlayer.self) }
         playback.play()
-        try await Self.wait(10, "playback to start") { playback.isPlaying && playback.time > 0.3 }
+        _ = try replaceSurface(preview, for: playback)
+        try await Self.wait(10, "playback to start") { playback.isPlaying && playback.time > 0.3 && playback.displayedPictures >= 3 }
         XCTAssertFalse(playback.player === old)
     }
 
@@ -3121,7 +3144,7 @@ extension VideoPlaybackTests {
     }
 
     @MainActor func testVideoAnkiCapturesOnlyThePausedCueAndDoesNotMovePlayer() async throws {
-        let realClip = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"].map { URL(fileURLWithPath: $0) }
+        let realClip = Self.localMovie
         let (playback, movie, library) = try await playing(seconds: 9, source: realClip)
         playback.pause()
         try await Self.wait(12, "paused test clip") { playback.player.state == .paused && playback.hasVideo }
@@ -3149,12 +3172,80 @@ extension VideoPlaybackTests {
             let recording = await clip.record(movie: movie, root: library.root, selection: selection)
             sentenceAudio = try XCTUnwrap(recording)
         }
-        try await AnkiAudioTests.checkVideoCard(XCTUnwrap(fields), audio: sentenceAudio)
+        let original = playback.player, surface = playback.videoSurfaceID
+        try await AnkiAudioTests.checkVideoCard(XCTUnwrap(fields), audio: sentenceAudio, source: source, playback: playback)
+        XCTAssertTrue(playback.player === original)
+        XCTAssertEqual(playback.videoSurfaceID, surface)
+        XCTAssertFalse(playback.isOpening)
         XCTAssertEqual(playback.time, before, accuracy: 0.1)
         XCTAssertFalse(playback.intendsToPlay)
         playback.play()
         let obsolete = await source.prepare(includePicture: true)
         XCTAssertNil(obsolete)
+        let opened = await source.openAnkiMobile { XCTFail("A stale card should not switch apps"); return true }
+        XCTAssertFalse(opened)
+        try await Self.wait(6, "resumed video") { playback.isPlaying && playback.time > before + 0.5 }
+        XCTAssertTrue(playback.player === original)
+    }
+
+    @MainActor func testVideoAnkiHandoffIsOneShotAndPreservesOnlyHealthyPausedFrames() async throws {
+        enum Exit: CaseIterable {
+            case failed, splitView, dismissed, expiredLaunch, longAbsence, stopped, detached, remoteProgress, normalAfterReturn
+        }
+        for reason in Exit.allCases {
+            let (playback, movie, library) = try await playing(seconds: 12, source: Self.localMovie)
+            defer { playback.close() }
+            let session = playback.playbackSessionID
+            let resume = try XCTUnwrap(VideoPopupResume(pausing: playback))
+            try await Self.wait(5, "paused picture") { playback.player.state == .paused && playback.hasVideo }
+            let opened = await playback.openAnkiMobile { reason != .failed }
+            XCTAssertEqual(opened, reason != .failed)
+            if reason == .splitView { playback.restoreAfterBackground() }
+            if reason == .dismissed { playback.cancelPendingAnkiSwitch() }
+            playback.suspendForBackground(at: .now + .seconds(reason == .expiredLaunch ? 10 : 0))
+            switch reason {
+            case .normalAfterReturn:
+                playback.restoreAfterBackground()
+                XCTAssertEqual(playback.playbackSessionID, session)
+                playback.suspendForBackground()
+            case .stopped:
+                playback.player.stop()
+                try await Self.wait(5, "stopped decoder") { playback.player.state == .stopped }
+            case .detached:
+                (playback.player.drawable as? UIView)?.removeFromSuperview()
+            case .remoteProgress:
+                library.update(movie.id) { $0.position = Versioned(5, date: .now, writer: "book-sync") }
+            default: break
+            }
+            playback.restoreAfterBackground(at: .now + .seconds(reason == .longAbsence ? 180 : 0))
+            XCTAssertNotEqual(playback.playbackSessionID, session, "\(reason)")
+            resume.resume(playback)
+            XCTAssertFalse(playback.intendsToPlay, "\(reason)")
+            if reason == .remoteProgress {
+                try await Self.wait(10, "remote place") { playback.player.state == .paused && abs(playback.time - 5) < 0.5 }
+            }
+        }
+    }
+
+    @MainActor func testVideoAnkiReturnDoesNotResumeOverAnotherAudioOwnerOrHeadphoneRemoval() async throws {
+        let (playback, _, _) = try await playing(seconds: 12, source: Self.localMovie)
+        let resume = try XCTUnwrap(VideoPopupResume(pausing: playback))
+        try await Self.wait(5, "paused picture") { playback.player.state == .paused && playback.hasVideo }
+        let session = playback.playbackSessionID
+        _ = await playback.openAnkiMobile { true }
+        playback.suspendForBackground()
+        let owner = UUID()
+        LongFormAudioCoordinator.shared.begin(owner: owner) { XCTFail("Resuming over the other player") }
+        defer { LongFormAudioCoordinator.shared.end(owner: owner) }
+        playback.restoreAfterBackground()
+        XCTAssertEqual(playback.playbackSessionID, session)
+        resume.resume(playback)
+        XCTAssertFalse(playback.intendsToPlay)
+        LongFormAudioCoordinator.shared.end(owner: owner)
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        resume.resume(playback)
+        XCTAssertFalse(playback.intendsToPlay)
     }
 
     @MainActor func testVideoAnkiJPEGKeepsOnlyTheSelectedPicture() async throws {

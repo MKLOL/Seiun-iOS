@@ -5,12 +5,13 @@ final class VideoPlayerUITests: XCTestCase {
     #if targetEnvironment(simulator)
     /// Use a 16-second or longer local movie when provided, with synthetic aligned
     /// subtitles. Select a known line while paused so startup speed cannot affect history.
-    @MainActor private func launchPausedHistoryFixture() -> XCUIApplication {
+    @MainActor private func launchPausedHistoryFixture(anki: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "history"
+        if anki { app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_ANKI"] = "1" }
         if let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] {
             app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"] = path
         }
@@ -131,6 +132,74 @@ final class VideoPlayerUITests: XCTestCase {
         let card = app.webViews.matching(NSPredicate(format: "identifier != %@", "current-subtitle")).firstMatch
         XCTAssertTrue(wait { card.exists && card.frame.maxY <= line.frame.minY && translate.isHittable })
         XCTAssertEqual(app.staticTexts["video-time"].label, "0:12")
+    }
+
+    /// Arm the same return path as opening an AnkiMobile draft, then background the
+    /// app for real without sending a note to the tester's Anki collection.
+    @MainActor func testVideoAnkiReturnKeepsLookupAndPlayer() throws {
+        let app = launchPausedHistoryFixture(anki: true)
+        app.buttons["video-subtitle-list"].tap()
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "駅に着いた。")).firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 5))
+        cue.tap()
+        let clock = app.staticTexts["video-time"]
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(wait { clock.label == "0:12" && play.label == "Play" })
+        let surface = app.otherElements["video-surface"]
+        let original = surface.frame
+        // The generated grey fixture is silent. A supplied local movie must have audio.
+        let realClip = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] != nil
+        // Restrict the sample to the picture so controls or the next subtitle cannot
+        // make a frozen movie look as if it is playing.
+        func picture() -> Data? {
+            guard let image = surface.screenshot().image.cgImage else { return nil }
+            let width = CGFloat(image.width), height = CGFloat(image.height)
+            let region = CGRect(x: width / 6, y: height / 4, width: width * 2 / 3, height: height / 3)
+            return image.cropping(to: region.integral).flatMap { UIImage(cgImage: $0).pngData() }
+        }
+        let pausedImage = try XCTUnwrap(picture())
+        let baseline = openClipDictionary(in: app, startingWith: "本")
+        let before = try XCTUnwrap(output(for: surface))
+        let add = app.webViews.buttons["Add to Anki"]
+        XCTAssertTrue(wait { add.isHittable && add.isEnabled })
+        add.tap()
+        XCTAssertTrue(app.staticTexts["video-test-anki-switch"].waitForExistence(timeout: 15))
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(wait {
+            let state = app.state
+            return state == .runningBackground || state == .runningBackgroundSuspended
+        })
+        app.activate()
+        let dismiss = app.otherElements["video-dismiss-popup"]
+        XCTAssertTrue(wait { dismiss.exists && app.webViews.count > baseline && play.label == "Play" })
+        XCTAssertTrue(app.webViews.buttons["In Anki"].waitForExistence(timeout: 5))
+        XCTAssertEqual(clock.label, "0:12")
+        XCTAssertEqual(output(for: surface)?.session, before.session, "Returning must not reopen the movie")
+        assertSamePictureFrame(surface, original, "on return from Anki")
+        dismiss.tap()
+        assertDictionaryClosed(in: app, baseline: baseline, playing: false, "The original pause must survive Anki")
+        XCTAssertEqual(clock.label, "0:12")
+        let paused = try XCTUnwrap(output(for: surface))
+        XCTAssertEqual(paused.session, before.session)
+
+        XCTAssertTrue(wait { picture() == pausedImage }, "Returning should preserve the paused image itself")
+        play.tap()
+        XCTAssertTrue(wait(10) {
+            guard let now = output(for: surface) else { return false }
+            return now.session == before.session && now.frames >= paused.frames + 8
+                && (!realClip || now.buffers >= paused.buffers + 8)
+                && play.label == "Pause" && clock.label != "0:12"
+        }, "Play after Anki must resume the same decoder. Before \(paused), now \(String(describing: surface.value))")
+        if realClip {
+            let resumed = try XCTUnwrap(picture())
+            XCTAssertNotEqual(resumed, pausedImage, "Playing after Anki must replace the paused picture")
+            XCTAssertTrue(wait { picture().map { $0 != resumed } == true }, "The video froze after Anki")
+            assertSamePictureFrame(surface, original, "after resuming from Anki")
+        } else {
+            assertClipAdvances(surface, in: app, frame: original, "after resuming from Anki")
+        }
+        XCTAssertEqual(output(for: surface)?.session, before.session)
     }
 
     @MainActor func testTranslationHistoryKeysStayInsideThePausedPanel() {
@@ -400,21 +469,10 @@ final class VideoPlayerUITests: XCTestCase {
             assertSamePictureFrame(surface, original, "after looking up \(initial)")
         }
 
-        func output() -> (frames: Int, buffers: Int, session: UUID)? {
-            guard let status = surface.value as? String else { return nil }
-            let fields = status.split(separator: " ")
-            func value(_ prefix: String) -> String? {
-                fields.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
-            }
-            guard let frames = value("displayed:").flatMap(Int.init),
-                  let buffers = value("played:").flatMap(Int.init),
-                  let session = value("session:").flatMap(UUID.init(uuidString:)) else { return nil }
-            return (frames, buffers, session)
-        }
-        let before = try XCTUnwrap(output(), "Missing output counters in \(String(describing: surface.value))")
+        let before = try XCTUnwrap(output(for: surface), "Missing output counters in \(String(describing: surface.value))")
         play.tap()
         XCTAssertTrue(wait(12) {
-            guard let now = output() else { return false }
+            guard let now = output(for: surface) else { return false }
             return now.session == before.session && now.frames >= before.frames + 8 && now.buffers >= before.buffers + 8
                 && play.label == "Pause" && clock.label != pausedAt
         }, "The same player must resume picture and audio. Before \(before), now \(String(describing: surface.value))")
@@ -891,6 +949,18 @@ final class VideoPlayerUITests: XCTestCase {
                 && play.label == (playing ? "Pause" : "Play")
         }, "\(message). Expected \(baseline) web views, found \(app.webViews.count). Transport \(play.label).",
             file: file, line: line)
+    }
+
+    @MainActor private func output(for surface: XCUIElement) -> (frames: Int, buffers: Int, session: UUID)? {
+        guard let status = surface.value as? String else { return nil }
+        let fields = status.split(separator: " ")
+        func value(_ prefix: String) -> String? {
+            fields.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+        }
+        guard let frames = value("displayed:").flatMap(Int.init),
+              let buffers = value("played:").flatMap(Int.init),
+              let session = value("session:").flatMap(UUID.init(uuidString:)) else { return nil }
+        return (frames, buffers, session)
     }
 
     /// VideoTestClip brightens from 110 to 239 over a minute. Sample only the middle half of

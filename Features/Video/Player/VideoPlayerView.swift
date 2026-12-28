@@ -38,9 +38,9 @@ private enum VideoStudySheet: String, Identifiable {
     }
 
     func resume(_ playback: VideoPlaybackController) {
-        // A background recovery intentionally starts a new, paused session.
+        // A different player may have acquired audio while AnkiMobile was open.
         guard session == playback.playbackSessionID, surface == playback.videoSurfaceID,
-              pauseRevision == playback.pauseRevision, !playback.intendsToPlay else { return }
+              pauseRevision == playback.pauseRevision, playback.canResumeFromPopup, !playback.intendsToPlay else { return }
         playback.play()
     }
 }
@@ -251,6 +251,7 @@ struct VideoPlayerView: View {
         .onChange(of: controlsVisible) { _, _ in
             if lookupActive { discardDictionarySelection() }
         }
+        .onChange(of: selectedCueID) { _, _ in playback.cancelPendingAnkiSwitch() }
         .onChange(of: playback.displayedCues) { _, cues in
             // The last decoder tick can still change cues while a pause settles.
             if let selectedCueID, !cues.contains(where: { $0.id == selectedCueID }) {
@@ -304,8 +305,7 @@ struct VideoPlayerView: View {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             playback.setVideoStudyActive(phase == .active)
-            // iOS can discard the video renderer while the app is away: stop the decoder before
-            // suspension and come back paused on the same frame.
+            // The controller distinguishes a paused Anki handoff from an ordinary suspension.
             if phase == .active { playback.restoreAfterBackground() }
             else if phase == .background { playback.suspendForBackground(); Diagnostics.flush() }
         }

@@ -35,6 +35,13 @@ extension EnvironmentValues {
             && playback.track?.fingerprint == track && playback.displayedCues.contains(cue)
     }
 
+    /// Sound preparation and starting the local media server can outlive a lookup.
+    /// Recheck at the actual app switch, before UIKit can background our scene.
+    func openAnkiMobile(_ open: @MainActor () async -> Bool) async -> Bool {
+        guard let playback, isCurrent else { return false }
+        return await playback.openAnkiMobile(open)
+    }
+
     func prepare(includePicture: Bool) async -> VideoAnkiFields? {
         guard let playback, isCurrent else { return nil }
         let image = includePicture ? await Self.capture(playback, isCurrent: { isCurrent }) : nil

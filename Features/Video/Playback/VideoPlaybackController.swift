@@ -236,7 +236,8 @@ final class VideoPlaybackController: NSObject {
         #if DEBUG
         if VideoDefaults.isTestRun {
             // Counters are deliberately unobserved in production. Refresh this test probe with the clock.
-            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" { _ = time }
+            let env = HoshiAutomation.fixtureEnvironment
+            if env["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" || env["HOSHI_UI_TESTING_VIDEO_ANKI"] == "1" { _ = time }
             return ", decoded:\(decodedPictures) displayed:\(displayedPictures) lost:\(lostPictures) late:\(latePictures) audio:\(decodedAudioBlocks) played:\(playedAudioBuffers) session:\(sessionID.uuidString)"
         }
         #endif
@@ -320,6 +321,12 @@ final class VideoPlaybackController: NSObject {
     @ObservationIgnored private(set) var pauseRevision = 0
     private var suspendedForBackground = false
     var isBackgroundSuspended: Bool { suspendedForBackground }
+    private struct AnkiSwitch {
+        let requested = ContinuousClock.now
+        var launching = true
+        var savedPosition: Versioned<Double>?
+    }
+    @ObservationIgnored private var ankiSwitch: AnkiSwitch?
     /// The foreground decoder provides a paused preview only. Starting playback uses the
     /// ordinary fresh-open path, so a decoder primed by a paused restore seek is never resumed.
     private var needsFreshPlaybackAfterRecovery = false
@@ -561,24 +568,75 @@ final class VideoPlaybackController: NSObject {
             }
         }
     }
-    /// iPadOS can discard the video renderer while locked. Stop its decoder before suspension;
-    /// keep the movie, grant, chosen seek target, and open panels until a fresh foreground session.
-    func suspendForBackground() {
-        guard movie != nil, !suspendedForBackground else { return }
+    /// Only the AnkiMobile URL launch can preserve a decoder. A failed launch, Split View,
+    /// or a later manual app switch must not give an unrelated background event this treatment.
+    func openAnkiMobile(_ open: @MainActor () async -> Bool) async -> Bool {
+        let request = AnkiSwitch()
+        ankiSwitch = request
+        let opened = await open()
+        if ankiSwitch?.requested == request.requested {
+            if opened { ankiSwitch?.launching = false }
+            else { ankiSwitch = nil }
+        }
+        return opened
+    }
+
+    func cancelPendingAnkiSwitch() {
+        if !suspendedForBackground { ankiSwitch = nil }
+    }
+
+    private var canKeepPausedFrame: Bool {
+        guard let view = player.drawable as? UIView, view.window != nil, !view.bounds.isEmpty,
+              !view.subviews.isEmpty, attachedSurfaceID == videoSurfaceID else { return false }
+        return !wantsPlayback && !isOpening && hasStarted && !awaitingPlaybackStart && !restartAfterStop
+            && !needsFreshPlaybackAfterRecovery && pendingSeek == nil && resumeTime == nil
+            && player.state == .paused && player.hasVideoOut && !externalUnavailable
+    }
+
+    func suspendForBackground(at now: ContinuousClock.Instant = .now) {
+        guard let movie, !suspendedForBackground else { return }
         videoStudy.finish(reset: false)
         suspendedForBackground = true
         sliderEditingChanged(false)
+        timer?.invalidate(); timer = nil
+        pictureDetection?.cancel(); pictureDetection = nil
+        if let request = ankiSwitch, now < request.requested + .seconds(5), canKeepPausedFrame, let store {
+            // VLC is already paused. Keep its drawable, clock and lookup untouched. A second
+            // pause would invalidate the popup's original permission to resume on dismissal.
+            releaseAudioSession()
+            saveProgress(force: true)
+            ankiSwitch?.savedPosition = store.state(for: movie).position
+            logStatus("playback.anki_paused")
+            return
+        }
+        // iPadOS can discard the renderer while locked. Ordinary background transitions
+        // still stop the decoder before suspension and restore a fresh paused preview.
+        ankiSwitch = nil
         previousSubtitleTarget = nil
         pause()
-        timer?.invalidate(); timer = nil
         openingTask?.cancel(); openingTask = nil
         subtitleLoading?.cancel(); subtitleLoading = nil
-        pictureDetection?.cancel(); pictureDetection = nil
         player.stop()
         logStatus("playback.background_suspended")
     }
-    func restoreAfterBackground() {
-        guard suspendedForBackground, let movie, let store else { return }
+    func restoreAfterBackground(at now: ContinuousClock.Instant = .now) {
+        guard suspendedForBackground else {
+            // A system prompt can briefly reactivate the scene before the URL opens.
+            if ankiSwitch?.launching == false { ankiSwitch = nil }
+            return
+        }
+        let request = ankiSwitch
+        ankiSwitch = nil
+        guard let movie, let store else { return }
+        // Anki may return by callback or by hand. Only reuse a healthy, unchanged player.
+        if let request, let saved = request.savedPosition, now < request.requested + .seconds(120),
+           playbackAccount == (store.progressSync.config?.account ?? store.progressJournal.owners[movie.id]),
+           store.state(for: movie).position == saved, canKeepPausedFrame {
+            suspendedForBackground = false
+            startPolling()
+            logStatus("playback.anki_returned")
+            return
+        }
         let position = time, ended = reachedEnd
         // open() retires the old player, retaining external access until its async stop finishes.
         // A new UIView prevents a renderer from the old session covering the recovered picture.
@@ -634,6 +692,9 @@ final class VideoPlaybackController: NSObject {
     // own thread. Deactivating AVAudioSession in parallel can stop its output unit
     // while the media clock continues. System pauses still relinquish it immediately.
     @ObservationIgnored private var retainedAudioForResume = false
+    var canResumeFromPopup: Bool {
+        !suspendedForBackground && (retainedAudioForResume || !LongFormAudioCoordinator.shared.isActive)
+    }
     @ObservationIgnored private var outputProgress = VideoOutputProgress()
     @ObservationIgnored private var retriedStall = false
     @ObservationIgnored private var waitingForResumeSince: TimeInterval?
@@ -1059,6 +1120,7 @@ final class VideoPlaybackController: NSObject {
         logStatus("playback.play_pressed")
         outputProgress = VideoOutputProgress()
         guard !suspendedForBackground else { return }
+        ankiSwitch = nil
         noteVideoStudyActivity()
         if needsFreshPlaybackAfterRecovery, let movie, let store {
             let position = reachedEnd ? 0 : time
@@ -1154,6 +1216,7 @@ final class VideoPlaybackController: NSObject {
         Diagnostics.record("playback.seek_requested", ["session": .id(sessionID.uuidString), "from": .number(time), "target": .number(seconds)])
         guard !externalUnavailable else { error = ExternalVideoAccess.reconnectMessage; return }
         guard movie != nil, !suspendedForBackground else { return }
+        ankiSwitch = nil
         seekRevision &+= 1
         defer { if !wantsPlayback { saveProgress(force: true) } }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
@@ -1479,6 +1542,7 @@ final class VideoPlaybackController: NSObject {
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
         stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
+        ankiSwitch = nil
         outputProgress = VideoOutputProgress(); retriedStall = false
         waitingForResumeSince = nil; firstAudioWithoutPicture = nil
         sessionObservers.forEach(NotificationCenter.default.removeObserver); sessionObservers = []

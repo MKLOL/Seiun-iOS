@@ -13,6 +13,8 @@ import CxxStdlib
 /// A throwaway video library with a small deterministic dictionary. The default clip is
 /// generated. The opt-in sample uses the same installation path as the reader's Video tab.
 struct VideoUITestFixture: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var draft: String?
     @State private var library: VideoLibraryStore?
     @State private var playback = VideoPlaybackController()
     @State private var failure: String?
@@ -60,6 +62,25 @@ struct VideoUITestFixture: View {
                 ProgressView("Preparing video")
             }
         }
+        // Use the real popup, media preparation and URL builder. Only substitute the
+        // external app. Home/activate drives the actual background and return events.
+        .environment(\.openAnkiMobileURL, { url in
+            guard let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  fields.contains(where: { $0.name == "fldPicture" && $0.value?.hasSuffix(".jpg") == true }),
+                  let success = fields.first(where: { $0.name == "x-success" })?.value,
+                  let callback = URLComponents(string: success)?.queryItems,
+                  let id = callback.first(where: { $0.name == "draft" })?.value else { return false }
+            draft = id
+            return true
+        })
+        .overlay(alignment: .topLeading) {
+            if draft != nil { Text("Anki prepared").accessibilityIdentifier("video-test-anki-switch") }
+        }
+        .onChange(of: phase) { _, phase in
+            guard phase == .active, let draft else { return }
+            self.draft = nil
+            NotificationCenter.default.post(name: AnkiManager.mobileDraftSaved, object: draft)
+        }
         .task { await prepare() }
     }
 
@@ -93,6 +114,17 @@ struct VideoUITestFixture: View {
             let history = translationMode == "history"
             let realClip = history ? HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"]
                 .map { URL(fileURLWithPath: $0) } : nil
+            if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_ANKI"] == "1" {
+                let anki = AnkiManager.shared
+                let model = AnkiNoteType(name: "Fixture", fields: ["Expression", "Sentence", "Picture", "SentenceAudio"])
+                anki.useAnkiConnect = false
+                anki.selectedDeck = "Fixture"
+                anki.selectedNoteType = model.name
+                anki.availableNoteTypes = [model]
+                anki.fieldMappings = AnkiFieldMapper.automaticMappings(model.name, fields: model.fields)
+                anki.savedWords = []
+                anki.allowDupes = false
+            }
             let video = source.appendingPathComponent("Test Clip").appendingPathExtension(realClip?.pathExtension ?? "mp4")
             let subtitle = source.appendingPathComponent("Test Clip.srt")
             // "1920x1080" and the like: the picture's shape for this run.

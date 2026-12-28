@@ -193,6 +193,33 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         }
         XCTAssertEqual(playback.playbackSessionID, session, asset)
 
+        // Model two consecutive cards. Saving or cancelling the draft may return to
+        // the app before UIKit has delivered the completion of the URL request.
+        let surfaceID = playback.videoSurfaceID
+        for card in 1...2 {
+            let resume = try XCTUnwrap(VideoPopupResume(pausing: playback))
+            try await wait("lookup pause") { playback.player.state == .paused }
+            let place = playback.time
+            let opened = await playback.openAnkiMobile {
+                if card == 2 { playback.restoreAfterBackground() } // transient prompt
+                playback.suspendForBackground()
+                XCTAssertNil(playback.pollingInterval)
+                XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+                if card == 1 { playback.restoreAfterBackground() }
+                return true
+            }
+            XCTAssertTrue(opened)
+            if card == 2 { playback.restoreAfterBackground() }
+            XCTAssertFalse(playback.isOpening)
+            XCTAssertFalse(playback.intendsToPlay)
+            XCTAssertEqual(playback.time, place)
+            XCTAssertEqual(playback.videoSurfaceID, surfaceID, asset)
+            XCTAssertEqual(playback.playbackSessionID, session, asset)
+            XCTAssertEqual(playback.audioChoices.first(where: \.selected)?.id, audioChoice, asset)
+            resume.resume(playback)
+            try await requireOutput("Anki return \(card)", from: place, rate: 1)
+        }
+
         // Leave room to resume even on a six-second clip. Verify VLC's own timestamp,
         // since seek() immediately sets the scrubber to the requested position.
         for (phase, target, rate) in [("forward", duration * 0.55, 0.75), ("backward", duration * 0.15, 1.25)] {

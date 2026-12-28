@@ -891,7 +891,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     }
 
     /// Hand the actual VLC frame and extracted sentence to both transports. Never open a user's Anki.
-    @MainActor static func checkVideoCard(_ video: VideoAnkiFields, audio supplied: Data?) async throws {
+    @MainActor static func checkVideoCard(_ video: VideoAnkiFields, audio supplied: Data?,
+                                         source: VideoMiningContext, playback: VideoPlaybackController) async throws {
         let audio: Data
         if let supplied {
             audio = supplied
@@ -941,7 +942,16 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         anki.useAnkiConnect = false
         XCTAssertTrue(anki.needsVideoPicture)
         var draft: URL?
-        let pending = await anki.addNote(content: content, context: context, openAnkiMobile: { draft = $0; return true })
+        let pending = await anki.addNote(content: content, context: context, openAnkiMobile: { url in
+            await source.openAnkiMobile {
+                draft = url
+                playback.suspendForBackground()
+                return true
+            }
+        })
+        XCTAssertTrue(playback.isBackgroundSuspended)
+        playback.restoreAfterBackground()
+        XCTAssertTrue(source.isCurrent)
         XCTAssertEqual(pending.status, .pending)
         XCTAssertFalse(pending.lacksAudio || pending.pictureFailed)
         // A later draft must not replace the first frame or either sound before Anki fetches them.
