@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import Observation
+import ViewerCore
 
 @Observable @MainActor final class PodcastPlayback {
     static let shared = PodcastPlayback()
@@ -9,13 +10,46 @@ import Observation
     private let suppliedStore: (any PodcastMediaLibrary)?
     private var store: any PodcastMediaLibrary { suppliedStore ?? PodcastStore.shared }
     private var lastSavedPosition: Double?
+    @ObservationIgnored let study: PodcastStudy
+    @ObservationIgnored private(set) var studyItem: PodcastStudyItem?
+    @ObservationIgnored private var visibleControls = Set<UUID>()
+    @ObservationIgnored private var studyTranscript: PodcastTranscript?
+    @ObservationIgnored private var studyLine: Int?
+    @ObservationIgnored private var studyCue: SubtitleCue?
+    var studyVisible: Bool { !visibleControls.isEmpty }
+    var studyEnded: Bool { ended || error != nil }
+    var audioIsAdvancing: Bool { !seeking && player?.timeControlStatus == .playing }
+    var currentStudyCue: SubtitleCue? {
+        guard let studyTranscript, original, let index = studyTranscript.line(at: position) else { return nil }
+        if studyLine != index {
+            studyLine = index
+            studyCue = studyTranscript.studyCue(index)
+        }
+        return studyCue
+    }
+
+    func setStudyVisible(_ visible: Bool, view: UUID) {
+        if visible { visibleControls.insert(view) } else { visibleControls.remove(view) }
+        study.sample(self)
+    }
+
+    func setStudyTranscript(_ transcript: PodcastTranscript?) {
+        studyTranscript = transcript
+        studyLine = nil
+        studyCue = nil
+    }
+
+    func recordStudyEvent(_ event: MediaEpisodeEvent, cue: SubtitleCue? = nil, source: String, value: Double? = nil) {
+        study.record(self, event, cue: cue, source: source, value: value)
+    }
 
     static let speeds: [Float] = [0.75, 1, 1.25, 1.5, 2]
     private let speedKey: String?
 
     /// A player made for another library starts at 1× unless it names where its speed is kept.
-    init(store: (any PodcastMediaLibrary)? = nil, speedKey: String? = nil) {
+    init(store: (any PodcastMediaLibrary)? = nil, speedKey: String? = nil, study: PodcastStudy = .shared) {
         suppliedStore = store
+        self.study = study
         self.speedKey = speedKey ?? (store == nil ? "podcastPlaybackSpeed" : nil)
         if let key = self.speedKey, let saved = UserDefaults.standard.object(forKey: key) as? Float, Self.speeds.contains(saved) { speed = saved }
     }
@@ -30,12 +64,14 @@ import Observation
         didSet {
             if playing { player?.rate = speed }; updateNowPlaying()
             if let speedKey, speed != oldValue { UserDefaults.standard.set(speed, forKey: speedKey) }
+            if speed != oldValue { recordStudyEvent(.speed, source: "controls", value: Double(speed)) }
         }
     }
     private var player: AVPlayer?
     private var account: String?
     private var ticker: Any?
     private var observer: NSKeyValueObservation?
+    @ObservationIgnored private var audioStatus: NSKeyValueObservation?
     private var finished: NSObjectProtocol?
     private var failed: NSObjectProtocol?
     private var seeking = false
@@ -76,8 +112,11 @@ import Observation
             error = store.missingMediaMessage(original: original)
             store.mediaChanged(); return
         }
+        let openedTranscript = original && self.episode?.id == episode.id && self.account == account ? studyTranscript : nil
         stop()
         self.episode = episode; self.account = account; self.original = original; error = nil
+        studyItem = PodcastStudyItem(episode, account: account, original: original, library: store)
+        setStudyTranscript(openedTranscript)
         if autoplay { LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() } }
         // Transcript times are measured on the decoded original, which may be variable bit
         // rate; estimated timing would let the highlighted line drift from the sound.
@@ -98,10 +137,19 @@ import Observation
                 if item.status == .failed {
                     self.error = PodcastRules.display(item.error?.localizedDescription) ?? "Playback failed."
                     self.playing = false
+                    self.study.finish(self, reason: .playbackError)
                     LongFormAudioCoordinator.deactivateAudioIfInactive()
                 }
                 if item.duration.seconds.isFinite { self.duration = max(0, item.duration.seconds) }
                 self.updateNowPlaying()
+            }
+        }
+        // The ticker supplies normal samples. Status edges also close the interval on a
+        // stall, even when no more position callbacks will arrive until audio resumes.
+        audioStatus = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            Task { @MainActor in
+                guard let self, self.player === player, !self.ended, self.error == nil else { return }
+                self.study.sample(self)
             }
         }
         ticker = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self] time in
@@ -110,6 +158,7 @@ import Observation
                 self.position = max(0, time.seconds)
                 let previousDuration = self.duration
                 if item.duration.seconds.isFinite { self.duration = max(0, item.duration.seconds) }
+                self.study.sample(self)
                 // The system advances the elapsed time from the rate by itself; republish
                 // it with each saved position rather than five times a second.
                 if self.savePosition(periodic: true) || self.duration != previousDuration { self.updateNowPlaying() }
@@ -124,6 +173,7 @@ import Observation
                 let end = item.duration.seconds
                 if end.isFinite, end > 0 { self.duration = end }
                 if self.duration > 0 { self.position = self.duration }
+                self.study.finish(self, reason: .completed)
                 self.savePosition(); self.updateNowPlaying()
             }
         }
@@ -131,7 +181,8 @@ import Observation
             let message = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
                 guard let self, self.player?.currentItem === item else { return }
-                self.pause(); self.error = PodcastRules.display(message) ?? "Playback failed."
+                self.error = PodcastRules.display(message) ?? "Playback failed."
+                self.pause()
             }
         }
         interrupted = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -155,8 +206,9 @@ import Observation
         nowPlayingSession = MPNowPlayingSession(players: [player])
         if autoplay { nowPlayingSession?.becomeActiveIfPossible() }
         installCommands()
-        seek(to: position)
+        seek(to: position, restoring: true)
         playing = autoplay
+        study.sample(self)
         if autoplay {
             playbackGeneration &+= 1
             let generation = playbackGeneration
@@ -179,7 +231,9 @@ import Observation
             guard let player, store.enabled, store.account == account else { return }
             LongFormAudioCoordinator.shared.begin(owner: audioOwner) { [weak self] in self?.pause() }
             nowPlayingSession?.becomeActiveIfPossible()
+            recordStudyEvent(.playRequest, source: "transport")
             playing = true; error = nil; updateNowPlaying()
+            study.sample(self)
             playbackGeneration &+= 1
             let generation = playbackGeneration
             // Dictionary audio played while paused can leave the shared session mixable; reactivate
@@ -196,17 +250,27 @@ import Observation
             }
         }
     }
-    func pause() {
+    func pause() { pause(source: "transport") }
+    func pauseForTranscript() { pause(source: "transcript") }
+    private func pause(source: String) {
         playbackGeneration &+= 1
+        if playing && error == nil { recordStudyEvent(.pauseRequest, source: source) }
         resumeAfterInterruption = false; player?.pause(); playing = false
+        if error != nil { study.finish(self, reason: .playbackError) }
+        else { study.sample(self) }
         LongFormAudioCoordinator.deactivateAudioIfInactive()
         savePosition(); updateNowPlaying()
     }
     func seek(to seconds: Double) {
+        seek(to: seconds, restoring: false)
+    }
+    private func seek(to seconds: Double, restoring: Bool) {
         guard seconds.isFinite, let player else { return }
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        if !restoring { recordStudyEvent(.seek, source: target < position ? "backward" : "forward", value: target) }
         seekGeneration += 1; let generation = seekGeneration
         position = target; seeking = true; ended = false
+        if !restoring { study.sample(self) }
         savePosition()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] landed in
             Task { @MainActor in
@@ -215,12 +279,17 @@ import Observation
                 guard landed else { return }
                 let actual = player.currentTime().seconds
                 if actual.isFinite { self.position = max(0, actual) }
+                self.study.sample(self)
                 self.savePosition(); self.updateNowPlaying()
             }
         }
     }
     func stop() {
         playbackGeneration &+= 1
+        study.finish(self, reason: .close)
+        audioStatus = nil
+        studyItem = nil
+        setStudyTranscript(nil)
         savePosition(); player?.pause()
         if let ticker { player?.removeTimeObserver(ticker) }; ticker = nil
         observer = nil
@@ -247,6 +316,7 @@ import Observation
     func retitle(_ title: String) {
         guard episode != nil, episode?.title != title else { return }
         episode?.title = title
+        studyItem?.title = title
         updateNowPlaying()
     }
     private func updateNowPlaying() {

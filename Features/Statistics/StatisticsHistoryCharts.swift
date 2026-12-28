@@ -3,6 +3,10 @@ import SwiftUI
 /// GitHub-style grid of the last 16 weeks: one column per week, Monday at the top.
 struct ReadingHeatmap: View {
     let days: [DailyReading]
+    var activity = "Reading"
+    var verb = "Read"
+    var resetHourOverride: Int? = nil
+    var calendar = StatisticsZone.calendar
     @AppStorage(ReadingDay.resetKey) private var resetHour = 3
     @State private var width: CGFloat = 0
     @ScaledMetric(relativeTo: .caption2) private var labelWidth = 28
@@ -16,8 +20,9 @@ struct ReadingHeatmap: View {
     }
 
     var body: some View {
-        let calendar = StatisticsZone.calendar
-        let today = ReadingDay.today(at: .now, resetHour: resetHour)
+        // Media days start at local midnight, independent of reading's reset preference.
+        let today = resetHourOverride.map { ReadingDay.date(at: .now, resetHour: $0, calendar: calendar) }
+            ?? ReadingDay.today(at: .now, resetHour: resetHour, calendar: calendar)
         let mondayOffset = (calendar.component(.weekday, from: today) + 5) % 7
         let start = ReadingDay.shift(today, by: -(15 * 7 + mondayOffset), calendar: calendar)
         let seconds = Dictionary(days.map { ($0.date, $0.seconds) }, uniquingKeysWith: StatisticsNumbers.adding)
@@ -84,14 +89,13 @@ struct ReadingHeatmap: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Reading in the last 16 weeks")
-        .accessibilityValue("Read on \(read.count) of \(cells.count) days"
+        .accessibilityLabel("\(activity) in the last 16 weeks")
+        .accessibilityValue("\(verb) on \(read.count) of \(cells.count) days"
                             + (busiest.map { ". Most on \(StatisticsFormat.weekdayDay($0.date)): \(StatisticsMath.readingTime($0.seconds))" } ?? ""))
     }
 
     /// A label where a month begins, at least three weeks apart, as on Android.
     private func months(start: Date) -> [(week: Int, name: String)] {
-        let calendar = StatisticsZone.calendar
         var labels: [(week: Int, name: String)] = [], last: Int?
         for week in 0..<16 {
             let date = ReadingDay.shift(start, by: week * 7, calendar: calendar)
@@ -105,9 +109,10 @@ struct ReadingHeatmap: View {
     }
 }
 
-/// Reading time per weekday as labelled bars, Monday first, with each total beside its bar.
+/// Time per weekday as labelled bars, Monday first, with each total beside its bar.
 struct WeekdayReadingChart: View {
     let days: [DailyReading]
+    var calendar = StatisticsZone.calendar
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight = 30
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -116,9 +121,8 @@ struct WeekdayReadingChart: View {
     }
 
     var body: some View {
-        let calendar = StatisticsZone.calendar
-        // 1 January 2024 was a Monday; only the weekdays of the week after it matter.
-        let monday = calendar.date(from: DateComponents(year: 2024, month: 1, day: 1))!
+        // Pick a Monday even on devices using a non-Gregorian calendar.
+        let monday = StatisticsZone.calendar(zone: calendar.timeZone).date(from: DateComponents(year: 2024, month: 1, day: 1))!
         let totals = days.reduce(into: [Double](repeating: 0, count: 8)) { totals, day in
             let weekday = calendar.component(.weekday, from: day.date)
             totals[weekday] = StatisticsNumbers.adding(totals[weekday], day.seconds)

@@ -189,6 +189,7 @@ struct PopupLayout {
 
 struct PopupView: View {
     @Environment(UserConfig.self) private var userConfig
+    @Environment(\.podcastStudyEvent) private var podcastStudyEvent
     @Environment(\.videoMiningContext) private var videoMiningContext
     @Environment(\.openAnkiMobileURL) private var openAnkiMobileURL
     private var cardStyle: PopupCardStyle { userConfig.dictionaryCard }
@@ -443,6 +444,7 @@ struct PopupView: View {
             return []
         }
         videoMiningContext?.record(.dictionaryTap, source: "redirect")
+        podcastStudyEvent?(.dictionaryTap, "redirect")
         let snapshot = await LookupEngine.shared.lookupAsync(
             trimmed,
             maxResults: userConfig.maxResults,
@@ -453,6 +455,7 @@ struct PopupView: View {
     }
 
     private func recordPronunciation(automatic: Bool) {
+        podcastStudyEvent?(.pronunciation, automatic ? "automatic" : "button")
         videoMiningContext?.record(.pronunciation, source: automatic ? "automatic" : "button")
     }
 
@@ -460,6 +463,8 @@ struct PopupView: View {
         let destination = AnkiManager.shared.popupSettings
         let source = videoMiningContext
         let channel = destination.flags["useAnkiConnect"] == true ? "connect" : "mobile"
+        let podcastEvent = podcastStudyEvent
+        podcastEvent?(.cardAttempt, channel)
         source?.record(.cardAttempt, source: channel)
         let video = await source?.prepare(includePicture: AnkiManager.shared.needsVideoPicture)
         guard source == nil || video != nil else { return MinedCard() }
@@ -488,7 +493,9 @@ struct PopupView: View {
                 return await source.openAnkiMobile { await openAnkiMobileURL(url) }
             }
         )
-        source?.record(card.status == .unconfirmed ? .cardFailure : .cardSent, source: channel)
+        let event: MediaEpisodeEvent = card.status == .unconfirmed ? .cardFailure : .cardSent
+        source?.record(event, source: channel)
+        podcastEvent?(event, channel)
         if lacksSentence { card.lacksAudio = true }
         return card
     }

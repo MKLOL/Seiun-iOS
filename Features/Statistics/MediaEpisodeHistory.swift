@@ -5,7 +5,7 @@ import UIKit
 import ViewerCore
 
 /// These names also form the event vocabulary of the versioned JSON Lines export.
-nonisolated enum VideoEpisodeEvent: String, Codable, Sendable {
+nonisolated enum MediaEpisodeEvent: String, Codable, Sendable {
     case start, playing, paused, waiting, suspend, resume, close, completed, playbackError
     case input, playRequest, pauseRequest, seek, subtitleJump, cue, trackChanged
     case speed, delay, furigana, keepLast, zoom, crop, subtitleSize, subtitleInset, subtitleOpacity, audioTrack
@@ -24,14 +24,14 @@ nonisolated enum VideoEpisodeEvent: String, Codable, Sendable {
     }
 }
 
-nonisolated struct VideoEpisodeMetrics: Codable, Sendable, Equatable {
+nonisolated struct MediaEpisodeMetrics: Codable, Sendable, Equatable {
     var watched = 0.0, paused = 0.0, focused = 0.0
     var pauses = 0, wordTaps = 0, lookups = 0, translations = 0, cues = 0
     var translationRequests = 0, linesSaved = 0, frameRequests = 0
     var inputs = 0, seeks = 0, replays = 0, completions = 0, cards = 0
     var elapsed: Double { watched + paused }
 
-    mutating func count(_ kind: VideoEpisodeEvent, source: String?, value: Double?) {
+    mutating func count(_ kind: MediaEpisodeEvent, source: String?, value: Double?) {
         switch kind {
         case .pauseRequest: pauses += 1
         case .wordTap: wordTaps += 1
@@ -45,7 +45,7 @@ nonisolated struct VideoEpisodeMetrics: Codable, Sendable, Equatable {
         case .input: inputs += 1
         case .seek: seeks += 1
         case .translationReplay: replays += 1
-        case .subtitleJump where source == "keyboardPrevious": replays += 1
+        case .subtitleJump where source == "keyboardPrevious" || source == "transcriptReplay": replays += 1
         case .completed: completions += 1
         case .cardSent: cards += 1
         default: break
@@ -68,7 +68,14 @@ nonisolated struct VideoEpisodeMetrics: Codable, Sendable, Equatable {
     }
 }
 
-nonisolated struct VideoSessionSummary: Identifiable, Codable, Sendable {
+/// One compact playback total per clock hour. Never infer activity from a
+/// session's wall-clock length, which can include pauses and time away.
+nonisolated struct MediaPlaybackHour: Codable, Sendable {
+    let start: Date
+    var seconds: Double
+}
+
+nonisolated struct MediaSessionSummary: Identifiable, Codable, Sendable {
     let id: String
     let movieID: String
     let title: String
@@ -80,10 +87,12 @@ nonisolated struct VideoSessionSummary: Identifiable, Codable, Sendable {
     let startPosition: Double
     var position: Double
     var duration: Double
-    var metrics = VideoEpisodeMetrics()
+    var metrics = MediaEpisodeMetrics()
+    // Optional to keep all earlier video sessions readable.
+    var hours: [MediaPlaybackHour]?
 }
 
-nonisolated struct VideoEpisodeSummary: Identifiable, Sendable {
+nonisolated struct MediaEpisodeSummary: Identifiable, Sendable {
     let id: String
     var title: String
     var show: String?
@@ -93,10 +102,10 @@ nonisolated struct VideoEpisodeSummary: Identifiable, Sendable {
     var position: Double
     var duration: Double
     var sessionCount = 0
-    var metrics = VideoEpisodeMetrics()
+    var metrics = MediaEpisodeMetrics()
     var firstCompletionElapsed: Double?
 
-    init(_ session: VideoSessionSummary) {
+    init(_ session: MediaSessionSummary) {
         id = session.movieID
         title = session.title
         show = session.show
@@ -108,7 +117,7 @@ nonisolated struct VideoEpisodeSummary: Identifiable, Sendable {
     }
 
     /// Sessions arrive in insertion order, including multiple sessions of the same episode.
-    mutating func include(_ session: VideoSessionSummary) {
+    mutating func include(_ session: MediaSessionSummary) {
         metrics.add(session.metrics)
         if firstCompletionElapsed == nil, session.metrics.completions > 0 {
             firstCompletionElapsed = metrics.elapsed
@@ -125,10 +134,10 @@ nonisolated struct VideoEpisodeSummary: Identifiable, Sendable {
 }
 
 /// No tapped text, subtitle content, typed keys, coordinates, URLs or account identifiers.
-nonisolated struct VideoEpisodeAction: Codable, Sendable {
+nonisolated struct MediaEpisodeAction: Codable, Sendable {
     let sessionID: String
     let at: Date
-    let kind: VideoEpisodeEvent
+    let kind: MediaEpisodeEvent
     let position: Double
     let rate: Double
     let watched: Double
@@ -144,24 +153,25 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
 /// A session begins with the first usable frame and ends on close, completion or a
 /// different movie. Reading statistics never carry over from the legacy aggregate file.
 /// Use the player's existing poll and a monotonic clock, never the media playhead.
-@MainActor final class VideoEpisodeHistory {
+@MainActor final class MediaEpisodeHistory {
     enum Phase { case playing, paused, waiting, suspended }
     private let defaults: UserDefaults
-    private static let preference = "recordVideoEpisodeHistory"
+    private let kind: MediaStudyKind
+    private var currentHour: DateInterval?
     var enabled: Bool {
         didSet {
             guard oldValue != enabled else { return }
-            defaults.set(enabled, forKey: Self.preference)
+            defaults.set(enabled, forKey: kind.trackingPreference)
             if !enabled { finish() }
         }
     }
 
     private let wallClock: () -> Date
     private let clock: () -> TimeInterval
-    private var database: VideoEpisodeDatabase?
-    private var session: VideoSessionSummary?
+    private var database: MediaEpisodeDatabase?
+    private var session: MediaSessionSummary?
     var hasSession: Bool { session != nil }
-    private var pending: [VideoEpisodeAction] = []
+    private var pending: [MediaEpisodeAction] = []
     private var phase = Phase.suspended
     private var lastTick = 0.0
     private var lastActive = 0.0
@@ -171,33 +181,43 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
     private var dirty = false
     private(set) var root: URL?
 
-    init(defaults: UserDefaults = .standard, wallClock: @escaping () -> Date = { .now },
+    init(kind: MediaStudyKind = .video, defaults: UserDefaults = .standard, wallClock: @escaping () -> Date = { .now },
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.kind = kind
         self.defaults = defaults
         self.wallClock = wallClock
         self.clock = clock
-        enabled = defaults.object(forKey: Self.preference) as? Bool ?? true
+        enabled = defaults.object(forKey: kind.trackingPreference) as? Bool ?? true
     }
 
     func configure(root: URL) {
         guard root != self.root else { return }
         finish()
         self.root = root
-        database = VideoEpisodeDatabase(root: root)
+        database = MediaEpisodeDatabase(root: root, kind: kind)
     }
 
     func sample(movie: LocalMovie, position: Double, duration: Double, rate: Double,
                 phase next: Phase, cues: [SubtitleCue] = [], subtitleTime: Double = 0) {
+        // Filename inference is needed once per session, not at the player frame rate.
+        guard enabled, database != nil else { return }
+        let info = session?.movieID == movie.id ? nil : movie.episodeInfo
+        sample(id: movie.id, title: movie.title, show: info?.show, season: info?.season, episode: info?.episode,
+               position: position, duration: duration, rate: rate, phase: next, cues: cues, subtitleTime: subtitleTime)
+    }
+
+    func sample(id: String, title: String, show: String? = nil, season: Int? = nil, episode: Int? = nil,
+                position: Double, duration: Double, rate: Double, phase next: Phase,
+                cues: [SubtitleCue] = [], subtitleTime: Double = 0) {
         guard enabled, database != nil, position.isFinite, position >= 0, rate.isFinite else { return }
-        if let session, session.movieID != movie.id { finish() }
+        if let session, session.movieID != id { finish() }
         let now = clock()
         let started = session == nil
         if started {
             guard next == .playing || next == .paused else { return }
             let date = wallClock()
-            let info = movie.episodeInfo
-            session = VideoSessionSummary(id: UUID().uuidString, movieID: movie.id, title: movie.title,
-                show: info.show, season: info.season, episode: info.episode,
+            session = MediaSessionSummary(id: UUID().uuidString, movieID: id, title: title,
+                show: show, season: season, episode: episode,
                 started: date, ended: date, startPosition: position, position: position,
                 duration: duration.isFinite ? max(0, duration) : 0)
             lastTick = now
@@ -233,11 +253,13 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
 
     func resetCues() { heard.removeAll() }
 
-    func record(_ kind: VideoEpisodeEvent, position: Double? = nil, cue: SubtitleCue? = nil,
+    func record(_ kind: MediaEpisodeEvent, position: Double? = nil, cue: SubtitleCue? = nil,
                 source: String? = nil, value: Double? = nil) {
         guard enabled, session != nil else { return }
-        // The actual app switch may be confirmed after scene deactivation.
-        guard phase != .suspended || kind == .cardSent || kind == .cardFailure else { return }
+        // A lock-screen control can seek or resume a paused podcast without bringing
+        // the transcript back. Log the command without restarting the paused clock.
+        let remote = self.kind == .podcast && (kind == .seek || kind == .playRequest || kind == .speed)
+        guard phase != .suspended || remote || kind == .cardSent || kind == .cardFailure else { return }
         let now = clock()
         settle(now)
         if let position, position.isFinite, position >= 0 { session?.position = position }
@@ -254,7 +276,7 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
         checkpoint()
     }
 
-    func finish(_ reason: VideoEpisodeEvent = .close, position: Double? = nil) {
+    func finish(_ reason: MediaEpisodeEvent = .close, position: Double? = nil) {
         guard session != nil else { return }
         settle(clock())
         if let position, position.isFinite && position >= 0 { session?.position = position }
@@ -265,6 +287,7 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
 
     private func resetSession() {
         session = nil
+        currentHour = nil
         phase = .suspended
         heard.removeAll()
         pending.removeAll()
@@ -278,6 +301,7 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
         case .playing:
             // A stalled run loop should not turn a single decoded frame into minutes of playback.
             let seconds = min(1, now - lastTick)
+            recordPlayback(seconds, ending: wallClock())
             session?.metrics.watched += seconds
             session?.metrics.focused += seconds
         case .paused:
@@ -288,11 +312,30 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
         dirty = true
     }
 
-    private func append(_ kind: VideoEpisodeEvent, cue: SubtitleCue? = nil, source: String? = nil, value: Double? = nil) {
+    private func recordPlayback(_ seconds: Double, ending: Date) {
+        var cursor = ending.addingTimeInterval(-seconds)
+        while cursor < ending {
+            if currentHour.map({ cursor >= $0.start && cursor < $0.end }) != true {
+                currentHour = Calendar.current.dateInterval(of: .hour, for: cursor)
+            }
+            guard let hour = currentHour, hour.end > cursor else { break }
+            let next = min(ending, hour.end)
+            let delta = next.timeIntervalSince(cursor)
+            if session?.hours == nil { session?.hours = [] }
+            if let index = session?.hours?.indices.last, session?.hours?[index].start == hour.start {
+                session?.hours?[index].seconds += delta
+            } else {
+                session?.hours?.append(MediaPlaybackHour(start: hour.start, seconds: delta))
+            }
+            cursor = next
+        }
+    }
+
+    private func append(_ kind: MediaEpisodeEvent, cue: SubtitleCue? = nil, source: String? = nil, value: Double? = nil) {
         session?.metrics.count(kind, source: source, value: value)
         guard let session else { return }
         let metrics = session.metrics
-        pending.append(VideoEpisodeAction(sessionID: session.id, at: wallClock(), kind: kind,
+        pending.append(MediaEpisodeAction(sessionID: session.id, at: wallClock(), kind: kind,
             position: session.position, rate: rate, watched: metrics.watched, paused: metrics.paused,
             focused: metrics.focused, source: source, value: value?.isFinite == true ? value : nil,
             cueID: cue?.id, cueStart: cue?.start, cueEnd: cue?.end))
@@ -306,7 +349,7 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
         // even when Book Sync is off. Never block the player on SQLite.
         if phase == .suspended && UIApplication.shared.applicationState != .active {
             var lease = UIBackgroundTaskIdentifier.invalid
-            lease = UIApplication.shared.beginBackgroundTask(withName: "Save video activity") {
+            lease = UIApplication.shared.beginBackgroundTask(withName: "Save episode activity") {
                 if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
             }
             database.enqueue(snapshot, events: pending) {
@@ -320,15 +363,18 @@ nonisolated struct VideoEpisodeAction: Codable, Sendable {
         dirty = false
     }
 
-    private func snapshot() throws -> VideoEpisodeDatabase {
+    private func snapshot() throws -> MediaEpisodeDatabase {
         guard let database else { throw CocoaError(.fileNoSuchFile) }
         settle(clock())
         checkpoint()
         return database
     }
 
-    func summaries() async throws -> [VideoEpisodeSummary] { try await snapshot().summaries() }
-    func sessions(for id: String) async throws -> [VideoSessionSummary] { try await snapshot().sessions(for: id) }
+    func playbackSpans(on date: Date = .now, calendar: Calendar = .current) async throws -> [UsageSpan] {
+        try await snapshot().playbackSpans(on: date, calendar: calendar)
+    }
+    func summaries() async throws -> [MediaEpisodeSummary] { try await snapshot().summaries() }
+    func sessions(for id: String) async throws -> [MediaSessionSummary] { try await snapshot().sessions(for: id) }
     func export() async throws -> URL { try await snapshot().export() }
     func clear() async throws {
         guard let database else { return }

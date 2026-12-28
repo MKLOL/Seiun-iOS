@@ -3,11 +3,11 @@
 import SwiftUI
 import ViewerCore
 
-private func videoElapsed(_ seconds: Double) -> String {
+private func mediaElapsed(_ seconds: Double) -> String {
     Duration.seconds(seconds.rounded(.down)).formatted(.time(pattern: .hourMinuteSecond))
 }
 
-private extension VideoEpisodeSummary {
+private extension MediaEpisodeSummary {
     var episodeLabel: String {
         let label = VideoEpisode(show: show, season: season, episode: episode).label
         return [show, label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -16,11 +16,11 @@ private extension VideoEpisodeSummary {
 
 /// Read a snapshot once per visit. Looking at statistics pauses the episode
 /// clock, so the list and the drill-down describe the same point in time.
-struct VideoEpisodeStatisticsView: View {
-    let study: VideoStudy
+struct MediaEpisodeStatisticsView: View {
+    let study: MediaStudy
     let currentID: String?
     let close: () -> Void
-    @State private var rows: [VideoEpisodeSummary]?
+    @State private var rows: [MediaEpisodeSummary]?
     @State private var failure: String?
     @State private var retry = 0
     @State private var search = ""
@@ -34,8 +34,8 @@ struct VideoEpisodeStatisticsView: View {
                         recording ? "No episode history yet" : "Episode history is off",
                         systemImage: "chart.bar",
                         description: Text(recording
-                            ? "Watch a video to compare playing time, pauses and lookups. Earlier totals are in Overview."
-                            : "Use History Options to record episodes. Overview still shows your listening totals."))
+                            ? "Play an episode to compare playing time, pauses and lookups. Earlier totals are in Overview."
+                            : "Use History Options to record episodes. Overview still shows your playback totals."))
                 } else {
                     episodes(rows)
                 }
@@ -55,14 +55,14 @@ struct VideoEpisodeStatisticsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 NavigationLink {
-                    VideoHistoryOptions(study: study, recording: $recording, close: close) {
+                    MediaHistoryOptions(study: study, recording: $recording, close: close) {
                         search = ""
                         rows = []
                     }
                 } label: {
                     Label("History Options", systemImage: "slider.horizontal.3")
                 }
-                .accessibilityIdentifier("video-episode-history-options")
+                .accessibilityIdentifier("\(study.kind.rawValue)-episode-history-options")
                 .disabled(rows == nil && failure == nil)
             }
         }
@@ -76,13 +76,13 @@ struct VideoEpisodeStatisticsView: View {
             } catch {
                 if !Task.isCancelled {
                     failure = (error as? LocalizedError)?.errorDescription
-                        ?? "Your listening totals are still available in Overview."
+                        ?? "Your playback totals are still available in Overview."
                 }
             }
         }
     }
 
-    private func episodes(_ all: [VideoEpisodeSummary]) -> some View {
+    private func episodes(_ all: [MediaEpisodeSummary]) -> some View {
         let matches = search.isEmpty ? all : all.filter {
             $0.title.localizedCaseInsensitiveContains(search) || $0.episodeLabel.localizedCaseInsensitiveContains(search)
         }
@@ -94,18 +94,18 @@ struct VideoEpisodeStatisticsView: View {
             }
             if let current {
                 Section("This episode") {
-                    link(current, identifier: "video-current-episode")
+                    link(current, identifier: "\(study.kind.rawValue)-current-episode")
                 }
             }
             if !others.isEmpty {
-                Section("Recently watched") {
+                Section("Recent episodes") {
                     ForEach(others) { row in
-                        link(row, identifier: row.id == others.first?.id ? "video-recent-episode" : "video-history-\(row.id)")
+                        link(row, identifier: row.id == others.first?.id ? "\(study.kind.rawValue)-recent-episode" : "\(study.kind.rawValue)-history-\(row.id)")
                     }
                 }
             }
             if !matches.isEmpty {
-                Text("Total time includes all pauses while the player is open in the foreground. Episode history stays on this device. Use History Options to export or clear it.")
+                Text("Total time includes playback and pauses while the player is open in the foreground. Episode history stays on this device. Use History Options to export or clear it.")
                     .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
         }
@@ -116,10 +116,10 @@ struct VideoEpisodeStatisticsView: View {
         .searchable(text: $search, prompt: "Find an episode")
     }
 
-    private func link(_ row: VideoEpisodeSummary, identifier: String) -> some View {
+    private func link(_ row: MediaEpisodeSummary, identifier: String) -> some View {
         let metrics = row.metrics
         return NavigationLink {
-            VideoEpisodeDetail(study: study, episode: row, close: close)
+            MediaEpisodeDetail(study: study, episode: row, close: close)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
                 if !row.episodeLabel.isEmpty {
@@ -127,22 +127,22 @@ struct VideoEpisodeStatisticsView: View {
                 }
                 Text(row.title).font(.headline).lineLimit(2)
                 HStack {
-                    Text(videoElapsed(metrics.elapsed)).font(.title3.bold()).monospacedDigit()
+                    Text(mediaElapsed(metrics.elapsed)).font(.title3.bold()).monospacedDigit()
                     Text("total").font(.subheadline).foregroundStyle(.secondary)
                     Spacer()
                     Text(row.lastViewed, format: .dateTime.month(.abbreviated).day())
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                VideoTimeBar(metrics: metrics)
+                MediaTimeBar(metrics: metrics)
                 StatisticsFlowLayout(spacing: 12) {
-                    Label { Text(videoElapsed(metrics.watched)) } icon: {
+                    Label { Text(mediaElapsed(metrics.watched)) } icon: {
                         Image(systemName: "play.fill").foregroundStyle(.tint)
                     }
-                    .accessibilityLabel("Playing \(videoElapsed(metrics.watched))")
-                    Label { Text(videoElapsed(metrics.paused)) } icon: {
+                    .accessibilityLabel("Playing \(mediaElapsed(metrics.watched))")
+                    Label { Text(mediaElapsed(metrics.paused)) } icon: {
                         Image(systemName: "pause.fill").foregroundStyle(.orange)
                     }
-                    .accessibilityLabel("Paused \(videoElapsed(metrics.paused))")
+                    .accessibilityLabel("Paused \(mediaElapsed(metrics.paused))")
                 }
                 .font(.subheadline.weight(.medium)).monospacedDigit()
                 Text("\(StatisticsFormat.count(metrics.wordTaps, "word tap", "word taps")) · \(StatisticsFormat.count(metrics.translations, "translation", "translations"))")
@@ -155,8 +155,8 @@ struct VideoEpisodeStatisticsView: View {
     }
 }
 
-private struct VideoTimeBar: View {
-    let metrics: VideoEpisodeMetrics
+private struct MediaTimeBar: View {
+    let metrics: MediaEpisodeMetrics
 
     var body: some View {
         GeometryReader { geometry in
@@ -174,11 +174,11 @@ private struct VideoTimeBar: View {
     }
 }
 
-private struct VideoEpisodeDetail: View {
-    let study: VideoStudy
-    let episode: VideoEpisodeSummary
+private struct MediaEpisodeDetail: View {
+    let study: MediaStudy
+    let episode: MediaEpisodeSummary
     let close: () -> Void
-    @State private var sessions: [VideoSessionSummary]?
+    @State private var sessions: [MediaSessionSummary]?
     @State private var failed = false
 
     var body: some View {
@@ -190,46 +190,49 @@ private struct VideoEpisodeDetail: View {
                     }
                     Text(episode.title).font(.title3.bold())
                     if episode.duration > 0 {
-                        Text("Runtime \(videoElapsed(episode.duration)) · \(StatisticsFormat.count(episode.sessionCount, "session", "sessions"))")
-                            .foregroundStyle(.secondary).font(.subheadline)
+                        let position = min(episode.position, episode.duration)
+                        let count = StatisticsFormat.count(episode.sessionCount, "session", "sessions")
+                        StatisticsProgressRow(
+                            label: "\(mediaElapsed(position)) of \(mediaElapsed(episode.duration)) · \(count)",
+                            position: position, total: episode.duration)
                     }
                 }
                 if let first = episode.firstCompletionElapsed {
-                    metric("Time to first finish", videoElapsed(first), "first-finish")
+                    metric(study.kind, "Time to first finish", mediaElapsed(first), "first-finish")
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Total time").font(.subheadline).foregroundStyle(.secondary)
-                    Text(videoElapsed(episode.metrics.elapsed)).font(.largeTitle.bold()).monospacedDigit()
-                    VideoTimeBar(metrics: episode.metrics)
+                    Text(mediaElapsed(episode.metrics.elapsed)).font(.largeTitle.bold()).monospacedDigit()
+                    MediaTimeBar(metrics: episode.metrics)
                 }
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Total time")
-                .accessibilityValue(videoElapsed(episode.metrics.elapsed))
-                .accessibilityIdentifier("video-episode-elapsed")
-                metric("Playing", videoElapsed(episode.metrics.watched), "playing", icon: "play.fill")
-                metric("Paused", videoElapsed(episode.metrics.paused), "paused", icon: "pause.fill")
-                metric("Focused study", videoElapsed(episode.metrics.focused), "focused")
-                metric("Pauses", episode.metrics.pauses.formatted(), "pauses")
+                .accessibilityValue(mediaElapsed(episode.metrics.elapsed))
+                .accessibilityIdentifier("\(study.kind.rawValue)-episode-elapsed")
+                metric(study.kind, "Playing", mediaElapsed(episode.metrics.watched), "playing", icon: "play.fill")
+                metric(study.kind, "Paused", mediaElapsed(episode.metrics.paused), "paused", icon: "pause.fill")
+                metric(study.kind, "Focused study", mediaElapsed(episode.metrics.focused), "focused")
+                metric(study.kind, "Pauses", episode.metrics.pauses.formatted(), "pauses")
             } footer: {
                 Text("Total time includes long pauses and rewatches. Focused study counts playback and up to 15 seconds after each interaction while paused.")
             }
-            VideoInteractionCounts(metrics: episode.metrics)
+            MediaInteractionCounts(study: study, metrics: episode.metrics)
             Section("Sessions") {
                 if let sessions {
                     ForEach(sessions) { session in
                         DisclosureGroup {
-                            metric("Playing", videoElapsed(session.metrics.watched), "session-playing")
-                            metric("Paused", videoElapsed(session.metrics.paused), "session-paused")
-                            metric("Pauses", session.metrics.pauses.formatted(), "session-pauses")
-                            metric("Word taps", session.metrics.wordTaps.formatted(), "session-taps")
-                            metric("Successful lookups", session.metrics.lookups.formatted(), "session-lookups")
-                            metric("Translation views", session.metrics.translations.formatted(), "session-translations")
+                            metric(study.kind, "Playing", mediaElapsed(session.metrics.watched), "session-playing")
+                            metric(study.kind, "Paused", mediaElapsed(session.metrics.paused), "session-paused")
+                            metric(study.kind, "Pauses", session.metrics.pauses.formatted(), "session-pauses")
+                            metric(study.kind, "Word taps", session.metrics.wordTaps.formatted(), "session-taps")
+                            metric(study.kind, "Successful lookups", session.metrics.lookups.formatted(), "session-lookups")
+                            metric(study.kind, "Translation views", session.metrics.translations.formatted(), "session-translations")
                         } label: {
                             StatisticsSummaryRow(
                                 title: session.started.formatted(date: .abbreviated, time: .shortened),
                                 subtitle: "\(TimeLabel.format(session.startPosition)) → \(TimeLabel.format(session.position))",
-                                value: videoElapsed(session.metrics.elapsed))
+                                value: mediaElapsed(session.metrics.elapsed))
                         }
                     }
                 } else if failed {
@@ -239,13 +242,13 @@ private struct VideoEpisodeDetail: View {
                 }
             }
         }
-        .accessibilityIdentifier("video-episode-details")
+        .accessibilityIdentifier("\(study.kind.rawValue)-episode-details")
         .modifier(StatisticsReadableWidth())
         .navigationTitle("Episode statistics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done", action: close).accessibilityIdentifier("video-statistics-done")
+                Button("Done", action: close).accessibilityIdentifier("\(study.kind.rawValue)-statistics-done")
             }
         }
         .task(id: episode.id) {
@@ -259,53 +262,46 @@ private struct VideoEpisodeDetail: View {
     }
 }
 
-@MainActor private func metric(_ label: String, _ value: String, _ id: String, icon: String? = nil) -> some View {
-    LabeledContent {
-        Text(value).monospacedDigit()
-    } label: {
-        if let icon {
-            Label {
-                Text(label)
-            } icon: {
-                Image(systemName: icon).foregroundStyle(icon == "play.fill" ? Color.accentColor : .orange)
-            }
-        } else {
-            Text(label)
-        }
-    }
+@MainActor private func metric(_ kind: MediaStudyKind, _ label: String, _ value: String, _ id: String, icon: String? = nil) -> some View {
+    StatisticsValueRow(label: label, value: value, icon: icon,
+                       color: icon == "play.fill" ? .accentColor : .orange)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(label)
     .accessibilityValue(value)
-    .accessibilityIdentifier("video-episode-\(id)")
+    .accessibilityIdentifier("\(kind.rawValue)-episode-\(id)")
 }
 
-private struct VideoInteractionCounts: View {
-    let metrics: VideoEpisodeMetrics
+private struct MediaInteractionCounts: View {
+    let study: MediaStudy
+    let metrics: MediaEpisodeMetrics
 
     var body: some View {
         Section {
-            metric("Word taps", metrics.wordTaps.formatted(), "word-taps")
-            metric("Successful lookups", metrics.lookups.formatted(), "lookups")
-            metric("Translation views", metrics.translations.formatted(), "translations")
-            metric("Subtitle translation requests", metrics.translationRequests.formatted(), "translation-requests")
-            metric("Translated lines saved", metrics.linesSaved.formatted(), "lines-saved")
-            metric("Frame translation requests", metrics.frameRequests.formatted(), "frame-requests")
-            metric("Subtitles heard", metrics.cues.formatted(), "cues")
-            metric("Subtitle replays", metrics.replays.formatted(), "replays")
-            metric("Seeks", metrics.seeks.formatted(), "seeks")
-            metric("Reached the end", metrics.completions.formatted(), "completions")
-            metric("Sent to Anki", metrics.cards.formatted(), "cards")
-            metric("Touches and key presses", metrics.inputs.formatted(), "inputs")
+            metric(study.kind, "Word taps", metrics.wordTaps.formatted(), "word-taps")
+            metric(study.kind, "Successful lookups", metrics.lookups.formatted(), "lookups")
+            metric(study.kind, "Translation views", metrics.translations.formatted(), "translations")
+            if study.kind == .video {
+                metric(study.kind, "Subtitle translation requests", metrics.translationRequests.formatted(), "translation-requests")
+                metric(study.kind, "Translated lines saved", metrics.linesSaved.formatted(), "lines-saved")
+                metric(study.kind, "Frame translation requests", metrics.frameRequests.formatted(), "frame-requests")
+            }
+            metric(study.kind, study.kind.lines, metrics.cues.formatted(), "cues")
+            metric(study.kind, study.kind == .video ? "Subtitle replays" : "Line replays", metrics.replays.formatted(), "replays")
+            metric(study.kind, "Seeks", metrics.seeks.formatted(), "seeks")
+            metric(study.kind, "Reached the end", metrics.completions.formatted(), "completions")
+            metric(study.kind, "Sent to Anki", metrics.cards.formatted(), "cards")
+            metric(study.kind, study.kind == .video ? "Touches and key presses" : "Transcript touches and key presses",
+                   metrics.inputs.formatted(), "inputs")
         } header: {
             Text("Interactions")
         } footer: {
-            Text("Word taps include attempts without a match. Each translated line opened counts as a view, even on repeat. One translation request can save several lines. Anki includes drafts sent to AnkiMobile for confirmation.")
+            Text("Word taps include attempts without a match. Each translated line opened counts as a view, even on repeat. Anki includes drafts sent to AnkiMobile for confirmation.")
         }
     }
 }
 
-private struct VideoHistoryOptions: View {
-    let study: VideoStudy
+private struct MediaHistoryOptions: View {
+    let study: MediaStudy
     @Binding var recording: Bool
     let close: () -> Void
     let cleared: () -> Void
@@ -319,17 +315,17 @@ private struct VideoHistoryOptions: View {
         Form {
             Section {
                 Toggle("Record episode activity", isOn: $recording)
-                    .accessibilityIdentifier("video-episode-tracking")
+                    .accessibilityIdentifier("\(study.kind.rawValue)-episode-tracking")
                     .onChange(of: recording) { _, enabled in study.episodes.enabled = enabled }
             } footer: {
-                Text("Seiun stores episode titles, timestamps, playback positions and study actions on this device. Turning recording off preserves existing history. Overview totals and listening streaks continue separately.")
+                Text("Seiun stores \(study.kind.rawValue) episode titles, timestamps, playback positions and study actions on this device. Turning recording off preserves existing history. Overview totals and streaks continue separately.")
             }
             Section {
                 if let exportURL {
                     ShareLink(item: exportURL, preview: SharePreview("Seiun episode history")) {
                         Label("Share episode history", systemImage: "square.and.arrow.up")
                     }
-                    .accessibilityIdentifier("video-episode-share")
+                    .accessibilityIdentifier("\(study.kind.rawValue)-episode-share")
                 } else if preparing {
                     ProgressView("Preparing export…")
                 } else {
@@ -337,7 +333,7 @@ private struct VideoHistoryOptions: View {
                         status = nil
                         preparing = true
                     }
-                    .accessibilityIdentifier("video-episode-export")
+                    .accessibilityIdentifier("\(study.kind.rawValue)-episode-export")
                 }
             } footer: {
                 Text("The JSON Lines file includes all recorded sessions and individual events. You choose where to share it.")
@@ -345,16 +341,16 @@ private struct VideoHistoryOptions: View {
             .disabled(clearing)
             Section {
                 Button("Clear episode history", role: .destructive) { confirming = true }
-                    .accessibilityIdentifier("video-episode-clear")
+                    .accessibilityIdentifier("\(study.kind.rawValue)-episode-clear")
                     .disabled(preparing || clearing)
-                    .confirmationDialog("Clear all episode history on this device?", isPresented: $confirming,
+                    .confirmationDialog("Clear all \(study.kind.rawValue) episode history on this device?", isPresented: $confirming,
                                         titleVisibility: .visible) {
                         Button("Clear history", role: .destructive) {
                             status = nil
                             clearing = true
                         }
                     } message: {
-                        Text("This permanently deletes all recorded sessions and interactions. Your watch positions, Overview totals and listening streaks are kept.")
+                        Text("This permanently deletes \(study.kind.rawValue) sessions and interactions. Playback positions, Overview totals and streaks are kept.")
                     }
                 if let status { Text(status).foregroundStyle(.secondary) }
             }
@@ -363,7 +359,7 @@ private struct VideoHistoryOptions: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done", action: close).accessibilityIdentifier("video-statistics-done")
+                Button("Done", action: close).accessibilityIdentifier("\(study.kind.rawValue)-statistics-done")
             }
         }
         .task(id: preparing) {

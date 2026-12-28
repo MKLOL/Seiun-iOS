@@ -102,7 +102,7 @@ struct VideoPlayerView: View {
                 await loadTranslations()
             }
             .background {
-                VideoStudyInputMonitor { playback.recordVideoInput($0) }.frame(width: 0, height: 0)
+                MediaStudyInputMonitor { playback.recordVideoInput($0) }.frame(width: 0, height: 0)
             }
             .sheet(item: $studySheet, onDismiss: resumeFromPopup) { sheet in
                 switch sheet {

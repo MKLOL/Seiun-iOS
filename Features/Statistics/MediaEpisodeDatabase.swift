@@ -5,22 +5,22 @@ import SQLite3
 
 /// One queue per library. The player submits immutable batches and never opens SQLite,
 /// encodes a record, or reads history on the main thread. Searches only read sessions.
-nonisolated final class VideoEpisodeDatabase: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "seiun.video.episodes", qos: .utility)
+nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "seiun.media.episodes", qos: .utility)
     private let folder: URL
     private struct Batch {
-        let session: VideoSessionSummary
-        let events: [VideoEpisodeAction]
+        let session: MediaSessionSummary
+        let events: [MediaEpisodeAction]
     }
     // Queue confined. Retry transient errors with a bounded backlog.
     private var backlog: [Batch] = []
     private var dropped = false
 
-    init(root: URL) {
-        folder = root.appendingPathComponent("VideoActivity", isDirectory: true)
+    init(root: URL, kind: MediaStudyKind) {
+        folder = root.appendingPathComponent(kind.folderName, isDirectory: true)
     }
 
-    func enqueue(_ session: VideoSessionSummary, events: [VideoEpisodeAction],
+    func enqueue(_ session: MediaSessionSummary, events: [MediaEpisodeAction],
                  completion: (@MainActor @Sendable () -> Void)? = nil) {
         queue.async { [self] in
             if backlog.count == 32 {
@@ -57,11 +57,11 @@ nonisolated final class VideoEpisodeDatabase: @unchecked Sendable {
         }
     }
 
-    func summaries() async throws -> [VideoEpisodeSummary] {
+    func summaries() async throws -> [MediaEpisodeSummary] {
         try await read { db in
-            var episodes: [String: VideoEpisodeSummary] = [:]
+            var episodes: [String: MediaEpisodeSummary] = [:]
             try db.eachSession { session in
-                episodes[session.movieID, default: VideoEpisodeSummary(session)].include(session)
+                episodes[session.movieID, default: MediaEpisodeSummary(session)].include(session)
             }
             return episodes.values.sorted {
                 $0.lastViewed == $1.lastViewed ? $0.id < $1.id : $0.lastViewed > $1.lastViewed
@@ -69,9 +69,28 @@ nonisolated final class VideoEpisodeDatabase: @unchecked Sendable {
         }
     }
 
-    func sessions(for id: String) async throws -> [VideoSessionSummary] {
+    /// Use intervals on the session summaries, never a scan through every interaction.
+    func playbackSpans(on date: Date, calendar: Calendar) async throws -> [UsageSpan] {
         try await read { db in
-            var sessions: [VideoSessionSummary] = []
+            guard let day = calendar.dateInterval(of: .day, for: date) else { return [] }
+            var result: [UsageSpan] = []
+            try db.eachSession { session in
+                for hour in session.hours ?? [] where hour.seconds.isFinite && hour.seconds > 0 {
+                    let start = max(day.start, hour.start)
+                    let end = min(day.end, hour.start.addingTimeInterval(min(hour.seconds, 3600)))
+                    if end > start {
+                        result.append(UsageSpan(start: start, end: end, title: session.title,
+                                                session: session.id, zone: calendar.timeZone))
+                    }
+                }
+            }
+            return result
+        }
+    }
+
+    func sessions(for id: String) async throws -> [MediaSessionSummary] {
+        try await read { db in
+            var sessions: [MediaSessionSummary] = []
             try db.eachSession(movieID: id) { sessions.append($0) }
             return sessions.reversed()
         }
@@ -100,7 +119,7 @@ nonisolated final class VideoEpisodeDatabase: @unchecked Sendable {
         case database, incomplete
         var errorDescription: String? {
             switch self {
-            case .database: "Seiun couldn’t open or update the video history on this device."
+            case .database: "Seiun couldn’t open or update episode history on this device."
             case .incomplete: "Some video activity couldn’t be saved. Refresh to see the available history."
             }
         }
@@ -204,10 +223,10 @@ nonisolated final class VideoEpisodeDatabase: @unchecked Sendable {
             }
         }
 
-        func eachSession(movieID: String? = nil, _ body: (VideoSessionSummary) -> Void) throws {
+        func eachSession(movieID: String? = nil, _ body: (MediaSessionSummary) -> Void) throws {
             let filter = movieID == nil ? "" : " WHERE movie = ?"
             try rows("SELECT data FROM sessions" + filter + " ORDER BY rowid", movieID: movieID) { bytes in
-                let row = try decoder.decode(VideoSessionSummary.self, from: bytes)
+                let row = try decoder.decode(MediaSessionSummary.self, from: bytes)
                 guard row.metrics.valid, (0...1e12).contains(row.position), (0...1e12).contains(row.duration),
                       (0...1e12).contains(row.startPosition) else { throw Failure.database }
                 body(row)
@@ -220,7 +239,7 @@ nonisolated final class VideoEpisodeDatabase: @unchecked Sendable {
             // A force quit can bypass the share sheet's cleanup. Keep exports in
             // the journal so Clear History also removes abandoned copies.
             let url = folder
-                .appendingPathComponent("Seiun-Video-\(UUID().uuidString).jsonl")
+                .appendingPathComponent("Seiun-\(folder.lastPathComponent == MediaStudyKind.podcast.folderName ? "Podcast" : "Video")-\(UUID().uuidString).jsonl")
             let header = #"{"type":"format","version":1,"dates":"unixMilliseconds","times":"seconds"}"# + "\n"
             try Data(header.utf8).write(to: url, options: [.atomic, .completeFileProtection])
             do {

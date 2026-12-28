@@ -28,14 +28,8 @@ struct MangaStatisticsView: View {
         NavigationStack {
             List {
                 Section {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Page \(position) of \(model.pageCount)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            ProgressView(value: Double(position), total: Double(max(model.pageCount, 1)))
-                        }
-                    }
+                    StatisticsProgressRow(label: "Page \(position) of \(model.pageCount)",
+                                          position: Double(position), total: Double(model.pageCount))
                 }
 
                 if let statistics {
@@ -121,11 +115,7 @@ struct MangaStatisticsView: View {
     }
 
     private func statRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text("**\(value)**")
-        }
+        StatisticsValueRow(label: label, value: value)
     }
 
     /// The last page of a spread is also the point from which the remaining pages are counted.

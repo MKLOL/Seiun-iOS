@@ -78,6 +78,7 @@ struct PodcastsView: View {
             .refreshable { await store.refresh() }
             .toolbar {
                 PodcastSourcePicker()
+                PodcastStatisticsToolbar()
                 if store.loading { ToolbarItem(placement: .primaryAction) { ProgressView() } }
             }
             // A full-screen transcript covers this list without making it disappear; the listing

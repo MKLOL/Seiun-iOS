@@ -181,6 +181,7 @@ def main():
         required = (
             ("PodcastTranscriptUITests", "testTimestampPlaybackWordLookupEnglishAndFollowing"),
             ("PodcastTranscriptUITests", "testReaderAppearanceIsAvailableInsideTranscript"),
+            ("PodcastTranscriptUITests", "testPodcastStatisticsTrackTranscriptStudyAndShareReadingLayout"),
             ("StatisticsSyncUITests", "testSyncedActivityStreakControlsRetainedHistoryAndTrends"),
             ("CloudMangaDownloadUITests", "testTappedMangaShowsProgressMovesOntoTheShelfAndOpensAtItsPage"),
             ("BookshelfNavigationUITests", "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations"),

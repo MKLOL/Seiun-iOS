@@ -9,7 +9,7 @@ import UIKit.UIGestureRecognizerSubclass
 /// popup's web view and presented sheets, so an idle paused player can stop counting study
 /// time. The recognizer fails immediately and never cancels, delays, or prevents anything, so
 /// controls, scrolling, and text selection behave exactly as before.
-final class VideoStudyInputRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+final class MediaStudyInputRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     var onInput: (String) -> Void
     init(onInput: @escaping (String) -> Void) {
         self.onInput = onInput
@@ -24,14 +24,14 @@ final class VideoStudyInputRecognizer: UIGestureRecognizer, UIGestureRecognizerD
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
-/// Invisible view that attaches one `VideoStudyInputRecognizer` to whichever window hosts it.
-struct VideoStudyInputMonitor: UIViewRepresentable {
+/// Invisible view that attaches one `MediaStudyInputRecognizer` to whichever window hosts it.
+struct MediaStudyInputMonitor: UIViewRepresentable {
     let onInput: (String) -> Void
     func makeUIView(context: Context) -> HostView { HostView(onInput: onInput) }
     func updateUIView(_ view: HostView, context: Context) { view.onInput = onInput }
     final class HostView: UIView {
         var onInput: (String) -> Void
-        private var recognizer: VideoStudyInputRecognizer?
+        private var recognizer: MediaStudyInputRecognizer?
         init(onInput: @escaping (String) -> Void) {
             self.onInput = onInput
             super.init(frame: .zero)
@@ -42,7 +42,7 @@ struct VideoStudyInputMonitor: UIViewRepresentable {
             super.didMoveToWindow()
             if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer); self.recognizer = nil }
             guard let window else { return }
-            let recognizer = VideoStudyInputRecognizer { [weak self] in self?.onInput($0) }
+            let recognizer = MediaStudyInputRecognizer { [weak self] in self?.onInput($0) }
             window.addGestureRecognizer(recognizer)
             self.recognizer = recognizer
         }

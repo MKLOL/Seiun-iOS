@@ -4,6 +4,8 @@ struct PodcastPlaybackControls: View {
     @Bindable var playback: PodcastPlayback
     @State private var scrubbing = false
     @State private var scrubPosition: Double?
+    @State private var visibilityID = UUID()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let ceiling = max(1, playback.duration)
@@ -50,5 +52,9 @@ struct PodcastPlaybackControls: View {
                 }
             }.frame(maxWidth: .infinity)
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            playback.setStudyVisible(phase == .active, view: visibilityID)
+        }
+        .onDisappear { playback.setStudyVisible(false, view: visibilityID) }
     }
 }

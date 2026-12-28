@@ -49,6 +49,65 @@ final class PodcastTranscriptUITests: XCTestCase {
         app.buttons["podcast-toggle-english"].tap()
         timestamp.tap()
         XCTAssertTrue(wait { player.label == "Pause" })
+        tapFixtureWord(in: app, transcript: transcript, player: player)
+        capture(app, "podcast-word-lookup-pauses-original")
+        // Drag the exposed margin, not the dictionary card that overlays the list centre.
+        let lines = transcript
+        lines.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.85)).press(forDuration: 0.1,
+            thenDragTo: lines.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)))
+        let follow = app.buttons["Follow playback"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 5))
+        follow.tap()
+        XCTAssertTrue(wait { !follow.exists })
+        XCTAssertEqual(player.label, "Play", "Reading away from the active line must not resume audio.")
+        capture(app, "podcast-following-transcript")
+    }
+
+    /// Use the synthetic original recording and transcript, never a personal podcast.
+    @MainActor func testPodcastStatisticsTrackTranscriptStudyAndShareReadingLayout() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING_PODCAST"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let transcript = app.webViews["podcast-transcript-lines"]
+        let timestamp = transcript.buttons["Play from 0m 10s"]
+        XCTAssertTrue(timestamp.waitForExistence(timeout: 15))
+        let player = app.buttons["podcast-play-pause"]
+        XCTAssertEqual(player.label, "Play")
+        timestamp.tap()
+        XCTAssertTrue(wait { player.label == "Pause" })
+        // Wait for actual playback. The transcript timestamps are all multiples of ten.
+        let advanced = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "0m 1[2-7]s")).firstMatch
+        XCTAssertTrue(advanced.waitForExistence(timeout: 6))
+        tapFixtureWord(in: app, transcript: transcript, player: player)
+        app.buttons["podcast-toggle-english"].tap()
+        XCTAssertTrue(app.staticTexts["I read books. I study Japanese."].firstMatch.waitForExistence(timeout: 5))
+        let statistics = app.buttons["podcast-statistics"]
+        XCTAssertTrue(statistics.waitForExistence(timeout: 5))
+        statistics.tap()
+        let screen = MediaStatisticsScreen(app: app, medium: .podcast)
+        screen.verifyOverviewAndTrends(capture: capture)
+        screen.openEpisode(current: true, titled: "Podcast transcript")
+        let total = try screen.seconds("elapsed")
+        let playing = try screen.seconds("playing")
+        let paused = try screen.seconds("paused")
+        XCTAssertGreaterThan(playing, 0)
+        XCTAssertLessThan(playing, 10, "Jumping to the second line must not earn ten seconds of listening")
+        XCTAssertGreaterThan(paused, 0)
+        XCTAssertLessThanOrEqual(abs(total - playing - paused), 1)
+        XCTAssertEqual(try screen.value("pauses"), "1")
+        XCTAssertEqual(try screen.value("word-taps"), "1")
+        XCTAssertEqual(try screen.value("lookups"), "1")
+        XCTAssertEqual(try screen.value("translations"), "1")
+        XCTAssertEqual(try screen.value("cues"), "1", "The line playing after the timestamp jump was heard once")
+        XCTAssertEqual(try screen.value("seeks"), "1")
+        screen.done.tap()
+        XCTAssertTrue(wait { statistics.isHittable && player.label == "Play" },
+                      "Dismissing statistics must preserve the transcript pause")
+    }
+
+    @MainActor private func tapFixtureWord(in app: XCUIApplication, transcript: XCUIElement, player: XCUIElement) {
         let sentence = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
         XCTAssertTrue(sentence.waitForExistence(timeout: 5))
         // WebKit exposes the ruby plus following kana as one accessibility text element
@@ -62,17 +121,6 @@ final class PodcastTranscriptUITests: XCTestCase {
                 web.frame != transcript.frame && web.staticTexts["本"].firstMatch.exists
             }
         }, app.debugDescription)
-        capture(app, "podcast-word-lookup-pauses-original")
-        // Drag the exposed margin, not the dictionary card that overlays the list centre.
-        let lines = transcript
-        lines.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.85)).press(forDuration: 0.1,
-            thenDragTo: lines.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)))
-        let follow = app.buttons["Follow playback"]
-        XCTAssertTrue(follow.waitForExistence(timeout: 5))
-        follow.tap()
-        XCTAssertTrue(wait { !follow.exists })
-        XCTAssertEqual(player.label, "Play", "Reading away from the active line must not resume audio.")
-        capture(app, "podcast-following-transcript")
     }
 
     private func wait(_ predicate: () -> Bool) -> Bool {

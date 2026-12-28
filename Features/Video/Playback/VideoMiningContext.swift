@@ -38,7 +38,7 @@ extension EnvironmentValues {
 
     /// Anki can finish handing off a draft after the popup disappears or the scene
     /// goes inactive. Attribute that outcome only to the session that sent it.
-    func record(_ kind: VideoEpisodeEvent, source: String) {
+    func record(_ kind: MediaEpisodeEvent, source: String) {
         guard let playback, playback.playbackSessionID == session, playback.track?.fingerprint == track,
               kind == .cardSent || kind == .cardFailure || isCurrent else { return }
         playback.recordVideoEvent(kind, cue: cue, source: source)

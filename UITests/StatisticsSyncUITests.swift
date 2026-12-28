@@ -1,5 +1,107 @@
 import XCTest
 
+/// Both media screens use the reading dashboard. Exercise identical navigation,
+/// date ranges, charts and episode metrics on an iPhone and iPad.
+@MainActor struct MediaStatisticsScreen {
+    enum Medium: String { case video, podcast }
+    let app: XCUIApplication
+    let medium: Medium
+
+    private var prefix: String { medium.rawValue + "-" }
+    private var details: XCUIElement { app.collectionViews[prefix + "episode-details"].firstMatch }
+    var done: XCUIElement { app.buttons[prefix + "statistics-done"].firstMatch }
+
+    private func text(_ label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
+    }
+
+    private func reveal(_ element: XCUIElement, scrollingUp: Bool = false) {
+        for _ in 0..<8 {
+            if element.exists && element.isHittable { return }
+            // Use short drags inside the sheet so a flick cannot skip an entire
+            // section or dismiss the sheet while returning to the picker.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollingUp ? 0.4 : 0.6))
+            let offset = min(240, app.frame.height * 0.24) * (scrollingUp ? 1 : -1)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: offset)),
+                        withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "Couldn't reach \(element)")
+    }
+
+    func verifyOverviewAndTrends(capture: (XCUIApplication, String) -> Void) {
+        let tabs = app.segmentedControls.buttons
+        XCTAssertTrue(app.navigationBars[medium.rawValue.capitalized + " statistics"].waitForExistence(timeout: 8))
+        XCTAssertTrue(tabs["Overview"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabs["Overview"].firstMatch.isSelected)
+        let verb = medium == .video ? "watching" : "listening"
+        XCTAssertTrue(text("Today").waitForExistence(timeout: 5))
+        XCTAssertTrue(text(verb + " time").waitForExistence(timeout: 5))
+        XCTAssertTrue(text("Word taps").waitForExistence(timeout: 5))
+        capture(app, prefix + "statistics-today")
+        reveal(text(verb + " timeline"))
+        reveal(text(verb + " streak"))
+        reveal(app.sliders[prefix + "streak-goal"].firstMatch)
+        reveal(text("Set exact goal"))
+        capture(app, prefix + "statistics-goal")
+        verifyAllTimeSection()
+        reveal(text("Last 16 weeks"))
+        reveal(text("Time by weekday"))
+        capture(app, prefix + "statistics-history")
+        let trends = tabs["Trends"].firstMatch
+        reveal(trends, scrollingUp: true)
+        trends.tap()
+        let title = text("Daily " + verb + " time")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabs["30 days"].firstMatch.isSelected)
+        capture(app, prefix + "statistics-trends")
+        for days in [7, 14, 90] {
+            let period = tabs["\(days) days"].firstMatch
+            period.tap()
+            XCTAssertTrue(period.isSelected)
+            XCTAssertTrue(title.exists)
+        }
+    }
+
+    func verifyAllTimeSection() {
+        reveal(text("All time"))
+    }
+
+    func showEpisodes() {
+        let episodes = app.segmentedControls.buttons["Episodes"].firstMatch
+        XCTAssertTrue(episodes.waitForExistence(timeout: 8))
+        episodes.tap()
+    }
+
+    func openEpisode(current: Bool, titled title: String) {
+        showEpisodes()
+        let episode = app.buttons[prefix + (current ? "current-episode" : "recent-episode")].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 8))
+        XCTAssertTrue(episode.label.contains(title), episode.label)
+        episode.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+    }
+
+    func value(_ name: String) throws -> String {
+        let row = details.descendants(matching: .any)[prefix + "episode-" + name].firstMatch
+        // Compact windows can lazily create the interaction rows below the fold.
+        for _ in 0..<4 {
+            if row.exists { break }
+            let start = details.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.75))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -details.frame.height * 0.33)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(row.exists, "Missing episode statistic \(name)")
+        return try XCTUnwrap(row.value as? String, "Missing value for \(name)")
+    }
+
+    func seconds(_ name: String) throws -> Int {
+        let text = try value(name)
+        let parts = text.split(separator: ":").compactMap { Int($0) }
+        XCTAssertEqual(parts.count, 3, text)
+        return parts.reduce(0) { $0 * 60 + $1 }
+    }
+}
+
 final class StatisticsSyncUITests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor func testStoreStatisticsOverviewAndStreak() throws {

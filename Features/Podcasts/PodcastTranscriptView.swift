@@ -11,6 +11,8 @@ struct PodcastTranscriptView: View {
     @State private var showEnglish = false
     @State private var following = true
     @State private var showAppearance = false
+    @State private var showingStatistics = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectionRevision = 0
     @State private var transcriptFrame = CGRect.zero
     @State private var lookup = PodcastTranscriptLookup()
@@ -29,6 +31,9 @@ struct PodcastTranscriptView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
+                MediaStudyInputMonitor { source in
+                    if !showingStatistics && !showAppearance { record(.input, source: source) }
+                }.frame(width: 0, height: 0)
                 if let transcript {
                     VStack(spacing: 0) {
                         lines(transcript)
@@ -46,8 +51,12 @@ struct PodcastTranscriptView: View {
                 NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
                     screenSize: geometry.size, documentTitle: episode.title,
                     sentenceAudio: selectedSentenceAudio,
-                    onTextSelected: { await lookup.show($0, config: config) },
+                    onTextSelected: {
+                        record(.dictionaryTap, source: "definition", line: lookup.line)
+                        return await lookup.show($0, config: config)
+                    },
                     onDismiss: dismissLookup, onCloseChildren: lookup.closeChildren)
+                    .environment(\.podcastStudyEvent, selectedStudyEvent)
             }
             .coordinateSpace(name: Self.coordinateSpace)
             .onChange(of: geometry.size.width) { oldWidth, newWidth in
@@ -61,15 +70,29 @@ struct PodcastTranscriptView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button("Podcast statistics", systemImage: "chart.bar") {
+                    dismissLookup()
+                    showingStatistics = true
+                }
+                .accessibilityIdentifier("podcast-statistics")
                 Button { dismissLookup(); showAppearance = true } label: { Image(systemName: "textformat.size") }
                     .accessibilityLabel("Appearance")
                     .accessibilityIdentifier("podcast-appearance")
                 if transcript?.lines.contains(where: { !($0.english?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }) == true {
-                    Button { dismissLookup(); showEnglish.toggle() } label: { Image(systemName: "translate") }
+                    Button {
+                        dismissLookup()
+                        showEnglish.toggle()
+                        record(showEnglish ? .translationOpen : .popupDismiss, source: "english", line: current)
+                        recordEnglishLine()
+                    } label: { Image(systemName: "translate") }
                         .accessibilityLabel(showEnglish ? "Hide English" : "Show English")
                         .accessibilityIdentifier("podcast-toggle-english")
                 }
             }
+        }
+        .sheet(isPresented: $showingStatistics) { PodcastStatisticsView() }
+        .onChange(of: current) { _, _ in
+            if following && lookup.line == nil { recordEnglishLine() }
         }
         .sheet(isPresented: $showAppearance) {
             AppearanceView(userConfig: config, showDismiss: true, textOnly: true)
@@ -78,12 +101,46 @@ struct PodcastTranscriptView: View {
         .task(id: store.account) {
             lookup.dismiss()
             guard store.enabled else { transcript = nil; loaded = true; return }
-            transcript = store.transcript(episode.id)
+            // Bind the player to the exact copy we just decoded. The @State
+            // captured by this task can still describe the previous render.
+            let decoded = store.transcript(episode.id)
+            transcript = decoded
             loaded = true
-            if let transcript { playback.prepareOriginal(episode, transcriptDuration: transcript.duration) }
+            if let decoded { preparePlayback(decoded) }
         }
         .onChange(of: store.enabled) { _, enabled in if !enabled { lookup.dismiss(); transcript = nil; dismiss() } }
-        .onDisappear { dismissLookup() }
+        .onDisappear {
+            dismissLookup()
+            if playback.isCurrent(episode, account: store.account, original: true) {
+                playback.setStudyTranscript(nil)
+            }
+        }
+    }
+
+    private func preparePlayback(_ transcript: PodcastTranscript) {
+        playback.prepareOriginal(episode, transcriptDuration: transcript.duration)
+        if playback.isCurrent(episode, account: store.account, original: true) {
+            playback.setStudyTranscript(transcript)
+        }
+    }
+
+    private func record(_ event: MediaEpisodeEvent, source: String, line: Int? = nil, value: Double? = nil) {
+        guard playback.isCurrent(episode, account: store.account, original: true) else { return }
+        playback.recordStudyEvent(event, cue: line.flatMap { transcript?.studyCue($0) }, source: source, value: value)
+    }
+
+    /// Count one displayed English line rather than every line preloaded by the web view.
+    private func recordEnglishLine() {
+        guard showEnglish, !showAppearance, !showingStatistics, scenePhase == .active, let index = current,
+              let line = transcript?.lines[index], line.english?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        else { return }
+        record(.translationView, source: "english", line: index)
+    }
+
+    private var selectedStudyEvent: PodcastPopupStudy? {
+        guard let line = lookup.line, let cue = transcript?.studyCue(line),
+              playback.isCurrent(episode, account: store.account, original: true) else { return nil }
+        return PodcastPopupStudy(playback: playback, cue: cue)
     }
 
     /// The recording used to time a transcript can differ from the lesson.
@@ -101,6 +158,7 @@ struct PodcastTranscriptView: View {
     }
 
     private func dismissLookup() {
+        if let line = lookup.line { record(.popupDismiss, source: "dictionary", line: line) }
         lookup.dismiss()
         selectionRevision += 1
     }
@@ -111,17 +169,35 @@ struct PodcastTranscriptView: View {
             selectionRevision: selectionRevision,
             onPlay: { index in
                 dismissLookup(); following = true
+                // The audio owner may have changed while the transcript remained onscreen.
+                preparePlayback(transcript)
+                let replay = transcript.lines[index].start < playback.position
+                record(.subtitleJump, source: replay ? "transcriptReplay" : "transcript", line: index)
                 playback.playOriginal(episode, from: transcript.lines[index].start)
             }, onSelect: { index, selection in
                 let positioned = SelectionData(text: selection.text, sentence: selection.sentence,
                     rect: selection.rect.offsetBy(dx: transcriptFrame.minX, dy: transcriptFrame.minY),
                     precedingText: selection.precedingText)
-                return await lookup.select(positioned, line: index, config: config, pause: playback.pause)
-            }, onScroll: { following = false; dismissLookup() }, onTapOutside: dismissLookup)
+                record(.wordTap, source: "transcript", line: index, value: Double(selection.precedingText.utf16.count))
+                let result = await lookup.select(positioned, line: index, config: config, pause: playback.pauseForTranscript)
+                if !Task.isCancelled && (result != nil || lookup.missingWord) {
+                    record(.lookupResult, source: "transcript", line: index, value: result == nil ? 0 : 1)
+                }
+                return result
+            }, onScroll: {
+                if following { record(.gesture, source: "unfollow") }
+                following = false
+                dismissLookup()
+            }, onTapOutside: dismissLookup)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.coordinateSpace)) } action: { transcriptFrame = $0 }
             .overlay(alignment: .bottomTrailing) {
                 if !following {
-                    Button { dismissLookup(); following = true } label: {
+                    Button {
+                        dismissLookup()
+                        following = true
+                        record(.gesture, source: "follow")
+                        recordEnglishLine()
+                    } label: {
                         Label("Follow playback", systemImage: "location.fill")
                     }.buttonStyle(.borderedProminent).padding()
                 }

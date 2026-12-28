@@ -110,7 +110,10 @@ struct LocalPodcastsView: View {
             }
             .navigationTitle(HoshiAutomation.isDeviceAcceptance ? "Seiun device test" : "Japanese Podcasts")
             .toolbar {
-                if !HoshiAutomation.isDeviceAcceptance { PodcastSourcePicker() }
+                if !HoshiAutomation.isDeviceAcceptance {
+                    PodcastSourcePicker()
+                    PodcastStatisticsToolbar()
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { choosingFiles = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add audio")

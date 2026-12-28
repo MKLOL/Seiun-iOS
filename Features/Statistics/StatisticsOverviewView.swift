@@ -13,12 +13,7 @@ struct StatisticsOverviewView: View {
 
     var body: some View {
         List {
-            Picker("Statistics view", selection: $selectedTab) {
-                Text("Overview").tag(0)
-                Text("Trends").tag(1)
-            }
-            .pickerStyle(.segmented)
-            .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+            StatisticsTabPicker(selection: $selectedTab, labels: ["Overview", "Trends"])
             if selectedTab == 0 { overviewSections }
             else { StatisticsTrendsSections(reading: model.days, usage: usage) }
         }
@@ -118,15 +113,8 @@ private struct StreakSections: View {
     let readingDate: Date
     let resetHour: Int
     let calendar: Calendar
-    /// The goal while the slider moves; saving (and syncing) happens when it is released.
-    @State private var draftGoal: Double?
-    @State private var isEditingGoal = false
     @AppStorage(StatisticsPreferencesStore.historyKey) private var goalHistory = ""
     @AppStorage(ReadingDay.goalKey) private var goal = 10
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title2) private var flameSize = 34
-
-    private static func minutes(_ value: Int) -> String { value == 1 ? "1 minute" : "\(value) minutes" }
     @Environment(\.locale) private var locale
     private var hourLabels: [String] {
         // A fixed UTC day avoids DST gaps. Use one formatter for all 24 labels
@@ -143,14 +131,58 @@ private struct StreakSections: View {
     var body: some View {
         let labels = hourLabels
         let goalMinutes = ReadingDay.normalizedGoal(goal)
-        let maximumMinutes = max(120, goalMinutes)
         let streak = ReadingStreakCache.shared.compute(older: days.older, recent: days.recent, historyRevision: days.revision,
             minimumSeconds: Double(goalMinutes) * 60, today: readingDate, calendar: calendar, history: goalHistory)
+        StatisticsStreakSection(title: "Reading streak", streak: streak, goalMinutes: goalMinutes) {
+            StatisticsPreferencesStore.choose(goal: $0)
+        }
+        Section {
+            Picker("Day resets at", selection: Binding(get: { resetHour }, set: { StatisticsPreferencesStore.choose(reset: $0) })) {
+                ForEach(0..<24, id: \.self) { hour in Text(labels[hour]).tag(hour) }
+            }
+            .accessibilityIdentifier("statistics-day-reset")
+            let historical = Date.now < ReadingDay.travelCutover(resetHour: resetHour)
+            LabeledContent(historical ? "Reading day time zone" : "This device’s time zone",
+                           value: StatisticsFormat.zoneName(historical ? StatisticsZone.historyCalendar.timeZone : .current))
+                .accessibilityIdentifier("statistics-time-zone")
+        } header: {
+            Text("Reading day")
+        } footer: {
+            // Reading of October 2026 and before keeps the time zone it was counted in.
+            Text("Reading uses the time zone where you read. Reading before \(labels[min(23, max(0, resetHour))]) counts toward the previous day.")
+        }
+    }
+}
+
+/// Reading and listening share the same presentation. Each source still owns
+/// its goal history, its day boundary and the criteria for earning a streak.
+struct StatisticsStreakSection: View {
+    let title: String
+    let streak: ReadingStreakProgress
+    let goalMinutes: Int
+    var verb = "Read"
+    var footer: String? = nil
+    var identifierPrefix: String? = nil
+    var canEdit = true
+    var exactGoalLimit: Int?
+    let chooseGoal: (Int) -> Void
+
+    /// The goal while the slider moves; saving (and syncing) happens when it is released.
+    @State private var draftGoal: Double?
+    @State private var isEditingGoal = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title2) private var flameSize = 34
+
+    private static func minutes(_ value: Int) -> String { value == 1 ? "1 minute" : "\(value) minutes" }
+
+    var body: some View {
+        let prefix = identifierPrefix ?? "reading"
+        let maximumMinutes = max(120, goalMinutes)
         let goalSeconds = streak.todayGoal
         let todaySeconds = streak.todaySeconds
         let reached = todaySeconds >= goalSeconds
         let onGoal = streak.qualifyingDays
-        Section("Reading streak") {
+        Section {
             VStack(alignment: .leading, spacing: 14) {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 14))
                 layout {
@@ -160,9 +192,11 @@ private struct StreakSections: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(streak.current > 0 ? "\(streak.current)-day streak" : streak.longest > 0 ? "No current streak" : "No streak yet").font(.title2.bold())
+                            .accessibilityIdentifier("\(prefix)-streak-current")
                         if streak.longest > 0 {
                             Text("Longest \(streak.longest == 1 ? "1 day" : "\(streak.longest) days") · \(onGoal) \(onGoal == 1 ? "day" : "days") on goal")
                                 .font(.subheadline).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("\(prefix)-streak-longest")
                         }
                     }
                 }
@@ -170,12 +204,13 @@ private struct StreakSections: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: min(todaySeconds / goalSeconds, 1)).tint(reached ? .orange : .accentColor)
                         .accessibilityLabel("Today's goal")
+                        .accessibilityIdentifier("\(prefix)-streak-progress")
                         .accessibilityValue("\(StatisticsMath.readingTime(min(todaySeconds, goalSeconds))) of \(Self.minutes(goalMinutes))")
                     Text(reached && streak.current > 1 && streak.current == streak.longest ? "Today's goal reached · new record"
                          : reached ? "Today's goal reached"
                          : streak.current > 0 ? "\(StatisticsMath.readingTime((goalSeconds - todaySeconds).rounded(.up))) more today keeps your streak"
                          : todaySeconds > 0 ? "\(StatisticsMath.readingTime(todaySeconds)) of \(StatisticsMath.readingTime(goalSeconds)) today"
-                         : "Read \(StatisticsMath.readingTime(goalSeconds)) today to start a streak")
+                         : "\(verb) \(StatisticsMath.readingTime(goalSeconds)) today to start a streak")
                         .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
@@ -199,7 +234,7 @@ private struct StreakSections: View {
                         } else {
                             // VoiceOver adjustable gestures do not invoke `onEditingChanged`.
                             draftGoal = nil
-                            StatisticsPreferencesStore.choose(goal: Int(rounded))
+                            chooseGoal(Int(rounded))
                         }
                     }
                 ), in: 1...Double(maximumMinutes)) {
@@ -210,25 +245,27 @@ private struct StreakSections: View {
                     if !large { Text("\(maximumMinutes) min").font(.caption).foregroundStyle(.secondary) }
                 } onEditingChanged: { editing in
                     isEditingGoal = editing
-                    if !editing, let draftGoal { StatisticsPreferencesStore.choose(goal: Int(draftGoal)); self.draftGoal = nil }
+                    if !editing, let draftGoal {
+                        chooseGoal(Int(draftGoal))
+                        self.draftGoal = nil
+                    }
                 }
                 .accessibilityValue(Self.minutes(shownGoal))
+                .accessibilityIdentifier("\(prefix)-streak-goal")
+                .disabled(!canEdit)
             }
-        }
-        Section {
-            Picker("Day resets at", selection: Binding(get: { resetHour }, set: { StatisticsPreferencesStore.choose(reset: $0) })) {
-                ForEach(0..<24, id: \.self) { hour in Text(labels[hour]).tag(hour) }
+            if let exactGoalLimit {
+                Picker("Set exact goal", selection: Binding(get: { goalMinutes }, set: { chooseGoal($0) })) {
+                    ForEach(1...exactGoalLimit, id: \.self) { Text(Self.minutes($0)).tag($0) }
+                }
+                .pickerStyle(.navigationLink)
+                .disabled(!canEdit)
+                .accessibilityIdentifier("\(prefix)-streak-exact-goal")
             }
-            .accessibilityIdentifier("statistics-day-reset")
-            let historical = Date.now < ReadingDay.travelCutover(resetHour: resetHour)
-            LabeledContent(historical ? "Reading day time zone" : "This device’s time zone",
-                           value: StatisticsFormat.zoneName(historical ? StatisticsZone.historyCalendar.timeZone : .current))
-                .accessibilityIdentifier("statistics-time-zone")
         } header: {
-            Text("Reading day")
+            Text(title)
         } footer: {
-            // Reading of October 2026 and before keeps the time zone it was counted in.
-            Text("Reading uses the time zone where you read. Reading before \(labels[min(23, max(0, resetHour))]) counts toward the previous day.")
+            if let footer { Text(footer) }
         }
     }
 }

@@ -309,6 +309,13 @@ extension BookshelfNavigationUITests {
         XCTAssertTrue(app.navigationBars["Japanese Podcasts"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["local-podcast-add"].exists)
         XCTAssertFalse(app.segmentedControls["podcast-source"].exists, "Lessons belong to a library account.")
+        let statistics = app.buttons["podcast-library-statistics"].firstMatch
+        XCTAssertTrue(statistics.waitForExistence(timeout: 5))
+        statistics.tap()
+        XCTAssertTrue(app.navigationBars["Podcast statistics"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.segmentedControls.buttons["Overview"].firstMatch.isSelected)
+        app.buttons["podcast-statistics-done"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Japanese Podcasts"].waitForExistence(timeout: 5))
         let welcome = app.staticTexts["Welcome to Seiun"].firstMatch
         if ProcessInfo.processInfo.environment["HOSHI_TEST_BUNDLED_MEDIA"] == "1" {
             XCTAssertTrue(welcome.waitForExistence(timeout: 10), app.debugDescription)

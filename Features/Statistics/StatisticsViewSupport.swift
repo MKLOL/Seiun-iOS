@@ -1,5 +1,44 @@
 import SwiftUI
 
+/// Shared by the manga volume and media episode detail sheets. The position
+/// measures progress through the source, separately from time spent studying.
+struct StatisticsProgressRow: View {
+    let label: String
+    let position: Double
+    let total: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            ProgressView(value: min(max(position, 0), total), total: max(total, 1))
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct StatisticsValueRow: View {
+    let label: String
+    let value: String
+    var icon: String?
+    var color: Color = .accentColor
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let layout = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        layout {
+            if let icon {
+                Label { Text(label) } icon: { Image(systemName: icon).foregroundStyle(color) }
+            } else {
+                Text(label)
+            }
+            if !size.isAccessibilitySize { Spacer() }
+            Text(value).bold().monospacedDigit()
+        }
+    }
+}
+
 /// Dates as every device counts them: in the statistics time zone, never the device's own.
 enum StatisticsFormat {
     private static var zone: TimeZone { StatisticsZone.calendar.timeZone }
@@ -34,6 +73,34 @@ enum StatisticsFormat {
     }
     static func count(_ value: Int, _ singular: String, _ plural: String) -> String {
         "\(value.formatted()) \(value == 1 ? singular : plural)"
+    }
+}
+
+struct StatisticsTabPicker: View {
+    @Binding var selection: Int
+    let labels: [String]
+
+    var body: some View {
+        Picker("Statistics view", selection: $selection) {
+            ForEach(labels.indices, id: \.self) { index in
+                Text(labels[index]).tag(index)
+            }
+        }
+        .pickerStyle(.segmented)
+        .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+    }
+}
+
+struct StatisticsPeriodPicker: View {
+    @Binding var days: Int
+    var periods = [14, 30, 90]
+
+    var body: some View {
+        Picker("Period", selection: $days) {
+            ForEach(periods, id: \.self) { Text("\($0) days").tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
     }
 }
 
@@ -90,18 +157,26 @@ struct StatisticsReadableWidth: ViewModifier {
     }
 }
 
-/// One colour per book, the most-read first; past the palette the rest share grey.
+/// The most active titles get their own colours. Any remaining titles share grey.
 struct StatisticsBookColors {
     static let palette: [Color] = [.blue, .orange, .green, .purple, .pink, .teal]
-    static let other = "Other books"
+    private let other: String
     let names: [String]
-    init(spans: [UsageSpan]) {
+    init(spans: [UsageSpan], other: String = "Other books") {
         let totals = spans.reduce(into: [String: Double]()) { $0[$1.title, default: 0] += $1.seconds }
         let ordered = totals.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.map(\.key)
-        names = ordered.count > Self.palette.count ? Array(ordered.prefix(Self.palette.count - 1)) + [Self.other] : ordered
+        // A title can itself be "Other episodes". Keep legend and chart IDs unique.
+        var group = other
+        var index = 2
+        while totals[group] != nil {
+            group = "\(other) (\(index))"
+            index += 1
+        }
+        self.other = group
+        names = ordered.count > Self.palette.count ? Array(ordered.prefix(Self.palette.count - 1)) + [group] : ordered
     }
-    func name(_ title: String) -> String { names.contains(title) ? title : Self.other }
+    func name(_ title: String) -> String { names.contains(title) ? title : other }
     func color(_ title: String) -> Color {
-        names.firstIndex(of: name(title)).map { name(title) == Self.other ? Color.gray : Self.palette[$0] } ?? .gray
+        names.firstIndex(of: name(title)).map { name(title) == other ? Color.gray : Self.palette[$0] } ?? .gray
     }
 }

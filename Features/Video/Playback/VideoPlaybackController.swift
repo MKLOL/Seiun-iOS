@@ -220,7 +220,7 @@ final class VideoPlaybackController: NSObject {
         didSet { syncDisplayedCues() }
     }
     private(set) var duration = 0.0
-    @ObservationIgnored let videoStudy = VideoStudy()
+    @ObservationIgnored let videoStudy = MediaStudy()
     @ObservationIgnored private var videoStudyActive = true
     @ObservationIgnored private var viewingVideoStatistics = false
 
@@ -251,7 +251,7 @@ final class VideoPlaybackController: NSObject {
         }
     }
 
-    func recordVideoEvent(_ kind: VideoEpisodeEvent, cue: SubtitleCue? = nil, source: String? = nil, value: Double? = nil) {
+    func recordVideoEvent(_ kind: MediaEpisodeEvent, cue: SubtitleCue? = nil, source: String? = nil, value: Double? = nil) {
         guard trackingVideoStudy || kind == .cardSent || kind == .cardFailure else { return }
         // The final subtitle can still be studied after the decoder stops. Start a
         // separate session on intentional study, never just for closing the player.
@@ -270,7 +270,7 @@ final class VideoPlaybackController: NSObject {
 
     private func sampleEpisode(playing: Bool) {
         guard trackingVideoStudy, hasStarted, let movie else { return }
-        let phase: VideoEpisodeHistory.Phase = playing ? .playing
+        let phase: MediaEpisodeHistory.Phase = playing ? .playing
             : (!wantsPlayback && !isOpening && !reachedEnd ? .paused : .waiting)
         videoStudy.episodes.sample(movie: movie, position: time, duration: duration, rate: speed,
                                    phase: phase, cues: displayedCues, subtitleTime: time - delay)
@@ -1030,7 +1030,8 @@ final class VideoPlaybackController: NSObject {
         let now = ProcessInfo.processInfo.systemUptime
         if trackingVideoStudy && hasStarted {
             let watching = isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil
-            videoStudy.sample(playing: watching, cues: displayedCues, time: time - delay, now: now)
+            videoStudy.sample(playing: watching, cues: displayedCues, time: time - delay,
+                              waiting: wantsPlayback && !watching, now: now)
             sampleEpisode(playing: watching)
         }
         if signature != lastDiagnosticState {

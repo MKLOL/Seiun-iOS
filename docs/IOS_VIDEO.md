@@ -57,13 +57,22 @@ reader already has one.
 
 ## Episode statistics
 
-Open **Video → Video statistics → Episodes** from the library, or choose **Video statistics**
-in the player. Search by title or show, then select an episode to see the sessions behind its totals.
+Open the chart icon in **Video** or **Podcasts**, or open statistics in the video player or
+podcast transcript. Both use the same dashboard components as reading statistics.
+
+- **Overview** shows today's playback, activity by hour, taps, translations, streak, daily goal,
+  all-time totals, a 16-week heatmap and weekday bars. The timeline uses recorded playing seconds.
+  A session left paused through the afternoon earns no playback during that gap.
+- **Trends** compares 7, 14, 30 or 90 days, including the three-day average. Media goals use the
+  device's local midnight, independent of the reading reset hour. Each medium has its own goal.
+- **Episodes** lets you search by title or show and inspect each session. A podcast lesson and
+  the original recording have separate playheads and history. Listening continues to count while
+  audio plays in the background. Paused time counts only with the playback controls visible.
 
 - **Total time** adds actual playing time and the full time spent paused in the foreground across
   sessions. A 24-minute episode watched at 1× with 16 minutes of pauses takes 40 minutes.
   Playing at 2× for one minute earns one minute. Seeking never credits the intervening footage.
-  Background time, the statistics screen and decoder waits are excluded.
+  Background video, time spent paused in statistics and decoder waits are excluded.
 - **Time to first finish** stops at the first recorded playback end, even after a later rewatch.
   Skipping ahead can shorten this time. It does not certify that every scene was watched.
 - **Focused study** includes playback plus up to 15 seconds after pausing or interacting during
@@ -73,12 +82,15 @@ in the player. Search by title or show, then select an episode to see the sessio
   are separate, so preparing a batch never credits the whole episode as read. AnkiMobile
   handoffs include drafts sent for confirmation.
 
-Episode history starts when this version first plays a video. **Overview** keeps the original
-listening goals, streaks and daily totals. The older totals have no episode identifiers.
+Earlier video goals, streaks, episode history and daily totals are preserved. Old daily totals
+cannot be split into episodes, and old sessions without hourly records cannot supply a timeline.
+Each dashboard retains 366 days for charts. Older days still count toward all-time totals
+and streak records. Use **Set exact goal** to choose any value from 1 to 600 minutes.
 
 ### Working with the event log
 
-**History Options** lets you disable recording, clear history or prepare a JSON Lines export.
+**Episodes → History Options** lets you disable recording, clear history or prepare a JSON Lines export.
+Each action applies only to the current medium. Podcast and video histories remain separate.
 Recording starts enabled. The journal stays on the device, outside Book Sync and device backups.
 Clearing it preserves watch positions and Overview totals. Copies you share are independent.
 
@@ -90,6 +102,10 @@ a `type` and a `data` object.
 | --- | --- |
 | `session` | Group by `movieID`, even for two episodes with equal titles. Each `id` identifies one session. `metrics.watched + metrics.paused` is the elapsed time. Sessions are exported in creation order. Sum through the first session with `metrics.completions > 0` for time to first finish. |
 | `event` | Join `sessionID` to the session's `id`. Each event records `at`, `kind`, playback `position`, `rate` and cumulative session seconds `watched`, `paused`, `focused`. Optional `source`, `value`, `cueID`, `cueStart` and `cueEnd` add context. |
+
+For both media, the session field `movieID` is the stable episode identifier. For podcasts it is
+a digest of the episode, source and account. A session's optional `hours` array stores actual
+playback seconds per clock hour. Each `start` is the hour boundary.
 
 Events follow capture order. To measure a pause, take the difference in cumulative `paused`
 at its start and end. Subtracting wall timestamps would include time away from the app.

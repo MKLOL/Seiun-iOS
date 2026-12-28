@@ -13,7 +13,6 @@ struct UsageTodaySection: View {
     let reading: DailyReading
     let usage: UsageDay
     @AppStorage(ReadingDay.resetKey) private var resetHour = 3
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Whether the usage log saw today; as on Android, reading time alone shows no counts of zero.
     private var hasUsage: Bool {
@@ -34,51 +33,15 @@ struct UsageTodaySection: View {
 
     var body: some View {
         Section {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(StatisticsFormat.longDay(usage.date)).font(.subheadline.weight(.semibold))
-                if let first = usage.firstActivity, let last = usage.lastActivity,
-                   let firstZone = usage.firstActivityZone, let lastZone = usage.lastActivityZone {
-                    Text("Active \(usageTimeRange(first, last, startZone: firstZone, endZone: lastZone))").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                }
-                if reading.seconds > 0 || reading.characters > 0 {
-                    Text("Reading time").font(.subheadline).foregroundStyle(.secondary).padding(.top, 10)
-                    Text(StatisticsMath.readingTime(reading.seconds)).font(.largeTitle.weight(.semibold)).monospacedDigit()
-                    if reading.characters > 0 {
-                        Text("\(reading.characters.formatted()) characters read").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                } else if isEmpty {
-                    Text("Nothing read yet today. Open a book and today's reading shows up here.")
-                        .foregroundStyle(.secondary).padding(.top, 8)
-                }
-            }
-            .padding(.vertical, 4)
-            .accessibilityElement(children: .combine)
-            if hasUsage {
-                // One count per line at accessibility sizes, so labels are never cut mid-word.
-                let tile = typeSize.isAccessibilitySize ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 3),
-                          alignment: .leading, spacing: 14) {
-                    ForEach(tiles, id: \.0) { label, value in
-                        tile {
-                            Text(value.formatted()).font(.title3.weight(.semibold)).monospacedDigit()
-                            Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-                .padding(.vertical, 6)
-            }
-            if !usage.spans.isEmpty {
-                let colors = StatisticsBookColors(spans: usage.spans)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Timeline").font(.subheadline.weight(.semibold))
-                    ReadingTimeline(spans: usage.spans, resetHour: resetHour, colors: colors)
-                }
-                .padding(.vertical, 6)
-                DisclosureGroup(StatisticsFormat.count(usage.spans.count, "session", "sessions")) {
-                    ForEach(usage.spans.reversed()) { span in ReadingSessionRow(span: span, color: colors.color(span.title)) }
-                }
-            }
+            let hasReading = reading.seconds > 0 || reading.characters > 0
+            StatisticsTodaySummary(
+                date: usage.date, active: activeRange, title: "Reading time",
+                seconds: hasReading ? reading.seconds : nil,
+                detail: reading.characters > 0 ? "\(reading.characters.formatted()) characters read" : nil,
+                empty: isEmpty ? "Nothing read yet today. Open a book and today's reading shows up here." : nil
+            )
+            if hasUsage { StatisticsMetricGrid(tiles: tiles) }
+            StatisticsTimelineRows(spans: usage.spans, resetHour: resetHour)
             if !usage.repeated.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Looked up more than once").font(.subheadline.weight(.semibold))
@@ -108,9 +71,88 @@ struct UsageTodaySection: View {
             }
         }
     }
+
+    private var activeRange: String? {
+        guard let first = usage.firstActivity, let last = usage.lastActivity,
+              let firstZone = usage.firstActivityZone, let lastZone = usage.lastActivityZone else { return nil }
+        return usageTimeRange(first, last, startZone: firstZone, endZone: lastZone)
+    }
 }
 
-private struct ReadingSessionRow: View {
+struct StatisticsTodaySummary: View {
+    let date: Date
+    var active: String? = nil
+    let title: String
+    let seconds: Double?
+    var detail: String? = nil
+    var empty: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(StatisticsFormat.longDay(date)).font(.subheadline.weight(.semibold))
+            if let active {
+                Text("Active \(active)").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+            if let seconds {
+                Text(title).font(.subheadline).foregroundStyle(.secondary).padding(.top, 10)
+                Text(StatisticsMath.readingTime(seconds)).font(.largeTitle.weight(.semibold)).monospacedDigit()
+                if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+            } else if let empty {
+                Text(empty).foregroundStyle(.secondary).padding(.top, 8)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct StatisticsMetricGrid: View {
+    let tiles: [(String, Int)]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // One count per line at accessibility sizes, so labels are never cut mid-word.
+        let tile = typeSize.isAccessibilitySize ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 3),
+                  alignment: .leading, spacing: 14) {
+            ForEach(tiles, id: \.0) { label, value in
+                tile {
+                    Text(value.formatted()).font(.title3.weight(.semibold)).monospacedDigit()
+                    Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+struct StatisticsTimelineRows: View {
+    let spans: [UsageSpan]
+    let resetHour: Int
+    var label = "Reading timeline"
+    var other = "Other books"
+    // Hourly playback totals have no individual start or end times to display.
+    var showSessions = true
+
+    var body: some View {
+        if !spans.isEmpty {
+            let colors = StatisticsBookColors(spans: spans, other: other)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Timeline").font(.subheadline.weight(.semibold))
+                StatisticsTimeline(spans: spans, resetHour: resetHour, colors: colors, label: label)
+            }
+            .padding(.vertical, 6)
+            if showSessions {
+                DisclosureGroup(StatisticsFormat.count(spans.count, "session", "sessions")) {
+                    ForEach(spans.reversed()) { span in StatisticsSessionRow(span: span, color: colors.color(span.title)) }
+                }
+            }
+        }
+    }
+}
+
+private struct StatisticsSessionRow: View {
     let span: UsageSpan
     let color: Color
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -133,11 +175,12 @@ private struct ReadingSessionRow: View {
     }
 }
 
-/// Minutes read in each hour of the reading day, stacked by book, like Screen Time's day view.
-private struct ReadingTimeline: View {
+/// Minutes in each hour of the day, stacked by title.
+private struct StatisticsTimeline: View {
     let spans: [UsageSpan]
     let resetHour: Int
     let colors: StatisticsBookColors
+    let label: String
     @ScaledMetric(relativeTo: .body) private var height = 120
 
     private struct Slice: Identifiable {
@@ -187,8 +230,8 @@ private struct ReadingTimeline: View {
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Reading timeline")
-        .accessibilityValue(([total] + totals).joined(separator: "; "))
+        .accessibilityLabel(label)
+        .accessibilityValue(([total] + totals).joined(separator: ", "))
     }
 
     private func minutesByHour(reset: Int) -> [Int: [String: Double]] {
@@ -264,47 +307,55 @@ struct StatisticsTrendsSections: View {
         })
     }
     var body: some View {
-        Picker("Period", selection: $days) {
-            ForEach([14, 30, 90], id: \.self) { Text("\($0) days").tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+        StatisticsPeriodPicker(days: $days)
         let since = usage.firstDay.map { "Recorded since \(StatisticsFormat.date($0))" }
         let perBubble = usage.firstDay.map { "Per revealed manga bubble, since \(StatisticsFormat.date($0))" }
         let rate: (Double) -> String = { $0.formatted(.number.precision(.fractionLength(0...2))) }
         let seconds = Dictionary(uniqueKeysWithValues: reading.map { ($0.date, min($0.seconds, Double(Int.max))) })
-        ReadingTrendChart(title: "Daily reading time", points: series(seconds),
-                          empty: "No reading in the last \(days) days.",
-                          format: { StatisticsMath.readingTime($0) }, tick: { $0 == 0 ? "0" : StatisticsMath.readingTime($0) },
-                          yAxisMaximum: { StatisticsMath.axisTop($0 / 60) * 60 })
-        ReadingTrendChart(title: "Characters read", points: series(Dictionary(uniqueKeysWithValues: reading.map { ($0.date, Double($0.characters)) })),
-                          empty: "No characters read in the last \(days) days.")
-        ReadingTrendChart(title: "Words looked up", subtitle: since, points: series(usage.values(\.lookups), local: true),
-                          empty: usage.firstDay == nil ? "No reading log yet." : "No words looked up in the last \(days) days.")
+        StatisticsDurationTrend(title: "Daily reading time", points: series(seconds),
+                                empty: "No reading in the last \(days) days.")
+        StatisticsTrendChart(title: "Characters read", points: series(Dictionary(uniqueKeysWithValues: reading.map { ($0.date, Double($0.characters)) })),
+                             empty: "No characters read in the last \(days) days.")
+        StatisticsTrendChart(title: "Words looked up", subtitle: since, points: series(usage.values(\.lookups), local: true),
+                             empty: usage.firstDay == nil ? "No reading log yet." : "No words looked up in the last \(days) days.")
         // Manga charts only once manga bubbles were revealed or translated.
         let revealed = usage.values(\.revealed)
         if revealed.values.contains(where: { $0 > 0 }) || usage.values(\.translated).values.contains(where: { $0 > 0 }) {
             let lookups = series(usage.values(\.mangaLookups), denominator: revealed, local: true)
-            ReadingTrendChart(title: "Words looked up per bubble", subtitle: perBubble, points: lookups, rated: rated(lookups, by: revealed),
-                              empty: "No bubbles revealed in the last \(days) days.", format: rate, tick: rate)
+            StatisticsTrendChart(title: "Words looked up per bubble", subtitle: perBubble, points: lookups, rated: rated(lookups, by: revealed),
+                                 missingRate: "no bubbles", empty: "No bubbles revealed in the last \(days) days.", format: rate, tick: rate)
             if AiChatSettingsStore.shared.canTranslate {
-                ReadingTrendChart(title: "Translations pressed", subtitle: since,
-                                  points: series(usage.values(\.translated).merging(usage.values(\.screenshots), uniquingKeysWith: +), local: true),
-                                  empty: "No translations in the last \(days) days.")
+                StatisticsTrendChart(title: "Translations pressed", subtitle: since,
+                                     points: series(usage.values(\.translated).merging(usage.values(\.screenshots), uniquingKeysWith: +), local: true),
+                                     empty: "No translations in the last \(days) days.")
                 let translations = series(usage.values(\.translated), denominator: revealed, local: true)
-                ReadingTrendChart(title: "Translations pressed per bubble", subtitle: perBubble, points: translations, rated: rated(translations, by: revealed),
-                                  empty: "No bubbles revealed in the last \(days) days.", format: rate, tick: rate)
+                StatisticsTrendChart(title: "Translations pressed per bubble", subtitle: perBubble, points: translations, rated: rated(translations, by: revealed),
+                                     missingRate: "no bubbles", empty: "No bubbles revealed in the last \(days) days.", format: rate, tick: rate)
             }
         }
     }
 }
 
-private struct ReadingTrendChart: View {
+struct StatisticsDurationTrend: View {
+    let title: String
+    let points: [ReadingTrendPoint]
+    let empty: String
+
+    var body: some View {
+        StatisticsTrendChart(title: title, points: points, empty: empty,
+                             format: { StatisticsMath.readingTime($0) },
+                             tick: { $0 == 0 ? "0" : StatisticsMath.readingTime($0) },
+                             yAxisMaximum: { StatisticsMath.axisTop($0 / 60) * 60 })
+    }
+}
+
+struct StatisticsTrendChart: View {
     let title: String
     var subtitle: String? = nil
     let points: [ReadingTrendPoint]
-    /// For rates: the days that have one. A day without bubbles is a gap, not a zero.
+    /// Leave gaps in the line for days when a rate cannot be calculated.
     var rated: Set<Date>? = nil
+    var missingRate = "No data"
     var empty = "Nothing recorded yet."
     var format: (Double) -> String = { $0.formatted(.number.precision(.fractionLength(0...1))) }
     var tick: (Double) -> String = { $0.formatted(.number.notation(.compactName)) }
@@ -377,7 +428,7 @@ private struct ReadingTrendChart: View {
     private var chart: some View {
         let calendar = StatisticsZone.calendar
         let top = yAxisMaximum(points.map { max($0.value, hasRate($0) ? $0.average : 0) }.max() ?? 0)
-        // Ticks at chosen days' middles, labelled in the statistics zone, not the device's.
+        // Show day labels at the centres of the corresponding bars.
         let stride = max(1, Int((Double(points.count) / (typeSize.isAccessibilitySize ? 2 : 4)).rounded(.up)))
         let ticks = points.isEmpty ? [] : Swift.stride(from: max(0, points.count - 1 - stride / 2), through: 0, by: -stride).map { middle(points[$0].date) }
         let selectedDate = point?.date
@@ -390,7 +441,7 @@ private struct ReadingTrendChart: View {
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2))
                     .foregroundStyle(day.date == selectedDate ? Color.accentColor.opacity(0.8) : barColor)
                     .accessibilityLabel(StatisticsFormat.weekdayDay(day.date))
-                    .accessibilityValue(hasRate(day) || day.value > 0 ? format(day.value) : "no bubbles")
+                    .accessibilityValue(hasRate(day) || day.value > 0 ? format(day.value) : missingRate)
             }
             ForEach(runs, id: \.point.id) { run, day in
                 LineMark(x: .value("Day", middle(day.date)), y: .value("3-day average", day.average), series: .value("Run", run))

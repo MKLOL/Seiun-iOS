@@ -164,6 +164,7 @@ class ReleaseGateTests(unittest.TestCase):
             "PodcastTranscriptUITests": [
                 "testTimestampPlaybackWordLookupEnglishAndFollowing",
                 "testReaderAppearanceIsAvailableInsideTranscript",
+                "testPodcastStatisticsTrackTranscriptStudyAndShareReadingLayout",
             ],
             "StatisticsSyncUITests": ["testSyncedActivityStreakControlsRetainedHistoryAndTrends"],
             "CloudMangaDownloadUITests": [

@@ -221,6 +221,10 @@ class IosSyncIntegration(unittest.TestCase):
                 "PodcastTranscriptHTTPTests": [
                     "testTranscriptChainRejectsInvalidTextBeforeAudioAndPublishesBothDownloads",
                 ],
+                "PodcastTranscriptPlaybackTests": [
+                    "testPodcastStatisticsSeparateLessonsAndOriginalsAndExcludeHiddenPauses",
+                    "testPodcastStatisticsTrackBackgroundAudioAndFreezeAtCompletion",
+                ],
                 "PodcastTranscriptAppearanceTests": [
                     "testTranscriptGeneratesVisibleRubyAndFollowsReaderAppearanceChanges",
                     "testRubySeparatesOkuriganaAndUsesNativeWebKitLayoutWhenWrapped",
@@ -259,6 +263,7 @@ class IosSyncIntegration(unittest.TestCase):
                 ],
                 "VideoPlaybackTests": [
                     "testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish",
+                    "testMediaTimelineSplitsMidnightAndKeepsPodcastAndVideoHistoriesIndependent",
                     "testEpisodeJournalPersistsEveryInteractionWithoutTextOrDuplicateCheckpoints",
                     "testEpisodeActivitySurvivesReactivationRecoveryAndStudyingTheLastLine",
                     "testEpisodeClearAndOptOutNeverRewriteLegacyVideoStatistics",

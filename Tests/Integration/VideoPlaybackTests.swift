@@ -2997,8 +2997,8 @@ extension VideoPlaybackTests {
     @MainActor private final class EpisodeClock {
         var time = 10.0
         var date: Date { Date(timeIntervalSince1970: 1_720_000_000 + time) }
-        func makeHistory(_ root: URL, defaults: UserDefaults) -> VideoEpisodeHistory {
-            let history = VideoEpisodeHistory(defaults: defaults, wallClock: { self.date }, clock: { self.time })
+        func makeHistory(_ root: URL, defaults: UserDefaults) -> MediaEpisodeHistory {
+            let history = MediaEpisodeHistory(defaults: defaults, wallClock: { self.date }, clock: { self.time })
             history.configure(root: root)
             return history
         }
@@ -3040,6 +3040,61 @@ extension VideoPlaybackTests {
         XCTAssertEqual(totals.first?.metrics.translations, 1)
     }
 
+    @MainActor func testMediaWaitingIsNotFocusedAndTrendsDoNotOverflow() {
+        let study = MediaStudy(kind: .podcast)
+        study.sample(playing: true, cues: [], time: 1, now: 4)
+        study.sample(playing: false, cues: [], time: 1, waiting: true, now: 5)
+        study.sample(playing: true, cues: [], time: 2, now: 60)
+        study.finish(now: 61)
+        XCTAssertEqual(study.lifetime.watched, 2)
+        XCTAssertEqual(study.lifetime.studied, 2)
+        var total = MediaStudyCounts()
+        for _ in 0..<90 { total.add(MediaStudyCounts(lookups: Int.max / 64)) }
+        XCTAssertEqual(total.lookups, Int.max)
+    }
+
+    @MainActor func testMediaTimelineSplitsMidnightAndKeepsPodcastAndVideoHistoriesIndependent() async throws {
+        let directory = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let day = Calendar.current.startOfDay(for: .now)
+        var elapsed = 0.0
+        func history(_ kind: MediaStudyKind) -> MediaEpisodeHistory {
+            let log = MediaEpisodeHistory(kind: kind, defaults: defaults,
+                wallClock: { day.addingTimeInterval(elapsed - 0.5) }, clock: { elapsed })
+            log.configure(root: directory)
+            return log
+        }
+        let video = history(.video), podcast = history(.podcast)
+        for log in [video, podcast] {
+            log.sample(id: "same", title: "Episode 1", position: 0, duration: 200, rate: 2, phase: .playing)
+        }
+        elapsed = 1
+        video.sample(id: "same", title: "Episode 1", position: 2, duration: 200, rate: 2, phase: .paused)
+        podcast.finish()
+        elapsed = 180
+        video.suspend("inactive")
+        elapsed += 3600
+        video.sample(id: "same", title: "Episode 1", position: 180, duration: 200, rate: 1, phase: .playing)
+        elapsed += 1
+        video.finish()
+        let today = try await video.playbackSpans(on: day)
+        let yesterday = try await video.playbackSpans(on: day.addingTimeInterval(-10))
+        XCTAssertEqual(today.map(\.seconds), [0.5, 1])
+        XCTAssertEqual(yesterday.map(\.seconds), [0.5])
+        XCTAssertEqual(today.map(\.title), ["Episode 1", "Episode 1"])
+        video.enabled = false
+        XCTAssertFalse(history(.video).enabled)
+        XCTAssertTrue(history(.podcast).enabled)
+        try await video.clear()
+        let empty = try await video.playbackSpans(on: day)
+        let preserved = try await podcast.playbackSpans(on: day)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(preserved.map(\.seconds), [0.5])
+    }
+
     @MainActor func testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish() async throws {
         let root = try Self.folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3049,7 +3104,7 @@ extension VideoPlaybackTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let history = clock.makeHistory(root, defaults: defaults)
         let movie = LocalMovie(id: "a", title: "A", bookmark: Data(), addedAt: clock.date)
-        func sample(_ phase: VideoEpisodeHistory.Phase, _ position: Double) {
+        func sample(_ phase: MediaEpisodeHistory.Phase, _ position: Double) {
             history.sample(movie: movie, position: position, duration: 1200, rate: 2, phase: phase)
         }
         sample(.waiting, 0)
@@ -3237,14 +3292,14 @@ extension VideoPlaybackTests {
         let directory = try Self.folder()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("VideoStudy.json")
-        let study = VideoStudy()
+        let study = MediaStudy()
         study.load(from: file)
         let cue = SubtitleCue(start: 0, end: 1, text: "世界")
         study.sample(playing: true, cues: [cue], time: 0, now: 100)
         study.sample(playing: true, cues: [cue], time: 0.5, now: 100.5)
         study.sample(playing: false, cues: [cue], time: 0.6, now: 101)
         study.sample(playing: false, cues: [], time: 0.6, now: 141)
-        XCTAssertEqual(study.lifetime, VideoStudyCounts(watched: 1, studied: 16, cues: 1))
+        XCTAssertEqual(study.lifetime, MediaStudyCounts(watched: 1, studied: 16, cues: 1))
         study.activity(lookup: true, now: 142)
         study.activity(translation: true, now: 143)
         study.sample(playing: false, cues: [], time: 0.6, now: 144)
@@ -3256,9 +3311,9 @@ extension VideoPlaybackTests {
         study.resetPass()
         study.sample(playing: true, cues: [cue], time: 0.1, now: 147)
         study.finish(now: 148)
-        let expected = VideoStudyCounts(watched: 4, studied: 22, cues: 2, lookups: 1, translations: 1)
+        let expected = MediaStudyCounts(watched: 4, studied: 22, cues: 2, lookups: 1, translations: 1)
         XCTAssertEqual(study.lifetime, expected)
-        let restored = VideoStudy()
+        let restored = MediaStudy()
         restored.load(from: file)
         XCTAssertNil(restored.warning)
         XCTAssertEqual(restored.lifetime, expected)
@@ -3267,7 +3322,7 @@ extension VideoPlaybackTests {
     }
 
     @MainActor func testVideoStudyBackgroundBoundariesAndOverlappingCues() {
-        let study = VideoStudy()
+        let study = MediaStudy()
         let a = SubtitleCue(start: 0, end: 3, text: "一")
         let b = SubtitleCue(start: 1, end: 2, text: "二")
         study.sample(playing: true, cues: [a], time: 0, now: 0)
@@ -3275,7 +3330,7 @@ extension VideoPlaybackTests {
         study.finish(reset: false, now: 1.5)
         study.sample(playing: true, cues: [a, b], time: 1.5, now: 5000)
         study.sample(playing: true, cues: [a, b], time: 2.2, now: 5001)
-        XCTAssertEqual(study.lifetime, VideoStudyCounts(watched: 2.5, studied: 2.5, cues: 2))
+        XCTAssertEqual(study.lifetime, MediaStudyCounts(watched: 2.5, studied: 2.5, cues: 2))
         study.resetPass()
         study.sample(playing: true, cues: [a], time: 0.1, now: 5001)
         XCTAssertEqual(study.lifetime.cues, 3)
@@ -3287,7 +3342,7 @@ extension VideoPlaybackTests {
         let file = directory.appendingPathComponent("VideoStudy.json")
         let original = Data("incomplete".utf8)
         try original.write(to: file)
-        let study = VideoStudy()
+        let study = MediaStudy()
         study.load(from: file)
         XCTAssertNotNil(study.warning)
         study.activity(lookup: true)
@@ -3981,7 +4036,7 @@ extension VideoPlaybackTests {
     @MainActor func testVideoStreakCreditsPlaybackEndingExactlyAtMidnightToYesterday() {
         let midnight = Calendar.current.startOfDay(for: .now)
         var date = midnight.addingTimeInterval(-60)
-        let study = VideoStudy(wallClock: { date })
+        let study = MediaStudy(wallClock: { date })
         study.setGoalMinutes(1)
         for tick in 0..<60 {
             study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick))
@@ -3996,8 +4051,8 @@ extension VideoPlaybackTests {
 
     @MainActor func testVideoStreakAdoptsLegacyCountsAndChangesOnlyTodaysGoal() throws {
         struct Legacy: Encodable {
-            let lifetime: VideoStudyCounts
-            let days: [Date: VideoStudyCounts]
+            let lifetime: MediaStudyCounts
+            let days: [Date: MediaStudyCounts]
         }
         let directory = try Self.folder()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -4007,11 +4062,11 @@ extension VideoPlaybackTests {
         let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
         let before = try XCTUnwrap(calendar.date(byAdding: .day, value: -2, to: today))
         var now = today.addingTimeInterval(3600)
-        let counts = VideoStudyCounts(watched: 600, studied: 1200, lookups: 20)
-        let original = Legacy(lifetime: VideoStudyCounts(watched: 1800, studied: 3600, lookups: 60),
+        let counts = MediaStudyCounts(watched: 600, studied: 1200, lookups: 20)
+        let original = Legacy(lifetime: MediaStudyCounts(watched: 1800, studied: 3600, lookups: 60),
                               days: [before: counts, yesterday: counts, today: counts])
         try JSONEncoder().encode(original).write(to: file)
-        let study = VideoStudy(wallClock: { now })
+        let study = MediaStudy(wallClock: { now })
         study.load(from: file)
         XCTAssertNil(study.warning)
         XCTAssertEqual(study.goalMinutes, 10)
@@ -4023,7 +4078,7 @@ extension VideoPlaybackTests {
         XCTAssertEqual(study.streak().longest, 2)
         study.finish()
         now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now))
-        let reopened = VideoStudy(wallClock: { now })
+        let reopened = MediaStudy(wallClock: { now })
         reopened.load(from: file)
         XCTAssertNil(reopened.warning)
         XCTAssertEqual(reopened.goalMinutes, 15)
@@ -4046,28 +4101,30 @@ extension VideoPlaybackTests {
         let file = directory.appendingPathComponent("VideoStudy.json")
         let calendar = Calendar.current
         var now = calendar.startOfDay(for: .now).addingTimeInterval(12 * 3600)
-        let study = VideoStudy(wallClock: { now })
+        let study = MediaStudy(wallClock: { now })
         study.load(from: file)
         study.setGoalMinutes(1)
-        for index in 1...40 {
+        for index in 1...370 {
             if index > 1 { now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now)) }
             for tick in 0..<60 { study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick)) }
             study.finish(now: 60)
             XCTAssertEqual(study.streak().current, index)
         }
         XCTAssertEqual(study.recent(days: 30, now: now).watched, 1800)
-        XCTAssertEqual(study.lifetime.watched, 2400)
-        let reopened = VideoStudy(wallClock: { now })
+        XCTAssertEqual(study.recent(days: 90, now: now).watched, 5400)
+        XCTAssertEqual(study.lifetime.watched, 22200)
+        let reopened = MediaStudy(wallClock: { now })
         reopened.load(from: file)
         XCTAssertNil(reopened.warning)
-        XCTAssertEqual(reopened.streak().current, 40)
-        XCTAssertEqual(reopened.streak().qualifyingDays, 40)
+        XCTAssertEqual(reopened.dailyCounts.count, 366)
+        XCTAssertEqual(reopened.streak().current, 370)
+        XCTAssertEqual(reopened.streak().qualifyingDays, 370)
         now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now))
-        XCTAssertEqual(reopened.streak().current, 40)
+        XCTAssertEqual(reopened.streak().current, 370)
         XCTAssertEqual(reopened.streak().todaySeconds, 0)
         now = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: now))
         XCTAssertEqual(reopened.streak().current, 0)
-        XCTAssertEqual(reopened.streak().longest, 40)
+        XCTAssertEqual(reopened.streak().longest, 370)
     }
 }
 
