@@ -6,6 +6,12 @@ import XCTest
 @testable import Sui_Manga
 
 nonisolated final class DictionaryRankingParityTests: XCTestCase {
+    func testDictionaryStringsPreserveUTF8AndEmbeddedNuls() {
+        for text in ["", "駅", "お茶\0🍵", String(repeating: "日本語", count: 256)] {
+            XCTAssertEqual(cxxStringToSwift(std.string(text)), text)
+        }
+    }
+
     func testStaleDictionaryEditsCannotMoveOrDeleteReplacementRows() {
         let a = UUID(), b = UUID(), visible = [a, b]
         let last = IndexSet(integer: 1)
