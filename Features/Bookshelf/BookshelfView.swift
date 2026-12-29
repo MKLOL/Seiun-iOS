@@ -351,12 +351,11 @@ struct BookshelfView: View {
                 importingAnkiBackup = url
                 defer { importingAnkiBackup = nil }
                 do {
-                    try await AnkiManager.shared.importAnkiBackupAsync(from: url)
+                    try await viewModel.importInboxAnkiBackup(url)
                 } catch {
                     viewModel.errorMessage = error.localizedDescription
                     viewModel.shouldShowError = true
                 }
-                viewModel.clearConsumedInboxFile(url)
             case "cbz", "zip":
                 viewModel.importMangaBundles(result: .success([url]))
             default:
@@ -416,7 +415,8 @@ struct BookshelfView: View {
         }
     }
     
-    private func openBook(_ book: BookMetadata, replayTutorial: Bool = false) {
+    private func openBook(_ selected: BookMetadata, replayTutorial: Bool = false) {
+        guard let book = viewModel.bookForReading(selected) else { return }
         MangaStartupTrace.bookSelected(book.id)
         readerWindow.present {
             ReaderLoader(book: book, replayTutorial: replayTutorial).environment(userConfig)

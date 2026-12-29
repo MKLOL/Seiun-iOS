@@ -13,12 +13,14 @@ nonisolated enum BookshelfActionError: LocalizedError {
     case epubRequired
     case missingTitle
     case alreadyInLibrary
+    case bookChanged
 
     var errorDescription: String? {
         switch self {
         case .epubRequired: "This action is available for EPUB books only."
         case .alreadyInLibrary: "A book with this title is already in your library."
         case .missingTitle: "The EPUB has no title and could not be imported."
+        case .bookChanged: "The book changed. Check your library and try again."
         }
     }
 }
@@ -208,8 +210,8 @@ class BookshelfViewModel {
             shelves.removeAll(where: { $0.name == name })
         }
         for id in orphanedIds {
-            if let book = books.first(where: { $0.id == id }) {
-                HttpSyncManager.shared.onShelfPlacementChanged(book: book, shelfName: nil)
+            if let book = books.first(where: { $0.id == id }), let current = try? currentBook(book) {
+                HttpSyncManager.shared.onShelfPlacementChanged(book: current.book, shelfName: nil)
             }
         }
     }
@@ -226,6 +228,8 @@ class BookshelfViewModel {
     }
     
     func moveBook(_ id: UUID, to name: String?) {
+        guard let selected = books.first(where: { $0.id == id }),
+              let current = confirmedBook(selected) else { return }
         editShelves { shelves in
             for i in shelves.indices {
                 shelves[i].bookIds.removeAll { $0 == id }
@@ -236,9 +240,7 @@ class BookshelfViewModel {
             }
         }
         // Metadata edits sync immediately (fire-and-forget; no-op when sync is off).
-        if let book = books.first(where: { $0.id == id }) {
-            HttpSyncManager.shared.onShelfPlacementChanged(book: book, shelfName: name)
-        }
+        HttpSyncManager.shared.onShelfPlacementChanged(book: current.book, shelfName: name)
     }
     
     func moveBooks(_ ids: Set<UUID>, to name: String?) {
@@ -339,18 +341,43 @@ class BookshelfViewModel {
         bookPageLabel[book.id]
     }
     
+    /// A sync or restore can reuse a folder while a menu or sheet is open.
+    /// Check before opening a journal or migrating legacy IDs. Restored metadata
+    /// can have exactly the same modification date and byte count as the old copy.
+    private func currentBook(_ book: BookMetadata) throws -> (book: BookMetadata, root: URL) {
+        guard let folder = book.folder else { throw BookshelfActionError.bookChanged }
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder)
+        BookStorage.forgetMetadata(root: root)
+        guard let current = BookStorage.loadMetadata(root: root),
+              current.id == book.id, current.folder == folder,
+              current.resolvedContentType == book.resolvedContentType else {
+            throw BookshelfActionError.bookChanged
+        }
+        return (current, root)
+    }
+
+    private func confirmedBook(_ book: BookMetadata) -> (book: BookMetadata, root: URL)? {
+        do { return try currentBook(book) }
+        catch {
+            loadBooks()
+            showError(message: error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// The reader persists the opened metadata with a new access date. Keep
+    /// covers and sync IDs updated since the shelf last appeared.
+    func bookForReading(_ selected: BookMetadata) -> BookMetadata? {
+        confirmedBook(selected)?.book
+    }
+
     func deleteBook(_ book: BookMetadata) {
+        guard let (_, root) = confirmedBook(book) else { return }
         do {
-            guard let folder = book.folder else { return }
-            let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder)
-            // Check the owner before loadAllBooks can migrate a legacy ID.
-            // A restored folder may have the same modification date and byte count.
-            BookStorage.forgetMetadata(root: root)
-            let sameOwner = BookStorage.loadMetadata(root: root)?.id == book.id
-            let installed = sameOwner ? try BookStorage.loadAllBooks() : []
-            guard let current = installed.first(where: { $0.id == book.id && $0.folder == folder }) else {
+            let installed = try BookStorage.loadAllBooks()
+            guard let current = installed.first(where: { $0.id == book.id && $0.folder == book.folder }) else {
                 loadBooks()
-                showError(message: "The book changed. Check your library and try again.")
+                showError(message: BookshelfActionError.bookChanged.localizedDescription)
                 return
             }
             // Deletion retains statistics and hides the folder in one main-actor turn.
@@ -376,8 +403,13 @@ class BookshelfViewModel {
     
     func importInboxBook(_ url: URL) {
         // The Open In handler's SwiftUI task can end while we still need
-        // the source in Documents/Inbox. Only clear it once the import ends.
+        // the source in Documents/Inbox. Only clear it after publication.
         beginEPUBImport([url], inbox: url)
+    }
+
+    func importInboxAnkiBackup(_ url: URL) async throws {
+        try await AnkiManager.shared.importAnkiBackupAsync(from: url)
+        clearConsumedInboxFile(url)
     }
 
     /// The EPUB files among `picked`, with every folder replaced by the EPUBs inside it at any
@@ -418,7 +450,6 @@ class BookshelfViewModel {
             let (urls, folders) = await Self.expandEPUBs(picked)
             defer {
                 folders.forEach { $0.stopAccessingSecurityScopedResource() }
-                if let inbox { clearConsumedInboxFile(inbox) }
                 importBooksProgress = nil
             }
             guard !urls.isEmpty else {
@@ -431,6 +462,7 @@ class BookshelfViewModel {
                 importBooksProgress = "Importing \(index + 1) / \(urls.count)..."
                 do {
                     try await processImport(sourceURL: url)
+                    if url == inbox { clearConsumedInboxFile(url) }
                 } catch {
                     if urls.count == 1 {
                         showError(message: error.localizedDescription)
@@ -485,6 +517,7 @@ class BookshelfViewModel {
                         // UI state and sync publication stay on the main actor; extraction,
                         // OCR decoding, image copies and cover generation run on the worker.
                         HttpSyncManager.shared.onBookImported(book: metadata)
+                        clearConsumedInboxFile(url)
                     } catch is CancellationError {
                         // Cancelling this volume leaves the remaining queue intact.
                     } catch {
@@ -493,7 +526,6 @@ class BookshelfViewModel {
                     activeMangaTask = nil
                     isRecognizingManga = false
                     ScreenAwake.set(.mangaOCR, false)
-                    clearConsumedInboxFile(url)
                     MokuroLinkDownload.removeConsumedFile(url)
                     mangaImportsCompleted += 1
                     if !pendingMangaImports.isEmpty { updateMangaImportProgress() }
@@ -551,6 +583,7 @@ class BookshelfViewModel {
         let inbox = documents.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("Inbox", isDirectory: true)
         let file = source.standardizedFileURL
         guard file.deletingLastPathComponent().resolvingSymlinksInPath() == inbox,
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               !pendingMangaImports.contains(where: { $0.standardizedFileURL == file }) else { return }
         try? FileManager.default.removeItem(at: file)
     }
@@ -574,9 +607,7 @@ class BookshelfViewModel {
     }
     
     func markRead(book: BookMetadata) {
-        guard let bookFolder = book.folder else { return }
-        guard let directory = try? BookStorage.getBooksDirectory() else { return }
-        let url = directory.appendingPathComponent(bookFolder)
+        guard let (book, url) = confirmedBook(book) else { return }
         guard let bookInfo = BookStorage.loadBookInfo(root: url) else { return }
         
         let bookmark = Bookmark(
@@ -604,11 +635,7 @@ class BookshelfViewModel {
         guard book.resolvedContentType == .epub else {
             throw BookshelfActionError.epubRequired
         }
-        guard let folder = book.folder else {
-            throw URLError(.fileDoesNotExist)
-        }
-        
-        let rootURL = try BookStorage.getBooksDirectory().appendingPathComponent(folder)
+        let rootURL = try currentBook(book).root
         let result = try await Task.detached(priority: .userInitiated) {
             let accessing = srtURL.startAccessingSecurityScopedResource()
             defer {
@@ -624,17 +651,14 @@ class BookshelfViewModel {
                 searchWindow: searchWindow
             )
         }.value
-        try BookStorage.save(result, inside: rootURL, as: FileNames.sasayakiMatch)
+        // Matching can outlive the sheet, so verify ownership again before saving.
+        let destination = try currentBook(book).root
+        try BookStorage.save(result, inside: destination, as: FileNames.sasayakiMatch)
         return result
     }
     
     func loadSasayakiMatch(book: BookMetadata) -> SasayakiMatchData? {
-        guard let folder = book.folder,
-              let books = try? BookStorage.getBooksDirectory() else {
-            return nil
-        }
-        
-        let root = books.appendingPathComponent(folder)
+        guard let root = try? currentBook(book).root else { return nil }
         return BookStorage.loadSasayakiMatch(root: root)
     }
     

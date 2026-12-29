@@ -498,6 +498,108 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
     }
 
+    @MainActor func testStaleMarkReadPreservesReplacementBookmarkAndBothJournals() throws {
+        let env = try prepare(), root = env.books.appendingPathComponent("reused")
+        let oldID = UUID().uuidString.lowercased(), newID = UUID().uuidString.lowercased()
+        let old = try makeBook(oldID, root: root)
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        let metadata = root.appendingPathComponent(FileNames.metadata)
+        let files = FileManager.default
+        let attributes = try files.attributesOfItem(atPath: metadata.path)
+        let modified = try XCTUnwrap(attributes[.modificationDate] as? Date)
+        let replacement = try makeBook(newID, root: root)
+        try files.setAttributes([.modificationDate: modified], ofItemAtPath: metadata.path)
+        let pageThree = Bookmark(chapterIndex: 2, progress: 0.015, characterCount: 3, lastModified: nil)
+        try BookStorage.save(BookInfo(characterCount: 200, chapterInfo: [:]), inside: root, as: FileNames.bookinfo)
+        try BookStorage.save(pageThree, inside: root, as: FileNames.bookmark)
+        let positions = ReadingPositionRepository.shared
+        let beforeOld = positions.snapshot(bookId: oldID), beforeNew = positions.snapshot(bookId: newID)
+
+        shelf.markRead(book: old)
+
+        XCTAssertEqual(BookStorage.loadBookmark(root: root), pageThree)
+        XCTAssertEqual(positions.snapshot(bookId: oldID), beforeOld)
+        XCTAssertEqual(positions.snapshot(bookId: newID), beforeNew)
+        XCTAssertTrue(shelf.shouldShowError)
+        XCTAssertEqual(shelf.books.map(\.id), [replacement.id])
+    }
+
+    @MainActor func testStaleShelfMoveDoesNotReinsertRemovedBookOrPublishItsPlacement() throws {
+        let env = try prepare(), root = env.books.appendingPathComponent("reused")
+        let old = try makeBook("old", root: root)
+        let shelf = BookshelfViewModel()
+        shelf.createShelf(name: "Reading list")
+        shelf.loadBooks()
+        let replacement = try makeBook("new", root: root)
+
+        shelf.moveBook(old.id, to: "Reading list")
+
+        XCTAssertEqual(BookStorage.loadShelves()?.first?.bookIds, [])
+        XCTAssertNil(HttpSyncShelfStateStore.load()["old"])
+        XCTAssertTrue(shelf.shouldShowError)
+        XCTAssertEqual(shelf.books.map(\.id), [replacement.id])
+    }
+
+    @MainActor func testOpeningShelfBookChecksIdentityAndRefreshesLegacyMetadata() throws {
+        let env = try prepare(), root = env.books.appendingPathComponent("reused")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let legacy = BookMetadata(title: "Novel", cover: nil, folder: root.lastPathComponent, lastAccess: .now)
+        let shelf = BookshelfViewModel()
+        try BookStorage.save(legacy, inside: root, as: FileNames.metadata)
+        XCTAssertEqual(shelf.bookForReading(legacy), legacy)
+        var updated = legacy
+        updated.syncId = "updated"
+        updated.cover = "Books/reused/cover.jpg"
+        try BookStorage.save(updated, inside: root, as: FileNames.metadata)
+        XCTAssertEqual(shelf.bookForReading(legacy), updated)
+        XCTAssertFalse(shelf.shouldShowError)
+
+        let replacement = BookMetadata(title: "Other", cover: nil, folder: root.lastPathComponent, lastAccess: .now)
+        try BookStorage.save(replacement, inside: root, as: FileNames.metadata)
+        XCTAssertNil(shelf.bookForReading(legacy))
+        XCTAssertTrue(shelf.shouldShowError)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.id, replacement.id)
+        XCTAssertEqual(shelf.bookForReading(replacement)?.id, replacement.id)
+    }
+
+    @MainActor func testBulkShelfMoveSkipsReplacementAndKeepsOtherSelections() throws {
+        let env = try prepare(), root = env.books.appendingPathComponent("reused")
+        let old = try makeBook("old", root: root)
+        let retained = try makeBook("kept", root: env.books.appendingPathComponent("kept"))
+        let shelf = BookshelfViewModel()
+        shelf.createShelf(name: "Reading list")
+        shelf.loadBooks()
+        _ = try makeBook("new", root: root)
+        shelf.moveBooks([old.id, retained.id], to: "Reading list")
+        XCTAssertTrue(shelf.shouldShowError)
+        XCTAssertEqual(BookStorage.loadShelves()?.first?.bookIds, [retained.id])
+        let changes = HttpSyncShelfStateStore.load()
+        XCTAssertNil(changes["old"])
+        XCTAssertNil(changes["new"])
+        XCTAssertEqual(changes["kept"]?.shelfName, "Reading list")
+    }
+
+    @MainActor func testStaleEPUBMatchDoesNotReadOrReplaceAnotherBooksMatch() async throws {
+        let env = try prepare(), root = env.books.appendingPathComponent("reused")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let old = BookMetadata(title: "Old", cover: nil, folder: root.lastPathComponent, lastAccess: .now)
+        let replacement = BookMetadata(title: "New", cover: nil, folder: root.lastPathComponent, lastAccess: .now)
+        let shelf = BookshelfViewModel()
+        try BookStorage.save(old, inside: root, as: FileNames.metadata)
+        try BookStorage.save(SasayakiMatchData(matches: [], unmatched: 3), inside: root, as: FileNames.sasayakiMatch)
+        XCTAssertEqual(shelf.loadSasayakiMatch(book: old)?.unmatched, 3)
+        try BookStorage.save(replacement, inside: root, as: FileNames.metadata)
+        try BookStorage.save(SasayakiMatchData(matches: [], unmatched: 7), inside: root, as: FileNames.sasayakiMatch)
+        XCTAssertNil(shelf.loadSasayakiMatch(book: old))
+        do {
+            _ = try await shelf.runSasayakiMatch(book: old, srtURL: env.scratch.appendingPathComponent("missing.srt"),
+                                                searchWindow: 100)
+            XCTFail("The old match sheet should have expired")
+        } catch BookshelfActionError.bookChanged { }
+        XCTAssertEqual(shelf.loadSasayakiMatch(book: replacement)?.unmatched, 7)
+    }
+
     func testAnImportDateFromAWrongClockUndoesNoDeletion() {
         let now = Date(), stamp = { rfc3339(from: now.addingTimeInterval($0)) }
         let dates = ImportDates(now: now, serverDates: [nil, stamp(-60)])

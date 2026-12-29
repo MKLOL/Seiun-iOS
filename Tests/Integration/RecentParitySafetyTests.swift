@@ -632,6 +632,43 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: pending), bytes)
     }
 
+    @MainActor func testFailedSharedBookImportsKeepTheInboxSourceForRetry() async throws {
+        let files = FileManager.default
+        let documents = try XCTUnwrap(files.urls(for: .documentDirectory, in: .userDomainMask).first)
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+        do { try files.createDirectory(at: inbox, withIntermediateDirectories: true) }
+        catch { throw XCTSkip("On a device only iOS makes the Inbox folder.") }
+        for ext in ["epub", "cbz", "zip", "apkg"] {
+            let source = inbox.appendingPathComponent("incoming-\(UUID()).\(ext)")
+            let bytes = Data("Unimported source".utf8)
+            try bytes.write(to: source)
+            defer { try? files.removeItem(at: source) }
+            let shelf = BookshelfViewModel(mangaImporter: MokuroImportWorker { _, _ in
+                if ext == "zip" { throw CancellationError() }
+                throw CocoaError(.fileWriteOutOfSpace)
+            })
+            if ext == "apkg" {
+                do {
+                    try await shelf.importInboxAnkiBackup(source)
+                    XCTFail("The incomplete backup should be rejected.")
+                } catch AnkiManager.ColpkgError.invalidArchive {}
+                XCTAssertEqual(try? Data(contentsOf: source), bytes)
+                continue
+            } else if ext == "epub" {
+                shelf.importInboxBook(source)
+            } else {
+                shelf.importMangaBundles(result: .success([source]))
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while shelf.importBooksProgress != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertNil(shelf.importBooksProgress)
+            XCTAssertEqual(shelf.shouldShowError, ext != "zip", ext)
+            XCTAssertEqual(try? Data(contentsOf: source), bytes, "Unconsumed \(ext) must survive for a retry.")
+        }
+    }
+
     @MainActor func testSharedMangaInboxSourceSurvivesUntilImportCompletesAndCleanupPreservesOtherFiles() async throws {
         let documents = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
         let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
