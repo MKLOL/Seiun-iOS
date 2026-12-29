@@ -30,6 +30,7 @@ struct LocalPodcastsView: View {
     @State private var deleting: LocalPodcastEpisode?
     @State private var backups: LocalPodcastBackups
     @State private var removingBackup: RecordingBackupEntry?
+    @State private var restoringBackup: RecordingBackupEntry?
 
     init() {
         #if DEBUG
@@ -54,8 +55,8 @@ struct LocalPodcastsView: View {
 
     var body: some View {
         NavigationStack {
-            importControls
-            .onChange(of: backups.scopeKey) { removingBackup = nil }
+            backupControls
+            .onChange(of: backups.scopeKey) { removingBackup = nil; restoringBackup = nil }
             .onChange(of: library.episodes.first { $0.id == playback.episode?.id }?.title) { _, title in
                 if let title { playback.retitle(title) }
             }
@@ -101,13 +102,37 @@ struct LocalPodcastsView: View {
                 // A second device can remove a backup even while this alert is open.
                 Text("This removes the recording and transcript from this device. Make sure you have another copy if you want to keep them.")
             }
-            .alert("Remove this backup?", isPresented: Binding(get: { removingBackup != nil }, set: { if !$0 { removingBackup = nil } })) {
-                Button("Remove backup", role: .destructive) { if let removingBackup { backups.removeBackup(removingBackup.id) }; removingBackup = nil }
-                Button("Cancel", role: .cancel) { removingBackup = nil }
-            } message: {
-                Text("This recording is not on this device. Removing its backup deletes it from \(backups.destination.name).")
-            }
         }
+    }
+
+    private var backupControls: some View {
+        importControls
+            .alert("Use this backup?", isPresented: Binding(get: { restoringBackup != nil },
+                   set: { if !$0 { restoringBackup = nil } }), presenting: restoringBackup) { entry in
+                Button("Use backup", role: .destructive) {
+                    if backups.remote[entry.id] == entry { backups.useBackup(entry.id) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { entry in
+                if entry.transcriptHash == nil {
+                    Text("This replaces the recording’s title on this device. Your transcript will stay as it is.")
+                } else {
+                    Text("This replaces the title and transcript on this device, including any imported translations and readings.")
+                }
+            }
+            .alert("Remove this backup?", isPresented: Binding(get: { removingBackup != nil },
+                   set: { if !$0 { removingBackup = nil } }), presenting: removingBackup) { entry in
+                Button("Remove backup", role: .destructive) {
+                    if backups.remote[entry.id] == entry { backups.removeBackup(entry.id) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { entry in
+                if library.backupMeta(entry.id) != nil {
+                    Text("This deletes the backup from \(backups.destination.name). Your recording and transcript stay on this device.")
+                } else {
+                    Text("This recording is not on this device. Removing its backup deletes it from \(backups.destination.name).")
+                }
+            }
     }
 
     private var recordingList: some View {
@@ -325,11 +350,11 @@ struct LocalPodcastsView: View {
             case .differs:
                 Button { backups.upload(id) } label: { Label("Update backup from this device", systemImage: "icloud.and.arrow.up") }
                 if backups.backupHasOtherCopy(id) {
-                    Button { backups.useBackup(id) } label: { Label("Use the backup’s title and transcript", systemImage: "icloud.and.arrow.down") }
+                    Button { restoringBackup = backups.remote[id] } label: { Label("Use the backup’s title and transcript", systemImage: "icloud.and.arrow.down") }
                 }
-                Button { backups.removeBackup(id) } label: { Label("Remove backup", systemImage: "icloud.slash") }
+                Button { removingBackup = backups.remote[id] } label: { Label("Remove backup", systemImage: "icloud.slash") }
             case .backedUp:
-                Button { backups.removeBackup(id) } label: { Label("Remove backup", systemImage: "icloud.slash") }
+                Button { removingBackup = backups.remote[id] } label: { Label("Remove backup", systemImage: "icloud.slash") }
             }
         }
     }

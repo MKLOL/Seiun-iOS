@@ -25,6 +25,12 @@ struct PodcastTranscriptView: View {
 
     nonisolated private static let coordinateSpace = "podcast-transcript"
 
+    private struct TranscriptIdentity: Equatable {
+        let account: String?
+        let episode: String
+        let revision: Int
+    }
+
     private var current: Int? {
         playback.isCurrent(episode, account: store.account, original: true) ? transcript?.line(at: playback.position) : nil
     }
@@ -100,18 +106,20 @@ struct PodcastTranscriptView: View {
             AppearanceView(userConfig: config, showDismiss: true, textOnly: true)
                 .presentationDetents([.medium, .large])
         }
-        .task(id: store.account) {
+        .task(id: TranscriptIdentity(account: store.account, episode: episode.id,
+                                     revision: store.transcriptRevision(episode.id))) {
             lookup.dismiss()
+            selectionRevision += 1
             guard store.enabled else { transcript = nil; loaded = true; return }
             // Bind the player to the exact copy we just decoded. The @State
             // captured by this task can still describe the previous render.
             let decoded = store.transcript(episode.id)
             transcript = decoded
-            // Local transcriptions have no English. Check once on load, not
-            // across the entire transcript on every playback position update.
+            // Imported JSON can include English. Recheck only when the document changes.
             hasEnglish = decoded?.lines.contains {
                 $0.english?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             } == true
+            if !hasEnglish { showEnglish = false }
             loaded = true
             if let decoded { preparePlayback(decoded, refresh: true) }
         }

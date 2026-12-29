@@ -170,11 +170,17 @@ import Observation
     func useBackup(_ id: String) {
         let current = source()
         adopt(current)
-        guard activity[id] == nil, let entry = remote[id], library.backupMeta(id) != nil else { return }
+        guard activity[id] == nil, let entry = remote[id], let local = library.backupMeta(id) else { return }
+        let version = library.transcriptRevision(id)
         run(id, .downloading(0), current) { [self] token in
             let transcript = try await current.store.transcript(entry)
             try Task.checkCancellation()
             guard source().scope == current.scope, tasks[id]?.token == token else { return }
+            // The reader may have renamed the recording or a speech job may have
+            // finished while the network request was in flight. Keep newer edits.
+            guard library.backupMeta(id) == local, library.transcriptRevision(id) == version else {
+                throw RecordingBackupError.localChange
+            }
             try library.applyBackup(entry.meta, transcript: transcript)
         }
     }

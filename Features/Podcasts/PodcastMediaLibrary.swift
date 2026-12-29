@@ -16,9 +16,15 @@ import Foundation
     func hasMedia(_ id: String, original: Bool) -> Bool
     func transcriptURL(_ id: String) -> URL?
     func transcript(_ id: String) -> PodcastTranscript?
+    func transcriptRevision(_ id: String) -> Int
     func position(account: String, id: String, original: Bool) -> Double
     func savePosition(_ value: Double, account: String, id: String, original: Bool)
     func missingMediaMessage(original: Bool) -> String
+}
+
+extension PodcastMediaLibrary {
+    // Downloaded lessons are immutable while open. Local recordings can gain new text.
+    func transcriptRevision(_ id: String) -> Int { 0 }
 }
 
 extension PodcastStore: PodcastMediaLibrary {

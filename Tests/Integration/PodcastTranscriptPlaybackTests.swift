@@ -924,6 +924,52 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(backups.isIdle, "The backup did not finish.")
     }
 
+    @MainActor func testDelayedRecordingRestoreKeepsNewerEditsAndCanBeRetried() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("episode.wav")
+        try Self.silentWAV(seconds: 5).write(to: source)
+        let store = BookSyncRecordingBackup(transport: RecordingMemoryKV())
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let reader: any PodcastMediaLibrary = library
+        let backups = LocalPodcastBackups(library: library) { (store, .library, "account") }
+        let id = try await library.importAudio(from: source).id
+        func transcript(_ text: String) -> PodcastTranscript {
+            PodcastTranscript(episode: id, duration: 5, lines: [.init(start: 0, end: 3, text: text, english: nil)])
+        }
+        let original = transcript("朝")
+        try library.saveTranscript(original, id: id)
+        await backups.refresh()
+        backups.upload(id)
+        try await settle(backups)
+        XCTAssertEqual(backups.status(id), .backedUp)
+        let first = reader.transcriptRevision(id)
+
+        // Both mutations run before the main actor can resume the restore.
+        backups.useBackup(id)
+        library.rename(id, to: "New title")
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.localChange.errorDescription)
+        XCTAssertEqual(library.episodes.first?.title, "New title")
+        XCTAssertEqual(reader.transcriptRevision(id), first)
+
+        backups.useBackup(id)
+        try library.saveTranscript(transcript("夜"), id: id)
+        try await settle(backups)
+        XCTAssertEqual(backups.errors[id], RecordingBackupError.localChange.errorDescription)
+        XCTAssertEqual(library.transcript(id), transcript("夜"))
+        let edited = reader.transcriptRevision(id)
+        XCTAssertNotEqual(edited, first)
+
+        backups.useBackup(id)
+        try await settle(backups)
+        XCTAssertNil(backups.errors[id])
+        XCTAssertEqual(library.transcript(id), original)
+        XCTAssertNotEqual(reader.transcriptRevision(id), edited)
+        XCTAssertEqual(library.episodes.first?.title, "episode")
+    }
+
     @MainActor func testRecordingBackupRoundTripsBetweenDevicesThroughTheLibraryAccount() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

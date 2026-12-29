@@ -45,6 +45,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
     let root: URL
     private(set) var episodes: [LocalPodcastEpisode] = []
     private(set) var revision = 0
+    private var transcriptChanges: [String: Int] = [:]
     /// Set if an existing index could not be read or safely backed up: refuse overwrites until relaunch.
     private(set) var writesBlocked = false
     /// Hashing a transcript for every list row would reread its file on each redraw.
@@ -246,10 +247,20 @@ nonisolated enum LocalPodcastError: LocalizedError {
         }
         try? FileManager.default.removeItem(at: directory)
         var rows = positions; rows[id] = nil; positions = rows
+        transcriptChanges[id] = nil
+        transcriptHashes[id] = nil
         revision += 1
     }
 
     // MARK: Transcripts
+
+    func transcriptRevision(_ id: String) -> Int { transcriptChanges[id] ?? 0 }
+
+    private func transcriptChanged(_ id: String) {
+        revision += 1
+        transcriptChanges[id] = revision
+        transcriptHashes[id] = nil
+    }
 
     func hasTranscript(_ id: String) -> Bool {
         _ = revision
@@ -280,12 +291,13 @@ nonisolated enum LocalPodcastError: LocalizedError {
         do { try data.write(to: url, options: .atomic) }
         catch { throw LocalPodcastError.storage }
         transcriptPlayback?.setStudyTranscript(transcript)
-        revision += 1
+        transcriptChanged(transcript.episode)
     }
 
     func removeTranscript(_ id: String) {
         guard let url = transcriptURL(id) else { return }
-        try? FileManager.default.removeItem(at: url); revision += 1
+        try? FileManager.default.removeItem(at: url)
+        transcriptChanged(id)
     }
 
     // MARK: Backup
@@ -308,9 +320,10 @@ nonisolated enum LocalPodcastError: LocalizedError {
     }
 
     func transcriptHash(_ id: String) -> String? {
-        if let cached = transcriptHashes[id], cached.revision == revision { return cached.hash }
+        let version = transcriptRevision(id)
+        if let cached = transcriptHashes[id], cached.revision == version { return cached.hash }
         let hash = transcriptData(id).map(RecordingBackupCoding.hash)
-        transcriptHashes[id] = (revision, hash)
+        transcriptHashes[id] = (version, hash)
         return hash
     }
 
@@ -350,7 +363,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
             try? FileManager.default.removeItem(at: directory)
             throw LocalPodcastError.storage
         }
-        revision += 1
+        transcriptChanged(meta.id)
         return episode
     }
 
@@ -380,14 +393,14 @@ nonisolated enum LocalPodcastError: LocalizedError {
             try? saveIndex()
             throw LocalPodcastError.storage
         }
-        revision += 1
+        if validatedTranscript != nil { transcriptChanged(meta.id) } else { revision += 1 }
     }
 
     // MARK: PodcastMediaLibrary
 
     var enabled: Bool { true }
     var account: String? { Self.deviceAccount }
-    func mediaChanged() { revision += 1 }
+    func mediaChanged() { transcriptHashes.removeAll(); revision += 1 }
     /// A local episode has one recording; there is no separately generated lesson.
     func audioURL(account: String, id: String, original: Bool) -> URL? {
         account == Self.deviceAccount ? audioURL(id) : nil

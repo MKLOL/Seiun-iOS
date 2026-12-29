@@ -64,6 +64,9 @@ final class DeviceAcceptanceUITests: XCTestCase {
         XCTAssertEqual(more.count, 1)
         more.element.tap()
         app.buttons["Remove backup"].tap()
+        let confirm = app.alerts["Remove this backup?"].buttons["Remove backup"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
         XCTAssertTrue(backedUp.waitForNonExistence(timeout: 60), "The backup was not removed.")
         // The badge disappears as soon as removal starts. Wait for the completed
         // state before allowing the test host to terminate.
