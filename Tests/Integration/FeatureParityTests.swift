@@ -31,7 +31,7 @@ nonisolated final class FeatureParityTests: XCTestCase {
         XCTAssertEqual(document.cover?.lastPathComponent, "cover 1.png")
     }
 
-    @MainActor func testEPUBImportPublishesOnceAndProtectsExistingLibraryEntries() throws {
+    @MainActor func testEPUBImportPublishesOnceAndProtectsExistingLibraryEntries() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -46,14 +46,16 @@ nonisolated final class FeatureParityTests: XCTestCase {
             try Data([7]).write(to: folder.appendingPathComponent(FileNames.bookmark))
         }
 
-        let added = try XCTUnwrap(shelf.importEPUB(from: source, into: books))
+        let imported = try await shelf.importEPUB(from: source, into: books)
+        let added = try XCTUnwrap(imported)
         XCTAssertEqual(added.folder, "Path fixture-1")
         XCTAssertEqual(added.cover, "Books/Path fixture-1/cover 1.png")
         let installed = books.appendingPathComponent(try XCTUnwrap(added.folder))
         XCTAssertEqual(BookStorage.loadMetadata(root: installed), added)
         XCTAssertNotNil(BookStorage.loadBookInfo(root: installed))
         XCTAssertEqual(try BookStorage.loadEpub(installed).title, "Path fixture")
-        XCTAssertNil(try shelf.importEPUB(from: source, into: books), "A duplicate must keep the existing copy.")
+        let duplicate = try await shelf.importEPUB(from: source, into: books)
+        XCTAssertNil(duplicate, "A duplicate must keep the existing copy.")
         for folder in [occupied, neighbor] {
             XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(FileNames.bookmark)), Data([7]))
         }
@@ -64,15 +66,19 @@ nonisolated final class FeatureParityTests: XCTestCase {
         try Data("[]".utf8).write(to: shelves)
         try original.replacingOccurrences(of: "Path fixture", with: "shelves.json")
             .write(to: manifest, atomically: true, encoding: .utf8)
-        XCTAssertEqual(try shelf.importEPUB(from: source, into: books)?.folder, "shelves.json-1")
+        let reserved = try await shelf.importEPUB(from: source, into: books)
+        XCTAssertEqual(reserved?.folder, "shelves.json-1")
         try original.replacingOccurrences(of: "Path fixture", with: "   ")
             .write(to: manifest, atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try shelf.importEPUB(from: source, into: books))
+        do {
+            _ = try await shelf.importEPUB(from: source, into: books)
+            XCTFail("An empty title must fail before publication")
+        } catch BookshelfActionError.missingTitle {}
         XCTAssertEqual(try Data(contentsOf: shelves), Data("[]".utf8))
     }
 
     /// Sync names a book's folder after its sync ID, so the title alone does not find it.
-    @MainActor func testEPUBImportRecognizesASyncedCopyAndNeverSharesASyncID() throws {
+    @MainActor func testEPUBImportRecognizesASyncedCopyAndNeverSharesASyncID() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -89,14 +95,47 @@ nonisolated final class FeatureParityTests: XCTestCase {
         }
         // The manga of the same name is another book, and must not share a reading position.
         let manga = try install(.mokuro)
-        let added = try XCTUnwrap(shelf.importEPUB(from: source, into: books))
+        let imported = try await shelf.importEPUB(from: source, into: books)
+        let added = try XCTUnwrap(imported)
         XCTAssertNotEqual(syncId(for: added), id)
         XCTAssertNotNil(syncId(for: added))
         try files.removeItem(at: books.appendingPathComponent(try XCTUnwrap(added.folder)))
         try files.removeItem(at: manga)
         _ = try install(.epub)
-        XCTAssertNil(try shelf.importEPUB(from: source, into: books), "the synced copy is this book")
+        let duplicate = try await shelf.importEPUB(from: source, into: books)
+        XCTAssertNil(duplicate, "the synced copy is this book")
         XCTAssertEqual(try files.contentsOfDirectory(atPath: books.path), ["synced-epub"])
+    }
+
+    @MainActor func testLargeConcurrentEPUBImportsKeepUIResponsiveAndPublishOnce() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let books = root.appendingPathComponent("Books")
+        let source = root.appendingPathComponent("test.epub")
+        try makePathFixture(source)
+        let text = String(repeating: "<p>日本語を読みます。</p>", count: 20_000)
+        try "<html><body>\(text)</body></html>".write(
+            to: source.appendingPathComponent("OEBPS/Text/chapter 1+%20.xhtml"), atomically: true, encoding: .utf8)
+        let shelf = BookshelfViewModel()
+        var ticks = 0
+        let monitor = Task { @MainActor in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
+                ticks += 1
+            }
+        }
+        defer { monitor.cancel() }
+        async let first = shelf.importEPUB(from: source, into: books)
+        async let second = shelf.importEPUB(from: source, into: books)
+        let results = try await [first, second].compactMap { $0 }
+        XCTAssertGreaterThan(ticks, 1, "UI work must proceed while the chapter text is indexed")
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(BookStorage.books(in: books).map(\.id), results.map(\.id))
+        let folder = try XCTUnwrap(results.first?.folder)
+        let info = try XCTUnwrap(BookStorage.loadBookInfo(root: books.appendingPathComponent(folder)))
+        XCTAssertGreaterThan(info.characterCount, 100_000)
+        XCTAssertTrue(files.fileExists(atPath: source.path))
     }
 
     func testEpubResourceContainmentRejectsTraversalAndSymlinks() throws {

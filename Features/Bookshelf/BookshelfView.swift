@@ -360,8 +360,7 @@ struct BookshelfView: View {
             case "cbz", "zip":
                 viewModel.importMangaBundles(result: .success([url]))
             default:
-                viewModel.importBook(result: .success(url))
-                viewModel.clearConsumedInboxFile(url)
+                viewModel.importInboxBook(url)
             }
             if pendingImportURLs.first == url { pendingImportURLs.removeFirst() }
         }

@@ -242,6 +242,10 @@ struct BookStorage {
         decodedFiles.removeAll()
     }
 
+    static func forgetMetadata(root: URL) {
+        decodedFiles[root.appendingPathComponent(FileNames.metadata).path(percentEncoded: false)] = nil
+    }
+
     private static func decodeRemembered<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         let path = url.path(percentEncoded: false)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),

@@ -341,26 +341,27 @@ class BookshelfViewModel {
     
     func deleteBook(_ book: BookMetadata) {
         do {
-            if let folder = book.folder {
-                try StatisticsHistory.retain(root: BookStorage.getBooksDirectory().appendingPathComponent(folder))
+            guard let folder = book.folder else { return }
+            let root = try BookStorage.getBooksDirectory().appendingPathComponent(folder)
+            // Check the owner before loadAllBooks can migrate a legacy ID.
+            // A restored folder may have the same modification date and byte count.
+            BookStorage.forgetMetadata(root: root)
+            let sameOwner = BookStorage.loadMetadata(root: root)?.id == book.id
+            let installed = sameOwner ? try BookStorage.loadAllBooks() : []
+            guard let current = installed.first(where: { $0.id == book.id && $0.folder == folder }) else {
+                loadBooks()
+                showError(message: "The book changed. Check your library and try again.")
+                return
             }
-            // Stage a tombstone BEFORE removing the directory so the next HTTP sync pushes
-            // `deletedAt` to the server (propagating the delete to other devices) and skips
-            // re-importing this book before that push runs. Mirrors Android's
-            // BookshelfRepository.recordHttpSyncTombstone. Only books with a derivable syncId
-            // participate in sync, so skip the record when the title yields no syncId. Another
-            // copy with the same syncId is still the synced book: a tombstone would delete it
-            // here and on every other device.
-            if let title = book.title, let bookSyncId = syncId(for: book),
-               try !BookStorage.loadAllBooks().contains(where: { $0.id != book.id && syncId(for: $0) == bookSyncId }) {
+            // Deletion retains statistics and hides the folder in one main-actor turn.
+            // A failed local deletion must never enqueue a deletion on other devices.
+            try BookStorage.delete(at: root)
+            if let title = current.title, let bookSyncId = syncId(for: current),
+               !installed.contains(where: { $0.id != current.id && syncId(for: $0) == bookSyncId }) {
                 HttpSyncManager.shared.onBookDeleted(
                     syncId: bookSyncId, title: title,
-                    contentType: book.resolvedContentType, deletedAt: rfc3339Now()
+                    contentType: current.resolvedContentType, deletedAt: rfc3339Now()
                 )
-            }
-            if let folder = book.folder {
-                let bookURL = try BookStorage.getBooksDirectory().appendingPathComponent(folder)
-                try BookStorage.delete(at: bookURL)
             }
             books.removeAll { $0.id == book.id }
             editShelves { shelves in
@@ -373,15 +374,12 @@ class BookshelfViewModel {
         }
     }
     
-    func importBook(result: Result<URL, Error>) {
-        do {
-            try importBook(from: try result.get())
-            loadBooks()
-        } catch {
-            showError(message: error.localizedDescription)
-        }
+    func importInboxBook(_ url: URL) {
+        // The Open In handler's SwiftUI task can end while we still need
+        // the source in Documents/Inbox. Only clear it once the import ends.
+        beginEPUBImport([url], inbox: url)
     }
-    
+
     /// The EPUB files among `picked`, with every folder replaced by the EPUBs inside it at any
     /// depth, in name order.
     nonisolated static func epubs(in picked: [URL]) -> [URL] {
@@ -396,67 +394,64 @@ class BookshelfViewModel {
     }
 
     func importBooks(result: Result<[URL], Error>) {
-        do {
-            let picked = try result.get()
-            if picked.isEmpty {
-                return
+        do { beginEPUBImport(try result.get()) }
+        catch { showError(message: error.localizedDescription) }
+    }
+
+    @concurrent nonisolated private static func expandEPUBs(_ picked: [URL]) async -> (urls: [URL], folders: [URL]) {
+        // Folder grants must survive through the last child import. Picked files
+        // are opened individually below so large batches do not exhaust the grants.
+        let folders = picked.filter { url in
+            guard url.startAccessingSecurityScopedResource() else { return false }
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { return true }
+            url.stopAccessingSecurityScopedResource()
+            return false
+        }
+        return (epubs(in: picked), folders)
+    }
+
+    private func beginEPUBImport(_ picked: [URL], inbox: URL? = nil) {
+        guard !picked.isEmpty else { return }
+        // Claim this batch synchronously so the next Open In callback waits.
+        importBooksProgress = "Preparing EPUBs…"
+        Task {
+            let (urls, folders) = await Self.expandEPUBs(picked)
+            defer {
+                folders.forEach { $0.stopAccessingSecurityScopedResource() }
+                if let inbox { clearConsumedInboxFile(inbox) }
+                importBooksProgress = nil
             }
-            // The files inside a picked folder can be read only while the folder's own access
-            // is held, so it is kept until the last of them has been imported.
-            let folders = picked.filter { url in
-                guard url.startAccessingSecurityScopedResource() else { return false }
-                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { return true }
-                url.stopAccessingSecurityScopedResource()
-                return false
-            }
-            let release = { folders.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let urls = Self.epubs(in: picked)
-            if urls.isEmpty {
-                release()
+            guard !urls.isEmpty else {
                 showError(message: "No EPUB files found.")
                 return
             }
-            
-            if urls.count == 1 {
-                importBook(result: .success(urls[0]))
-                release()
-                return
-            }
-            
-            importBooksProgress = "Importing 1 / \(urls.count)..."
-            Task {
-                defer { importBooksProgress = nil; release() }
-                await Task.yield()
-                
-                var failed: [String] = [], skipped: [String] = []
-                for (index, url) in urls.enumerated() {
-                    autoreleasepool {
-                        do {
-                            try importBook(from: url)
-                        } catch BookshelfActionError.alreadyInLibrary {
-                            skipped.append(url.lastPathComponent)
-                        } catch {
-                            failed.append(url.lastPathComponent)
-                        }
+
+            var failed: [String] = [], skipped: [String] = []
+            for (index, url) in urls.enumerated() {
+                importBooksProgress = "Importing \(index + 1) / \(urls.count)..."
+                do {
+                    try await processImport(sourceURL: url)
+                } catch {
+                    if urls.count == 1 {
+                        showError(message: error.localizedDescription)
+                        return
                     }
-                    let next = index + 1
-                    if next < urls.count {
-                        importBooksProgress = "Importing \(next + 1) / \(urls.count)..."
-                        await Task.yield()
+                    if case BookshelfActionError.alreadyInLibrary = error {
+                        skipped.append(url.lastPathComponent)
+                    } else {
+                        failed.append(url.lastPathComponent)
                     }
                 }
-                loadBooks()
-                
-                var problems: [String] = []
-                if !failed.isEmpty { problems.append("Failed to import:\n\(failed.joined(separator: "\n"))") }
-                if !skipped.isEmpty { problems.append("Already in your library:\n\(skipped.joined(separator: "\n"))") }
-                if !problems.isEmpty { showError(message: problems.joined(separator: "\n\n")) }
             }
-        } catch {
-            showError(message: error.localizedDescription)
+            loadBooks()
+
+            var problems: [String] = []
+            if !failed.isEmpty { problems.append("Failed to import:\n\(failed.joined(separator: "\n"))") }
+            if !skipped.isEmpty { problems.append("Already in your library:\n\(skipped.joined(separator: "\n"))") }
+            if !problems.isEmpty { showError(message: problems.joined(separator: "\n\n")) }
         }
     }
-    
+
     func importMangaBundles(result: Result<[URL], Error>) {
         do {
             let urls = try result.get()
@@ -568,7 +563,7 @@ class BookshelfViewModel {
             }
             do {
                 let (tempURL, _) = try await URLSession.shared.download(from: url)
-                try processImport(sourceURL: tempURL)
+                try await processImport(sourceURL: tempURL)
                 loadBooks()
             } catch let error as BookshelfActionError {
                 showError(message: error.localizedDescription)
@@ -643,27 +638,19 @@ class BookshelfViewModel {
         return BookStorage.loadSasayakiMatch(root: root)
     }
     
-    private func importBook(from url: URL) throws {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessing {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        try processImport(sourceURL: url)
-    }
-    
-    private func processImport(sourceURL: URL) throws {
-        guard let book = try importEPUB(from: sourceURL, into: BookStorage.getBooksDirectory()) else {
+    private func processImport(sourceURL: URL) async throws {
+        guard let book = try await importEPUB(from: sourceURL, into: BookStorage.getBooksDirectory()) else {
             throw BookshelfActionError.alreadyInLibrary
         }
         HttpSyncManager.shared.onBookImported(book: book)
     }
 
-    /// Publish a complete EPUB in one move. Neither the title nor its sanitized form
-    /// gives permission to remove an existing book, shelf file, or unfinished download.
-    /// Returns nil when the library already has an EPUB with this title.
-    func importEPUB(from source: URL, into books: URL) throws -> BookMetadata? {
+    /// Keep the EPUBKit document and the slow file work on the worker. A private
+    /// staging directory survives until publication or a failed/cancelled import.
+    @concurrent nonisolated func importEPUB(from source: URL, into books: URL) async throws -> BookMetadata? {
+        try Task.checkCancellation()
+        let accessing = source.startAccessingSecurityScopedResource()
+        defer { if accessing { source.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
         let staging = files.temporaryDirectory.appendingPathComponent("EPUB-\(UUID())", isDirectory: true)
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -677,6 +664,30 @@ class BookshelfViewModel {
         guard let title = document.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BookshelfActionError.missingTitle
         }
+        let root = document.directory
+        var coverName: String?
+        if let coverPath = Self.findCoverInManifest(document: document),
+           let source = document.resourceURL(for: coverPath) {
+            var target = root.appendingPathComponent(source.lastPathComponent)
+            if target.standardizedFileURL.resolvingSymlinksInPath() != source {
+                // Keep an unrelated root resource with the same basename.
+                if files.fileExists(atPath: target.path) {
+                    target = root.appendingPathComponent("cover-\(UUID()).\(source.pathExtension)")
+                }
+                try files.copyItem(at: source, to: target)
+            }
+            coverName = target.lastPathComponent
+        }
+        let info = BookProcessor.process(document: document)
+        return try await publishEPUB(root: root, title: title, coverName: coverName, info: info, into: books)
+    }
+
+    /// Sync or another import can finish during extraction. Resolve collisions
+    /// and move the staged book in one uninterrupted main-actor turn.
+    private func publishEPUB(root: URL, title: String, coverName: String?, info: BookInfo,
+                             into books: URL) throws -> BookMetadata? {
+        try Task.checkCancellation()
+        let files = FileManager.default
         // Sync installs a book under its sync ID rather than its title, so look at every book.
         // A folder is also taken while its sync ID belongs to another book: two books sharing
         // one would share a reading position, and deleting either would delete both.
@@ -693,20 +704,7 @@ class BookshelfViewModel {
             bookFolder = books.appendingPathComponent("\(safeTitle)-\(suffix)", isDirectory: true)
         }
 
-        let root = document.directory
-        var coverURL: String?
-        if let coverPath = Self.findCoverInManifest(document: document),
-           let source = document.resourceURL(for: coverPath) {
-            var target = root.appendingPathComponent(source.lastPathComponent)
-            if target.standardizedFileURL.resolvingSymlinksInPath() != source {
-                // Keep an unrelated root resource with the same basename.
-                if files.fileExists(atPath: target.path) {
-                    target = root.appendingPathComponent("cover-\(UUID()).\(source.pathExtension)")
-                }
-                try files.copyItem(at: source, to: target)
-            }
-            coverURL = "Books/\(bookFolder.lastPathComponent)/\(target.lastPathComponent)"
-        }
+        let coverURL = coverName.map { "Books/\(bookFolder.lastPathComponent)/\($0)" }
         let metadata = BookMetadata(
             title: title,
             cover: coverURL,
@@ -714,10 +712,10 @@ class BookshelfViewModel {
             lastAccess: Date(),
             contentType: .epub,
             importedAt: rfc3339Now(),
-            syncId: deriveSyncId(document.title, folderName: bookFolder.lastPathComponent)
+            syncId: deriveSyncId(title, folderName: bookFolder.lastPathComponent)
         )
         try BookStorage.save(metadata, inside: root, as: FileNames.metadata)
-        try BookStorage.save(BookProcessor.process(document: document), inside: root, as: FileNames.bookinfo)
+        try BookStorage.save(info, inside: root, as: FileNames.bookinfo)
         try files.createDirectory(at: books, withIntermediateDirectories: true)
         try files.moveItem(at: root, to: bookFolder)
         BookStorage.invalidateBookTranslations(at: bookFolder)

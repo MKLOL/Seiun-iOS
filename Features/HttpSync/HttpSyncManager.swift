@@ -857,7 +857,7 @@ final class HttpSyncManager {
         }
     }
 
-    /// Call before removing a book the user deleted. Stages the tombstone for the connected
+    /// Call immediately after local deletion succeeds. Stages the tombstone for the connected
     /// account, then pushes it immediately (the staged record is the retry path for the next
     /// sync). Books deleted while no account is connected only leave this device: whichever
     /// account connects next must not lose its copy.

@@ -477,6 +477,27 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(shelf.books.map(\.folder), ["three"])
     }
 
+    @MainActor func testStaleShelfDeletionKeepsReplacementAndQueuesNoTombstone() throws {
+        let env = try prepare(), account = connect("stale-shelf")
+        let root = env.books.appendingPathComponent("shared")
+        let old = try makeBook("shared", root: root)
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        // Keep the same date and size, as a restored folder may do.
+        let metadata = root.appendingPathComponent(FileNames.metadata)
+        let files = FileManager.default
+        let attributes = try files.attributesOfItem(atPath: metadata.path)
+        let modified = try XCTUnwrap(attributes[.modificationDate] as? Date)
+        let replacement = try makeBook("shared", root: root)
+        try files.setAttributes([.modificationDate: modified], ofItemAtPath: metadata.path)
+        XCTAssertNotEqual(replacement.id, old.id)
+        shelf.deleteBook(old)
+        XCTAssertTrue(shelf.shouldShowError)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.id, replacement.id)
+        XCTAssertEqual(shelf.books.map(\.id), [replacement.id])
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
+    }
+
     func testAnImportDateFromAWrongClockUndoesNoDeletion() {
         let now = Date(), stamp = { rfc3339(from: now.addingTimeInterval($0)) }
         let dates = ImportDates(now: now, serverDates: [nil, stamp(-60)])
@@ -980,14 +1001,15 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         let probe = env.scratch.appendingPathComponent("probe")
         try FileManager.default.createDirectory(at: probe, withIntermediateDirectories: true)
         let model = BookshelfViewModel()
-        let imported = try XCTUnwrap(try model.importEPUB(from: archive, into: probe))
+        let probeImport = try await model.importEPUB(from: archive, into: probe)
+        let imported = try XCTUnwrap(probeImport)
         let id = try XCTUnwrap(syncId(for: imported))
         let keys = HttpSyncPayloadKeys.forFormat(.epub, syncId: id)
         _ = try await HttpSyncPayloadCodec().uploadIfChanged(transport: transport, syncId: id, bookRoot: source, originalName: "Novel", format: .epub)
 
         // The user imports the file while sync downloads the archive.
         await transport.beforeDownload(keys.zip) {
-            let local = try model.importEPUB(from: archive, into: env.books)
+            let local = try await model.importEPUB(from: archive, into: env.books)
             XCTAssertEqual(local.flatMap { syncId(for: $0) }, id, "both copies are the same book to sync")
         }
         let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
