@@ -241,14 +241,15 @@ class BookshelfViewModel {
         }
     }
     
-    func moveBooks(_ books: Set<BookMetadata>, to name: String?) {
-        for book in books {
+    func moveBooks(_ ids: Set<UUID>, to name: String?) {
+        for book in books where ids.contains(book.id) {
             moveBook(book.id, to: name)
         }
     }
     
-    func deleteBooks(_ books: Set<BookMetadata>) {
-        for book in books {
+    /// Deletes each book as it is now. Sync may have changed it since it was chosen.
+    func deleteBooks(_ ids: Set<UUID>) {
+        for book in books where ids.contains(book.id) {
             deleteBook(book)
         }
     }

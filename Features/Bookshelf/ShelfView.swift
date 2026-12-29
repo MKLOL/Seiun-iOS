@@ -16,7 +16,7 @@ struct ShelfView: View {
     var section: ShelfSection
     var showTitle: Bool = true
     var isSelecting: Bool = false
-    @Binding var selectedBooks: Set<BookMetadata>
+    @Binding var selectedBooks: Set<UUID>
     let onOpen: (BookMetadata) -> Void
     var onMatch: (BookMetadata) -> Void
     private let columns = [
@@ -31,7 +31,7 @@ struct ShelfView: View {
         section: ShelfSection,
         showTitle: Bool = true,
         isSelecting: Bool = false,
-        selectedBooks: Binding<Set<BookMetadata>>,
+        selectedBooks: Binding<Set<UUID>>,
         onOpen: @escaping (BookMetadata) -> Void,
         onMatch: @escaping (BookMetadata) -> Void
     ) {

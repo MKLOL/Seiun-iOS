@@ -31,7 +31,8 @@ struct BookshelfView: View {
     @State private var navigationPath = NavigationPath()
     @State private var dictionaryRoute = DictionaryRoute()
     @State private var isSelecting = false
-    @State private var selectedBooks = Set<BookMetadata>()
+    @State private var selectedBooks = Set<UUID>()
+    @State private var importingAnkiBackup: URL?
     @State private var showBulkDeleteConfirmation = false
     @State private var sasayakiBook: BookMetadata?
     @Binding var pendingImportURLs: [URL]
@@ -150,7 +151,7 @@ struct BookshelfView: View {
                         SasayakiMatchView(book: book, viewModel: viewModel)
                     }
                     .alert(
-                        "Delete \(selectedBooks.count) book(s)?",
+                        "Delete \(selectionCount) book(s)?",
                         isPresented: $showBulkDeleteConfirmation
                     ) {
                         Button("Delete", role: .destructive) {
@@ -339,12 +340,16 @@ struct BookshelfView: View {
             }
         }
         .task(id: readyImportURL) {
-            guard let url = readyImportURL, !Task.isCancelled else { return }
+            // Opening a book or an alert restarts this task. An Anki backup is still being read by the
+            // earlier one, which also removes the file when it is done.
+            guard let url = readyImportURL, !Task.isCancelled, importingAnkiBackup != url else { return }
             selectedTab = 0
             setInitialTab = true
             navigationPath = NavigationPath()
             switch url.pathExtension.lowercased() {
             case "colpkg", "apkg":
+                importingAnkiBackup = url
+                defer { importingAnkiBackup = nil }
                 do {
                     try await AnkiManager.shared.importAnkiBackupAsync(from: url)
                 } catch {
@@ -482,7 +487,7 @@ struct BookshelfView: View {
                     Image(systemName: "folder")
                 }
                 .accessibilityLabel("Move to shelf")
-                .disabled(selectedBooks.isEmpty)
+                .disabled(selectionCount == 0)
             }
             
             ToolbarItem(placement: .topBarTrailing) {
@@ -492,7 +497,7 @@ struct BookshelfView: View {
                     Image(systemName: "trash")
                 }
                 .accessibilityLabel("Delete selected books")
-                .disabled(selectedBooks.isEmpty)
+                .disabled(selectionCount == 0)
             }
         } else {
             ToolbarItem(placement: .topBarTrailing) {
@@ -542,6 +547,9 @@ struct BookshelfView: View {
         }
     }
     
+    /// Without the chosen books that a sync has removed since.
+    private var selectionCount: Int { viewModel.books.count { selectedBooks.contains($0.id) } }
+
     private func clearSelection() {
         withAnimation(.default.speed(2)) {
             isSelecting = false

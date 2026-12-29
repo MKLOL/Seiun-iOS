@@ -18,10 +18,11 @@ struct BookCell: View {
     var onSelect: () -> Void
     var onMatch: () -> Void
     var isSelecting: Bool = false
-    @Binding var selectedBooks: Set<BookMetadata>
+    /// By ID: a sync can replace the book itself while books are being chosen.
+    @Binding var selectedBooks: Set<UUID>
     
     private var isSelected: Bool {
-        selectedBooks.contains(book)
+        selectedBooks.contains(book.id)
     }
     
     var body: some View {
@@ -29,9 +30,9 @@ struct BookCell: View {
             if isSelecting {
                 withAnimation(.default.speed(2)) {
                     if isSelected {
-                        selectedBooks.remove(book)
+                        selectedBooks.remove(book.id)
                     } else {
-                        selectedBooks.insert(book)
+                        selectedBooks.insert(book.id)
                     }
                 }
             } else {

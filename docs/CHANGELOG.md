@@ -120,6 +120,7 @@
 - A book you bring back by restoring a backup stays: sync no longer deletes it again, and your other devices get it back too.
 - Dictionaries are no longer deleted when iOS starts the app before the device is first unlocked after a restart.
 - Moving a book to a shelf, or creating, reordering or deleting a shelf during a sync, no longer undoes shelf changes that had just arrived from another device.
+- Deleting several books deletes exactly the ones you ticked, also when a sync changes them in the meantime.
 - Books over 900 MB continue an interrupted download where it stopped instead of starting over, and hashing a large book no longer uses as much memory as the book's size.
 - Replacing a synced book checks for free space before downloading it. A replacement the server cannot take is refused once instead of being packed again on every sync.
 - Importing a word-audio database keeps the old one until the new one is fully copied, shows progress, and reports a failure.
