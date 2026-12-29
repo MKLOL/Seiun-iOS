@@ -71,7 +71,8 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
                   let audio = keys[Self.audioKey(id, meta.fileExtension)], (audio.size ?? 0) > 0 else { continue }
             // A server that reports no hash still has the transcript; it just cannot be compared.
             entries.append(RecordingBackupEntry(meta: meta, audioBytes: Int64(audio.size ?? 0),
-                                                transcriptHash: keys[Self.transcriptKey(id)].map { $0.etag ?? "unknown" }))
+                                                transcriptHash: keys[Self.transcriptKey(id)].map { $0.etag ?? "unknown" },
+                                                revision: audio.etag))
         }
         metaCache.prune(scopePrefix: cacheScope + "/", keeping: activeCacheKeys)
         return entries.sorted { $0.meta.addedAt > $1.meta.addedAt }
@@ -193,14 +194,55 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
         return fetched.body
     }
 
-    func delete(_ id: String) async throws {
-        guard PodcastRules.validID(id) else { return }
+    func delete(_ entry: RecordingBackupEntry) async throws {
+        let id = entry.id
+        guard entry.meta.isUsable else { throw RecordingBackupError.invalid }
         let transport = makeTransport { _ in }
-        var keys: [String] = []
-        try await transport.listAll(prefix: Self.prefix + id + "/", since: nil) { keys.append($0.key) }
-        let description = Self.metaKey(id)
-        for key in [description] + keys.filter({ $0 != description }) { try await transport.delete(key: key) }
-        metaCache.remove(cacheScope + "/" + description)
+        let description = Self.metaKey(id), text = Self.transcriptKey(id)
+        let audio = Self.audioKey(id, entry.meta.fileExtension)
+        func snapshot() async throws -> [String: HttpSyncKvKeyMeta] {
+            var files: [String: HttpSyncKvKeyMeta] = [:]
+            try await transport.listAll(prefix: Self.prefix + id + "/", since: nil) { files[$0.key] = $0 }
+            return files
+        }
+        let files = try await snapshot()
+        if files.isEmpty { return }
+        guard let descriptionTag = files[description]?.etag, let audioTag = files[audio]?.etag,
+              let audioSize = files[audio]?.size,
+              let published = try await transport.getBounded(key: description, maxBytes: Self.maximumMetaBytes),
+              RecordingBackupCoding.hash(published.body) == descriptionTag,
+              let meta = RecordingBackupCoding.decode(published.body) else { throw RecordingBackupError.changed }
+        let textTag = files[text]?.etag
+        guard files[text] == nil || textTag != nil else { throw RecordingBackupError.changed }
+        try entry.checkReviewedCopy(RecordingBackupEntry(meta: meta, audioBytes: Int64(audioSize),
+                                                        transcriptHash: textTag, revision: audioTag))
+        let originalText = try await transcript(entry, transport)
+        try Task.checkCancellation()
+        // Unpublish first. Never sweep the prefix: another device may have
+        // added a file the user didn't see. Each DELETE also checks its ETag.
+        var unpublished = false
+        do {
+            try await transport.delete(key: description, ifMatch: descriptionTag)
+            unpublished = true
+            metaCache.remove(cacheScope + "/" + description)
+            let remaining = try await snapshot()
+            guard remaining[description] == nil, remaining[text] == files[text],
+                  remaining[audio]?.etag == audioTag else { throw RecordingBackupError.changed }
+            if let textTag { try await transport.delete(key: text, ifMatch: textTag) }
+            try await transport.delete(key: audio, ifMatch: audioTag)
+        } catch {
+            // If the audio is still present, let the user see and retry a
+            // partial deletion. Never overwrite a concurrent publication.
+            if unpublished, let remaining = try? await snapshot(),
+               remaining[description] == nil, remaining[audio] != nil {
+                if let originalText, remaining[text] == nil {
+                    _ = try? await transport.put(key: text, contentType: Self.json, body: originalText, condition: .absent)
+                }
+                _ = try? await transport.put(key: description, contentType: Self.json, body: published.body, condition: .absent)
+            }
+            if (error as? HttpSyncError)?.statusCode == 412 { throw RecordingBackupError.changed }
+            throw error
+        }
     }
 
     /// Caches decoded `meta.json` records by ETag so revisiting the Podcasts tab skips repeated GETs.

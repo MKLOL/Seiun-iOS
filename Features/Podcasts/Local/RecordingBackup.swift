@@ -23,7 +23,23 @@ nonisolated struct RecordingBackupEntry: Equatable, Identifiable, Sendable {
     var audioBytes: Int64
     /// `sha256:<hex>` of the transcript file; nil when the backup has no transcript.
     var transcriptHash: String?
+    /// The audio ETag on Book Sync or the change tag of the whole record on iCloud.
+    /// Immediately after an upload we may have only the fields we just sent.
+    var revision: String? = nil
     var id: String { meta.id }
+
+    func checkReviewedCopy(_ current: RecordingBackupEntry?) throws {
+        guard let current, current.id == id, current.meta.version == meta.version,
+              current.meta.title == meta.title, current.meta.fileExtension == meta.fileExtension,
+              current.meta.durationSeconds == meta.durationSeconds,
+              // Book Sync serializes addedAt to whole seconds. The locally
+              // synthesized entry after upload retains the original fraction.
+              abs(current.meta.addedAt.timeIntervalSince(meta.addedAt)) < 1,
+              current.audioBytes == audioBytes, current.transcriptHash == transcriptHash,
+              revision == nil || revision == current.revision else {
+            throw RecordingBackupError.changed
+        }
+    }
 }
 
 nonisolated struct RecordingBackupUpload: Sendable {
@@ -69,7 +85,7 @@ nonisolated protocol RecordingBackupStore: Sendable {
                   progress: @escaping @Sendable (Double) -> Void) async throws -> Data?
     /// The backup's transcript alone, for a device that already has the audio.
     func transcript(_ entry: RecordingBackupEntry) async throws -> Data?
-    func delete(_ id: String) async throws
+    func delete(_ entry: RecordingBackupEntry) async throws
 }
 
 nonisolated enum RecordingBackupCoding {

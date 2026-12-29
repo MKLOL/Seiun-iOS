@@ -60,10 +60,14 @@ nonisolated struct LocalTranscriptImport: Sendable {
     let encoded: Data
 
     @concurrent static func read(_ url: URL, for episode: LocalPodcastEpisode, audio: URL?) async throws -> Self {
-        // Recovered recordings may have no duration in their index yet.
-        var duration = episode.durationSeconds
-        if duration <= 0, let audio {
-            duration = try await AVURLAsset(url: audio).load(.duration).seconds
+        // Older indexes can contain a positive estimate for variable-bit-rate
+        // recordings. Validate the final cue against the same clock as playback.
+        let duration: Double
+        if let audio {
+            let asset = AVURLAsset(url: audio, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            duration = try await asset.load(.duration).seconds
+        } else {
+            duration = episode.durationSeconds
         }
         guard duration.isFinite, duration > 0 else { throw LocalPodcastError.notAudio }
         let scoped = url.startAccessingSecurityScopedResource()

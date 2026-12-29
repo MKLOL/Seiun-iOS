@@ -189,9 +189,9 @@ import Observation
     func removeBackup(_ id: String) {
         let current = source()
         adopt(current)
-        guard activity[id] == nil, remote[id] != nil else { return }
+        guard activity[id] == nil, let entry = remote[id] else { return }
         run(id, .removing, current) { [self] token in
-            try await current.store.delete(id)
+            try await current.store.delete(entry)
             guard source().scope == current.scope, tasks[id]?.token == token else { return }
             listingGeneration &+= 1
             remote[id] = nil

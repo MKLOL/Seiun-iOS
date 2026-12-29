@@ -66,7 +66,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         }
     }
 
-    private static func entry(_ record: CKRecord) -> RecordingBackupEntry? {
+    static func entry(_ record: CKRecord) -> RecordingBackupEntry? {
         guard record.recordType == type, let title = record["title"] as? String, let addedAt = record["addedAt"] as? Date,
               let duration = record["durationSeconds"] as? Double, let fileExtension = record["fileExtension"] as? String else { return nil }
         let meta = RecordingBackupMeta(id: record.recordID.recordName, title: title, addedAt: addedAt,
@@ -74,7 +74,7 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         guard meta.isUsable else { return nil }
         let hash = record["transcriptHash"] as? String
         return RecordingBackupEntry(meta: meta, audioBytes: (record["audioBytes"] as? Int64) ?? 0,
-                                    transcriptHash: hash?.isEmpty == false ? hash : nil)
+                                    transcriptHash: hash?.isEmpty == false ? hash : nil, revision: record.recordChangeTag)
     }
 
     func list() async throws -> [RecordingBackupEntry] {
@@ -260,10 +260,20 @@ nonisolated struct ICloudRecordingBackup: RecordingBackupStore {
         } catch { throw Self.translated(error) }
     }
 
-    func delete(_ id: String) async throws {
-        guard PodcastRules.validID(id) else { return }
+    func delete(_ entry: RecordingBackupEntry) async throws {
+        guard PodcastRules.validID(entry.id) else { throw RecordingBackupError.invalid }
         try await requireAccount()
-        do { _ = try await database.deleteRecord(withID: CKRecord.ID(recordName: id, zoneID: Self.zoneID)) }
+        let id = CKRecord.ID(recordName: entry.id, zoneID: Self.zoneID)
+        do {
+            // Validate the reviewed version immediately before deletion without
+            // downloading the reader's audio or transcript assets.
+            guard let result = try await database.records(for: [id], desiredKeys: Self.listedKeys)[id] else {
+                throw RecordingBackupError.unavailable
+            }
+            try entry.checkReviewedCopy(Self.entry(try result.get()))
+            try Task.checkCancellation()
+            _ = try await database.deleteRecord(withID: id)
+        }
         catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound { return }
         catch { throw Self.translated(error) }
     }

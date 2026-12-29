@@ -441,7 +441,7 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         let alone = try await store.transcript(entry)
         XCTAssertEqual(alone, transcript)
 
-        try await store.delete(id)
+        try await store.delete(entry)
         let afterwards = try await store.list().contains { $0.id == id }
         XCTAssertFalse(afterwards)
     }

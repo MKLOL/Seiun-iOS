@@ -125,7 +125,7 @@ nonisolated final class DeviceAcceptanceTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: XCTUnwrap(tablet.audioURL(recording.id))), try Data(contentsOf: sample))
             XCTAssertEqual(tablet.transcript(recording.id)?.lines.map(\.text), ["朝の散歩"])
         } catch {
-            try? await store.delete(recording.id)
+            if let entry = sending.remote[recording.id] { try? await store.delete(entry) }
             throw error
         }
         sending.removeBackup(recording.id)

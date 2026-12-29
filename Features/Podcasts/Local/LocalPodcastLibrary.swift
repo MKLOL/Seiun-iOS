@@ -213,7 +213,7 @@ nonisolated enum LocalPodcastError: LocalizedError {
         } catch let error as CocoaError where [.fileReadNoPermission, .fileReadNoSuchFile, .fileReadUnknown].contains(error.code) {
             throw LocalPodcastError.unreadable
         } catch { throw LocalPodcastError.storage }
-        let asset = AVURLAsset(url: destination)
+        let asset = AVURLAsset(url: destination, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let playable = try? await asset.load(.isPlayable), playable,
               let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0 else {
             throw LocalPodcastError.notAudio
