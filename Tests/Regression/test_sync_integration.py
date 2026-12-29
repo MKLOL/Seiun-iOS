@@ -165,6 +165,12 @@ class IosSyncIntegration(unittest.TestCase):
                 env["TEST_RUNNER_HOSHI_SPEECH_FIXTURE"] = os.environ["HOSHI_SPEECH_FIXTURE"]
             else:
                 command.append(f"-skip-testing:{TEST_BUNDLE}/PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines")
+            # The waveform comparison needs the external movies and manifest
+            # staged by tools/test_video_audio_timing.py. Keep the ordinary
+            # playback and sentence export checks in every offline run.
+            timing_results = env.get("TEST_RUNNER_SEIUN_AUDIO_RESULTS")
+            if not timing_results:
+                command.append(f"-skip-testing:{TEST_BUNDLE}/LocalVideoInteractionTests/testMeasureSentenceTiming")
             started = time.time()
             # A second simulator may be running the same gate in its own build directory.
             log = Path(os.environ.get("HOSHI_TEST_LOG_DIRECTORY", ROOT / "build")) / "ios-sync-integration.log"
@@ -249,6 +255,12 @@ class IosSyncIntegration(unittest.TestCase):
                     "testTranscriptChainRejectsInvalidTextBeforeAudioAndPublishesBothDownloads",
                 ],
                 "PodcastTranscriptPlaybackTests": [
+                    "testLocalPodcastImportPairsByNameAndBookSyncExportID",
+                    "testLocalPodcastImportNeverGuessesBetweenDuplicates",
+                    "testLocalPodcastFilesRoundTripAndReplaceWithoutLosingPosition",
+                    "testAttachTranscriptToRecoveredAudioWithoutDuration",
+                    "testLocalPodcastRejectsInvalidOrOversizedTranscripts",
+                    "testDelayedRecordingRestoreKeepsNewerEditsAndCanBeRetried",
                     "testPausedFractionalTimestampKeepsItsHighlightThroughRapidSeeksAndReopening",
                     "testPaused48kHzSampleBoundaryKeepsExactCueUntilPlaybackResumes",
                     "testPausedScrubToEndRestartsRecordingOnFirstPlayPress",
@@ -271,6 +283,7 @@ class IosSyncIntegration(unittest.TestCase):
                     "testSentenceModeExportsOnlyTheTappedChaptersAudiobookCue",
                 ],
                 "ReaderLifetimeTests": [
+                    "testMangaSpreadUsageFollowsTheTouchedPageInsteadOfTheBookmark",
                     "testEPUBIllustrationPreviewBoundsPixelsOrientsAndPreservesOriginal",
                     "testEPUBBookInfoChecksRestoredRangesAndKeepsReadableFallback",
                     "testStaleEPUBBookmarkRecoversOnOpenAndNeverReplacesAReadableChapter",
@@ -288,6 +301,11 @@ class IosSyncIntegration(unittest.TestCase):
                     "testDictionaryRefreshesAnkiAndAudioForTheVisibleResult",
                 ],
                 "AnkiAudioTests": [
+                    "testAPopupCannotBeClosedWhileThatWouldLoseItsCard",
+                    "testLegacyDesktopCatalogCannotActivateAnkiMobileEvenAfterRestart",
+                    "testLateDesktopCatalogCannotReplaceMobileAfterSwitch",
+                    "testMobileAndDesktopTemplatesSurviveRefreshRestartAndOfflineSwitch",
+                    "testCoverInMixedAndDedicatedFieldsDoesNotLeaveTemporaryLinks",
                     "testAnkiBackupStreamsMultipleBlocksAndRejectsOverlappingAndTruncatedImports",
                     "testCustomFirstFieldDoesNotDisableADifferentCardOrAllowRealDuplicates",
                     "testConnectCachesOnlyTheFirstFieldSentBeforeMappingsChanged",
@@ -335,6 +353,8 @@ class IosSyncIntegration(unittest.TestCase):
                     "testBuiltInReaderFamiliesKeepTheirJapaneseFacesAndSentenceSize",
                 ],
             }
+            if timing_results:
+                required["LocalVideoInteractionTests"].append("testMeasureSentenceTiming")
             for suite, methods in required.items():
                 for method in methods:
                     self.assertTrue((suite, method) in executed,

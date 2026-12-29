@@ -346,6 +346,10 @@ with AVAudioFile. The scorer compares those samples with an independent decode
 of the selected track at the beginning, middle and end of each clip. It requires
 at most 10 ms of shift, 30 ms of duration error and correlation of at least 0.85.
 Use a new temporary directory for each run. Keep all video and audio outside Git.
+To include the comparison in the full simulator suite, export
+`TEST_RUNNER_SEIUN_AUDIO_RESULTS="$out/results"` after preparing the fixtures.
+Run the scorer afterward. Without that variable the offline suite runs the
+playback and sentence export tests without the external waveform comparison.
 
 ### Measuring Japanese speech on an iPhone
 
@@ -398,8 +402,10 @@ ranges. Measure text accuracy and sync separately against the reference captions
 - `tools/test_ios_parity.py` runs these with the rest of the UI gate.
 
 For a realistic test of the recent list, keyboard controls and frame capture, set
-`TEST_RUNNER_SEIUN_REPORT_MOVIE` to a seekable clip at least 16 seconds long. The
-history fixture supplies its own Japanese lines and translations. It checks that seeking
+`TEST_RUNNER_SEIUN_REPORT_MOVIE` to a seekable clip at least 16 seconds long with
+moving video and an audio track. The pause and Anki return tests check for fresh frames
+and decoded audio buffers even when muted. A silent video with no audio stream will
+fail both checks. The fixture supplies its own Japanese lines and translations. It checks that seeking
 to 8 seconds and browsing backward leaves the player paused there until the selected
 3-second cue is explicitly replayed. The keyboard test sends the hardware Enter event.
 The hosted key command test dispatches Return and keypad Enter separately.
