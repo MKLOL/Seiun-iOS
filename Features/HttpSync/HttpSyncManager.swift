@@ -996,21 +996,22 @@ final class HttpSyncManager {
                    remoteBlob.acknowledgeIfNewer(thanDeletion: deletedAt, key: key, serverDate: serverDate) {
                     return true
                 }
-                if upload.deletedAt == nil, let deletedAt = remoteBlob.deletedAt,
-                   !ImportDates(serverDates: [serverDate]).importedSince(upload.importedAt, deletedAt: deletedAt) {
-                    // Moving a book between shelves is never a re-import.
+                let dates = ImportDates(serverDates: [serverDate])
+                let newerImport = upload.deletedAt == nil && upload.shelfUpdatedAt == nil
+                    && dates.importedSince(upload.importedAt, deletedAt: remoteBlob.importedAt ?? "1970-01-01T00:00:00Z")
+                if upload.deletedAt == nil, let deletedAt = remoteBlob.deletedAt {
+                    // Only a newer import revives a book. Its shelf may have no timestamp
+                    // at all, so merge the placement separately below.
+                    guard dates.importedSince(upload.importedAt, deletedAt: deletedAt) else {
+                        HttpSyncRevisionStore.noteRemote(key, rev: remoteBlob.rev, appliedLocally: false)
+                        return true
+                    }
+                } else if !newerImport, case .remoteWins = compareRevisioned(
+                    localRev: upload.localRev, remoteRev: remoteBlob.rev,
+                    localStamp: upload.shelfUpdatedAt ?? upload.deletedAt, remoteStamp: remoteBlob.shelfUpdatedAt ?? remoteBlob.deletedAt
+                ) {
                     HttpSyncRevisionStore.noteRemote(key, rev: remoteBlob.rev, appliedLocally: false)
                     return true
-                }
-                switch compareRevisioned(localRev: upload.localRev, remoteRev: remoteBlob.rev,
-                                         localStamp: upload.shelfUpdatedAt ?? upload.deletedAt,
-                                         remoteStamp: remoteBlob.shelfUpdatedAt ?? remoteBlob.deletedAt) {
-                case .remoteWins:
-                    // Newer remote edit: do not clobber. The next manual sync applies it.
-                    HttpSyncRevisionStore.noteRemote(key, rev: remoteBlob.rev, appliedLocally: false)
-                    return true
-                case .localWins, .tie:
-                    break
                 }
             }
             // Merge: keep the fresher shelf placement, advance importedAt, honour tombstones.
@@ -1027,7 +1028,10 @@ final class HttpSyncManager {
                 contentType: upload.contentType,
                 shelfName: shelfName,
                 shelfUpdatedAt: shelfUpdatedAt,
-                importedAt: maxRfc(remoteBlob?.importedAt, upload.importedAt),
+                // The discarded edition may carry a future device timestamp. A
+                // revival must retain the actual date that won against deletion.
+                importedAt: remoteBlob?.deletedAt != nil && upload.deletedAt == nil
+                    ? upload.importedAt : maxRfc(remoteBlob?.importedAt, upload.importedAt),
                 deletedAt: upload.deletedAt,
                 rev: max(upload.localRev, remoteBlob?.rev ?? 0)
             )

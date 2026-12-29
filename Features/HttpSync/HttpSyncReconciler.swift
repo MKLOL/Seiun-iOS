@@ -632,6 +632,18 @@ struct HttpSyncReconciler {
             deletedSyncIds.insert(id)
         }
 
+        // A local deletion can be waiting to upload even after the last metadata GET.
+        // Check the live journal in the same main-actor turn that moves the staged files.
+        func installDownloadedManga(_ staged: BookCopy, importedAt: String) throws -> Bool {
+            let id = staged.key
+            guard pendingDeletions()[id] == nil else {
+                try discardCloudCopy(id, staged: staged)
+                return false
+            }
+            copies[id] = try installStagedCloudBook(staged, importedAt: importedAt)
+            return true
+        }
+
         // Pass 3: import remote-only books by their payload manifests, BEFORE bookmarks/chats.
         // A stale server can contain both key pairs for one syncId. Metadata is authoritative when
         // present; without it, ambiguity is rejected instead of silently preferring mokuro because
@@ -912,7 +924,7 @@ struct HttpSyncReconciler {
             do {
                 guard let origin = try await downloadOrigin(id) else { try discardCloudCopy(id); continue }
                 if stagedCloudIds.contains(id) {
-                    copies[id] = try installStagedCloudBook(copy, importedAt: origin)
+                    guard try installDownloadedManga(copy, importedAt: origin) else { continue }
                     result.localLibraryChanged = true
                 }
                 cloudBooks.markAwaitingBookmarkMap(syncId: id)
@@ -1005,7 +1017,7 @@ struct HttpSyncReconciler {
             guard cloudBooks.requestedSyncIds.contains(id) else { continue }
             do {
                 guard let origin = try await downloadOrigin(id) else { try discardCloudCopy(id, staged: staged); continue }
-                copies[id] = try installStagedCloudBook(staged, importedAt: origin)
+                guard try installDownloadedManga(staged, importedAt: origin) else { continue }
                 result.localLibraryChanged = true
                 cloudBooks.markAwaitingBookmarkMap(syncId: id)
             } catch {
@@ -1485,8 +1497,9 @@ struct HttpSyncReconciler {
             }
             let copy = BookCopy(root: installed, key: syncId, id: metadata.id)
             guard stagingRoot == nil else { return copy }
-            // The same book may have been imported here since this pass listed the library.
-            if try isInstalled(syncId) {
+            // A local import may have finished and been deleted again during the download.
+            // Publishing a copy now would make the outbound pass prune the pending deletion.
+            if try pendingDeletions()[syncId] != nil || isInstalled(syncId) {
                 try? FileManager.default.removeItem(at: root)
                 return nil
             }
