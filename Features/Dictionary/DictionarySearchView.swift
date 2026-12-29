@@ -183,7 +183,10 @@ struct DictionarySearchView: View {
     }
 
     private var currentSearch: Search? {
-        guard !submittedQuery.isEmpty else { return nil }
+        // While the page is still gathering an Anki card's audio, replacing it
+        // would discard the draft. Returning nil suspends the lookup task. When
+        // the hold ends SwiftUI runs the latest submission, including a clear.
+        guard !CardInProgress.shared.holdsLookup, !submittedQuery.isEmpty || displayedSearch != nil else { return nil }
         return Search(word: submittedQuery, submission: submission, revision: DictionaryManager.shared.lookupRevision,
                       maxResults: userConfig.maxResults, scanLength: userConfig.scanLength)
     }
@@ -192,14 +195,16 @@ struct DictionarySearchView: View {
         closePopups()
         submittedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         submission &+= 1
-        if submittedQuery.isEmpty {
-            displayedSearch = nil
-            showNothing()
-        }
     }
 
     private func runLookup(_ search: Search?) async {
-        guard let search, displayedSearch != search, search == currentSearch else { return }
+        guard !Task.isCancelled, let search, displayedSearch != search, search == currentSearch else { return }
+        if search.word.isEmpty {
+            closePopups()
+            displayedSearch = nil
+            showNothing()
+            return
+        }
         let refreshing = displayedSearch?.submission == search.submission
         let snapshot = await LookupEngine.shared.lookupAsync(search.word, maxResults: search.maxResults, scanLength: search.scanLength)
         guard !Task.isCancelled, search == currentSearch else { return }
@@ -244,6 +249,8 @@ struct DictionarySearchView: View {
     }
 
     private func closePopups() {
+        // The draft may also belong to a nested definition while the keyboard changes size.
+        guard !CardInProgress.shared.holdsLookup else { return }
         lookupGeneration += 1
         popups.removeAll()
     }
@@ -281,7 +288,7 @@ struct DictionarySearchView: View {
     }
 
     private func refreshResultIfNeeded(_ settings: ResultSettings) {
-        guard !lookupEntries.isEmpty, settings != renderedSettings, !CardInProgress.shared.holdsLookup else { return }
+        guard !lookupEntries.isEmpty, settings != renderedSettings, displayedSearch == currentSearch else { return }
         if !popups.isEmpty { closePopups() }
         // Preserve the submitted word even if the search field contains a newer, unsent edit.
         renderResult(settings, refreshing: true)

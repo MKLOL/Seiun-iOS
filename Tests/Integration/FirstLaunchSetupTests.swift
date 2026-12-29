@@ -602,6 +602,57 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         }
     }
 
+    @MainActor func testDictionaryDefersNewAndEmptySearchesAndSourceChangesUntilAnkiHasTheCard() async throws {
+        let settings = UserConfig(), autoplay = settings.audioEnableAutoplay
+        defer { settings.audioEnableAutoplay = autoplay }
+        settings.audioEnableAutoplay = false
+        try await withSearchPage(settings: settings) { window, install in
+            @MainActor func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+                if let match = view as? T { return match }
+                return view.subviews.lazy.compactMap { find(type, in: $0) }.first
+            }
+            @MainActor func expectCat(_ present: Bool, line: UInt = #line) async throws {
+                for _ in 0..<100 {
+                    if let web = find(WKWebView.self, in: window),
+                       (try? await web.evaluateJavaScript("document.readyState === 'complete' && !window.pendingDraft && document.body.innerText.includes('cat') === \(present)")) as? Bool == true { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail("Dictionary did not publish the deferred result", line: line)
+            }
+            @MainActor func submit(_ text: String) throws {
+                let field = try XCTUnwrap(find(SearchField.self, in: window))
+                field.text = text
+                field.sendActions(for: .editingChanged)
+                let delegate = try XCTUnwrap(field.delegate)
+                XCTAssertEqual(delegate.textFieldShouldReturn?(field), true)
+                delegate.textFieldDidEndEditing?(field)
+            }
+            @MainActor func duringDraft(_ action: () throws -> Void, line: UInt = #line) async throws {
+                let web = try XCTUnwrap(find(WKWebView.self, in: window))
+                _ = try await web.evaluateJavaScript("window.pendingDraft = true")
+                let draft = UUID().uuidString
+                CardInProgress.shared.begin(draft)
+                defer { CardInProgress.shared.end(draft) }
+                try action()
+                try await Task.sleep(for: .milliseconds(250))
+                XCTAssertTrue(find(WKWebView.self, in: window) === web, line: line)
+                let keptDraft = try? await web.evaluateJavaScript("window.pendingDraft === true && document.body.innerText.includes('cat')")
+                XCTAssertEqual(keptDraft as? Bool, true, line: line)
+            }
+
+            try install()
+            try await expectCat(true)
+            try await duringDraft { DictionaryManager.shared.rebuildLookupQuery() }
+            try await expectCat(true)
+            try await duringDraft { try submit("犬") }
+            try await expectCat(false)
+            try submit("猫")
+            try await expectCat(true)
+            try await duringDraft { try submit("   ") }
+            try await expectCat(false)
+        }
+    }
+
     @MainActor func testDictionaryRefreshesVisibleGlossaryAndStyleAfterChangingDisplayPreferences() async throws {
         let settings = UserConfig(), manager = DictionaryManager.shared
         let mode = settings.collapseMode, expand = settings.expandFirstDictionary
