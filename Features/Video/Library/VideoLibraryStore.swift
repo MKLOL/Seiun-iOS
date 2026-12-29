@@ -612,11 +612,30 @@ final class VideoLibraryStore {
                 }
             } catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(url.lastPathComponent): \(error.localizedDescription)" }
         }
-        let assignments = SubtitleSelection.assignments(movieStems: movies.map(\.title), files: subtitles)
         var attachedExisting: [LocalMovie] = []
         var problems: [String] = []
-        for movie in movies where companion == nil && !handledMovies.contains(movie.id) {
-            if let subtitle = assignments[movie.title] {
+        // A standalone "01.srt" can match episode 01 in several shows. Resolve
+        // the entire selection before changing any track or importing translations.
+        let candidates = companion == nil && !subtitles.isEmpty ? movies : []
+        let assignments = SubtitleSelection.assignments(movieStems: candidates.map(\.title), files: subtitles)
+        let matches = candidates.map { movie in
+            (movie, assignments[movie.title], SubtitleSelection.translationSidecar(for: movie.title, files: subtitles))
+        }
+        var owners: [URL: Set<String>] = [:]
+        for (movie, japanese, translation) in matches {
+            if let japanese { owners[japanese, default: []].insert(movie.id) }
+            if let translation { owners[translation, default: []].insert(movie.id) }
+        }
+        var warned = Set<URL>()
+        for (movie, japanese, translation) in matches where !handledMovies.contains(movie.id) {
+            let ambiguous = [japanese, translation].compactMap { $0 }.filter { (owners[$0]?.count ?? 0) > 1 }
+            if !ambiguous.isEmpty {
+                for file in ambiguous where warned.insert(file).inserted {
+                    problems.append("“\(file.lastPathComponent)” matches multiple videos. Select the video and subtitle file together.")
+                }
+                continue
+            }
+            if let subtitle = japanese {
                 do {
                     try await addSubtitle(subtitle, to: movie)
                     if let updated = movies.first(where: { $0.id == movie.id }) { attachedExisting.append(updated) }
@@ -626,7 +645,7 @@ final class VideoLibraryStore {
                     continue // Its translation belongs to the track that was not added.
                 }
             }
-            if let sidecar = SubtitleSelection.translationSidecar(for: movie.title, files: subtitles) { sidecars.append((movie.id, sidecar)) }
+            if let translation { sidecars.append((movie.id, translation)) }
         }
         var handledSidecars = 0
         for (movieID, sidecar) in sidecars {

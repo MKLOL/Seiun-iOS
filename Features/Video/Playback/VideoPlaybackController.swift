@@ -1452,12 +1452,17 @@ final class VideoPlaybackController: NSObject {
         }
     }
     func adjacentCue(_ direction: Int) {
-        guard let track else { return }
-        let current = SubtitleTrack.subtitleTime(at: time, delay: delay)
-        let cue = direction > 0 ? track.cues.first { $0.start > current + 0.1 } : track.cues.last { $0.start < current - 0.4 }
+        guard let track, !suspendedForBackground, !externalUnavailable else { return }
+        // Navigate the actual cue boundaries. Fixed time offsets skip short
+        // dialogue, especially when a second tap follows a paused seek.
+        let cursor = max(time, previousSubtitleTarget ?? time)
+        let current = SubtitleTrack.subtitleTime(at: cursor, delay: delay)
+        let cue = direction > 0 ? track.cues.first { $0.start > current }
+                                : track.previousPlaybackCue(at: cursor, delay: delay)
         if let cue {
             recordVideoEvent(.subtitleJump, cue: cue, source: direction > 0 ? "next" : "previous")
-            seek(cue.start + delay + 0.02)
+            seek(cue.start + delay)
+            previousSubtitleTarget = time
         }
     }
     func playPreviousSubtitle() {

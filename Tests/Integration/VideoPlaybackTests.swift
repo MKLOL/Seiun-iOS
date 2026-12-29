@@ -392,6 +392,61 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.playbackSessionID, session)
     }
 
+    @MainActor func testPausedSubtitleStepsKeepCloselySpacedBoundariesWithDelay() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video: URL
+        if let path = ProcessInfo.processInfo.environment["HOSHI_VIDEO_PLAYBACK_DIRECTORY"],
+           let real = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path),
+                includingPropertiesForKeys: nil).filter({ $0.pathExtension == "mp4" }).sorted(by: { $0.path < $1.path }).first {
+            video = real
+        } else {
+            video = folder.appendingPathComponent("Short.mp4")
+            try await VideoTestClip.write(to: video, seconds: 6)
+        }
+        let japanese = folder.appendingPathComponent("Short.srt")
+        try """
+        1
+        00:00:01,000 --> 00:00:01,200
+        一
+
+        2
+        00:00:01,250 --> 00:00:01,600
+        二
+
+        3
+        00:00:02,000 --> 00:00:02,500
+        三
+        """.write(to: japanese, atomically: true, encoding: .utf8)
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let added = await library.importURLs([video, japanese])
+        let movie = try XCTUnwrap(added)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let playback = VideoPlaybackController()
+        playback.draw(in: surface)
+        playback.open(movie, store: library)
+        defer { playback.close() }
+        try await Self.wait(15, "the first video frames") { playback.isPlaying && playback.time > 0.2 && playback.track != nil }
+        playback.pause()
+        for delay in [0.25, -0.25] {
+            playback.setDelay(delay)
+            playback.seek(0.6 + delay)
+            for (direction, start) in [(1, 1.0), (1, 1.25), (-1, 1.0), (1, 1.25), (1, 2.0)] {
+                playback.adjacentCue(direction)
+                XCTAssertEqual(playback.time, start + delay, accuracy: 0.025)
+                XCTAssertFalse(playback.intendsToPlay)
+            }
+            playback.seek(1.16 + delay)
+            playback.adjacentCue(1)
+            XCTAssertEqual(playback.time, 1.25 + delay, accuracy: 0.025)
+            XCTAssertFalse(playback.intendsToPlay)
+        }
+    }
+
     @MainActor func testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1359,6 +1414,57 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         await library.openReceivedFile(subtitle, documentsDirectory: documents)
         XCTAssertNil(library.error)
         XCTAssertFalse(fm.fileExists(atPath: subtitle.path))
+    }
+
+    @MainActor func testStandaloneSubtitlesCannotChangeDifferentMoviesWithSameName() async throws {
+        let files = FileManager.default, folder = try Self.folder()
+        defer { try? files.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        var sources = [URL](), movies = [LocalMovie]()
+        for series in ["A", "B"] {
+            let directory = folder.appendingPathComponent(series)
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("01.mp4")
+            try Data(series.utf8).write(to: url)
+            let imported = await library.importURLs([url])
+            movies.append(try XCTUnwrap(imported))
+            sources.append(url)
+        }
+        XCTAssertNotEqual(movies[0].id, movies[1].id)
+        let inbox = folder.appendingPathComponent("Inbox")
+        try files.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let subtitles = inbox.appendingPathComponent("01.srt")
+        try Self.subtitles.write(to: subtitles, atomically: true, encoding: .utf8)
+        await library.openReceivedFile(subtitles, documentsDirectory: folder)
+        XCTAssertTrue(library.movies.allSatisfy { $0.subtitleFile == nil })
+        XCTAssertNotNil(library.error)
+        XCTAssertNil(library.requestedPlayback)
+        XCTAssertTrue(files.fileExists(atPath: subtitles.path))
+        library.error = nil
+        let selected = await library.importURLs([sources[0], subtitles])
+        XCTAssertEqual(selected?.id, movies[0].id)
+        XCTAssertNotNil(try library.track(for: movies[0]))
+        XCTAssertNil(try library.track(for: movies[1]))
+        XCTAssertNil(library.error)
+
+        try await library.attachSubtitle(subtitles, to: movies[1].id)
+        let translation = inbox.appendingPathComponent("01.translated.srt")
+        try "1\n00:00:00,200 --> 00:00:02,800\nCats\n".write(to: translation, atomically: true, encoding: .utf8)
+        await library.openReceivedFile(translation, documentsDirectory: folder)
+        XCTAssertNotNil(library.error)
+        XCTAssertNil(library.requestedPlayback)
+        XCTAssertTrue(files.fileExists(atPath: translation.path))
+        for movie in movies {
+            let lines = try await library.translatedLines(for: movie, track: XCTUnwrap(library.track(for: movie)))
+            XCTAssertTrue(lines.isEmpty)
+        }
+        library.error = nil
+        let translated = await library.importURLs([sources[1], translation])
+        XCTAssertEqual(translated?.id, movies[1].id)
+        XCTAssertNil(library.error)
+        let track = try XCTUnwrap(library.track(for: movies[1]))
+        let lines = try await library.translatedLines(for: movies[1], track: track)
+        XCTAssertEqual(lines[track.cues[0].id], "Cats")
     }
 
     private static func blockVideoIndex(_ index: URL) throws {
