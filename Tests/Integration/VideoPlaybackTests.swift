@@ -1361,6 +1361,110 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: subtitle.path))
     }
 
+    private static func blockVideoIndex(_ index: URL) throws {
+        // The provider copy succeeds, but the index write cannot replace a nonempty directory.
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: true)
+        try Data([0]).write(to: index.appendingPathComponent("keep"))
+    }
+
+    @MainActor func testReceivedVideoSurvivesFailedIndexWrite() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let documents = folder.appendingPathComponent("Documents"), inbox = documents.appendingPathComponent("Inbox")
+        let root = folder.appendingPathComponent("Library"), index = root.appendingPathComponent("library.json")
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let video = inbox.appendingPathComponent("Episode.mp4")
+        let movieData = Data([1, 2, 3])
+        try movieData.write(to: video)
+        let library = VideoLibraryStore(directory: root)
+        try Self.blockVideoIndex(index)
+        await library.openReceivedFile(video, documentsDirectory: documents)
+        XCTAssertNotNil(library.error)
+        XCTAssertTrue(library.movies.isEmpty)
+        XCTAssertTrue(library.states.isEmpty)
+        XCTAssertTrue(library.dirtyStates.isEmpty)
+        XCTAssertNil(library.requestedPlayback)
+        XCTAssertEqual(try Data(contentsOf: video), movieData)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.appendingPathComponent("Media").path).isEmpty)
+
+        try fm.removeItem(at: index)
+        library.error = nil
+        await library.openReceivedFile(video, documentsDirectory: documents)
+        let movie = try XCTUnwrap(library.movies.first)
+        XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id)
+        XCTAssertFalse(fm.fileExists(atPath: video.path))
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(reopened.movies.first?.id, movie.id)
+        XCTAssertEqual(try Data(contentsOf: reopened.resolve(movie)), movieData)
+    }
+
+    @MainActor func testReceivedSubtitlesSurviveFailedIndexWrite() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let documents = folder.appendingPathComponent("Documents"), inbox = documents.appendingPathComponent("Inbox")
+        let root = folder.appendingPathComponent("Library"), index = root.appendingPathComponent("library.json")
+        let savedIndex = root.appendingPathComponent("previous.json")
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let video = folder.appendingPathComponent("Episode.mp4"), subtitle = inbox.appendingPathComponent("Episode.srt")
+        let movieData = Data([1, 2, 3])
+        try movieData.write(to: video)
+        let library = VideoLibraryStore(directory: root)
+        let imported = await library.importURLs([video])
+        let movie = try XCTUnwrap(imported)
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        try fm.moveItem(at: index, to: savedIndex)
+        try Self.blockVideoIndex(index)
+        await library.openReceivedFile(subtitle, documentsDirectory: documents)
+        XCTAssertNotNil(library.error)
+        XCTAssertTrue(fm.fileExists(atPath: subtitle.path))
+        XCTAssertNil(library.requestedPlayback)
+        XCTAssertNil(library.movies.first?.subtitleFile)
+        XCTAssertEqual(library.state(for: movie).subtitleHash.value, "")
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.appendingPathComponent("Subtitles").path).isEmpty)
+
+        try fm.removeItem(at: index)
+        try fm.moveItem(at: savedIndex, to: index)
+        library.error = nil
+        await library.openReceivedFile(subtitle, documentsDirectory: documents)
+        XCTAssertNil(library.error)
+        XCTAssertFalse(fm.fileExists(atPath: subtitle.path))
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(try reopened.track(for: movie)?.cues.count, 2)
+        XCTAssertEqual(try Data(contentsOf: reopened.resolve(movie)), movieData)
+    }
+
+    @MainActor func testReimportingSameMovieUnderDifferentExtensionKeepsOneOwnedCopy() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library")
+        let media = root.appendingPathComponent("Media")
+        let original = folder.appendingPathComponent("Episode.mp4")
+        let renamed = folder.appendingPathComponent("Episode.m4v")
+        let bytes = Data([3, 2, 1])
+        try bytes.write(to: original)
+        try bytes.write(to: renamed)
+        let library = VideoLibraryStore(directory: root)
+        let first = await library.importURLs([original])
+        let movie = try XCTUnwrap(first)
+        library.savePosition(7, duration: 60, id: movie.id)
+        let second = await library.importURLs([renamed])
+        XCTAssertEqual(second?.id, movie.id)
+        XCTAssertNil(library.error)
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(reopened.movies.count, 1)
+        let current = try XCTUnwrap(reopened.movies.first)
+        XCTAssertEqual(try Data(contentsOf: reopened.resolve(current)), bytes)
+        XCTAssertEqual(reopened.state(for: current).position.value, 7)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: media.path).count, 1)
+        reopened.remove(current)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: media.path).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertEqual(try Data(contentsOf: renamed), bytes)
+    }
+
     /// Files sent together arrive one by one. A subtitle that comes first finds no video, and its
     /// message is still shown while the video is imported.
     @MainActor func testReceivedVideoLeavesTheInboxWhileAnEarlierErrorIsShown() async throws {

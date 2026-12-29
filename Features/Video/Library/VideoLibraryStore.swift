@@ -675,22 +675,31 @@ final class VideoLibraryStore {
         try? handle.close(); return true
     }
 
+    /// A received file leaves the Inbox as soon as the caller sees a successful import.
+    /// Keep the live library in step with its durable index, including on a full disk.
+    private func commitImport(_ change: () -> Void) throws {
+        let oldMovies = movies, oldStates = states, oldDirty = dirtyStates
+        change()
+        do { try writeSnapshot() }
+        catch { movies = oldMovies; states = oldStates; dirtyStates = oldDirty; throw error }
+    }
+
     private func importVideo(_ url: URL, storage: VideoStorage) async throws -> LocalMovie {
+        guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
         Diagnostics.record("import.video_started", ["external": .flag(storage == .external)])
         if storage == .external {
             let linked = try await Task.detached(priority: .userInitiated) { try MediaImporter.linkVideo(url) }.value
-            let oldMovies = movies, oldStates = states, oldDirty = dirtyStates
             let previous = movies.first { $0.id == linked.id }
             var movie = previous ?? LocalMovie(id: linked.id, title: url.deletingPathExtension().lastPathComponent,
                                                bookmark: linked.bookmark, addedAt: Date())
             movie.bookmark = linked.bookmark; movie.localVideoFile = nil
-            if let index = movies.firstIndex(where: { $0.id == movie.id }) { movies[index] = movie }
-            else { movies.append(movie) }
-            if states[movie.id] == nil {
-                states[movie.id] = MovieState(id: movie.id, title: movie.title); dirtyStates.insert(movie.id)
+            try commitImport {
+                if let index = movies.firstIndex(where: { $0.id == movie.id }) { movies[index] = movie }
+                else { movies.append(movie) }
+                if states[movie.id] == nil {
+                    states[movie.id] = MovieState(id: movie.id, title: movie.title); dirtyStates.insert(movie.id)
+                }
             }
-            do { try writeSnapshot() }
-            catch { movies = oldMovies; states = oldStates; dirtyStates = oldDirty; throw error }
             // Release only our old copy after the replacement bookmark is durably saved.
             // Never delete the chosen source, even if it happens to be our previous Media file.
             if let file = previous?.localVideoFile {
@@ -704,19 +713,36 @@ final class VideoLibraryStore {
             Diagnostics.record("import.video_linked", ["movie": .id(movie.id)])
             onChange?(); return movie
         }
-        let root = root
-        let imported = try await Task.detached(priority: .userInitiated) { try MediaImporter.video(url, root: root) }.value
+        let root = root, existing = movies
+        let imported = try await Task.detached(priority: .userInitiated) {
+            try MediaImporter.video(url, root: root, movies: existing)
+        }.value
         let id = imported.id
+        let local = root.appendingPathComponent("Media").appendingPathComponent(imported.filename)
+        guard FileManager.default.fileExists(atPath: local.path) else { throw CocoaError(.fileNoSuchFile) }
         Diagnostics.record("import.video_copied", ["movie": .id(id)])
-        if let index = movies.firstIndex(where: { $0.id == id }) {
-            movies[index].localVideoFile = imported.filename
-            movies[index].bookmark = Data()
-            persist(); return movies[index]
+        let index = movies.firstIndex(where: { $0.id == id })
+        var movie = index.map { movies[$0] } ?? LocalMovie(id: id, title: url.deletingPathExtension().lastPathComponent,
+                                                         bookmark: Data(), addedAt: Date())
+        movie.localVideoFile = imported.filename
+        movie.bookmark = Data()
+        do {
+            try commitImport {
+                if let index { movies[index] = movie }
+                else {
+                    movies.append(movie)
+                    if states[id] == nil { states[id] = MovieState(id: id, title: movie.title) }
+                    dirtyStates.insert(id)
+                }
+            }
+        } catch {
+            // A preexisting copy, or the repair of a missing indexed file, still belongs to the reader.
+            if imported.created, !movies.contains(where: { $0.localVideoFile == imported.filename }) {
+                try? FileManager.default.removeItem(at: local)
+            }
+            throw error
         }
-        let movie = LocalMovie(id: id, title: url.deletingPathExtension().lastPathComponent, bookmark: Data(), localVideoFile: imported.filename, addedAt: Date())
-        movies.append(movie)
-        if states[id] == nil { states[id] = MovieState(id: id, title: movie.title) }
-        dirtyStates.insert(id); persist(); onChange?()
+        if index == nil { onChange?() }
         return movie
     }
 
@@ -836,6 +862,7 @@ final class VideoLibraryStore {
     }
 
     func attachSubtitle(_ url: URL, to id: String, ifStillMissingFor original: LocalMovie? = nil) async throws {
+        guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
         if SubtitleSelection.isTranslationSidecar(url) {
             guard let movie = movies.first(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
             try await importTranslations(url, for: movie)
@@ -846,12 +873,14 @@ final class VideoLibraryStore {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let directory = root.appendingPathComponent("Subtitles")
+        let staged = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staged) }
         let (track, name) = try await Task.detached(priority: .userInitiated) {
             let data = try MediaImporter.subtitle(url)
             let track = try SubtitleTrack(data: data, filename: url.lastPathComponent)
             let name = track.fingerprint + "." + url.pathExtension.lowercased()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+            try data.write(to: staged)
             return (track, name)
         }.value
         guard let index = movies.firstIndex(where: { $0.id == id }) else { return }
@@ -859,16 +888,31 @@ final class VideoLibraryStore {
             try Task.checkCancellation()
             // A manual attachment or a remove/reimport while speech analysis was running wins.
             guard movies[index].addedAt == original.addedAt, movies[index].subtitleFile == nil else { return }
-        } else {
-            // Installing a manual track hides the cancel button. Release the speech queue
-            // only after the replacement parsed and was saved, never for the job's own SRT.
-            cancelTranscription(id)
         }
-        pendingSubtitleOffers.removeAll { $0.id == id }
+        let fm = FileManager.default
+        let target = directory.appendingPathComponent(name)
+        let created = !fm.fileExists(atPath: target.path)
+        if created { try fm.moveItem(at: staged, to: target) }
+        else { _ = try fm.replaceItemAt(target, withItemAt: staged) }
         // Re-attaching the same track must not dirty the synced state.
-        guard movies[index].subtitleFile != name || states[id]?.subtitleHash.value != track.fingerprint else { return }
-        movies[index].subtitleFile = name; movies[index].subtitleName = url.lastPathComponent
-        update(id) { $0.subtitleHash = stamp(track.fingerprint) }
+        let changed = movies[index].subtitleFile != name || states[id]?.subtitleHash.value != track.fingerprint
+        if changed {
+            do {
+                try commitImport {
+                    movies[index].subtitleFile = name
+                    movies[index].subtitleName = url.lastPathComponent
+                    states[id]?.subtitleHash = stamp(track.fingerprint)
+                    dirtyStates.insert(id)
+                }
+            } catch {
+                if created, !movies.contains(where: { $0.subtitleFile == name }) { try? fm.removeItem(at: target) }
+                throw error
+            }
+        }
+        // Only a committed manual attachment should stop an active speech job.
+        if original == nil { cancelTranscription(id) }
+        pendingSubtitleOffers.removeAll { $0.id == id }
+        if changed { onChange?() }
     }
 
     func loadTrack(for movie: LocalMovie) async throws -> SubtitleTrack? {

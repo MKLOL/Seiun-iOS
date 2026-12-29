@@ -14,7 +14,7 @@ nonisolated enum VideoStorage: Sendable { case copy, external }
 /// Coordinate provider reads for copied imports and explicit external references. Only copied
 /// imports create a Media file; external playback retains its own grant and presenter.
 nonisolated enum MediaImporter {
-    struct Video: Sendable { let id: String; let filename: String }
+    struct Video: Sendable { let id: String; let filename: String; let created: Bool }
     struct LinkedVideo: Sendable { let id: String; let bookmark: Data }
     static func bookmark(for url: URL) throws -> Data {
         let options: URL.BookmarkCreationOptions = [.minimalBookmark]
@@ -38,7 +38,7 @@ nonisolated enum MediaImporter {
         if let coordinationError { throw coordinationError }
         return try result?.get() ?? { throw CocoaError(.fileReadUnknown) }()
     }
-    static func video(_ url: URL, root: URL) throws -> Video {
+    static func video(_ url: URL, root: URL, movies: [LocalMovie]) throws -> Video {
         let directory = root.appendingPathComponent("Media", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues(); values.isExcludedFromBackup = true
@@ -49,14 +49,22 @@ nonisolated enum MediaImporter {
             result = Result {
                 let id = try ContentHash.movie(at: readableURL)
                 let filename = id + "." + url.pathExtension.lowercased()
-                let destination = directory.appendingPathComponent(filename)
-                if !FileManager.default.fileExists(atPath: destination.path) {
-                    let staging = directory.appendingPathComponent(UUID().uuidString + ".importing")
-                    defer { try? FileManager.default.removeItem(at: staging) }
-                    try FileManager.default.copyItem(at: readableURL, to: staging)
-                    try FileManager.default.moveItem(at: staging, to: destination)
+                // A provider can change the extension without changing any bytes.
+                // Reuse the indexed copy before allocating another movie's worth of space.
+                if let saved = movies.first(where: { $0.id == id })?.localVideoFile,
+                   saved != filename, (try? ContentHash.movie(at: directory.appendingPathComponent(saved))) == id {
+                    return Video(id: id, filename: saved, created: false)
                 }
-                return Video(id: id, filename: filename)
+                let destination = directory.appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    guard try ContentHash.movie(at: destination) == id else { throw CocoaError(.fileReadCorruptFile) }
+                    return Video(id: id, filename: filename, created: false)
+                }
+                let staging = directory.appendingPathComponent(UUID().uuidString + ".importing")
+                defer { try? FileManager.default.removeItem(at: staging) }
+                try FileManager.default.copyItem(at: readableURL, to: staging)
+                try FileManager.default.moveItem(at: staging, to: destination)
+                return Video(id: id, filename: filename, created: true)
             }
         }
         if let coordinationError { throw coordinationError }
