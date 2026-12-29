@@ -198,6 +198,7 @@ struct PopupWebView: UIViewRepresentable {
             let settings = AnkiManager.shared.popupSettings
             context.coordinator.initialAnki = settings
             context.coordinator.displayedAnki = settings
+            context.coordinator.mobileWordRevision = AnkiManager.shared.mobileWordRevision
             payload["anki"] = settings.flags
             payload["ankiRevision"] = context.coordinator.id.uuidString
         }
@@ -298,6 +299,7 @@ struct PopupWebView: UIViewRepresentable {
         let id = UUID()
         var initialAnki: AnkiManager.PopupSettings?
         var displayedAnki: AnkiManager.PopupSettings?
+        var mobileWordRevision = 0
         private lazy var ankiRevision = id.uuidString
         private let recovery = LostPageRecovery()
         init(parent: PopupWebView) {
@@ -321,7 +323,16 @@ struct PopupWebView: UIViewRepresentable {
 
         /// Replace just the buttons, keeping scroll position, redirects and selections.
         func refreshAnki(_ settings: AnkiManager.PopupSettings) {
-            guard active, hasContent, displayedAnki != settings, let webView else { return }
+            let revision = AnkiManager.shared.mobileWordRevision
+            guard active, hasContent, let webView else { return }
+            defer { mobileWordRevision = revision }
+            if displayedAnki == settings {
+                guard revision != mobileWordRevision, !AnkiManager.shared.useAnkiConnect,
+                      AnkiManager.shared.canAddNotes,
+                      settings.firstField.map({ settings.fields[$0] == Handlebars.expression.rawValue }) != false else { return }
+                webView.evaluateJavaScript("window.recheckMobileWords?.()")
+                return
+            }
             displayedAnki = settings
             ankiRevision = UUID().uuidString
             webView.callAsyncJavaScript("window.updateAnkiButtons?.(flags, revision)",

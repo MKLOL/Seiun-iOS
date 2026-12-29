@@ -29,6 +29,8 @@ class DictionaryManager {
     private(set) var collapsedDictionaries: Set<String> = []
     private(set) var isImporting = false
     private(set) var isUpdating = false
+    /// A dictionary may be replaced or reordered without changing the number of enabled dictionaries.
+    private(set) var lookupRevision = 0
     var shouldShowError = false
     var errorMessage = ""
     var currentImport = ""
@@ -103,6 +105,7 @@ class DictionaryManager {
             .map { $0.path }
         
         LookupEngine.shared.buildQuery(termPaths: enabledTermPaths, freqPaths: enabledFreqPaths, pitchPaths: enabledPitchPaths)
+        lookupRevision &+= 1
     }
     
     func collectDictionaries(storedDicts: [DictionaryInfo], configDicts: [DictionaryConfig.DictionaryEntry]) -> [DictionaryInfo] {

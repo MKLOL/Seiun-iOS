@@ -13,7 +13,10 @@ struct DictionarySearchView: View {
     @Environment(UserConfig.self) private var userConfig
     @Environment(\.tabBarPlacement) private var tabBarPlacement
     @State private var query: String = ""
-    @State private var lastQuery: String = ""
+    @State private var submittedQuery = ""
+    @State private var submission = 0
+    @State private var displayedSearch: Search?
+    private var lastQuery: String { displayedSearch?.word ?? "" }
     /// Identifies the page that shows the current results. A page loads its HTML once, so it
     /// must be replaced in the same update that sets its content, never before the lookup.
     @State private var resultsPage = 0
@@ -21,7 +24,6 @@ struct DictionarySearchView: View {
     @State private var content: String = ""
     @State private var dictionaryStyles: [String: String] = [:]
     @State private var lookupEntries: [[String: Any]] = []
-    @State private var hasSearched = false
     @State private var searchFocused = false
     @State private var didInitialQuery = false
     @State private var popups: [PopupItem] = []
@@ -44,6 +46,7 @@ struct DictionarySearchView: View {
     }
     
     var body: some View {
+        let search = currentSearch
         GeometryReader { geometry in
             let pageID = resultsPage
             ZStack {
@@ -104,19 +107,14 @@ struct DictionarySearchView: View {
         .ignoresSafeArea()
         .overlay { if content.isEmpty { emptyPage } }
         .safeAreaInset(edge: .top) {
-            DictionarySearchBar(text: $query, isFocused: $searchFocused) {
-                Task { await runLookup() }
-            }
+            DictionarySearchBar(text: $query, isFocused: $searchFocused, onSubmit: submit)
         }
         .onChange(of: shouldFocus) {
             searchFocused = true
         }
         .onDisappear { closePopups() }
         .onChange(of: resultSettings) { _, settings in refreshResultIfNeeded(settings) }
-        // A dictionary was installed or turned on: the word may be in it.
-        .onChange(of: DictionaryManager.shared.canLookUpWords) { _, ready in
-            if ready, content.isEmpty, !lastQuery.isEmpty { Task { await runLookup() } }
-        }
+        .task(id: search) { await runLookup(search) }
         .sheet(isPresented: $showDictionaries) {
             NavigationStack {
                 DictionaryView().toolbar {
@@ -128,7 +126,7 @@ struct DictionarySearchView: View {
             refreshResultIfNeeded(resultSettings)
             if !didInitialQuery && !initialQuery.isEmpty {
                 query = initialQuery
-                Task { await runLookup() }
+                submit()
             }
             if initialAutofocus || didInitialQuery {
                 searchFocused = false
@@ -137,8 +135,8 @@ struct DictionarySearchView: View {
                 }
             } else {
                 searchFocused = false
-                didInitialQuery = true
             }
+            didInitialQuery = true
         }
     }
     
@@ -174,38 +172,52 @@ struct DictionarySearchView: View {
         .accessibilityIdentifier("dictionary-search-empty")
     }
 
-    private func runLookup() async {
+    /// The editor can contain a different, unsubmitted word when the reader changes dictionaries.
+    /// A new explicit submission of the same word still starts a fresh search.
+    private struct Search: Equatable {
+        let word: String
+        let submission, revision, maxResults, scanLength: Int
+    }
+
+    private var currentSearch: Search? {
+        guard !submittedQuery.isEmpty else { return nil }
+        return Search(word: submittedQuery, submission: submission, revision: DictionaryManager.shared.lookupRevision,
+                      maxResults: userConfig.maxResults, scanLength: userConfig.scanLength)
+    }
+
+    private func submit() {
         closePopups()
-        
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        hasSearched = true
-        
-        guard !trimmed.isEmpty else {
-            showNothing(for: trimmed)
-            return
+        submittedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        submission &+= 1
+        if submittedQuery.isEmpty {
+            displayedSearch = nil
+            showNothing()
         }
-        
-        let generation = lookupGeneration
-        let snapshot = await LookupEngine.shared.lookupAsync(trimmed, maxResults: userConfig.maxResults, scanLength: userConfig.scanLength)
-        guard !Task.isCancelled, generation == lookupGeneration, query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+    }
+
+    private func runLookup(_ search: Search?) async {
+        guard let search, displayedSearch != search, search == currentSearch else { return }
+        let refreshing = displayedSearch?.submission == search.submission
+        let snapshot = await LookupEngine.shared.lookupAsync(search.word, maxResults: search.maxResults, scanLength: search.scanLength)
+        guard !Task.isCancelled, search == currentSearch else { return }
+        closePopups()
+        displayedSearch = search
         let results = snapshot.results
         if results.isEmpty {
-            showNothing(for: trimmed)
+            showNothing()
             return
         }
         
         dictionaryStyles = snapshot.styles
         lookupEntries = results.map { PopupView.entryDict(from: $0) }
-        lastQuery = trimmed
-        renderResult(resultSettings, refreshing: false)
+        renderResult(resultSettings, refreshing: refreshing)
     }
     
-    private func showNothing(for query: String) {
+    private func showNothing() {
         content = ""
         renderedSettings = nil
         lookupEntries = []
         dictionaryStyles = [:]
-        lastQuery = query
         resultsPage += 1
     }
     

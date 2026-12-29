@@ -563,6 +563,45 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         }
     }
 
+    @MainActor func testDictionaryChangesRefreshTheSubmittedWordAndKeepUnsentText() async throws {
+        let settings = UserConfig(), manager = DictionaryManager.shared
+        let autoplay = settings.audioEnableAutoplay
+        defer { settings.audioEnableAutoplay = autoplay }
+        settings.audioEnableAutoplay = false
+        try await withSearchPage(settings: settings) { window, install in
+            @MainActor func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+                if let match = view as? T { return match }
+                return view.subviews.lazy.compactMap { find(type, in: $0) }.first
+            }
+            @MainActor func expect(_ condition: String, line: UInt = #line) async throws {
+                for _ in 0..<100 {
+                    if let page = find(WKWebView.self, in: window),
+                       (try? await page.evaluateJavaScript("document.readyState === 'complete' && (\(condition))")) as? Bool == true {
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail("Visible definition did not reflect dictionary change: \(condition)", line: line)
+            }
+
+            try install()
+            try await expect("document.body.innerText.includes('cat')")
+            let field = try XCTUnwrap(find(SearchField.self, in: window))
+            XCTAssertEqual(field.text, "猫")
+            field.text = "犬"
+            field.sendActions(for: .editingChanged)
+            let dict = try XCTUnwrap(manager.termDictionaries.first(where: \.isEnabled))
+            manager.toggleDictionary(id: dict.id, enabled: false, type: .term)
+            XCTAssertFalse(manager.canLookUpWords)
+            try await expect("!document.body.innerText.includes('cat') && !document.querySelector('.mine-button')")
+            manager.toggleDictionary(id: dict.id, enabled: true, type: .term)
+            try await expect("document.body.innerText.includes('cat')")
+            // Only an explicit submission should start autoplay.
+            try await expect("window.refreshingResult")
+            XCTAssertEqual(find(SearchField.self, in: window)?.text, "犬")
+        }
+    }
+
     @MainActor func testDictionaryRefreshesAnkiAndAudioForTheVisibleResult() async throws {
         let anki = AnkiManager.shared, settings = UserConfig()
         let mode = anki.useAnkiConnect, reachable = anki.isAnkiConnectReachable
@@ -613,6 +652,13 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
             try await expect("!mine && audio?.getAttribute('aria-label') === 'Play pronunciation for 猫' && !window.audioSources?.length")
             anki.selectedDeck = "Default"
             try await expect("mine?.disabled && mine.classList.contains('duplicate')")
+            let mobilePage = try XCTUnwrap(page(window))
+            // Replacing the backup can keep the same word count but change the visible result.
+            anki.savedWords = ["犬"]
+            try await expect("mine?.disabled === false && !mine.classList.contains('duplicate')")
+            anki.savedWords = ["猫"]
+            try await expect("mine?.disabled && mine.classList.contains('duplicate')")
+            XCTAssertTrue(page(window) === mobilePage, "Importing Anki history should update buttons in place")
             anki.useAnkiConnect = true
             try await expect("window.useAnkiConnect && !mine")
             let originalPage = try XCTUnwrap(page(window))

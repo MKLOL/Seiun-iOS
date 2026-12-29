@@ -197,6 +197,7 @@ function createEntryHeader(entry, idx, duplicates = null) {
 
     header.appendChild(buttonsContainer);
     header.updateAnki = batch => {
+        header.recheckMobileWord = null;
         buttonsContainer.querySelector('.mine-button')?.remove();
         header.querySelector('.anki-offline')?.remove();
         header.style.removeProperty('flex-wrap');
@@ -251,13 +252,16 @@ function addAnkiButton(header, buttonsContainer, entry, idx, duplicates) {
         mineButton.setAttribute('aria-label', 'Retry saving to Anki');
         header.after(saveWarning);
     };
+    let probe = 0;
     const checkDuplicate = async () => {
+        const current = ++probe;
+        mineButton.disabled = true;
         let found = false;
         try {
             found = duplicates ? (await duplicates).has(expression)
                 : await webkit.messageHandlers.duplicateCheck.postMessage(expression);
         } catch {} // A failed probe must not permanently disable the button.
-        markAdded(Boolean(found));
+        if (current === probe) markAdded(Boolean(found));
     };
 
     let currentDraft;
@@ -318,6 +322,12 @@ function addAnkiButton(header, buttonsContainer, entry, idx, duplicates) {
     });
     if (mineButton) {
         buttonsContainer.appendChild(mineButton);
+        if (!window.useAnkiConnect) {
+            header.recheckMobileWord = () => {
+                // A duplicate match cannot confirm or cancel a pending save.
+                if (!mobileDrafts.has(currentDraft)) checkDuplicate();
+            };
+        }
         checkDuplicate();
     }
     
@@ -462,7 +472,10 @@ function restore(snap) {
     audioUrls = snap.audioUrls;
     selectedDictionaries = snap.selectedDictionaries;
     if (snap.ankiRevision !== window.ankiRevision) refreshAnkiButtons();
-    else duplicateBatch = snap.duplicateBatch;
+    else {
+        duplicateBatch = snap.duplicateBatch;
+        if (snap.recheckMobile) recheckVisibleMobileWords();
+    }
     lastSelection = '';
     updateNavControls();
     document.scrollingElement.scrollTop = snap.scrollTop;
@@ -516,6 +529,17 @@ function refreshAnkiButtons() {
     document.querySelectorAll('#entries-container > .entry > .entry-header')
         .forEach(header => header.updateAnki(duplicateBatch));
 }
+
+function recheckVisibleMobileWords() {
+    document.querySelectorAll('#entries-container > .entry > .entry-header')
+        .forEach(header => header.recheckMobileWord?.());
+}
+
+window.recheckMobileWords = () => {
+    if (window.useAnkiConnect) return;
+    for (const page of [...backStack, ...forwardStack]) page.recheckMobile = true;
+    recheckVisibleMobileWords();
+};
 
 window.updateAnkiButtons = (flags, revision) => {
     Object.assign(window, flags);

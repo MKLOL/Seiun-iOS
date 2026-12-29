@@ -35,7 +35,12 @@ class AnkiManager {
     
     // The existing on-disk backup belongs to AnkiMobile. Desktop collections
     // can change on reconnect, so remember their hits only for this endpoint.
-    private var mobileWords: Set<String> = []
+    // A backup may replace words without changing the count. This isn't a
+    // destination change and mustn't invalidate a draft already being saved.
+    private(set) var mobileWordRevision = 0
+    private var mobileWords: Set<String> = [] {
+        didSet { mobileWordRevision &+= 1 }
+    }
     private var connectWords: Set<String> = []
     var savedWords: Set<String> {
         get { useAnkiConnect ? connectWords : mobileWords }
