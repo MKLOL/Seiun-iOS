@@ -77,7 +77,7 @@ struct VideoPlayerView: View {
     /// Frames, within the subtitle panel, of the text boxes on screen.
     @State private var subtitleHitRegions: [CGRect] = []
     @State private var captionFrame = CGRect.zero
-    @State private var previousTranslationPosition: CGPoint?
+    @State private var previousTranslationOffset: CGFloat?
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var doubleTapSeekSeconds = 5
     @AppStorage(VideoDefaults.detectBarsKey) private var detectBarsAutomatically = true
 
@@ -133,6 +133,7 @@ struct VideoPlayerView: View {
             .overlay {
                 if let page = translationPage {
                     VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
+                        captionFrame: captionFrame,
                         close: { finishTranslation(page) },
                         play: { finishTranslation(page, replay: $0) })
                         .id(page.id)
@@ -377,7 +378,7 @@ struct VideoPlayerView: View {
         }
     }
 
-    private func openTranslation(source: String) {
+    private func openTranslation(source: String, buttonOffset: CGFloat? = nil) {
         // Snapshot before pausing. The decoder may finish a frame on the cue boundary.
         guard keyboardControlsEnabled, playback.movie?.id == movie.id, let track = playback.track,
               track.fingerprint == loadedTranslationTrack else { return }
@@ -388,7 +389,7 @@ struct VideoPlayerView: View {
             : active
         guard let page = VideoTranslationPage(movieID: movie.id, track: track, visible: visible,
                                               translations: translatedLines, pausedAt: playback.time,
-                                              delay: playback.delay) else { return }
+                                              delay: playback.delay, buttonOffset: buttonOffset) else { return }
         pauseForPanel()
         translationPage = page
         playback.recordVideoEvent(.translationOpen, cue: page.opened.last?.cue, source: source, value: Double(page.opened.count))
@@ -412,9 +413,9 @@ struct VideoPlayerView: View {
         }
     }
 
-    private var translationButton: some View {
+    private func translationButton(offset: CGFloat) -> some View {
         let saved = playback.displayedCues.contains { translatedLines[$0.id] != nil }
-        return Button { openTranslation(source: "button") } label: {
+        return Button { openTranslation(source: "button", buttonOffset: offset) } label: {
             Image(systemName: "character.bubble").font(.title3)
                 .frame(width: VideoCaptionLayout.buttonSize, height: VideoCaptionLayout.buttonSize)
                 .background(.black.opacity(0.65), in: Circle())
@@ -653,8 +654,8 @@ struct VideoPlayerView: View {
         let layout = VideoCaptionLayout(width: width, boxes: visibleBoxes, translated: canBrowse)
         // Measure relative to the bottom center. A new cue can briefly report a placeholder
         // height while WebKit loads. Keep the button tappable there until the new box is ready.
-        let position = captionsMeasured && canBrowse && height >= VideoCaptionLayout.buttonSize
-            ? CGPoint(x: layout.buttonOffset, y: height / 2) : nil
+        let offset = captionsMeasured && canBrowse && height >= VideoCaptionLayout.buttonSize
+            ? layout.buttonOffset : nil
         return ScrollView {
             subtitlePanel.fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
@@ -673,21 +674,20 @@ struct VideoPlayerView: View {
         .overlay { subtitleGutterTapTarget(halfWidth: halfWidth) }
         .offset(x: layout.captionOffset)
         .frame(width: width)
-        .overlay {
+        .overlay(alignment: .bottom) {
             // WebKit can finish sizing the cue while the modal is open. Restore
             // the button at the measured position with a fresh hit target on
             // dismissal. Keep the subtitle view and the decoder attached.
-            if translationPage == nil, canBrowse, let point = position ?? previousTranslationPosition {
-                translationButton
-                    .offset(x: min(point.x, (width - VideoCaptionLayout.buttonSize) / 2),
-                            y: height / 2 - min(point.y, maxHeight / 2))
+            if translationPage == nil, canBrowse, let measured = offset ?? previousTranslationOffset {
+                let x = min(measured, max(0, (width - VideoCaptionLayout.buttonSize) / 2))
+                translationButton(offset: x).offset(x: x)
             }
         }
-        .onChange(of: position) { _, value in
-            if let value { previousTranslationPosition = value }
+        .onChange(of: offset) { _, value in
+            if let value { previousTranslationOffset = value }
         }
         .onChange(of: canBrowse) { _, available in
-            if !available { previousTranslationPosition = nil }
+            if !available { previousTranslationOffset = nil }
         }
         // A failed lookup must not push the line or its button away from the next tap.
         .overlay(alignment: .top) {

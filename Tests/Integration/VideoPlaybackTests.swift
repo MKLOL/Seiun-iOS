@@ -3902,6 +3902,51 @@ extension VideoPlaybackTests {
         XCTAssertEqual(page.stepped(from: latest, by: 1), page.openingIndex)
     }
 
+    @MainActor func testTranslationDismissalFollowsCaptionBottomAndStaysClearOfCard() throws {
+        let text = "1\n00:00:00,000 --> 00:00:01,000\n次"
+        let track = try SubtitleTrack(data: Data(text.utf8), filename: "close.srt")
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "movie", track: track, visible: track.cues,
+            translations: [:], pausedAt: 0.5, buttonOffset: 210))
+        for screen in [CGSize(width: 744, height: 1040), CGSize(width: 1100, height: 744),
+                       CGSize(width: 390, height: 800), CGSize(width: 790, height: 315)] {
+            for reserved in [CGFloat(0), 100, 160] {
+                let caption = CGRect(x: 10, y: screen.height - reserved - 80, width: screen.width - 20, height: 80)
+                let close = try XCTUnwrap(page.closeButton(in: caption))
+                XCTAssertEqual(close.maxY, caption.maxY)
+                XCTAssertEqual(close.midX, min(caption.midX + 210, caption.maxX - 22))
+                XCTAssertEqual(close.size, CGSize(width: 44, height: 44))
+                for style in [PopupCardStyle(), PopupCardStyle(width: 900, height: 1100)] {
+                    let card = VideoTranslationPage.cardFrame(available: screen, style: style, avoiding: close)
+                    XCTAssertTrue(CGRect(origin: .zero, size: screen).contains(card))
+                    XCTAssertTrue(card.maxY <= close.minY - 8 || card.minY >= close.maxY + 8 ||
+                                  card.maxX <= close.minX - 8)
+                    XCTAssertGreaterThanOrEqual(card.height, 240)
+                    if screen.height >= 700 {
+                        XCTAssertEqual(card.width, VideoTranslationPage.cardSize(available: screen, style: style).width)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func testTranslationCardFitsBesideRaisedSubtitleInShortWindow() {
+        let screen = CGSize(width: 560, height: 380)
+        let button = CGRect(x: 310, y: 165, width: 44, height: 44)
+        let card = VideoTranslationPage.cardFrame(available: screen, style: .init(), avoiding: button)
+        XCTAssertLessThanOrEqual(card.maxX, button.minX - 8)
+        XCTAssertGreaterThanOrEqual(card.height, 340)
+    }
+
+    @MainActor func testTranslationCardPreservesCenteredSizeWhenAlreadyClearOrOpenedByKeyboard() {
+        let screen = CGSize(width: 1024, height: 768)
+        let style = PopupCardStyle(width: 800, height: 540)
+        let button = CGRect(x: 650, y: 700, width: 44, height: 44)
+        for target in [button, nil] {
+            XCTAssertEqual(VideoTranslationPage.cardFrame(available: screen, style: style, avoiding: target),
+                           CGRect(x: 112, y: 114, width: 800, height: 540))
+        }
+    }
+
     @MainActor func testTranslationCardUsesTabletWidthAndStaysInsidePhone() {
         for screen in [CGSize(width: 744, height: 1040), CGSize(width: 1366, height: 960),
                        CGSize(width: 390, height: 800), CGSize(width: 790, height: 315)] {

@@ -17,6 +17,8 @@ struct VideoTranslationPage: Identifiable {
     let movieID: String
     let fingerprint: String
     let pausedAt: Double
+    /// Freeze the tapped offset while browsing, even if the last decoder tick changes the cue.
+    private let buttonOffset: CGFloat?
     private let delay: Double
     let recent: [Line]
     let opened: [Line]
@@ -27,7 +29,7 @@ struct VideoTranslationPage: Identifiable {
     let openingIndex: Int
 
     init?(movieID: String, track: SubtitleTrack, visible: [SubtitleCue],
-          translations: [String: String], pausedAt: Double, delay: Double = 0) {
+          translations: [String: String], pausedAt: Double, delay: Double = 0, buttonOffset: CGFloat? = nil) {
         let subtitleTime = SubtitleTrack.subtitleTime(at: pausedAt, delay: delay)
         guard subtitleTime.isFinite, let anchor = visible.last, anchor.start <= subtitleTime,
               var end = track.cues.firstIndex(where: { $0.id == anchor.id }) else { return nil }
@@ -37,6 +39,7 @@ struct VideoTranslationPage: Identifiable {
         self.movieID = movieID
         self.fingerprint = track.fingerprint
         self.pausedAt = pausedAt
+        self.buttonOffset = buttonOffset
         self.delay = delay
         func line(_ cue: SubtitleCue) -> Line { Line(cue: cue, markdown: translations[cue.id]) }
         recent = track.cues[max(0, end - 35)...end].map(line)
@@ -57,13 +60,47 @@ struct VideoTranslationPage: Identifiable {
         min(openingIndex, max(0, index + direction.signum()))
     }
 
+    func closeButton(in caption: CGRect) -> CGRect? {
+        guard let buttonOffset, caption.width > 0 else { return nil }
+        let side = VideoCaptionLayout.buttonSize
+        let x = min(caption.midX + buttonOffset - side / 2, caption.maxX - side)
+        return CGRect(x: x, y: caption.maxY - side, width: side, height: side)
+    }
+
+    private static func margin(for available: CGSize) -> CGFloat {
+        min(available.width, available.height) < 520 ? 8 : 18
+    }
+
     static func cardSize(available: CGSize, style: PopupCardStyle) -> CGSize {
-        let margin: CGFloat = min(available.width, available.height) < 520 ? 8 : 18
+        let margin = margin(for: available)
         let defaults = CGSize(width: min(1600, max(1000, available.width * 0.94)), height: available.height * 0.94)
         let desired = style.size(defaults: defaults, available: available, margin: margin)
         // Leave space for dismissal, browsing and play even with very small saved settings.
         return CGSize(width: min(available.width, max(320, desired.width)),
                       height: min(available.height, max(260, desired.height)))
+    }
+
+    static func cardFrame(available: CGSize, style: PopupCardStyle, avoiding button: CGRect?) -> CGRect {
+        let size = cardSize(available: available, style: style)
+        let centered = CGRect(x: (available.width - size.width) / 2, y: (available.height - size.height) / 2,
+                              width: size.width, height: size.height)
+        let gap = VideoCaptionLayout.gap
+        guard let button, centered.intersects(button.insetBy(dx: -gap, dy: -gap)) else { return centered }
+        let margin = margin(for: available)
+        let above = max(0, button.minY - gap - margin)
+        // A phone held sideways with raised captions may have too little space above
+        // the button for history, text and playback. Use the space beside it instead.
+        let beside = button.minX - gap - margin
+        if above < 240, beside >= 280 {
+            return CGRect(x: margin, y: centered.minY, width: min(size.width, beside), height: size.height)
+        }
+        let below = available.height - button.maxY - gap - margin
+        if above < 240, below > above {
+            return CGRect(x: centered.minX, y: button.maxY + gap, width: size.width, height: min(size.height, below))
+        }
+        let height = min(size.height, above)
+        return CGRect(x: centered.minX, y: max(margin, button.minY - gap - height),
+                      width: size.width, height: height)
     }
 }
 
@@ -72,6 +109,7 @@ struct VideoTranslationPanel: View {
     let playback: VideoPlaybackController
     let library: VideoLibraryStore
     let movie: LocalMovie
+    let captionFrame: CGRect
     let close: () -> Void
     let play: (SubtitleCue) -> Void
     @Environment(UserConfig.self) private var config
@@ -84,7 +122,8 @@ struct VideoTranslationPanel: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = VideoTranslationPage.cardSize(available: geometry.size, style: style)
+            let button = page.closeButton(in: captionFrame)
+            let card = VideoTranslationPage.cardFrame(available: geometry.size, style: style, avoiding: button)
             ZStack {
                 Color.black.opacity(0.53).ignoresSafeArea()
                     .contentShape(Rectangle()).onTapGesture(perform: close).accessibilityHidden(true)
@@ -97,13 +136,17 @@ struct VideoTranslationPanel: View {
                                 HStack(spacing: 0) {
                                     sidebar.frame(width: min(270, max(142, area.size.width * 0.26)))
                                     Divider()
-                                    detail
+                                    detail()
                                 }
+                            } else if area.size.height < 132 {
+                                // In a very short floating window keep the history menu
+                                // scrollable with the text instead of covering it.
+                                detail(includingHistory: true)
                             } else {
                                 VStack(spacing: 0) {
                                     compactHistory
                                     Divider()
-                                    detail
+                                    detail()
                                 }
                             }
                         }
@@ -112,22 +155,36 @@ struct VideoTranslationPanel: View {
                     Divider()
                     footer
                 }
-                .frame(width: size.width, height: size.height)
+                .frame(width: card.width, height: card.height)
                 .background(Color(uiColor: .secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.12)))
                 .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("video-translation-card")
-                .accessibilityAddTraits(.isModal)
-                .accessibilityAction(.escape, close)
                 .background {
                     VideoPlayerKeyCommands(enabled: !BugReportPresenter.shared.presented, seek: step,
                         previousSubtitle: {}, translationClose: close, translationPlay: { play(current.cue) })
                         .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
                 }
+                .position(x: card.midX, y: card.midY)
+                if let button {
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.title3)
+                            .frame(width: button.width, height: button.height)
+                            .background(.black.opacity(0.65), in: Circle())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close translation")
+                    .accessibilityIdentifier("video-translation-close-in-place")
+                    .position(x: button.midX, y: button.midY)
+                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape, close)
         }
         .preferredColorScheme(.dark)
     }
@@ -226,9 +283,10 @@ struct VideoTranslationPanel: View {
         .accessibilityIdentifier("recent-subtitles-menu")
     }
 
-    private var detail: some View {
+    private func detail(includingHistory: Bool = false) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if includingHistory { compactHistory }
                 ForEach(lines) { line in
                     VStack(alignment: .leading, spacing: 10) {
                         Label(TimeLabel.format(page.videoTime(for: line.cue)), systemImage: "captions.bubble")

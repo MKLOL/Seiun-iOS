@@ -133,6 +133,70 @@ final class VideoPlayerUITests: XCTestCase {
         assertPlayingEarlierSubtitle(app)
     }
 
+    @MainActor func testTranslationClosesAtTheOriginalTapWithoutSeeking() {
+        let app = launchPausedHistoryFixture()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let toggle = app.buttons["video-translation"]
+        let done = app.buttons["video-translation-done"]
+        let close = app.buttons["video-translation-close-in-place"]
+        let controls = app.buttons["video-toggle-controls"]
+        let card = app.descendants(matching: .any)["video-translation-card"].firstMatch
+        let line = app.webViews["current-subtitle"]
+        // The same physical tap must work even if browsing history changes panel content.
+        for expanded in [false, true] {
+            if expanded {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                XCTAssertTrue(wait { app.frame.width > app.frame.height && controls.isHittable })
+                if controls.label == "Expand video" { controls.tap() }
+                XCTAssertTrue(wait { controls.label == "Show controls" })
+            }
+            XCTAssertTrue(wait { toggle.isHittable && abs(toggle.frame.maxY - line.frame.maxY - 4) < 2 },
+                          "Expected bottom alignment, got \(toggle.frame) beside \(line.frame)")
+            let original = toggle.frame
+            let finger = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: original.midX, dy: original.midY))
+            finger.tap()
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+            XCTAssertTrue(close.isHittable)
+            XCTAssertEqual(close.frame.midX, original.midX, accuracy: 1)
+            XCTAssertEqual(close.frame.midY, original.midY, accuracy: 1)
+            XCTAssertTrue(card.exists)
+            XCTAssertFalse(card.frame.intersects(original), "The card covers Translate at \(original), card \(card.frame)")
+            app.buttons["translation-previous"].tap()
+            XCTAssertTrue(app.staticTexts["I have my ticket."].waitForExistence(timeout: 5))
+            finger.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 4))
+            XCTAssertTrue(wait { toggle.isHittable && toggle.frame == original })
+        }
+        controls.tap()
+        XCTAssertTrue(wait { app.buttons["video-play-pause"].label == "Play" && app.staticTexts["video-time"].label == "0:08" })
+    }
+
+    @MainActor func testTranslationSecondTapResumesMovingVideoInSameSession() throws {
+        let app = launchPausedHistoryFixture()
+        let play = app.buttons["video-play-pause"]
+        let surface = app.otherElements["video-surface"]
+        let before = try XCTUnwrap(output(for: surface))
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Pause" })
+        let target = app.buttons["video-translation"].frame
+        let finger = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.midX, dy: target.midY))
+        finger.tap()
+        let close = app.buttons["video-translation-close-in-place"]
+        XCTAssertTrue(close.waitForExistence(timeout: 4))
+        XCTAssertTrue(close.frame.contains(CGPoint(x: target.midX, y: target.midY)))
+        finger.tap()
+        XCTAssertTrue(wait { !close.exists && play.label == "Pause" })
+        let resumed = try XCTUnwrap(output(for: surface))
+        XCTAssertEqual(resumed.session, before.session)
+        XCTAssertTrue(wait(5) {
+            guard let next = output(for: surface) else { return false }
+            return next.session == before.session && next.frames >= resumed.frames + 8
+        }, "The same decoder should be displaying new video frames after dismissal")
+        play.tap()
+    }
+
     @MainActor func testWrappedSubtitleKeepsLookupClearOnRotation() {
         let app = launchPausedHistoryFixture()
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
@@ -148,7 +212,7 @@ final class VideoPlayerUITests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             XCTAssertTrue(wait {
                 line.frame.height > 55 && line.frame.height <= 108 && word.isHittable &&
-                    translate.isHittable && abs(line.frame.midY - translate.frame.midY) < 3
+                    translate.isHittable && abs(translate.frame.maxY - line.frame.maxY - 4) < 2
             }, "Keep this two-line caption compact and tappable after resizing, got \(line.frame)")
         }
         word.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.75)).tap()
@@ -694,7 +758,7 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(subtitle.frame.width + reveal.frame.width + 8,
                                     min(452, available) - 42,
                                     "Use available width for subtitles and their translation button")
-        XCTAssertTrue(wait { abs(subtitle.frame.midY - reveal.frame.midY) < 3
+        XCTAssertTrue(wait { abs(reveal.frame.maxY - subtitle.frame.maxY - 4) < 2
             && reveal.frame.minX > subtitle.frame.midX && app.frame.contains(reveal.frame) },
             "Translate must sit beside the current line in portrait")
         capture(app, "video-caption-portrait")
@@ -716,7 +780,7 @@ final class VideoPlayerUITests: XCTestCase {
         let controls = app.buttons["video-toggle-controls"]
         controls.tap()
         XCTAssertTrue(wait { controls.label == "Show controls" && !app.buttons["video-back"].exists &&
-            reveal.isHittable && abs(subtitle.frame.midY - reveal.frame.midY) < 3 },
+            reveal.isHittable && abs(reveal.frame.maxY - subtitle.frame.maxY - 4) < 2 },
             "Expanding hides the transport and keeps Translate aligned. \(controls.label) \(subtitle.frame) \(reveal.frame)")
         XCTAssertFalse(app.buttons["video-play-pause"].exists && app.buttons["video-play-pause"].isHittable,
                        "The hidden transport cannot receive a tap")
