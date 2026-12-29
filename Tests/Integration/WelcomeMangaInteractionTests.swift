@@ -188,7 +188,8 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
         XCTAssertEqual(state as? [[Int]], [[0,0,0], [0,0,0], [0,0,0], [1,1,0], [1,1,0]])
         // Native callbacks are ordered. The copy event is a barrier for all prior reveals.
         let copied = expectation(description: "Copy the untouched OCR, once")
-        reader.onCopy = { text in
+        reader.onCopy = { text, block in
+            XCTAssertEqual(block, "p0b2")
             XCTAssertEqual(text, "単語をタップ！\nこんなふうに\n出るよ！")
             copied.fulfill()
         }
@@ -242,7 +243,8 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
         try await reader.install()
         try await reader.load(page: 0, spread: true)
         let copied = expectation(description: "Second-page copy strips ruby")
-        reader.onCopy = { text in
+        reader.onCopy = { text, block in
+            XCTAssertEqual(block, WelcomeManga.furiganaBlock)
             XCTAssertEqual(text, "設定で、\nすべての漢字に\nふりがなを\nつけられるよ！")
             copied.fulfill()
         }
@@ -349,7 +351,7 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
         }
     }
     var onSelection: ((SelectionData, @escaping (Int, String) async -> Bool) async -> Void)?
-    var onCopy: ((String) -> Void)?
+    var onCopy: ((String, String?) -> Void)?
     var onTranslation: ((String, String?) -> Void)?
     var revealedBlocks: [String] = []
     var artworkTaps = 0
@@ -409,9 +411,9 @@ nonisolated final class WelcomeMangaInteractionTests: XCTestCase {
                 guard let handle = self?.onTranslation else { return XCTFail("Unexpected translation") }
                 handle(text, block)
             },
-            onCopy: { [weak self] text in
+            onCopy: { [weak self] text, block in
                 guard let handle = self?.onCopy else { return XCTFail("Unexpected copy") }
-                handle(text)
+                handle(text, block)
             },
             onPageReady: { _ in },
             onBubbleRevealed: { [weak self] _, block in self?.revealedBlocks.append(block ?? "") })

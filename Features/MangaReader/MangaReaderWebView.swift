@@ -249,8 +249,8 @@ struct MangaReaderWebView: UIViewRepresentable {
     /// Bubble OCR text plus its mokuro address (`p{page}b{block}`), or nil when the page render
     /// predates block ids. The address resolves the bubble's pre-computed offline translation.
     var onAskAi: (String, String?, Bool) -> Void
-    /// A bubble's copy button was tapped — bubble text to copy.
-    var onCopy: (String) -> Void
+    /// Copy only the bubble text. The optional block address identifies the page in a spread.
+    var onCopy: (String, String?) -> Void
     /// Called once the page HTML finished loading, with the controller load token for that navigation.
     var onPageReady: (Int) -> Void
     /// Host-pixel top inset that is visible but not reliably tappable inside the full-bleed WebView.
@@ -737,7 +737,7 @@ struct MangaReaderWebView: UIViewRepresentable {
                 cancelLookup()
                 if let body = message.body as? [String: Any], let text = body["text"] as? String {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { parent.onCopy(trimmed) }
+                    if !trimmed.isEmpty { parent.onCopy(trimmed, body["blockId"] as? String) }
                 }
             default:
                 break

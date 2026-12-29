@@ -84,6 +84,55 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         XCTAssertEqual(afterDismissal.count, count)
     }
 
+    @MainActor func testMangaSpreadUsageFollowsTheTouchedPageInsteadOfTheBookmark() async throws {
+        let id = "manga-spread-" + UUID().uuidString.lowercased()
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent(id, isDirectory: true)
+        let journal = ReadingPositionRepository.journalURL(id, in: ReadingPositionRepository.shared.directory)
+        let book = BookMetadata(title: "Spread", cover: nil, folder: id, lastAccess: .now, contentType: .mokuro, syncId: id)
+        let log = UsageLog(directory: root.appendingPathComponent("usage"))
+        let model = MangaReaderViewModel(metadata: book, usageLog: log)
+        defer {
+            UserDefaults.standard.removeObject(forKey: "mangaTwoPage.\(book.id.uuidString)")
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: journal)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try BookStorage.save(book, inside: root, as: FileNames.metadata)
+        let pages: [[String: Any]] = (0..<3).map { index in
+            let block: [String: Any] = ["box": [20, 40, 120, 80], "lines": ["日本"], "font_size": 16]
+            return ["img_path": "\(index).png", "img_width": 320, "img_height": 640, "blocks": [block]]
+        }
+        try JSONSerialization.data(withJSONObject: ["pages": pages]).write(to: root.appendingPathComponent(FileNames.mokuro))
+        await model.load(controller: MangaWebViewController(), userConfig: UserConfig(), bookmarkRefresh: { _ in })
+        model.twoPageEnabled = true
+        model.isLandscape = true
+        XCTAssertTrue(model.twoPageActive)
+        for cursor in [0, 1] {
+            model.pageIndex = cursor
+            for touched in [0, 1] {
+                let block = "p\(touched)b0"
+                XCTAssertEqual(model.usagePage(for: block), touched + 1)
+                let context = try XCTUnwrap(MangaWordContext(message: [
+                    "mangaContext": ["id": block, "text": "日本", "offset": 0] as [String: Any]
+                ]))
+                let selection = SelectionData(text: "日本", sentence: "日本", rect: .zero, mangaWordContext: context)
+                _ = await model.handleTextSelection(selection, maxResults: 4, scanLength: 16, isVertical: false, isFullWidth: false)
+                XCTAssertEqual(model.pageIndex, cursor)
+            }
+            for unknown in [nil, "p0b", "p1b?", "p2b0"] as [String?] {
+                XCTAssertEqual(model.usagePage(for: unknown), cursor + 1)
+            }
+        }
+        model.isLandscape = false
+        XCTAssertEqual(model.usagePage(for: "p0b0"), 2)
+        model.isLandscape = true
+        model.pageIndex = 2
+        XCTAssertEqual(model.usagePage(for: "p3b0"), 3)
+        model.usage?.close()
+        let events = await log.read().events
+        XCTAssertEqual(events.filter { $0.type == .lookup }.compactMap(\.page), [1, 2, 1, 2])
+    }
+
     @MainActor func testMangaPreviewPausesOneSessionAndReleasesBookOnlyOnWindowDismissal() async throws {
         let id = "manga-preview-" + UUID().uuidString.lowercased()
         let root = try BookStorage.getBooksDirectory().appendingPathComponent(id, isDirectory: true)

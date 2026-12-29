@@ -490,7 +490,7 @@ struct MangaReaderView: View {
                         return
                     }
                     model.closePopups()
-                    model.usage?.record(.translated, text: text, page: model.pageIndex + 1)
+                    model.usage?.record(.translated, text: text, page: model.usagePage(for: blockId))
                     if offline {
                         aiController.ask(bubbleText: text, blockId: blockId, book: metadata, offlineOnly: true)
                     } else if let onAskAi {
@@ -505,9 +505,9 @@ struct MangaReaderView: View {
                         aiController.ask(bubbleText: text, blockId: blockId, book: metadata)
                     }
                 },
-                onCopy: { text in
+                onCopy: { text, blockId in
                     model.closePopups()
-                    model.usage?.record(.copied, text: text, page: model.pageIndex + 1)
+                    model.usage?.record(.copied, text: text, page: model.usagePage(for: blockId))
                     UIPasteboard.general.string = text
                     copyConfirmation = UUID()
                     UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
@@ -519,7 +519,9 @@ struct MangaReaderView: View {
                 tappableTopInset: mangaActionTopInset(for: geometry),
                 // Keep hardware keys and trackpad gestures from changing the page behind a
                 // translation, history, settings, statistics, crop or page-jump presentation.
-                onBubbleRevealed: { text, block in model.usage?.reveal(text: text, block: block, page: model.pageIndex + 1) },
+                onBubbleRevealed: { text, block in
+                    model.usage?.reveal(text: text, block: block, page: model.usagePage(for: block))
+                },
                 pageTurnEnabled: pageNavigationEnabled,
                 takesKeyboard: model.isReady && !goToPageFieldFocused && model.popups.isEmpty,
                 onLookupDismissed: { model.closePopups() }

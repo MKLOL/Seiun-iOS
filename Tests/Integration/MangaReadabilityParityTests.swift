@@ -380,7 +380,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         var turns: [NavigationDirection] = []
         @MainActor func page(enabled: Bool, takesKeyboard: Bool = true) -> MangaReaderWebView {
             MangaReaderWebView(controller: controller, backgroundColor: .black, onNavigate: { turns.append($0) },
-                onTextSelected: { _, _ in }, onTapOutside: {}, onAskAi: { _, _, _ in }, onCopy: { _ in },
+                onTextSelected: { _, _ in }, onTapOutside: {}, onAskAi: { _, _, _ in }, onCopy: { _, _ in },
                 onPageReady: { _ in }, pageTurnEnabled: enabled, takesKeyboard: takesKeyboard)
         }
         @MainActor func reader(_ view: UIView) -> MangaKeyCommandWebView? {
@@ -473,7 +473,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView:
             MangaReaderWebView(controller: controller, backgroundColor: .black,
                 onNavigate: { _ in }, onTextSelected: { _, _ in }, onTapOutside: {},
-                onAskAi: { _, _, _ in }, onCopy: { _ in }, onPageReady: { _ in ready?.fulfill() },
+                onAskAi: { _, _, _ in }, onCopy: { _, _ in }, onPageReady: { _ in ready?.fulfill() },
                 pageTurnEnabled: false)
                 .ignoresSafeArea())
         window.makeKeyAndVisible()
@@ -1626,7 +1626,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                 }
                 let marked = await highlight(cat ? 1 : 2, "")
                 onLookupEnd?(marked)
-            }, onTapOutside: {}, onAskAi: { _, _, _ in }, onCopy: { _ in },
+            }, onTapOutside: {}, onAskAi: { _, _, _ in }, onCopy: { _, _ in },
             onPageReady: { _ in onReady?() }, pageTurnEnabled: false,
             onLookupDismissed: { onDismiss?() }).ignoresSafeArea())
         window.rootViewController = host

@@ -1561,7 +1561,7 @@ nonisolated enum MangaPageHtml {
             var copyText = copyActions && copyActions.dataset ? copyActions.dataset.bubbleText : '';
             var hc = handlers();
             if (copyText && hc && hc.hoshiMangaClipboard) {
-              hc.hoshiMangaClipboard.postMessage({ documentIdentity: window.hoshiMangaDocumentIdentity, text: copyText });
+              hc.hoshiMangaClipboard.postMessage({ documentIdentity: window.hoshiMangaDocumentIdentity, text: copyText, blockId: copyActions.dataset.blockId });
             }
             window.hoshiManga.clearRevealed();
             return '__copied__';

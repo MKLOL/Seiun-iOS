@@ -79,6 +79,17 @@ final class MangaReaderViewModel {
     /// earlier page on the right (right-to-left reading), so the spread starts on an even index.
     static func spreadStart(_ index: Int) -> Int { index - (index % 2) }
 
+    /// The bookmark can point at either half of a spread. OCR block IDs use
+    /// zero-based p{page}b{block} addresses, while the usage log is one-based.
+    func usagePage(for blockID: String?) -> Int {
+        guard twoPageActive, let blockID else { return pageIndex + 1 }
+        let partner = pageIndex.isMultiple(of: 2) ? pageIndex + 1 : pageIndex - 1
+        let prefix = "p\(partner)b"
+        guard partner < pageCount, blockID.hasPrefix(prefix),
+              UInt(blockID.dropFirst(prefix.count)) != nil else { return pageIndex + 1 }
+        return partner + 1
+    }
+
     /// Shared dictionary popups, mirroring `ReaderViewModel.popups`.
     private(set) var popups: [PopupItem] = []
 
@@ -504,6 +515,9 @@ final class MangaReaderViewModel {
             closePopups()
         }
         let generation = lookupGeneration
+        // A tap in a definition belongs to the original bubble, even several cards deep.
+        let block = popups.first?.currentSelection?.mangaWordContext?.id ?? selection.mangaWordContext?.id
+        let lookupPage = usagePage(for: block)
         let study = await selection.mangaWordContext?.word(folder: metadata.folder, scan: selection.text)
         let candidate = study == nil
             ? await selection.mangaWordContext?.containingWord(scan: selection.text, limit: scanLength)
@@ -532,7 +546,7 @@ final class MangaReaderViewModel {
         let lookupResults = snapshot.results
         usage?.record(.lookup, text: lookupResults.first.map { cxxStringToSwift($0.matched) } ?? selection.text,
             term: lookupResults.first.map { cxxStringToSwift($0.term.expression) },
-            source: popups.contains { $0.showPopup } ? "popup" : "page", found: !lookupResults.isEmpty, page: pageIndex + 1)
+            source: popups.contains { $0.showPopup } ? "popup" : "page", found: !lookupResults.isEmpty, page: lookupPage)
         let dictionaryStyles = snapshot.styles
         guard let firstResult = lookupResults.first else { return nil }
         let matchedLength = cxxStringToSwift(firstResult.matched).unicodeScalars.count
