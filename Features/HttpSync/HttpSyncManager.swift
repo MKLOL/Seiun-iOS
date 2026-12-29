@@ -976,20 +976,32 @@ final class HttpSyncManager {
     /// importedAt — then push only if the local edit out-revisions the remote blob.
     private static func pushMetadata(config: HttpSyncConfig, upload: MetadataUpload) async -> Bool {
         let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
+        return await pushMetadata(transport: transport, upload: upload)
+    }
+
+    static func pushMetadata(transport: HttpSyncKvTransport, upload: MetadataUpload,
+                             retryConflict: Bool = true) async -> Bool {
         let key = SyncKeys.metadata(upload.syncId)
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         do {
-            var remoteBlob: HttpSyncMetadataBlob?
-            var serverDate: String?
-            if let remote = try await transport.get(key: key) {
-                serverDate = remote.lastModified
-                remoteBlob = try decoder.decode(HttpSyncMetadataBlob.self, from: remote.body)
-            }
+            let remote = try await transport.get(key: key)
+            let serverDate = remote?.lastModified
+            let remoteBlob = try remote.map { try decoder.decode(HttpSyncMetadataBlob.self, from: $0.body) }
             if let remoteBlob {
                 // A local title can resolve to a different book format on this server.
                 // Let reconciliation surface the conflict before any metadata is changed.
                 guard remoteBlob.contentType == upload.contentType else { return false }
+                if let deletedAt = upload.deletedAt,
+                   remoteBlob.acknowledgeIfNewer(thanDeletion: deletedAt, key: key, serverDate: serverDate) {
+                    return true
+                }
+                if upload.deletedAt == nil, let deletedAt = remoteBlob.deletedAt,
+                   !ImportDates(serverDates: [serverDate]).importedSince(upload.importedAt, deletedAt: deletedAt) {
+                    // Moving a book between shelves is never a re-import.
+                    HttpSyncRevisionStore.noteRemote(key, rev: remoteBlob.rev, appliedLocally: false)
+                    return true
+                }
                 switch compareRevisioned(localRev: upload.localRev, remoteRev: remoteBlob.rev,
                                          localStamp: upload.shelfUpdatedAt ?? upload.deletedAt,
                                          remoteStamp: remoteBlob.shelfUpdatedAt ?? remoteBlob.deletedAt) {
@@ -1010,21 +1022,14 @@ final class HttpSyncManager {
                 shelfName = remoteBlob.shelfName
                 shelfUpdatedAt = remoteBlob.shelfUpdatedAt
             }
-            // A remote tombstone the local re-import has overridden must NOT be carried —
-            // re-publishing it at a deeper rev would delete the book on peers.
-            var carriedDeletedAt = upload.deletedAt ?? remoteBlob?.deletedAt
-            if upload.deletedAt == nil,
-               ImportDates(serverDates: [serverDate]).importedSince(upload.importedAt, deletedAt: remoteBlob?.deletedAt) {
-                carriedDeletedAt = nil
-            }
             let blob = HttpSyncMetadataBlob(
                 title: upload.title,
                 contentType: upload.contentType,
                 shelfName: shelfName,
                 shelfUpdatedAt: shelfUpdatedAt,
                 importedAt: maxRfc(remoteBlob?.importedAt, upload.importedAt),
-                deletedAt: carriedDeletedAt,
-                rev: upload.localRev
+                deletedAt: upload.deletedAt,
+                rev: max(upload.localRev, remoteBlob?.rev ?? 0)
             )
             if let remoteBlob {
                 var unrevisionedRemote = remoteBlob
@@ -1036,13 +1041,25 @@ final class HttpSyncManager {
                 }
             }
             guard HttpSyncRevisionStore.current(key).localRev == upload.localRev else { return true }
+            if upload.deletedAt != nil {
+                _ = try await blob.publishDeletion(key: key, replacing: remote?.etag, remoteRev: remoteBlob?.rev,
+                                                   transport: transport)
+                return true
+            }
+            let condition = try remote.map { try HttpSyncKvWriteCondition.matching($0.etag) } ?? .absent
+            HttpSyncRevisionStore.noteRemote(key, rev: remoteBlob?.rev, appliedLocally: false)
             _ = try await transport.put(
                 key: key,
                 contentType: "application/json; charset=utf-8",
-                body: try encoder.encode(blob)
+                body: try encoder.encode(blob),
+                condition: condition
             )
-            HttpSyncRevisionStore.noteRemote(key, rev: upload.localRev, appliedLocally: true)
+            HttpSyncRevisionStore.noteRemote(key, rev: blob.rev, appliedLocally: true)
             return true
+        } catch let error as HttpSyncError where error.statusCode == 412 && retryConflict && upload.deletedAt == nil {
+            // A concurrent import, move or deletion changed the merge. Retry only this exact edit.
+            guard HttpSyncRevisionStore.current(key).localRev == upload.localRev else { return true }
+            return await pushMetadata(transport: transport, upload: upload, retryConflict: false)
         } catch {
             return false
         }

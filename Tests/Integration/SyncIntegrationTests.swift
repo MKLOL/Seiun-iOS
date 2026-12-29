@@ -45,6 +45,35 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
     // MARK: - Scenarios
 
     @MainActor
+    func testConditionalBookDeletionPreservesAConcurrentImportOverHTTP() async throws {
+        try await prepare()
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let id = "updated-after-read", key = SyncKeys.metadata(id)
+        let tombstone = HttpSyncMetadataBlob(title: id, contentType: .mokuro,
+                                             deletedAt: "2026-02-01T00:00:00Z", rev: 2)
+        let old = try JSONEncoder().encode(HttpSyncMetadataBlob(
+            title: id, contentType: .mokuro, importedAt: "2026-01-01T00:00:00Z", rev: 1
+        ))
+        let fresh = try JSONEncoder().encode(HttpSyncMetadataBlob(
+            title: id, contentType: .mokuro, importedAt: "2026-03-01T00:00:00Z", rev: 3
+        ))
+        _ = try await client.put(key: key, contentType: "application/json", body: old, condition: .absent)
+        let read = try await client.get(key: key)
+        let previous = try XCTUnwrap(read)
+        _ = try await client.put(key: key, contentType: "application/json", body: fresh,
+                                 condition: .matching(previous.etag))
+
+        // A delete that saw either no record or the original book must leave the new import alone.
+        for etag in [nil, previous.etag] {
+            let sent = try await tombstone.publishDeletion(key: key, replacing: etag, remoteRev: etag == nil ? nil : 1,
+                                                           transport: client)
+            XCTAssertFalse(sent)
+            let result = try await client.get(key: key)
+            XCTAssertEqual(result?.body, fresh)
+        }
+    }
+
+    @MainActor
     func testConditionalTranscriptDeleteRejectsStaleRevisionAndDeletesReviewedVersion() async throws {
         try await prepare()
         let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)

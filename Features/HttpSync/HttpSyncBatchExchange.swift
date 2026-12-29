@@ -483,10 +483,18 @@ final class HttpSyncBatchState {
         } || library.books.contains { book in
             book.payloadDirty && syncId(for: book.metadata).map { !HttpSyncActiveBooks.contains($0) } == true
         }
+        // Shelf moves leave the archive untouched. If their immediate PUT was offline,
+        // both the server ETags and the book map still match. Retry installed books
+        // until the upload or an identical merge acknowledges the edit's revision.
+        let revisions = HttpSyncRevisionStore.load()
+        let pendingMetadata = ids.contains { id in
+            guard let revision = revisions[SyncKeys.metadata(id)] else { return false }
+            return revision.localRev > revision.baseRev
+        }
         return HttpSyncMapChanges(
             needsBootstrap: !before.initialized,
             booksChanged: mismatch,
-            otherChanged: legacyChangedBeforeWrites,
+            otherChanged: legacyChangedBeforeWrites || pendingMetadata,
             uploadedBookmarks: uploaded,
             downloadedBookmarks: downloaded,
             observedLegacyEtags: legacyKeyEtags,

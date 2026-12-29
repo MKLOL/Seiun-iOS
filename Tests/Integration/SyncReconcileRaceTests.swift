@@ -301,6 +301,66 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertNil(env.cloud.record(syncId: "queue-b"))
     }
 
+    @MainActor func testQueuedAndDownloadingNovelsRespectNewDeletions() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), codec = HttpSyncPayloadCodec()
+        let original = "2026-01-01T00:00:00Z", deleted = rfc3339(from: Date().addingTimeInterval(-1))
+        for id in ["novel-a", "novel-b", "novel-c"] {
+            let source = env.scratch.appendingPathComponent(id)
+            try Self.makeNovelFiles(at: source)
+            _ = try await codec.uploadIfChanged(transport: transport, syncId: id, bookRoot: source, originalName: id, format: .epub)
+            let live = HttpSyncMetadataBlob(title: id, contentType: .epub, importedAt: original, rev: 1)
+            await transport.seed(SyncKeys.metadata(id), body: try JSONEncoder().encode(live))
+        }
+        // B is deleted after the initial listing while waiting behind A. C is
+        // deleted by another device whose clock is a second behind this one.
+        for (id, during) in [("novel-b", "novel-a"), ("novel-c", "novel-c")] {
+            let marker = HttpSyncMetadataBlob(title: id, contentType: .epub, deletedAt: deleted, rev: 2)
+            let body = try JSONEncoder().encode(marker)
+            await transport.beforeDownload(SyncKeys.epubZip(during)) {
+                await transport.seed(SyncKeys.metadata(id), body: body)
+            }
+        }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(try BookStorage.loadAllBooks().compactMap(\.syncId), ["novel-a"])
+        let downloads = await transport.downloadedKeys()
+        XCTAssertFalse(downloads.contains(SyncKeys.epubZip("novel-b")))
+        XCTAssertTrue(downloads.contains(SyncKeys.epubZip("novel-c")))
+        for id in ["novel-b", "novel-c"] {
+            let remote = try await remoteMetadata(id, transport)
+            XCTAssertEqual(remote.deletedAt, deleted, id)
+        }
+    }
+
+    @MainActor func testDownloadsDoNotOverrideADeletionWaitingOnAnotherDevice() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), original = "2026-01-01T00:00:00Z"
+        let novel = env.scratch.appendingPathComponent("novel")
+        try Self.makeNovelFiles(at: novel)
+        _ = try await HttpSyncPayloadCodec().uploadIfChanged(transport: transport, syncId: "novel", bookRoot: novel,
+                                                             originalName: "novel", format: .epub)
+        let manga = env.scratch.appendingPathComponent("manga")
+        _ = try makeBook("manga", root: manga)
+        let manifest = try await publish("manga", root: manga, transport: transport)
+        env.cloud.recordListed(syncId: "manga", manifest: manifest, shelfName: nil)
+        XCTAssertTrue(env.cloud.requestDownload(syncId: "manga"))
+        for id in ["manga", "novel"] {
+            let blob = HttpSyncMetadataBlob(title: id, contentType: id == "manga" ? .mokuro : .epub, importedAt: original)
+            await transport.seed(SyncKeys.metadata(id), body: try JSONEncoder().encode(blob))
+        }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        let installed = try BookStorage.loadAllBooks()
+        XCTAssertEqual(Set(installed.compactMap(\.syncId)), ["manga", "novel"])
+        for book in installed {
+            let id = try XCTUnwrap(book.syncId)
+            let remote = try await remoteMetadata(id, transport)
+            XCTAssertEqual(book.importedAt, original, id)
+            XCTAssertEqual(remote.importedAt, original, id)
+            XCTAssertFalse(remote.acknowledgeIfNewer(thanDeletion: "2026-02-01T00:00:00Z",
+                                                    key: SyncKeys.metadata(id), serverDate: nil), id)
+        }
+    }
+
     @MainActor func testTombstonePublishedDuringTransferPreventsInstallation() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "delete-during-transfer"
         let source = env.scratch.appendingPathComponent("source")
@@ -678,6 +738,287 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertNil(remote.deletedAt)
         XCTAssertNotNil(env.cloud.record(syncId: id), "the same pass lists it again")
         XCTAssertTrue(HttpSyncDeletedBookStore.all(account: "a").isEmpty)
+    }
+
+    @MainActor func testPendingDeletionLosesToNewerRemoteImportAfterListing() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "late-remote"
+        let key = SyncKeys.metadata(id), fresh = try metadata(id)
+        HttpSyncDeletedBookStore.record(account: "a", syncId: id, title: id, contentType: .mokuro,
+                                        deletedAt: "2025-12-31T00:00:00Z")
+        // The other device imports after LIST. Our first GET sees the newer live book.
+        await transport.beforeGet(key, number: 1) { await transport.seed(key, body: fresh) }
+        let result = await HttpSyncReconciler(transport: transport, account: "a", cloudBooks: env.cloud)
+            .syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(result.uploadedMetadata, 0)
+        let remote = try await transport.get(key: key)
+        XCTAssertEqual(remote?.body, fresh)
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: "a").isEmpty)
+        XCTAssertEqual(HttpSyncRevisionStore.current(key).baseRev, 1)
+    }
+
+    @MainActor func testImmediateDeletionRespectsRemoteImportEvenWithoutShelfChange() async throws {
+        _ = try prepare()
+        let transport = ReconcileRaceKV()
+        for remoteRev in [1, 7] {
+            let id = "hot-delete-\(remoteRev)", key = SyncKeys.metadata(id)
+            let fresh = try JSONEncoder().encode(HttpSyncMetadataBlob(title: id, contentType: .mokuro,
+                                                                      importedAt: "2026-03-01T00:00:00Z", rev: remoteRev))
+            await transport.seed(key, body: fresh)
+            HttpSyncRevisionStore.bumpForLocalEdit(key)
+            let upload = HttpSyncManager.MetadataUpload(
+                syncId: id, title: id, contentType: .mokuro, shelfName: nil, shelfUpdatedAt: nil, importedAt: nil,
+                deletedAt: "2026-02-01T00:00:00Z", localRev: HttpSyncRevisionStore.bumpForLocalEdit(key)
+            )
+            let ok = await HttpSyncManager.pushMetadata(transport: transport, upload: upload)
+            XCTAssertTrue(ok)
+            let remote = try await transport.get(key: key)
+            XCTAssertEqual(remote?.body, fresh)
+            XCTAssertEqual(HttpSyncRevisionStore.current(key), HttpSyncRevisionRecord(localRev: 2, baseRev: remoteRev))
+        }
+    }
+
+    @MainActor func testImmediateDeletionPreservesHigherRemoteRevision() async throws {
+        _ = try prepare()
+        let transport = ReconcileRaceKV(), deleted = "2026-02-01T00:00:00Z"
+        for concurrentEdit in [false, true] {
+            let id = "older-copy-\(concurrentEdit)", key = SyncKeys.metadata(id)
+            await transport.seed(key, body: try JSONEncoder().encode(HttpSyncMetadataBlob(
+                title: id, contentType: .mokuro, importedAt: "2026-01-01T00:00:00Z", rev: 7
+            )))
+            let upload = HttpSyncManager.MetadataUpload(
+                syncId: id, title: id, contentType: .mokuro, shelfName: nil, shelfUpdatedAt: nil, importedAt: nil,
+                deletedAt: deleted, localRev: HttpSyncRevisionStore.bumpForLocalEdit(key)
+            )
+            if concurrentEdit {
+                await transport.beforePut(key) { HttpSyncRevisionStore.bumpForLocalEdit(key) }
+            }
+            let ok = await HttpSyncManager.pushMetadata(transport: transport, upload: upload)
+            XCTAssertTrue(ok)
+            let remote = try await remoteMetadata(id, transport)
+            XCTAssertEqual(remote.deletedAt, deleted)
+            XCTAssertEqual(remote.rev, 7)
+            XCTAssertEqual(HttpSyncRevisionStore.current(key), HttpSyncRevisionRecord(localRev: concurrentEdit ? 8 : 7, baseRev: 7))
+        }
+    }
+
+    @MainActor func testDeletionCannotOverwriteRemoteImportBetweenFetchAndWrite() async throws {
+        let env = try prepare(), account = "a", deleted = "2026-02-01T00:00:00Z"
+        for immediate in [false, true] {
+            for existing in [false, true] {
+                let transport = ReconcileRaceKV(), id = "import-during-write-\(immediate)-\(existing)"
+                let key = SyncKeys.metadata(id)
+                if existing { await transport.seed(key, body: try metadata(id, stamp: "2026-01-01T00:00:00Z")) }
+                let fresh = try JSONEncoder().encode(HttpSyncMetadataBlob(
+                    title: id, contentType: .mokuro, importedAt: "2026-03-01T00:00:00Z", rev: 8
+                ))
+                await transport.beforePut(key) { await transport.seed(key, body: fresh) }
+                let localRev = HttpSyncRevisionStore.bumpForLocalEdit(key)
+                if immediate {
+                    let upload = HttpSyncManager.MetadataUpload(
+                        syncId: id, title: id, contentType: .mokuro, shelfName: nil, shelfUpdatedAt: nil,
+                        importedAt: nil, deletedAt: deleted, localRev: localRev
+                    )
+                    let ok = await HttpSyncManager.pushMetadata(transport: transport, upload: upload)
+                    XCTAssertTrue(ok)
+                } else {
+                    HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro,
+                                                    deletedAt: deleted)
+                    let sync = HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud)
+                    let result = await sync.syncOnce(sinceCursor: nil)
+                    XCTAssertEqual(result.errors, [])
+                    XCTAssertEqual(result.uploadedMetadata, 0)
+                    XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
+                }
+                let remote = try await transport.get(key: key)
+                XCTAssertEqual(remote?.body, fresh)
+                XCTAssertEqual(HttpSyncRevisionStore.current(key), HttpSyncRevisionRecord(localRev: localRev, baseRev: 8))
+            }
+        }
+    }
+
+    @MainActor private func checkMoveLosesToConcurrentDeletion(immediate: Bool) async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "delete-during-move"
+        let key = SyncKeys.metadata(id), root = env.books.appendingPathComponent(id)
+        let book = try makeBook(id, root: root)
+        _ = try await publish(id, root: root, transport: transport)
+        let movedAt = "2026-02-10T00:00:00Z"
+        try Self.move(book, to: "Reading", at: movedAt, books: env.books)
+        await transport.seed(key, body: try metadata(id, shelf: "Old"))
+        let deleted = try JSONEncoder().encode(HttpSyncMetadataBlob(
+            title: id, contentType: .mokuro, importedAt: nil, deletedAt: "2026-02-20T00:00:00Z", rev: 2
+        ))
+        await transport.beforePut(key) { await transport.seed(key, body: deleted) }
+        let sync = HttpSyncReconciler(transport: transport, cloudBooks: env.cloud)
+        if immediate {
+            let upload = HttpSyncManager.MetadataUpload(
+                syncId: id, title: id, contentType: .mokuro, shelfName: "Reading", shelfUpdatedAt: movedAt,
+                importedAt: book.importedAt, deletedAt: nil, localRev: HttpSyncRevisionStore.current(key).localRev
+            )
+            let ok = await HttpSyncManager.pushMetadata(transport: transport, upload: upload)
+            XCTAssertTrue(ok)
+            let remote = try await transport.get(key: key)
+            XCTAssertEqual(remote?.body, deleted)
+        }
+        let result = await sync.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(result.uploadedMetadata, 0)
+        let remote = try await transport.get(key: key)
+        XCTAssertEqual(remote?.body, deleted)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @MainActor func testImmediateShelfMoveCannotUndoConcurrentDeletion() async throws {
+        try await checkMoveLosesToConcurrentDeletion(immediate: true)
+    }
+
+    @MainActor func testShelfReconcileCannotUndoConcurrentDeletion() async throws {
+        try await checkMoveLosesToConcurrentDeletion(immediate: false)
+    }
+
+    @MainActor private func checkMoveMergesWithConcurrentFirstImport(immediate: Bool) async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "import-during-move"
+        let key = SyncKeys.metadata(id), root = env.books.appendingPathComponent(id)
+        let book = try makeBook(id, root: root)
+        try Self.move(book, to: "Reading", at: "2026-02-10T00:00:00Z", books: env.books)
+        let fresh = try JSONEncoder().encode(HttpSyncMetadataBlob(
+            title: id, contentType: .mokuro, importedAt: "2026-02-05T00:00:00Z", rev: 2
+        ))
+        await transport.beforePut(key) { await transport.seed(key, body: fresh) }
+        if immediate {
+            let upload = HttpSyncManager.MetadataUpload(
+                syncId: id, title: id, contentType: .mokuro, shelfName: "Reading", shelfUpdatedAt: "2026-02-10T00:00:00Z",
+                importedAt: book.importedAt, deletedAt: nil, localRev: HttpSyncRevisionStore.current(key).localRev
+            )
+            let ok = await HttpSyncManager.pushMetadata(transport: transport, upload: upload)
+            XCTAssertTrue(ok)
+        } else {
+            let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+            XCTAssertEqual(result.errors, [])
+        }
+        let remote = try await remoteMetadata(id, transport)
+        XCTAssertEqual(remote.importedAt, "2026-02-05T00:00:00Z")
+        XCTAssertEqual(remote.shelfName, "Reading")
+        XCTAssertEqual(remote.rev, 2)
+    }
+
+    @MainActor func testImmediateShelfMoveMergesWithConcurrentFirstImport() async throws {
+        try await checkMoveMergesWithConcurrentFirstImport(immediate: true)
+    }
+
+    @MainActor func testReconcileMergesShelfMoveWithConcurrentFirstImport() async throws {
+        try await checkMoveMergesWithConcurrentFirstImport(immediate: false)
+    }
+
+    @MainActor func testPreflightRetriesOfflineShelfEditAndStopsAfterAcknowledgement() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "offline-shelf"
+        let root = env.books.appendingPathComponent(id)
+        let book = try makeBook(id, root: root)
+        let sync = HttpSyncReconciler(transport: transport, cloudBooks: env.cloud)
+        let maps = HttpSyncBatchState(booksDirectory: env.books)
+        let first = await sync.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(first.errors, [])
+        let initialEtags = try await maps.observeLegacyEtags(transport: transport)
+        _ = try await maps.publishMaps(transport: transport, acknowledgedLegacyEtags: initialEtags)
+        let baseline = try await maps.syncMaps(transport: transport)
+        XCTAssertFalse(baseline.needsBootstrap || baseline.booksChanged || baseline.otherChanged)
+
+        // An interrupted immediate upload leaves the shelf, stamp and revision on disk,
+        // with no change in either payload hash or server ETag. Restart before polling.
+        try Self.move(book, to: "Reading", at: "2026-02-10T00:00:00Z", books: env.books)
+        let restarted = HttpSyncBatchState(booksDirectory: env.books)
+        let changes = try await restarted.syncMaps(transport: transport)
+        XCTAssertFalse(changes.needsBootstrap)
+        XCTAssertTrue(changes.booksChanged || changes.otherChanged)
+        let retry = await sync.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(retry.errors, [])
+        XCTAssertEqual(retry.uploadedMetadata, 1)
+        let remote = try await remoteMetadata(id, transport)
+        XCTAssertEqual(remote.shelfName, "Reading")
+        let etags = try await restarted.observeLegacyEtags(transport: transport)
+        _ = try await restarted.publishMaps(transport: transport, acknowledgedLegacyEtags: etags)
+        let settled = try await restarted.syncMaps(transport: transport)
+        XCTAssertFalse(settled.needsBootstrap || settled.booksChanged || settled.otherChanged)
+
+        // Repeating the exact same edit must converge without touching the server.
+        try Self.move(book, to: "Reading", at: "2026-02-10T00:00:00Z", books: env.books)
+        let unchanged = await sync.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(unchanged.errors, [])
+        XCTAssertEqual(unchanged.uploadedMetadata, 0)
+        let final = try await restarted.syncMaps(transport: transport)
+        XCTAssertFalse(final.needsBootstrap || final.booksChanged || final.otherChanged)
+    }
+
+    @MainActor func testPendingDeletionCannotPublishOverLocalReimportDuringFetch() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "late-local"
+        let key = SyncKeys.metadata(id), root = env.books.appendingPathComponent(id)
+        let replacement = BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, contentType: .mokuro,
+                                       importedAt: "2026-03-01T00:00:00Z", syncId: id)
+        HttpSyncDeletedBookStore.record(account: "a", syncId: id, title: id, contentType: .mokuro,
+                                        deletedAt: "2026-02-01T00:00:00Z")
+        await transport.beforeGet(key, number: 1) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: root.appendingPathComponent(FileNames.mokuro))
+            try BookStorage.save(replacement, inside: root, as: FileNames.metadata)
+            HttpSyncRevisionStore.bumpForLocalEdit(key)
+        }
+        let result = await HttpSyncReconciler(transport: transport, account: "a", cloudBooks: env.cloud)
+            .syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(result.uploadedMetadata, 0)
+        let remote = try await transport.get(key: key)
+        XCTAssertNil(remote)
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: "a").isEmpty)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.id, replacement.id)
+        XCTAssertEqual(HttpSyncRevisionStore.current(key).baseRev, 0)
+    }
+
+    @MainActor func testPendingDeletionKeepsNewerDeleteAcrossNetworkWaits() async throws {
+        let env = try prepare(), account = "a", newest = "2026-03-01T00:00:00Z"
+        for duringPut in [false, true] {
+            let transport = ReconcileRaceKV(), id = duringPut ? "late-put" : "late-get"
+            let key = SyncKeys.metadata(id)
+            HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro,
+                                            deletedAt: "2026-02-01T00:00:00Z")
+            let firstRevision = HttpSyncRevisionStore.bumpForLocalEdit(key)
+            let deleteAgain: ReconcileRaceKV.Hook = {
+                HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro,
+                                                deletedAt: newest)
+                HttpSyncRevisionStore.bumpForLocalEdit(key)
+            }
+            if duringPut { await transport.beforePut(key, hook: deleteAgain) }
+            else { await transport.beforeGet(key, number: 1, hook: deleteAgain) }
+            let sync = HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud)
+            let result = await sync.syncOnce(sinceCursor: nil)
+            XCTAssertEqual(result.errors, [])
+            XCTAssertEqual(result.uploadedMetadata, duringPut ? 1 : 0)
+            XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account)[id]?.deletedAt, newest)
+            XCTAssertEqual(HttpSyncRevisionStore.current(key).localRev, firstRevision + 1)
+            XCTAssertEqual(HttpSyncRevisionStore.current(key).baseRev, duringPut ? firstRevision : 0)
+            _ = await sync.syncOnce(sinceCursor: nil)
+            let remote = try await remoteMetadata(id, transport)
+            XCTAssertEqual(remote.deletedAt, newest)
+            XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
+        }
+    }
+
+    @MainActor func testNewerLocalDeletionSurvivesInboundReimportDuringFetch() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "inbound-delete", account = "a"
+        let key = SyncKeys.metadata(id), newest = "2026-03-01T00:00:00Z"
+        HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro,
+                                        deletedAt: "2025-12-31T00:00:00Z")
+        await transport.seed(key, body: try metadata(id)) // imported between these two deletions
+        await transport.beforeGet(key, number: 1) {
+            HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro,
+                                            deletedAt: newest)
+            HttpSyncRevisionStore.bumpForLocalEdit(key)
+        }
+        let result = await HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud)
+            .syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        let remote = try await remoteMetadata(id, transport)
+        XCTAssertEqual(remote.deletedAt, newest)
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
     }
 
     /// Covers for books that came without one are made while the shelf is already on screen.
@@ -1131,6 +1472,7 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         let book = try XCTUnwrap(BookStorage.loadAllBooks().first)
         XCTAssertEqual(book.folder, id)
         XCTAssertEqual(book.title, "Novel")
+        XCTAssertEqual(book.importedAt, "2026-03-01T00:00:00Z", "a manifest-only upload keeps the server stamp")
         let cover = try XCTUnwrap(book.cover)
         XCTAssertTrue(cover.hasPrefix("Books/\(id)/"), cover)
         XCTAssertTrue(FileManager.default.fileExists(atPath: try BookStorage.getAppDirectory().appendingPathComponent(cover).path))
@@ -1466,6 +1808,12 @@ private actor ReconcileRaceKV: HttpSyncKvTransport {
     func put(key: String, contentType: String, body: Data) async throws -> HttpSyncKvWriteResponse {
         if let hook = putHooks.removeValue(forKey: key) { try await hook() }
         if key.hasPrefix("book-parts/") { try await partHook?() }
+        bodies[key] = body
+        return meta(key)!
+    }
+    func put(key: String, contentType: String, body: Data, condition: HttpSyncKvWriteCondition) async throws -> HttpSyncKvWriteResponse {
+        if let hook = putHooks.removeValue(forKey: key) { try await hook() }
+        guard condition.etag == meta(key)?.etag else { throw HttpSyncError("Changed during write", statusCode: 412) }
         bodies[key] = body
         return meta(key)!
     }
