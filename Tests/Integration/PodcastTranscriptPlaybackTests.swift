@@ -2061,6 +2061,54 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertThrowsError(try library.installTranscript(first))
     }
 
+    @MainActor func testOriginalPlaybackRestoresPositionAgainstActualRecordingLength() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let account = LocalPodcastLibrary.deviceAccount
+        let source = root.appendingPathComponent("episode.wav")
+        let playback = PodcastPlayback(store: library)
+        defer { playback.stop() }
+        for (key, estimate, saved, expected) in [("a", 2.0, 3.0, 3.0), ("b", 9.0, 7.0, 0.0), ("c", 5.0, 4.5, 4.5)] {
+            let meta = RecordingBackupMeta(id: String(repeating: key, count: 64), title: "Test", addedAt: .now,
+                                           durationSeconds: estimate, fileExtension: "wav")
+            try Self.silentWAV(seconds: 5).write(to: source)
+            let item = try library.restore(meta, audio: source, transcript: nil)
+            library.savePosition(saved, account: account, id: item.id, original: true)
+            playback.prepareOriginal(item.episode)
+            for _ in 0..<500 where playback.seeking || playback.duration != 5 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(playback.seeking)
+            XCTAssertNil(playback.error)
+            XCTAssertEqual(playback.duration, 5, accuracy: 0.01)
+            XCTAssertEqual(playback.position, expected, accuracy: 0.01, "Stored duration was \(estimate)")
+            playback.stop()
+            XCTAssertEqual(library.position(account: account, id: item.id, original: true), expected, accuracy: 0.01)
+            if key == "a" {
+                library.savePosition(saved, account: account, id: item.id, original: true)
+                playback.resumeOriginal(item.episode)
+                for _ in 0..<100 where playback.position < saved + 0.15 || playback.seeking {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertTrue(playback.playing)
+                XCTAssertGreaterThanOrEqual(playback.position, saved + 0.15)
+                playback.stop()
+            } else if key == "b" {
+                // A user seek during startup overrides a bookmark beyond EOF.
+                library.savePosition(saved, account: account, id: item.id, original: true)
+                playback.prepareOriginal(item.episode)
+                playback.seek(to: 2)
+                for _ in 0..<500 where playback.seeking || playback.duration != 5 {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(playback.position, 2, accuracy: 0.01)
+                playback.stop()
+            }
+        }
+    }
+
     @MainActor func testLocalTranscriptUsesMeasuredAudioDespiteStaleDuration() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

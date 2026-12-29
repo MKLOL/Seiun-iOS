@@ -159,7 +159,17 @@ import ViewerCore
         // independently can fall back to the recording metadata until AVPlayer is ready.
         duration = max(0, original ? (transcriptDuration ?? Double(episode.durationSeconds)) : (episode.lessonDurationSeconds ?? 0))
         let saved = store.position(account: account, id: episode.id, original: original)
-        position = saved < 0 || (duration > 0 && saved >= duration - 1) ? 0 : saved
+        // Original recordings can have rounded or stale lengths. Preserve a real
+        // bookmark (even in the last second) until AVPlayer measures this file.
+        // A completed recording already stores zero in savePosition().
+        position = saved.isFinite && saved > 0 ? saved : 0
+        if original {
+            if position >= duration { duration = 0 } // Don't clamp the seek to an estimate.
+        } else if duration > 0, position >= duration - 1 {
+            position = 0
+        }
+        let restoredPosition = position
+        let initialSeek = seekGeneration + 1
         observer = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
             Task { @MainActor in
                 guard let self, self.player?.currentItem === item else { return }
@@ -170,6 +180,13 @@ import ViewerCore
                     LongFormAudioCoordinator.deactivateAudioIfInactive()
                 }
                 if item.duration.seconds.isFinite { self.duration = max(0, item.duration.seconds) }
+                // Only correct the initial restore. A tap or scrub made while
+                // the file was opening must take precedence over its old bookmark.
+                if original, item.status == .readyToPlay, self.seekGeneration == initialSeek,
+                   item.duration.seconds.isFinite, item.duration.seconds > 0,
+                   restoredPosition >= item.duration.seconds {
+                    self.seek(to: 0, restoring: true)
+                }
                 self.updateNowPlaying()
             }
         }
