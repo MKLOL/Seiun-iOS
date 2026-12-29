@@ -67,7 +67,7 @@ The [privacy manifest](../PrivacyInfo.xcprivacy) and [public policy source](../P
 
 | Purpose | Declared data categories | Linked | Tracking |
 | --- | --- | --- | --- |
-| App functionality | Email address for Book Sync registration, user ID, device ID, other user content, audio data, photos or videos, search history, product interaction, other usage data | Yes | No |
+| App functionality | Email address for Book Sync registration, user ID, device ID, customer support (optional Book Sync bug reports), other user content, audio data, photos or videos, search history, product interaction, other usage data | Yes | No |
 | Optional analytics | Device ID, product interaction, other usage data, other diagnostic data | Yes | No |
 
 ## Suggested review notes

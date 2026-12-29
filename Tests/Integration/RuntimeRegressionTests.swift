@@ -6,6 +6,139 @@ import UniformTypeIdentifiers
 import WebKit
 @testable import Sui_Manga
 
+nonisolated final class BookSyncBugReportTests: XCTestCase {
+    private actor Inbox {
+        private(set) var requests: [URLRequest] = []
+
+        func receive(_ request: URLRequest, status: Int = 201, id: String? = nil) throws -> (Data, URLResponse) {
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            return (try JSONEncoder().encode(["id": id ?? url.lastPathComponent]), response)
+        }
+    }
+
+    @MainActor func testScreenshotOnlySendsVisibleFieldsAndConfirmsMatchingID() async throws {
+        let draft = BugReportDraft(area: .video, description: " \n", version: "1.2 (123)", device: "iPad · iPadOS 26")
+        let input = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 20)).pngData { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 20))
+        }
+        let image = try BugReportImage.sanitized(input)
+        let report = BookSyncBugReport(draft: draft, attachment: image)
+        let config = HttpSyncConfig(baseURL: HttpSyncSettingsStore.defaultBaseURL, token: UUID().uuidString)
+        let delivery = BookSyncBugDelivery()
+        let inbox = Inbox()
+        await delivery.submit(report, config: config) { request in
+            // Simulate a second tap before the first response arrives.
+            await delivery.submit(report, config: config) { try await inbox.receive($0) }
+            return try await inbox.receive(request)
+        }
+        let id = try XCTUnwrap(delivery.receipt)
+        XCTAssertNotNil(id.range(of: "^[0-9a-f]{16}$", options: .regularExpression))
+        await delivery.submit(report, config: config) { try await inbox.receive($0) }
+        let requests = await inbox.requests
+        XCTAssertEqual(requests.count, 1)
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.url?.absoluteString, "https://dragos.games/api/book_sync/v1/bug-reports/" + id)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + config.token)
+        let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+        XCTAssertEqual(body, ["area": "Video", "platform": "ios", "description": "", "version": draft.version,
+                              "device": draft.device, "screenshotBase64": image.jpeg.base64EncodedString()])
+        XCTAssertLessThanOrEqual(image.jpeg.count, 4 * 1_024 * 1_024)
+    }
+
+    @MainActor func testLostResponseRetriesSamePUTUntilEdited() async throws {
+        let config = HttpSyncConfig(baseURL: HttpSyncSettingsStore.defaultBaseURL, token: UUID().uuidString)
+        var draft = BugReportDraft(area: .manga, description: " 読めない ", version: "1.2", device: "iPhone")
+        let report = BookSyncBugReport(draft: draft, attachment: nil)
+        let inbox = Inbox()
+        let delivery = BookSyncBugDelivery()
+        await delivery.submit(report, config: config) {
+            _ = try await inbox.receive($0)
+            throw URLError(.timedOut)
+        }
+        XCTAssertNil(delivery.receipt)
+        XCTAssertEqual(delivery.failure, .unconfirmed)
+        await delivery.submit(report, config: config) { try await inbox.receive($0, status: 200) }
+        let firstID = try XCTUnwrap(delivery.receipt)
+        XCTAssertNil(delivery.failure)
+        delivery.edited()
+        XCTAssertNil(delivery.receipt)
+        draft.description = "別の報告"
+        await delivery.submit(BookSyncBugReport(draft: draft, attachment: nil), config: config) {
+            try await inbox.receive($0)
+        }
+        let newID = try XCTUnwrap(delivery.receipt)
+        XCTAssertNotEqual(firstID, newID)
+        let requests = await inbox.requests
+        XCTAssertEqual(requests.map { $0.url?.lastPathComponent }, [firstID, firstID, newID])
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.httpBody, requests.dropFirst().first?.httpBody)
+        let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+        XCTAssertEqual(body["description"], "読めない")
+        XCTAssertNil(body["screenshotBase64"])
+    }
+
+    @MainActor func testInvalidDraftAndUnofficialConnectionsNeverReachTransport() async {
+        let official = "https://dragos.games/api/book_sync"
+        let token = UUID().uuidString
+        let config = HttpSyncConfig(baseURL: official, token: token)
+        let delivery = BookSyncBugDelivery()
+        let inbox = Inbox()
+        let transport: BookSyncBugReport.Transport = { try await inbox.receive($0) }
+        var draft = BugReportDraft(description: "\n ", version: "1.2", device: "iPad")
+        await delivery.submit(BookSyncBugReport(draft: draft, attachment: nil), config: config, transport: transport)
+        XCTAssertEqual(delivery.failure, .empty)
+        draft.description = String(repeating: "🦊", count: 4_001)
+        await delivery.submit(BookSyncBugReport(draft: draft, attachment: nil), config: config, transport: transport)
+        XCTAssertEqual(delivery.failure, .tooLong)
+        draft.description.removeLast()
+        let report = BookSyncBugReport(draft: draft, attachment: nil)
+        XCTAssertNil(report.validationError)
+        for base in ["https://example.com/api/book_sync", "http://dragos.games/api/book_sync", official + "/other",
+                     official + "?test", "https://dragos.games.example.com/api/book_sync", official + "#fragment"] {
+            let other = HttpSyncConfig(baseURL: base, token: token)
+            await delivery.submit(report, config: other, transport: transport)
+            XCTAssertEqual(delivery.failure, .connection)
+        }
+        for invalid in ["", " ", "x\ny"] {
+            let inactive = HttpSyncConfig(baseURL: official, token: invalid)
+            await delivery.submit(report, config: inactive, transport: transport)
+            XCTAssertEqual(delivery.failure, .connection)
+        }
+        let requests = await inbox.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    @MainActor func testRejectsMismatchedReceiptRedirectAndHTTPFailures() async throws {
+        let config = HttpSyncConfig(baseURL: HttpSyncSettingsStore.defaultBaseURL, token: UUID().uuidString)
+        let draft = BugReportDraft(description: "Subtitle wraps", version: "1.2", device: "iPad")
+        let report = BookSyncBugReport(draft: draft, attachment: nil)
+        let inbox = Inbox()
+        let delivery = BookSyncBugDelivery()
+        await delivery.submit(report, config: config) { try await inbox.receive($0, id: "wrong-id") }
+        XCTAssertNil(delivery.receipt)
+        XCTAssertEqual(delivery.failure, .unconfirmed)
+        let failures: [(Int, BookSyncBugReport.Failure)] = [
+            (204, .unconfirmed), (307, .unconfirmed), (400, .invalid), (401, .connection),
+            (403, .connection), (413, .tooLarge), (429, .busy), (500, .unconfirmed),
+            (507, .full), (409, .conflict)
+        ]
+        for (code, expected) in failures {
+            await delivery.submit(report, config: config) { try await inbox.receive($0, status: code) }
+            XCTAssertNil(delivery.receipt)
+            XCTAssertEqual(delivery.failure, expected)
+        }
+        let requests = await inbox.requests
+        let previous = try XCTUnwrap(requests.last?.url?.lastPathComponent)
+        await delivery.submit(report, config: config) { try await inbox.receive($0) }
+        XCTAssertNotEqual(previous, try XCTUnwrap(delivery.receipt))
+    }
+}
+
 nonisolated final class RuntimeRegressionTests: XCTestCase {
     func testBugReportRejectsUnreadableAndExcessivelyWideScreenshots() throws {
         XCTAssertThrowsError(try BugReportImage.sanitized(Data()))

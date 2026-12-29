@@ -1,6 +1,6 @@
 # Seiun – Japanese Immersion privacy policy
 
-Updated December 27, 2026. Contact the Seiun maintainer at ristachedragos@gmail.com for support, privacy questions or data removal requests.
+Updated December 28, 2026. Contact the Seiun maintainer at ristachedragos@gmail.com for support, privacy questions or data removal requests.
 
 **Your library.** Imported books, dictionaries, reading history and the built-in tutorial are stored on your device. You can share library data through Book Sync, send selected content to a translation provider or export it to Anki. The sections below explain what each option shares. The sample and its glossary work offline. When you import a link, Seiun contacts the site in that link to download the archive and, for supported reader links, its catalogue information and matching text file. Seiun sends that site no account details or information about your library. Optional text recognition for manga images runs on this device.
 
@@ -30,6 +30,10 @@ When you add a card, Seiun sends the fields you choose to AnkiMobile or to your 
 
 **Bug reports.** Shaking the device or taking a screenshot shows a shortcut. Seiun only captures the app screen when you tap **Capture app screen**. You can also select one saved image using the system picker. Check your screenshot for sensitive information before sharing. You can remove it or close the report without sending.
 
-The report includes the selected area, Seiun version and build, device type, system version, your description and any screenshot you include. It does not attach logs or library files. You decide whether to pass it to an email app or another sharing service. If you email support, the maintainer sees your email address and what you send.
+The report includes the selected area, Seiun version and build, device type, system version, your description and any screenshot you include. It does not attach logs or library files. Leave passwords, library tokens and API keys out of the report.
+
+If you choose **Send to Book Sync** and confirm, Seiun uses your connected account to send the report to dragos.games. Only the Book Sync administrator can read the report. Reports are kept separately from your library for up to 30 days. Save the report ID for follow-up or a deletion request.
+
+You can also use an email app or another sharing service without connecting to Book Sync. If you email support, the maintainer sees your email address and what you send.
 
 **Diagnostics.** Crash information, call stacks and reader reload events stay on the device unless you share a report yourself through Diagnostics. Seiun uses no advertising or cross-app tracking.

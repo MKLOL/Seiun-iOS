@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// Keep only the image a person can review in the report. Discard the original
 /// container, auxiliary images, metadata and any pixels hidden by transparency.
 nonisolated struct BugReportImage: Sendable {
+    static let maximumBytes = 4 * 1024 * 1024
     let jpeg: Data
     let pixels: CGImage
 
@@ -38,14 +39,17 @@ nonisolated struct BugReportImage: Sendable {
         context.fill(rect)
         context.draw(image, in: rect)
 
-        let bytes = NSMutableData()
-        guard let pixels = context.makeImage(),
-              let encoder = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
-        else { throw CocoaError(.fileWriteUnknown) }
-        CGImageDestinationAddImage(encoder, pixels, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(encoder), bytes.length <= 8 * 1024 * 1024 else {
-            throw CocoaError(.fileWriteUnknown)
+        guard let pixels = context.makeImage() else { throw CocoaError(.fileWriteUnknown) }
+        // Try a lower quality for unusually detailed screenshots before giving up.
+        for quality in [0.88, 0.72, 0.55] {
+            try Task.checkCancellation()
+            let bytes = NSMutableData()
+            guard let encoder = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
+            else { throw CocoaError(.fileWriteUnknown) }
+            CGImageDestinationAddImage(encoder, pixels, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            guard CGImageDestinationFinalize(encoder) else { throw CocoaError(.fileWriteUnknown) }
+            if bytes.length <= maximumBytes { return BugReportImage(jpeg: bytes as Data, pixels: pixels) }
         }
-        return BugReportImage(jpeg: bytes as Data, pixels: pixels)
+        throw CocoaError(.fileWriteUnknown)
     }
 }

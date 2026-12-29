@@ -173,12 +173,6 @@ final class BugReportPresenter {
         let id = UUID()
         let controller = BugReportHostingController(rootView: AnyView(NavigationStack {
             BugReportView(area: area, source: source)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { BugReportPresenter.shared.close() }
-                            .accessibilityIdentifier("close-bug-report")
-                    }
-                }
         }))
         controller.onEnd = { [weak self] in self?.finish(id) }
         // Keep the reader/player mounted. A full-screen replacement can end a session.

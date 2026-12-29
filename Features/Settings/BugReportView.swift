@@ -69,7 +69,7 @@ struct BugReportDraft {
 }
 
 struct BugReportView: View {
-    private enum CopyItem { case address, template }
+    private enum CopyItem { case address, template, reportID }
     private enum Sheet: String, Identifiable {
         case mail, share, preview
         var id: String { rawValue }
@@ -83,6 +83,9 @@ struct BugReportView: View {
     @State private var sheet: Sheet?
     @State private var notice: String?
     @State private var mailResult: MFMailComposeResult?
+    @State private var delivery = BookSyncBugDelivery()
+    @State private var confirming = false
+    @State private var connectionAtReview: UInt64 = 0
     @Environment(\.dismiss) private var dismiss
 
     init(area: BugReportDraft.Area = .general, source: BugReportSource? = nil) {
@@ -92,8 +95,12 @@ struct BugReportView: View {
         _draft = State(initialValue: draft)
     }
 
-    var body: some View {
-        Form {
+    private var connected: Bool {
+        BookSyncBugReport.canSend(using: HttpSyncSettingsStore.shared.currentConfig())
+    }
+
+    @ViewBuilder private var draftFields: some View {
+        Group {
             Section {
                 Picker("Area", selection: $draft.area) {
                     ForEach(BugReportDraft.Area.allCases, id: \.self) { area in
@@ -111,6 +118,7 @@ struct BugReportView: View {
                 }
             }
             screenshotSection
+            if connected { bookSyncSection }
             Section {
                 Button {
                     send()
@@ -140,6 +148,7 @@ struct BugReportView: View {
                 }
             }
 
+            if !connected { bookSyncSection }
             Section {
                 LabeledContent("Seiun", value: draft.version)
                 LabeledContent("Device", value: draft.device)
@@ -156,13 +165,41 @@ struct BugReportView: View {
                 Text("Seiun includes these details and your selected area. No logs or library files are attached. Copying the report copies text only.")
             }
         }
+    }
+
+    var body: some View {
+        Form {
+            if delivery.receipt == nil {
+                draftFields
+            } else {
+                // Keep the confirmed ID visible until the user closes this report.
+                // The old form and its alternate send actions are no longer active.
+                bookSyncSection
+                if source == nil {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .disabled(delivery.sending)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Report a Bug")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(delivery.sending)
+        .interactiveDismissDisabled(delivery.sending)
+        .toolbar {
+            if source != nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { BugReportPresenter.shared.close() }
+                        .disabled(delivery.sending)
+                        .accessibilityIdentifier("close-bug-report")
+                }
+            }
+        }
         .onAppear { if source == nil { BugReportPresenter.shared.inSettings = true } }
         .onDisappear { if source == nil { BugReportPresenter.shared.inSettings = false } }
-        .onChange(of: draft.area) { copied = nil }
-        .onChange(of: draft.description) { copied = nil }
+        .onChange(of: draft.area) { edited() }
+        .onChange(of: draft.description) { edited() }
+        .onChange(of: attachment?.jpeg) { edited() }
         .task(id: selection) {
             guard let item = selection else { return }
             loading = true
@@ -193,6 +230,84 @@ struct BugReportView: View {
         .alert("Report a Bug", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(notice ?? "") }
+    }
+
+    private func edited() {
+        copied = nil
+        delivery.edited()
+    }
+
+    @ViewBuilder private var bookSyncSection: some View {
+        let report = BookSyncBugReport(draft: draft, attachment: attachment)
+        Section {
+            if let id = delivery.receipt {
+                Label("Sent to Book Sync", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                LabeledContent("Report ID") {
+                    Text(verbatim: id).monospaced().textSelection(.enabled)
+                }
+                .accessibilityIdentifier("bug-report-id")
+                Button(copied == .reportID ? "Report ID copied" : "Copy report ID") {
+                    UIPasteboard.general.string = id
+                    copied = .reportID
+                }
+                .accessibilityIdentifier("bug-report-copy-id")
+            } else if delivery.sending {
+                ProgressView("Sending to Book Sync…")
+            } else {
+                if connected {
+                    Button {
+                        connectionAtReview = HttpSyncSettingsStore.shared.currentConfig().generation
+                        confirming = true
+                    } label: {
+                        Label(delivery.failure == nil ? "Send to Book Sync" : "Retry with Book Sync",
+                              systemImage: "paperplane")
+                    }
+                    .disabled(loading || selection != nil || report.validationError != nil)
+                    .accessibilityIdentifier("bug-report-send")
+                    .alert("Send to Book Sync?", isPresented: $confirming) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Send") {
+                            Task {
+                                let config = HttpSyncSettingsStore.shared.currentConfig()
+                                guard config.generation == connectionAtReview else {
+                                    notice = "Your Book Sync connection changed. Review the report and try again."
+                                    return
+                                }
+                                await delivery.submit(report, config: config)
+                            }
+                        }
+                        .accessibilityIdentifier("bug-report-confirm")
+                    } message: {
+                        let image = attachment == nil ? "No screenshot attached." : "Includes the screenshot shown above."
+                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(image) Your description and these details go to the Book Sync administrator at dragos.games through your account. Reports expire after 30 days. Check for private information before sending.")
+                    }
+                }
+                if let failure = delivery.failure {
+                    Text(failure.message).foregroundStyle(.red)
+                        .accessibilityIdentifier("bug-report-error")
+                }
+                if !connected || delivery.failure == .connection {
+                    NavigationLink {
+                        HttpSyncSettingsView()
+                    } label: {
+                        Label(connected ? "Book Sync settings" : "Connect to Book Sync",
+                              systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .accessibilityIdentifier("bug-report-connect")
+                }
+            }
+        } footer: {
+            if delivery.receipt != nil {
+                Text("Keep the ID for follow-up. Only the administrator can read the report for up to 30 days.")
+            } else if !connected {
+                Text("Connecting enables library sync and private bug reports. You can also use email without an account.")
+            } else if let problem = report.validationError {
+                Text(problem.message)
+            } else {
+                Text("Only the Book Sync administrator can read your report. It expires after 30 days. Leave out passwords, tokens and API keys.")
+            }
+        }
     }
 
     @ViewBuilder private var screenshotSection: some View {
