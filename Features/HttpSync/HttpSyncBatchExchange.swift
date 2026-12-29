@@ -198,6 +198,7 @@ final class HttpSyncBatchState {
     private let cacheFilename = ".http_sync_exchange_cache.json"
     private let pendingFilename = ".http_sync_pending_bookmarks.json"
     private let pendingScope: @MainActor () -> String?
+    private var ownMapReadAgain = false
     private let encoder: JSONEncoder = {
         let value = JSONEncoder()
         value.outputFormatting = [.sortedKeys]
@@ -374,8 +375,12 @@ final class HttpSyncBatchState {
 
         var shards: [String: [String: HttpSyncBookmarkMapEntry]] = [:]
         var unreadable = Set<String>()
+        let ownKey = bookmarkMapKey(deviceId())
         for meta in bookmarkMetas {
-            if before.initialized, let etag = meta.etag, !etag.isEmpty,
+            // Nobody else writes this device's map, so one that could not be read would never change
+            // again. It is read once more each time the app runs: an update may understand it.
+            let readsAgain = meta.key == ownKey && !ownMapReadAgain && before.unreadableShards?.contains(ownKey) == true
+            if before.initialized, !readsAgain, let etag = meta.etag, !etag.isEmpty,
                before.bookmarkEtags[meta.key] == etag, let cached = before.bookmarkShards[meta.key] {
                 shards[meta.key] = cached
                 if before.unreadableShards?.contains(meta.key) == true { unreadable.insert(meta.key) }
@@ -384,12 +389,18 @@ final class HttpSyncBatchState {
                     throw HttpSyncError("A bookmark-map shard disappeared during sync.")
                 }
                 try ensureCurrent(stillCurrent)
+                if meta.key == ownKey { ownMapReadAgain = true }
                 do {
                     let decoded = try decoder.decode([String: HttpSyncBookmarkMapEntry].self, from: fetched.body)
                     shards[meta.key] = decoded.filter { _, entry in
                         parseRfc3339(entry.lastModified) != nil && (entry.value?.isValid ?? true)
                     }
                 } catch {
+                    // The page of a proxy or a sign-in network is not the map. The next pass asks again.
+                    if let etag = meta.etag, etag.hasPrefix("sha256:"),
+                       etag != "sha256:" + (await ReadingPositionRepository.remoteDigest(fetched.body)) {
+                        throw HttpSyncError("The server sent something else in place of a bookmark map.")
+                    }
                     // One device's damaged map must not keep every other device from syncing.
                     shards[meta.key] = [:]
                     unreadable.insert(meta.key)
@@ -413,7 +424,7 @@ final class HttpSyncBatchState {
         let pending = pendingEntries(captured).filter { !samples.contains($0.key) }
         let local = merge(remote: localBookmarkEntries(library.books.map { ($0.metadata, $0.bookmark) }), local: pending)
         let downloaded = try applyRemoteWinners(remote: remote, local: local, books: localBooks)
-        let deviceKey = bookmarkMapKey(deviceId())
+        let deviceKey = ownKey
         let serverOwned = shards[deviceKey] ?? [:]
         var owned = merge(remote: serverOwned, local: before.ownedBookmarks.filter { !samples.contains($0.key) })
         for (id, entry) in local {

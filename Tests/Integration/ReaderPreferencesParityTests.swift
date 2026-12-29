@@ -186,6 +186,13 @@ nonisolated final class ReaderPreferencesParityTests: XCTestCase {
             try JSONDecoder().decode([String: ReaderPreferenceRecord].self, from: try XCTUnwrap(isolated.data(forKey: "readerPreferencesJournal.v1")))
         }
         XCTAssertEqual(try journal(), records)
+        // A choice made now is the latest one, whatever this clock says, and is recorded as such.
+        let config = UserConfig()
+        store.attach(config)
+        config.fontSize = 26
+        store.localDidChange(config)
+        XCTAssertEqual(try store.snapshot()["fontSize"]?.value, .number(26))
+        XCTAssertGreaterThan(try XCTUnwrap(journal()["fontSize"]?.editedAt), chosen)
         // A server that was last written before those dates shows that they are the wrong ones.
         await kv.listed(at: rfc3339(from: Date().addingTimeInterval(-60)))
         let corrected = await HttpReaderPreferencesLane(store: store).run(transport: kv)

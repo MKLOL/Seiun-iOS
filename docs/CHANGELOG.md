@@ -111,9 +111,11 @@
 - Importing an EPUB or manga that sync had already put on the shelf no longer adds a second copy; for an EPUB the app says it is already in your library. Deleting one of two copies used to delete the book on every device.
 - Books deleted while signed out, or under another sync account, are no longer deleted from the account you connect next. A book another device imported after you deleted it here comes back instead of being deleted again.
 - One damaged bookmark list on the server no longer stops syncing on all of your devices.
-- A novel uploaded by an early Android version syncs again. It was reported as sharing its ID with a manga, and both were skipped.
+- A device whose own bookmark list on the server was damaged syncs its places again after the app is restarted, and the sign-in page of a network is no longer taken for such a list.
+- A book imported while a device’s clock was ahead can be deleted from your other devices.
+- A novel uploaded by an early Android version syncs again and can be downloaded on a new device. It was reported as sharing its ID with a manga, and both were skipped.
 - A backup can be restored when it holds a book that was still syncing, or a damaged one. The rest is restored, damaged books are named, and an intact copy on this device is kept in their place. Backups also leave out partial downloads, which could be gigabytes.
-- Restoring a backup keeps novels whose file lacks a chapter that they list. An intact copy on this device still takes precedence.
+- Restoring a backup keeps novels whose file lacks a chapter that they list, and manga that lack a page. An intact copy on this device still takes precedence.
 - No sync starts while a backup is being restored. Leaving the app and coming back could start one in the middle of it.
 - A book you bring back by restoring a backup stays: sync no longer deletes it again, and your other devices get it back too.
 - Dictionaries are no longer deleted when iOS starts the app before the device is first unlocked after a restart.

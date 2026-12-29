@@ -84,7 +84,7 @@ class LastTenRegressionTests(unittest.TestCase):
         reconciler = read("Features/HttpSync/HttpSyncReconciler.swift")
         gate = method_body(kv, "func wait() async throws")
 
-        self.assertIn("HttpSyncRequestGate(minimumInterval: 0.150)", kv)
+        self.assertIn("HttpSyncRequestGate(minimumInterval: .milliseconds(150))", kv)
         self.assertIn("http.statusCode == 429", kv)
         self.assertIn('"Retry-After"', kv)
         self.assertIn("maxRateLimitRetries", kv)

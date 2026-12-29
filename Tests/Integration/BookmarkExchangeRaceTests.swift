@@ -242,6 +242,24 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         XCTAssertEqual(bodies[ownKey], broken)
         XCTAssertEqual(bodies[foreign], broken)
         XCTAssertTrue(fresh.hasPending, "the page turn waits for a readable map")
+        // Nobody else writes that map, so it would never change. The app reads it again when it starts.
+        await kv.seed(ownKey, Data("{}".utf8))
+        let restarted = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "other install" })
+        _ = try await restarted.syncMaps(transport: kv, scope: "other install")
+        XCTAssertFalse(restarted.hasPending)
+        let recovered = try await kv.uploadedPage()
+        XCTAssertEqual(recovered, 7)
+
+        // Something in between answered with a page of its own. The map itself is not damaged.
+        await kv.seed(foreign, Data("<html>Sign in</html>".utf8))
+        await kv.list(foreign, etag: "sha256:" + String(repeating: "a", count: 64))
+        do {
+            _ = try await restarted.syncMaps(transport: kv, scope: "other install")
+            XCTFail("took a sign-in page for a map")
+        } catch {}
+        await kv.list(foreign, etag: nil)
+        await kv.seed(foreign, Data("{}".utf8))
+        _ = try await restarted.syncMaps(transport: kv, scope: "other install")
     }
 
     @MainActor func testNoSyncStartsWhileABackupReplacesTheLibrary() async throws {
@@ -253,7 +271,9 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         settings.token = "restore-fixture"
         let exchange = HttpSyncBatchState(booksDirectory: directory, pendingScope: { "account" })
         let manager = HttpSyncManager(settings: settings, batchState: exchange, mapTransportFactory: { _ in kv }, pollCompanionLanes: false)
-        manager.beginLibraryRestore()
+        let abandoned = manager.beginLibraryRestore()
+        let restore = manager.beginLibraryRestore()
+        manager.endLibraryRestore(abandoned) // it ended after the next one had begun
         // Leaving the app and coming back, turning a page and asking by hand.
         manager.suspendPolling()
         manager.resumePolling()
@@ -264,7 +284,7 @@ nonisolated final class BookmarkExchangeRaceTests: XCTestCase {
         let during = await kv.requestCounts()
         XCTAssertEqual(during.lists, 0)
         XCTAssertNil(manager.lastError)
-        manager.endLibraryRestore()
+        manager.endLibraryRestore(restore)
         defer { manager.suspendPolling() }
         for _ in 0..<500 {
             if await kv.requestCounts().lists > 0 { break }
@@ -650,6 +670,8 @@ private actor BookmarkRaceKV: HttpSyncKvTransport {
     private var lists = 0
     private var missingETag: String?
     func omitETag(for key: String) { missingETag = key }
+    private var listed: [String: String] = [:]
+    func list(_ key: String, etag: String?) { listed[key] = etag }
     func seed(_ key: String, _ body: Data) { bodies[key] = body }
     private var gets = 0
     private var getGate: BookmarkRaceGate?
@@ -682,7 +704,7 @@ private actor BookmarkRaceKV: HttpSyncKvTransport {
     func downloadToFile(key: String, targetURL: URL) async throws -> HttpSyncKvFileFetched? { nil }
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList {
         lists += 1
-        return .init(keys: bodies.map { .init(key: $0.key, lastModified: "", etag: $0.key == missingETag ? nil : "etag-\($0.key)", size: $0.value.count) })
+        return .init(keys: bodies.map { .init(key: $0.key, lastModified: "", etag: $0.key == missingETag ? nil : listed[$0.key] ?? "etag-\($0.key)", size: $0.value.count) })
     }
     func delete(key: String) async throws { bodies[key] = nil }
 }

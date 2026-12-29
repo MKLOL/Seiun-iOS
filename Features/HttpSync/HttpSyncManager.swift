@@ -72,12 +72,15 @@ final class HttpSyncManager {
     private var foreground = true
     /// A backup is replacing the library. Unpacking one takes minutes, and a sync that started
     /// meanwhile, on returning to the app or by hand, would change the library being replaced.
-    private(set) var restoringLibrary = false
+    /// The restore that replaces the library now. A later one can start before an abandoned one ends.
+    private var libraryRestore: UUID?
+    var restoringLibrary: Bool { libraryRestore != nil }
     private var mapExchangeTask: Task<HttpSyncMapChanges?, Never>?
     private var mapExchangeTaskId: UUID?
     private var mapExchangeReady: MapExchangeReady?
     private var fullRetryDeferredForReader = false
-    private(set) var fullRetryAfter: Date?
+    /// On a clock that only runs forward: setting the phone's clock back must not prolong a pause.
+    private(set) var fullRetryAfter: ContinuousClock.Instant?
 
     init(settings: HttpSyncSettingsStore? = nil, aiSettings: AiSettingsSyncing? = nil,
          batchState: HttpSyncBatchState? = nil,
@@ -125,7 +128,7 @@ final class HttpSyncManager {
         readerPreferencesTask?.cancel()
         aiSettingsPushTask?.cancel()
         guard !libraryFinished else { progress = nil; return }
-        fullRetryAfter = Date().addingTimeInterval(60)
+        fullRetryAfter = ContinuousClock.now + .seconds(60)
         lastStatus = "Sync cancelled. Interrupted downloads can resume next time."
         lastError = nil
         lastErrors = []
@@ -470,7 +473,7 @@ final class HttpSyncManager {
             $0.localizedCaseInsensitiveContains("deletion deferred while this book is open")
         } && HttpSyncActiveBooks.hasAny
         fullRetryDeferredForReader = deferredDeletion
-        fullRetryAfter = deferredDeletion ? nil : Date().addingTimeInterval(60)
+        fullRetryAfter = deferredDeletion ? nil : ContinuousClock.now + .seconds(60)
     }
 
     // MARK: - Fire-and-forget circuit breaker
@@ -479,13 +482,13 @@ final class HttpSyncManager {
     /// `suppressInterval` so a down server isn't hammered on every page turn / shelf move.
     /// Mirrors Android's HttpSyncReaderHooks breaker. Reset by any success or a manual sync.
     private var consecutiveFailures = 0
-    private var suppressedUntil: Date?
+    private var suppressedUntil: ContinuousClock.Instant?
     private let maxConsecutiveFailures = 3
-    private let suppressInterval: TimeInterval = 5 * 60
+    private let suppressInterval: Duration = .seconds(5 * 60)
 
     private var pushesSuppressed: Bool {
         if let until = suppressedUntil {
-            if Date() < until { return true }
+            if ContinuousClock.now < until { return true }
             suppressedUntil = nil
             consecutiveFailures = 0
         }
@@ -499,8 +502,8 @@ final class HttpSyncManager {
         } else {
             consecutiveFailures += 1
             if consecutiveFailures >= maxConsecutiveFailures {
-                suppressedUntil = Date().addingTimeInterval(suppressInterval)
-                log.error("auto-push circuit breaker tripped; suppressed for \(Int(self.suppressInterval))s")
+                suppressedUntil = ContinuousClock.now + suppressInterval
+                log.error("auto-push circuit breaker tripped; suppressed for \(self.suppressInterval.components.seconds)s")
             }
         }
     }
@@ -532,16 +535,20 @@ final class HttpSyncManager {
         scheduleBookmarkSync()
     }
 
-    func beginLibraryRestore() {
-        restoringLibrary = true
+    /// Returns what `endLibraryRestore` takes: only the latest restore lets syncing go on.
+    func beginLibraryRestore() -> UUID {
+        let restore = UUID()
+        libraryRestore = restore
         cancelSync()
         bookmarkSyncTask?.cancel()
         bookmarkSyncTask = nil
         pollID = UUID()
+        return restore
     }
 
-    func endLibraryRestore() {
-        restoringLibrary = false
+    func endLibraryRestore(_ restore: UUID) {
+        guard libraryRestore == restore else { return }
+        libraryRestore = nil
         if foreground { resumePolling() }
     }
 
@@ -755,7 +762,7 @@ final class HttpSyncManager {
             if changes.needsBootstrap || changes.booksChanged || changes.otherChanged {
                 if fullRetryDeferredForReader, HttpSyncActiveBooks.hasAny { return changes }
                 if fullRetryDeferredForReader { fullRetryDeferredForReader = false }
-                if let fullRetryAfter, Date() < fullRetryAfter { return changes }
+                if let fullRetryAfter, ContinuousClock.now < fullRetryAfter { return changes }
                 beginReconcile(preflight: changes, expectedConfig: config)
             } else {
                 fullRetryDeferredForReader = false
@@ -974,7 +981,9 @@ final class HttpSyncManager {
         let encoder = JSONEncoder()
         do {
             var remoteBlob: HttpSyncMetadataBlob?
+            var serverDate: String?
             if let remote = try await transport.get(key: key) {
+                serverDate = remote.lastModified
                 remoteBlob = try decoder.decode(HttpSyncMetadataBlob.self, from: remote.body)
             }
             if let remoteBlob {
@@ -1005,8 +1014,7 @@ final class HttpSyncManager {
             // re-publishing it at a deeper rev would delete the book on peers.
             var carriedDeletedAt = upload.deletedAt ?? remoteBlob?.deletedAt
             if upload.deletedAt == nil,
-               localImportedAtOverridesRemoteDeletion(localImportedAt: upload.importedAt,
-                                                      remoteDeletedAt: remoteBlob?.deletedAt) {
+               ImportDates(serverDates: [serverDate]).importedSince(upload.importedAt, deletedAt: remoteBlob?.deletedAt) {
                 carriedDeletedAt = nil
             }
             let blob = HttpSyncMetadataBlob(

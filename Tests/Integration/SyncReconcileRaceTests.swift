@@ -459,6 +459,48 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account).keys.sorted(), ["dup"], "deleting the last copy is a deletion")
     }
 
+    /// Choosing kept the book as it was then. After a sync had moved it, nothing was deleted.
+    @MainActor func testChosenBooksAreDeletedAfterASyncChangedThem() throws {
+        let env = try prepare()
+        connect("chosen-books")
+        for id in ["one", "two", "three"] { _ = try makeBook(id, root: env.books.appendingPathComponent(id)) }
+        let shelf = BookshelfViewModel()
+        shelf.loadBooks()
+        let chosen = Set(shelf.books.filter { $0.syncId != "three" }.map(\.id))
+        var changed = try XCTUnwrap(shelf.books.first { $0.syncId == "one" })
+        changed.lastAccess = .now
+        changed.importedAt = rfc3339Now()
+        try BookStorage.save(changed, inside: env.books.appendingPathComponent("one"), as: FileNames.metadata)
+        shelf.loadBooks()
+        shelf.deleteBooks(chosen)
+        XCTAssertEqual(try BookStorage.loadAllBooks().map(\.folder), ["three"])
+        XCTAssertEqual(shelf.books.map(\.folder), ["three"])
+    }
+
+    func testAnImportDateFromAWrongClockUndoesNoDeletion() {
+        let now = Date(), stamp = { rfc3339(from: now.addingTimeInterval($0)) }
+        let dates = ImportDates(now: now, serverDates: [nil, stamp(-60)])
+        XCTAssertTrue(dates.importedSince(stamp(-10), deletedAt: stamp(-20)))
+        XCTAssertFalse(dates.importedSince(stamp(-20), deletedAt: stamp(-10)))
+        XCTAssertFalse(dates.importedSince(stamp(86_400), deletedAt: stamp(-10)))
+        XCTAssertFalse(dates.importedSince(nil, deletedAt: stamp(-10)))
+        // The server was written in this device's future, so it is this device that is behind.
+        let behind = ImportDates(now: now, serverDates: [stamp(86_400)])
+        XCTAssertTrue(behind.importedSince(stamp(86_400), deletedAt: stamp(-10)))
+    }
+
+    @MainActor func testABookImportedWithAFastClockCanBeDeletedElsewhere() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "fast-clock"
+        var book = try makeBook(id, root: env.books.appendingPathComponent(id))
+        book.importedAt = rfc3339(from: Date().addingTimeInterval(30 * 86_400))
+        try BookStorage.save(book, inside: env.books.appendingPathComponent(id), as: FileNames.metadata)
+        await transport.seed(SyncKeys.metadata(id), body: try metadata(id, deleted: rfc3339(from: Date().addingTimeInterval(-60))))
+        _ = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(try BookStorage.loadAllBooks().isEmpty)
+        let remote = try await remoteMetadata(id, transport)
+        XCTAssertNotNil(remote.deletedAt)
+    }
+
     @MainActor func testDeletionsStayWithTheAccountTheyWereMadeIn() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "mine"
         // Builds before accounts were recorded kept one list for whichever account came next.
@@ -790,6 +832,30 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertTrue(unclear.errors.contains { $0.contains("malformed") }, "\(unclear.errors)")
         XCTAssertEqual(ContentType.detect(bookDir: root), .epub)
         XCTAssertEqual(unclear.downloadedPayloads + unclear.uploadedPayloads, 0)
+    }
+
+    /// Such a novel reported an error in every sync, which also kept the shared maps from being published.
+    @MainActor func testANovelThatOnlyHasTheOldMangaKeysIsDownloaded() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), codec = HttpSyncPayloadCodec()
+        let source = env.scratch.appendingPathComponent("novel")
+        try Self.makeNovel("novel", at: source)
+        _ = try await codec.uploadIfChanged(transport: transport, syncId: "novel", bookRoot: source, originalName: "novel", format: .epub)
+        let modern = HttpSyncPayloadKeys.forFormat(.epub, syncId: "novel"), old = HttpSyncPayloadKeys.forFormat(.mokuro, syncId: "novel")
+        for (from, to) in [(modern.manifest, old.manifest), (modern.zip, old.zip)] {
+            let stored = try await transport.get(key: from)
+            await transport.seed(to, body: try XCTUnwrap(stored).body)
+            try await transport.delete(key: from)
+        }
+        await transport.seed(SyncKeys.metadata("novel"), body: try JSONEncoder().encode(
+            HttpSyncMetadataBlob(title: "novel", contentType: .epub, importedAt: "2026-01-01T00:00:00Z")))
+        for pass in 1...2 {
+            let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+            XCTAssertEqual(result.errors, [], "pass \(pass)")
+            XCTAssertEqual(result.downloadedPayloads, pass == 1 ? 1 : 0)
+        }
+        XCTAssertEqual(try BookStorage.loadAllBooks().map(\.contentType), [.epub])
+        let published = try await transport.get(key: modern.manifest)
+        XCTAssertNotNil(published, "it now has keys of its own")
     }
 
     @MainActor func testCrossFormatTombstonesCannotDeleteEitherBook() async throws {

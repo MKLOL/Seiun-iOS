@@ -85,7 +85,7 @@ final class HttpReaderPreferencesLane {
                     let usable = ReaderPreferencesProtocol.withoutFutureRecords(blob.records, now: store.now)
                     if key == ownKey { ownHasFutureRecords = usable.count != blob.records.count }
                     blob.records = usable
-                    try ReaderPreferencesProtocol.validate(blob.records)
+                    try ReaderPreferencesProtocol.validate(blob.records, now: store.now)
                     guard Set(merged.keys).union(blob.records.keys).count <= 256 else { throw HttpSyncError("Too many reader preferences.") }
                     for name in try ReaderPreferencesProtocol.winningFields(blob.records, current: merged) {
                         merged[name] = blob.records[name]

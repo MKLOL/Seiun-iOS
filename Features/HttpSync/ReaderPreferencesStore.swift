@@ -105,7 +105,7 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
         let current = values(config)
         var changed = false
         guard let clock = ReaderPreferencesProtocol.nextTimestamp(
-            now: Date(), previous: records.values.map(\.editedAt).max() ?? 0
+            now: now, previous: records.values.map(\.editedAt).max() ?? 0
         ) else { return }
         for (name, value) in current where value != lastValues[name] {
             guard ReaderPreferencesProtocol.validValue(value, name: name) else { continue }
@@ -122,13 +122,13 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
     func snapshot() throws -> [String: ReaderPreferenceRecord] {
         if let readError { throw readError }
         correctFutureRecords()
-        try ReaderPreferencesProtocol.validate(records)
+        try ReaderPreferencesProtocol.validate(records, now: now)
         return records
     }
 
     func merge(_ incoming: [String: ReaderPreferenceRecord]) throws -> Bool {
         if let readError { throw readError }
-        try ReaderPreferencesProtocol.validate(incoming)
+        try ReaderPreferencesProtocol.validate(incoming, now: now)
         guard Set(records.keys).union(incoming.keys).count <= 256 else { throw HttpSyncError("Too many reader preferences.") }
         var merged = records
         for name in try ReaderPreferencesProtocol.winningFields(incoming, current: records) {
@@ -148,7 +148,7 @@ final class ReaderPreferencesStore: ReaderPreferencesSyncing {
     }
 
     private func persist() throws {
-        try ReaderPreferencesProtocol.validate(records)
+        try ReaderPreferencesProtocol.validate(records, now: now)
         defaults.set(try JSONEncoder().encode(records), forKey: journalKey)
     }
     private func values(_ config: UserConfig) -> [String: ReaderPreferenceValue] { Self.fields.mapValues { $0.read(config) } }

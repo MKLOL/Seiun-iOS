@@ -239,7 +239,7 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         ], in: root)
     }
 
-    func testRestoreRequiresEveryMangaPageAndKeepsIntactLiveCopies() throws {
+    func testRestoreChecksEveryMangaPageAndKeepsIntactLiveCopies() throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let books = root.appendingPathComponent("Books"), live = root.appendingPathComponent("Library")
@@ -255,10 +255,11 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
             try write(["Manga/mokuro.json": bad], in: books)
             XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
         }
+        // The reader opens the other pages, so this is still worth restoring where nothing better exists.
         try write(["Manga/mokuro.json": pages, "Manga/images/2.jpg": ""], in: books)
-        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
         try fm.removeItem(at: books.appendingPathComponent("Manga/images/2.jpg"))
-        XCTAssertFalse(backupMatches("Books", staging: books, fileManager: fm))
+        XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
         try write(["Novel/metadata.json": try bookMetadata("Novel", folder: "Novel")], in: books)
         try writeBackupEPUB(in: books.appendingPathComponent("Novel"))
         XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
@@ -401,6 +402,33 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
             XCTAssertEqual(result.kept, item.kept, "case \(index)")
             XCTAssertEqual(result.lost, item.lost, "case \(index)")
             let note = try? String(contentsOf: books.appendingPathComponent("Novel/highlights.json"), encoding: .utf8)
+            XCTAssertEqual(note ?? "", item.note, "case \(index)")
+        }
+    }
+
+    /// The reader leaves a missing page blank. A manga without one was left out of the restored library.
+    func testRestoreKeepsAMangaWithAMissingPageUnlessThisDeviceHasAnIntactCopy() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        func manga(_ pages: [Int], note: String, in books: URL) throws {
+            let folder = books.appendingPathComponent("Manga")
+            let book = BookMetadata(title: "Manga", cover: nil, folder: "Manga", lastAccess: .now, contentType: .mokuro, syncId: "manga")
+            try write(["metadata.json": String(decoding: try JSONEncoder().encode(book), as: UTF8.self), "note.txt": note,
+                       FileNames.mokuro: #"{"pages":[{"img_path":"images/1.jpg"},{"img_path":"images/2.jpg"}]}"#], in: folder)
+            try write(Dictionary(uniqueKeysWithValues: pages.map { ("images/\($0).jpg", "page") }), in: folder)
+        }
+        let cases: [(backup: [Int], live: [Int]?, note: String, kept: [String], lost: [String])] = [
+            ([1], nil, "backup", [], []), ([1], [1, 2], "live", ["Manga"], []), ([1, 2], [1], "backup", [], []), ([], nil, "", [], ["Manga"]),
+        ]
+        for (index, item) in cases.enumerated() {
+            let books = root.appendingPathComponent("\(index)/Books"), live = root.appendingPathComponent("\(index)/Library")
+            try manga(item.backup, note: "backup", in: books)
+            if let pages = item.live { try manga(pages, note: "live", in: live) }
+            XCTAssertEqual(backupMatches("Books", staging: books, fileManager: fm), !item.backup.isEmpty, "case \(index)")
+            let result = try prepareRestoredFolder("Books", staging: books, live: live, fileManager: fm)
+            XCTAssertEqual(result.kept, item.kept, "case \(index)")
+            XCTAssertEqual(result.lost, item.lost, "case \(index)")
+            let note = try? String(contentsOf: books.appendingPathComponent("Manga/note.txt"), encoding: .utf8)
             XCTAssertEqual(note ?? "", item.note, "case \(index)")
         }
     }

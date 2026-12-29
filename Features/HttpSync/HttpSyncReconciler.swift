@@ -527,6 +527,7 @@ struct HttpSyncReconciler {
         var remoteTitleBySyncId: [String: String] = [:]
         var deletedSyncIds: Set<String> = []
         var placementMetadataKeys: [(ParsedBookKey, HttpSyncKvKeyMeta)] = []
+        let importDates = ImportDates(serverDates: metadataKeys.map(\.1.lastModified))
         for (parsed, meta) in metadataKeys {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             do {
@@ -541,7 +542,7 @@ struct HttpSyncReconciler {
                 remoteTitleBySyncId[parsed.syncId] = remote.blob.title
                 if let remoteDeletedAt = remote.blob.deletedAt {
                     let localImportedAt = importedAtBySyncId[parsed.syncId] ?? nil
-                    if localImportedAtOverridesRemoteDeletion(localImportedAt: localImportedAt, remoteDeletedAt: remoteDeletedAt) {
+                    if importDates.importedSince(localImportedAt, deletedAt: remoteDeletedAt) {
                         // Re-import after tombstone: the live local copy wins. Keep it; leave the
                         // tombstone unhandled so the cursor doesn't advance past it until the
                         // outbound push re-publishes metadata with deletedAt = nil.
@@ -565,7 +566,7 @@ struct HttpSyncReconciler {
                     // Another device imported this book after it was deleted here: the older
                     // deletion no longer applies, and the book is installed again below.
                     if let pending = pendingTombstones[parsed.syncId], let account,
-                       localImportedAtOverridesRemoteDeletion(localImportedAt: remote.blob.importedAt, remoteDeletedAt: pending.deletedAt) {
+                       importDates.importedSince(remote.blob.importedAt, deletedAt: pending.deletedAt) {
                         HttpSyncDeletedBookStore.remove(account: account, syncId: parsed.syncId)
                         pendingTombstones[parsed.syncId] = nil
                     }
@@ -660,8 +661,10 @@ struct HttpSyncReconciler {
         }
         for (index, entry) in allManifests.enumerated() {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
-            let (meta, format) = entry
+            let meta = entry.0
+            var format = entry.1
             guard let parsed = parseBookKey(meta.key) else { continue }
+            let keys = HttpSyncPayloadKeys.forFormat(format, syncId: parsed.syncId, split: cursor.splitManifests.contains(meta.key))
             await onProgress(HttpSyncProgress(
                 message: "Checking remote book payloads",
                 detail: "Book \(index + 1) of \(allManifests.count): \(parsed.syncId)",
@@ -670,6 +673,21 @@ struct HttpSyncReconciler {
             ))
             if deletedSyncIds.contains(parsed.syncId) { markHandled(meta); continue }
             if pendingTombstones[parsed.syncId] != nil { markHandled(meta); continue }
+            // A novel that only Android 0.11 ever uploaded has no keys of its own. It is read from the
+            // old ones, and uploaded under its own from here.
+            if format == .mokuro, rootsBySyncId[parsed.syncId] == nil, remoteFormatBySyncId[parsed.syncId] != .mokuro {
+                do {
+                    let manifest = try await payloadCodec.fetchManifest(transport: transport, keys: keys)
+                    guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
+                    if manifest?.format == .epub { format = .epub }
+                } catch {
+                    guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
+                    result.errors.append("payload \(parsed.syncId): \(errorText(error))")
+                    failedCloudIds[parsed.syncId] = errorText(error)
+                    markUnhandled(meta)
+                    continue
+                }
+            }
             if let declared = remoteFormatBySyncId[parsed.syncId], declared != format {
                 result.errors.append(
                     "payload \(parsed.syncId): metadata declares \(declared.rawValue), "
@@ -739,7 +757,7 @@ struct HttpSyncReconciler {
             }
             do {
                 let staging = format == .mokuro ? cloudBooks.stagingRoot(syncId: parsed.syncId) : nil
-                if let imported = try await importRemoteOnlyBook(syncId: parsed.syncId, format: format, stagingRoot: staging, split: cursor.splitManifests.contains(meta.key)) {
+                if let imported = try await importRemoteOnlyBook(syncId: parsed.syncId, format: format, stagingRoot: staging, keys: keys) {
                     guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
                     rootsBySyncId[parsed.syncId] = imported
                     if staging != nil { stagedCloudIds.insert(parsed.syncId) }
@@ -899,7 +917,7 @@ struct HttpSyncReconciler {
                     try discardCloudCopy(id)
                     continue
                 }
-                let imported = try await importRemoteOnlyBook(syncId: id, format: .mokuro, stagingRoot: cloudBooks.stagingRoot(syncId: id), split: cursor.splitManifests.contains(meta.key))
+                let imported = try await importRemoteOnlyBook(syncId: id, format: .mokuro, stagingRoot: cloudBooks.stagingRoot(syncId: id), keys: .forFormat(.mokuro, syncId: id, split: cursor.splitManifests.contains(meta.key)))
                 cloudBooks.endTransfer(syncId: id)
                 guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
                 guard let imported else { markUnhandled(meta); continue }
@@ -1337,11 +1355,10 @@ struct HttpSyncReconciler {
         try BookStorage.loadAllBooks().contains { syncId(for: $0) == id }
     }
 
-    private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil, split: Bool) async throws -> URL? {
+    private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil, keys: HttpSyncPayloadKeys) async throws -> URL? {
         guard let booksDir = try? BookStorage.getBooksDirectory() else { return nil }
         // A deletion arriving while a long transfer runs must be newer than this import.
         let importStartedAt = rfc3339Now()
-        let keys = HttpSyncPayloadKeys.forFormat(format, syncId: syncId, split: split)
         if let manifest = try await payloadCodec.fetchManifest(transport: transport, keys: keys) {
             guard manifest.format == format else {
                 throw HttpSyncError(
@@ -1780,7 +1797,7 @@ struct HttpSyncReconciler {
                 }
                 let remoteDeletedAt = remoteMetadata?.blob.deletedAt
                 let tombstoneOverridden = remoteDeletedAt != nil &&
-                    localImportedAtOverridesRemoteDeletion(localImportedAt: book.importedAt, remoteDeletedAt: remoteDeletedAt)
+                    ImportDates(serverDates: [remoteMetadata?.lastModified]).importedSince(book.importedAt, deletedAt: remoteDeletedAt)
                 if remoteDeletedAt != nil && !tombstoneOverridden {
                     // Server says deleted and we didn't re-import after the tombstone: honour it.
                     if HttpSyncActiveBooks.contains(book.syncId) {

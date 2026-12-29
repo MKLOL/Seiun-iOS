@@ -41,6 +41,8 @@ struct BackupView: View {
     @State private var isLoading = false
     @State private var loadingString = ""
     @State private var operation: Task<Void, Never>?
+    /// Leaving this screen abandons an operation, but it may end after the next one has begun.
+    @State private var operationID = UUID()
     @State private var pendingRestore: URL?
     @State private var alertTitle = "Not restored"
     @State private var alertMessage: String?
@@ -133,11 +135,16 @@ struct BackupView: View {
             alertMessage = "Could not locate the \(folder.lowercased()) folder."
             return
         }
-        operation?.cancel()
+        let previous = operation, id = UUID()
+        previous?.cancel()
+        operationID = id
         operation = Task.detached {
+            await previous?.value
+            guard !Task.isCancelled else { return }
             let fm = FileManager.default
             guard fm.fileExists(atPath: directory.path(percentEncoded: false)) else {
                 await MainActor.run {
+                    guard operationID == id else { return }
                     isLoading = false
                     alertTitle = "Nothing to back up"
                     alertMessage = "There are no \(folder.lowercased()) on this device yet."
@@ -150,6 +157,7 @@ struct BackupView: View {
                 try? fm.removeItem(at: tempURL)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard operationID == id else { return }
                     isLoading = false
                     alertTitle = "Backup failed"
                     alertMessage = "Could not create the backup archive. Check available storage and try again."
@@ -196,10 +204,13 @@ struct BackupView: View {
             return
         }
         let suspendSync = folder == "Books"
-        if suspendSync { HttpSyncManager.shared.beginLibraryRestore() }
-        operation?.cancel()
+        let suspension = suspendSync ? HttpSyncManager.shared.beginLibraryRestore() : nil
+        let previous = operation, id = UUID()
+        previous?.cancel()
+        operationID = id
         operation = Task.detached {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            await previous?.value // it may be putting its library in place
             let fm = FileManager.default
             // Unzip into a temp staging dir FIRST and only swap it into place if it fully succeeds.
             // The old code deleted the live library before unzipping and ignored the unzip result, so
@@ -249,9 +260,12 @@ struct BackupView: View {
                 if !Task.isCancelled { failure = "The backup could not be read. Nothing was changed." }
             }
             await MainActor.run {
-                isLoading = false
-                alertTitle = restored ? "Restored" : "Not restored"
-                alertMessage = failure
+                let shown = operationID == id
+                if shown {
+                    isLoading = false
+                    alertTitle = restored ? "Restored" : "Not restored"
+                    alertMessage = failure
+                }
                 if restored {
                     var notes: [String] = []
                     if !damaged.kept.isEmpty {
@@ -260,7 +274,7 @@ struct BackupView: View {
                     if !damaged.lost.isEmpty {
                         notes.append("These \(folder.lowercased()) are damaged in the backup and could not be restored:\n\(damaged.lost.joined(separator: "\n"))")
                     }
-                    if !notes.isEmpty { alertMessage = notes.joined(separator: "\n\n") }
+                    if shown, !notes.isEmpty { alertMessage = notes.joined(separator: "\n\n") }
                     if folder == "Books" {
                         BookStorage.clearDecodedFiles()
                         NotificationCenter.default.post(name: .readingStatisticsChanged, object: destination)
@@ -270,7 +284,7 @@ struct BackupView: View {
                     }
                     NotificationCenter.default.post(name: .hoshiLibraryChanged, object: nil)
                 }
-                if suspendSync { HttpSyncManager.shared.endLibraryRestore() }
+                if let suspension { HttpSyncManager.shared.endLibraryRestore(suspension) }
             }
         }
     }
@@ -315,7 +329,7 @@ nonisolated private func visibleDirectories(in root: URL, _ fm: FileManager) thr
 }
 
 /// The book in `root` when the bookshelf could open it. It is complete when no file is missing: many
-/// novels list a chapter their archive never had, and the reader opens all the others.
+/// novels list a chapter their archive never had, and some manga a page. The reader opens all the others.
 nonisolated private func readableBook(at root: URL) -> (book: BookMetadata, complete: Bool)? {
     func nonemptyFile(_ file: URL) -> Bool {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
@@ -324,8 +338,7 @@ nonisolated private func readableBook(at root: URL) -> (book: BookMetadata, comp
     guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
           let book = try? JSONDecoder().decode(BookMetadata.self, from: data),
           book.folder == root.lastPathComponent else { return nil }
-    // Verify the files the reader will actually open. A leftover container must
-    // not pass for a book, nor a manga that lacks pages.
+    // Verify the files the reader will actually open. A leftover container must not pass for a book.
     var complete = true
     switch book.resolvedContentType {
     case .epub:
@@ -344,13 +357,15 @@ nonisolated private func readableBook(at root: URL) -> (book: BookMetadata, comp
         var components = URLComponents()
         components.scheme = MangaImageScheme.scheme
         components.host = MangaImageScheme.host
-        for page in volume.pages {
+        let present = volume.pages.count { page in
             let path = String(page.imgPath.drop(while: { $0 == "/" }))
             components.path = "/" + path
             guard let url = components.url,
-                  let file = MangaImageScheme.resolveFile(url: url, bookRoot: root, allowedImagePaths: [path]),
-                  nonemptyFile(file) else { return nil }
+                  let file = MangaImageScheme.resolveFile(url: url, bookRoot: root, allowedImagePaths: [path]) else { return false }
+            return nonemptyFile(file)
         }
+        guard present > 0 else { return nil }
+        complete = present == volume.pages.count
     }
     return (book, complete)
 }

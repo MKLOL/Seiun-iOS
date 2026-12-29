@@ -273,6 +273,26 @@ nonisolated func localImportedAtOverridesRemoteDeletion(localImportedAt: String?
     return local > remote
 }
 
+/// Decides whether a book came back after it was deleted. An import date later than now was made by
+/// a clock that ran ahead. It does not tell which of the two came first, so it undoes no deletion.
+///
+/// On a device whose own clock is behind, true dates look like that too. The server's dates show it,
+/// and then every date counts: a deleted book that stays is the smaller mistake.
+nonisolated struct ImportDates {
+    private let latest: Date
+
+    init(now: Date = .now, serverDates: [String?]) {
+        let limit = now.addingTimeInterval(5 * 60)
+        let isBehind = serverDates.contains { $0.flatMap(parseRfc3339).map { $0 > limit } == true }
+        latest = isBehind ? .distantFuture : limit
+    }
+
+    func importedSince(_ importedAt: String?, deletedAt: String?) -> Bool {
+        guard let importedAt, let date = parseRfc3339(importedAt), date <= latest else { return false }
+        return localImportedAtOverridesRemoteDeletion(localImportedAt: importedAt, remoteDeletedAt: deletedAt)
+    }
+}
+
 // MARK: - Key builders
 
 nonisolated enum SyncKeys {
