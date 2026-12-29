@@ -328,6 +328,23 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         """)
     }
 
+    /// Finding a recording can take seconds, and a sentence played meanwhile must silence it. The
+    /// app is told about the tap first and gets that moment back with the recording.
+    @MainActor func testPronunciationIsAskedForWhenTheButtonIsTapped() async throws {
+        try await checkPopup("""
+        const entry = {expression: '猫', reading: 'ねこ', matched: '猫', rules: [], frequencies: [], pitches: [], glossaries: []};
+        const log = [];
+        window.audioSources = ['https://audio.invalid/{term}'];
+        window.fetch = async () => { log.push('fetch'); return {json: async () => ({type: 'audioSourceList', audioSources: [{url: 'https://audio.invalid/a.mp3'}]})}; };
+        window.webkit = {messageHandlers: {
+            duplicateCheck: {postMessage: async () => false},
+            pronounce: {postMessage: async body => { log.push(body.asked ? 'asked' : 'play ' + body.silences); return body.asked ? '7' : true; }},
+        }};
+        await createEntryHeader(entry, 0).querySelector('.audio-button').onclick();
+        if (log.join() !== 'asked,fetch,play 7') throw new Error(log.join());
+        """)
+    }
+
     @MainActor func testMiningReportsMissingSoundWithoutAPlaybackButton() async throws {
         try await checkPopup("""
         const entry = {expression: '猫', reading: 'ねこ', matched: '猫', rules: [], frequencies: [], pitches: [], glossaries: []};

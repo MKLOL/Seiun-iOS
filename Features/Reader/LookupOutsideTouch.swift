@@ -9,6 +9,25 @@ nonisolated struct LookupPopupBoundsKey: PreferenceKey {
     static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
 }
 
+/// Keeps a lookup open while closing it would lose the Anki card being made: until the app has the card
+/// from the popup's page, and in a video until it is saved, since its picture and sound come from the
+/// paused player. A lookup is never held for longer than `limit` after the tap, however long Anki takes.
+@MainActor @Observable final class CardInProgress {
+    static let shared = CardInProgress()
+    private var cards: [String: Task<Void, Never>] = [:]
+    var holdsLookup: Bool { !cards.isEmpty }
+
+    func begin(_ card: String, limit: Duration = .seconds(10)) {
+        cards[card]?.cancel()
+        cards[card] = Task { [weak self] in
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            self?.end(card)
+        }
+    }
+
+    func end(_ card: String) { cards.removeValue(forKey: card)?.cancel() }
+}
+
 extension View {
     func reportsLookupPopupBounds() -> some View {
         background {
@@ -82,7 +101,7 @@ final class LookupOutsideTouchView: UIView {
     func beginOutsideTouch() {
         guard !consumesStream else { return }
         consumesStream = true
-        dismissLookup()
+        if !CardInProgress.shared.holdsLookup { dismissLookup() }
     }
     func endOutsideTouch() { consumesStream = false }
 

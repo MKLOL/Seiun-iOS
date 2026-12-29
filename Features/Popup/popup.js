@@ -145,16 +145,19 @@ function createAudioButton(expression, reading, entryIndex) {
         onclick: async () => {
             const autoplay = button.dataset.autoplay || '0';
             const recordings = audioUrls;
+            const speaker = window.webkit?.messageHandlers?.pronounce;
+            // Finding the recording can take seconds. If the sentence is played in the meantime, the
+            // word stays quiet, so the app is told about the tap now.
+            const asked = speaker?.postMessage({ asked: '1' }).catch(() => null);
             if (!recordings[entryIndex]) {
                 recordings[entryIndex] = await fetchAudioUrl(expression, reading);
             }
             if (recordings !== audioUrls) return;
-            const speaker = window.webkit?.messageHandlers?.pronounce;
             if (speaker) {
                 try {
                     const played = await speaker.postMessage({
                         expression, reading: reading || '', audio: recordings[entryIndex] || '',
-                        mode: window.audioPlaybackMode || 'interrupt', autoplay
+                        mode: window.audioPlaybackMode || 'interrupt', autoplay, silences: await asked || ''
                     });
                     if (!played && recordings === audioUrls) showAudioError(button);
                 } catch { showAudioError(button); }
@@ -281,9 +284,13 @@ function addAnkiButton(header, buttonsContainer, entry, idx, duplicates) {
                 markAdded(true);
             });
             let result;
+            // Finding the recording can take seconds, and a card is lost with the page that makes it.
+            const progress = webkit.messageHandlers.cardInProgress;
+            progress?.postMessage({draft, making: true});
             try {
                 result = await mineEntry(expression, reading, frequencies, pitches, rules, matched, idx, lastSelection, draft);
             } catch {} // Treat a missing reply the same as a failed handoff.
+            finally { progress?.postMessage({draft, making: false}); }
             if (!mobileDrafts.has(draft)) return;
             if (!result?.added && !result?.pending) {
                 mobileDrafts.delete(draft);

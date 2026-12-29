@@ -2,6 +2,7 @@ import AVFoundation
 import Network
 import SwiftUI
 import UIKit
+import ViewerCore
 import WebKit
 import XCTest
 import ZipArchive
@@ -32,6 +33,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let valid = try archive(padding + frame)
         let truncated = try archive(frame.dropLast())
         let manager = AnkiManager.shared
+        manager.savedWords = ["鳥", "魚"] // known from cards that may be gone by now
         let pending = Task { try await manager.importAnkiBackupAsync(from: valid) }
         for _ in 0..<100 where !manager.isImportingBackup { await Task.yield() }
         XCTAssertTrue(manager.isImportingBackup)
@@ -960,6 +962,69 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(server.requests("version").count, 2)
             XCTAssertEqual(server.requests("canAddNotesWithErrorDetail").count, 2)
             XCTAssertEqual(server.requests("addNote").count, 1, "A missing reply can still mean the note was saved")
+        }
+    }
+
+    /// The page looks for the recording before the app hears of the card, and a video's picture and
+    /// sound come from the paused player. Closing the popup before then lost the card.
+    @MainActor func testAPopupCannotBeClosedWhileThatWouldLoseItsCard() async throws {
+        let cue = SubtitleCue(start: 0, end: 1, text: "猫")
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Audio": "{audio}"], server: server) {
+            for (word, inVideo) in [("猫", false), ("犬", true)] {
+                var held: Bool?, dismissed = 0, taps = 0
+                let popup = PopupWebView(content: """
+                <script>
+                    window.audioSources = ['https://audio.invalid/{term}'];
+                    window.canMine = window.useAnkiConnect = true;
+                    const load = window.fetch.bind(window);
+                    window.fetch = url => !String(url).startsWith('audio:') ? load(url)
+                        : new Promise(done => { window.foundRecording = () => done({json: async () => ({})}); });
+                </script>
+                <div id="entries-container"></div>
+                """, position: .zero, clearSelection: false, lookupEntries: [[
+                    "expression": word, "reading": word, "matched": word, "rules": [], "frequencies": [], "pitches": [],
+                    "glossaries": [["dictionary": "First", "content": "Cat"]],
+                ]], onMine: {
+                    held = CardInProgress.shared.holdsLookup
+                    return await AnkiManager.shared.addNote(content: $0, context: MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil))
+                }, onTapOutside: { taps += 1 }, onSwipeDismiss: { dismissed += 1 })
+                let context = inVideo ? VideoMiningContext(cue: cue, playback: VideoPlaybackController(), translation: nil) : nil
+                let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+                let window = UIWindow(windowScene: scene)
+                window.rootViewController = UIHostingController(rootView: popup.environment(\.videoMiningContext, context))
+                window.isHidden = false
+                defer { window.isHidden = true; window.rootViewController = nil }
+                @MainActor func findWebView(_ view: UIView) -> WKWebView? {
+                    (view as? WKWebView) ?? view.subviews.lazy.compactMap { findWebView($0) }.first
+                }
+                @MainActor func wait(_ what: String, _ done: @MainActor () async -> Bool) async throws {
+                    for _ in 0..<800 {
+                        if await done() { return }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    XCTFail("\(what), in video: \(inVideo)")
+                    throw URLError(.timedOut)
+                }
+                @MainActor func page(_ script: String) async -> Bool {
+                    guard let web = findWebView(window) else { return false }
+                    return (try? await web.evaluateJavaScript(script)) as? Bool == true
+                }
+                let close = "webkit.messageHandlers.swipeDismiss.postMessage(null); webkit.messageHandlers.tapOutside.postMessage(null); true"
+                try await wait("no button") { await page("document.querySelector('.mine-button')?.disabled === false") }
+                _ = await page("document.querySelector('.mine-button').click(); true")
+                try await wait("not looking for the recording") { await page("Boolean(window.foundRecording)") }
+                XCTAssertTrue(CardInProgress.shared.holdsLookup)
+                _ = await page(close)
+                _ = await page("true")
+                XCTAssertEqual([dismissed, taps], [0, 0])
+                _ = await page("window.foundRecording(); true")
+                try await wait("no card") { held != nil && !CardInProgress.shared.holdsLookup }
+                XCTAssertEqual(held, inVideo, "elsewhere the card is safe once the app has it")
+                _ = await page(close)
+                try await wait("still held") { [dismissed, taps] == [1, 1] }
+            }
         }
     }
 

@@ -32,6 +32,31 @@ nonisolated final class LookupOutsideTouchTests: XCTestCase {
         XCTAssertTrue(view.hitTest(CGPoint(x: 190, y: 210), with: nil) === view)
     }
 
+    @MainActor func testALookupStaysOpenWhileItsAnkiCardIsMadeButNotForever() async throws {
+        let card = CardInProgress.shared
+        let view = LookupOutsideTouchView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        view.lookupIsActive = true
+        var dismissed = 0
+        view.dismissLookup = { dismissed += 1 }
+        func touchOutside() { view.beginOutsideTouch(); view.endOutsideTouch() }
+        card.begin("one")
+        card.begin("two")
+        card.end("one")
+        XCTAssertTrue(card.holdsLookup)
+        touchOutside()
+        XCTAssertEqual(dismissed, 0)
+        card.end("two")
+        touchOutside()
+        XCTAssertEqual(dismissed, 1)
+
+        card.begin("slow", limit: .milliseconds(50))
+        XCTAssertTrue(card.holdsLookup)
+        for _ in 0..<300 where card.holdsLookup { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(card.holdsLookup, "Anki takes long, and the reader is free again")
+        touchOutside()
+        XCTAssertEqual(dismissed, 2)
+    }
+
     @MainActor func testPendingLookupWithoutCardConsumesOutsideTouch() {
         let view = LookupOutsideTouchView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
         view.lookupIsActive = true

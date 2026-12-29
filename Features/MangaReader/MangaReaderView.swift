@@ -204,6 +204,7 @@ struct MangaReaderView: View {
                 goToPageDialog
             }
         }
+        .consumesOutsideLookupTouches(isActive: CardInProgress.shared.holdsLookup, dismiss: {})
         .overlay(alignment: .topLeading) {
             if uiTestingEnabled || MangaStartupTrace.isEnabled {
                 VStack(spacing: 0) {

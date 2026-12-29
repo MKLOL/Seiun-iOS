@@ -231,6 +231,7 @@ struct PopupWebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "tapOutside")
         config.userContentController.add(context.coordinator, name: "swipeDismiss")
         config.userContentController.add(context.coordinator, name: "playWordAudio")
+        config.userContentController.add(context.coordinator, name: "cardInProgress")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "mineEntry")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "reconnectAnki")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "pronounce")
@@ -242,6 +243,7 @@ struct PopupWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.localAnkiDuplicateChecks = context.environment.localAnkiDuplicateChecks
+        context.coordinator.cardNeedsLookup = context.environment.videoMiningContext != nil
         if !isPreview, onMine != nil {
             context.coordinator.refreshAnki(AnkiManager.shared.popupSettings)
         }
@@ -268,6 +270,7 @@ struct PopupWebView: UIViewRepresentable {
         coordinator.selectionTask?.cancel()
         coordinator.pronunciationTask?.cancel()
         coordinator.active = false
+        coordinator.releaseCards()
         coordinator.redirectGeneration += 1
         webView.navigationDelegate = nil
         coordinator.webView = nil
@@ -285,6 +288,8 @@ struct PopupWebView: UIViewRepresentable {
         var hasContent = false
         var parent: PopupWebView
         var localAnkiDuplicateChecks = false
+        var cardNeedsLookup = false
+        private var cards = Set<String>()
         weak var webView: WKWebView?
         var lastHTML: String?
         var fontScale: Double?
@@ -309,6 +314,11 @@ struct PopupWebView: UIViewRepresentable {
                                          in: nil, in: .page) { _ in }
         }
 
+        func releaseCards() {
+            cards.forEach(CardInProgress.shared.end)
+            cards = []
+        }
+
         /// Replace just the buttons, keeping scroll position, redirects and selections.
         func refreshAnki(_ settings: AnkiManager.PopupSettings) {
             guard active, hasContent, displayedAnki != settings, let webView else { return }
@@ -321,6 +331,7 @@ struct PopupWebView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             guard active else { return }
+            releaseCards()
             selectionTask?.cancel()
             redirectGeneration += 1
             hasContent = false
@@ -346,16 +357,20 @@ struct PopupWebView: UIViewRepresentable {
             guard active, message.frameInfo.isMainFrame, !parent.isPreview else { return (false, nil) }
             if !hasContent && message.name != "duplicateCheck" { return (nil, nil) }
             if message.name == "pronounce", let content = message.body as? [String: String] {
+                if content["asked"] != nil { return (String(await WordAudioPlayer.shared.silences), nil) }
                 parent.onPronounce?(content["autoplay"] == "1")
                 pronunciationTask?.cancel()
                 let generation = redirectGeneration
                 let task = Task { [weak self] in
-                    let silences = await WordAudioPlayer.shared.silences
+                    let now = await WordAudioPlayer.shared.silences
+                    let silences = content["silences"].flatMap(UInt64.init) ?? now
                     guard let sound = await AnkiManager.wordRecording(content), !Task.isCancelled,
                           let self, self.active, self.redirectGeneration == generation else { return false }
                     let mode = content["mode"].flatMap(AudioPlaybackMode.init) ?? .interrupt
-                    return await WordAudioPlayer.shared.playRecording(sound.data, extension: sound.fileExtension,
-                                                                      requestedMode: mode, id: self.id, silences: silences)
+                    let played = await WordAudioPlayer.shared.playRecording(sound.data, extension: sound.fileExtension,
+                                                                            requestedMode: mode, id: self.id, silences: silences)
+                    if played { return true }
+                    return await WordAudioPlayer.shared.silences != silences // kept quiet on purpose, which is no error
                 }
                 pronunciationTask = task
                 return (await task.value, nil)
@@ -364,6 +379,7 @@ struct PopupWebView: UIViewRepresentable {
                 guard content["ankiRevision"] == ankiRevision,
                       displayedAnki == AnkiManager.shared.popupSettings,
                       AnkiManager.shared.canAddNotes else { return (false, nil) }
+                if !cardNeedsLookup, let draft = content["mobileDraft"] { CardInProgress.shared.end(draft) }
                 let card = await parent.onMine?(content) ?? MinedCard()
                 return (["added": card.added, "pending": card.status == .pending,
                          "lacksAudio": card.lacksAudio, "pictureFailed": card.pictureFailed], nil)
@@ -429,6 +445,19 @@ struct PopupWebView: UIViewRepresentable {
                 return
             }
             guard hasContent, !parent.isPreview else { return }
+            if message.name == "cardInProgress" {
+                guard let body = message.body as? [String: Any], let draft = body["draft"] as? String else { return }
+                if body["making"] as? Bool == true {
+                    cards.insert(draft)
+                    CardInProgress.shared.begin(draft)
+                } else {
+                    cards.remove(draft)
+                    CardInProgress.shared.end(draft)
+                }
+                return
+            }
+            // Each of these would close a lookup.
+            if CardInProgress.shared.holdsLookup, ["tapOutside", "swipeDismiss", "textSelected"].contains(message.name) { return }
             if message.name == "tapOutside" {
                 selectionTask?.cancel(); redirectGeneration += 1
                 parent.onTapOutside?()

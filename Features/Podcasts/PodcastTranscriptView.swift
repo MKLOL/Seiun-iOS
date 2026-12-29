@@ -66,6 +66,7 @@ struct PodcastTranscriptView: View {
                 }
             }
         }
+        .consumesOutsideLookupTouches(isActive: CardInProgress.shared.holdsLookup, dismiss: {})
         .navigationTitle(PodcastRules.display(episode.title) ?? "Transcript")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -379,6 +379,7 @@ struct SentenceReaderView: View {
     // MARK: - Actions
 
     private func move(to next: SentencePosition?) {
+        guard !CardInProgress.shared.holdsLookup else { return }
         if popups.contains(where: \.showPopup) { dismissPopups(); return }
         guard let next, next != position else { return }
         dismissPopups()

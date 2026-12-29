@@ -337,6 +337,7 @@ struct PopupView: View {
                 } label: {
                     Image(systemName: "forward.frame")
                 }
+                .disabled(CardInProgress.shared.holdsLookup)
             }
             .font(.body)
             .foregroundStyle(.secondary)

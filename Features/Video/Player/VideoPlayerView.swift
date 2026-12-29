@@ -328,6 +328,8 @@ struct VideoPlayerView: View {
                 }
             }
         }
+        // The player waits for a card that is being made. The dictionary itself still scrolls.
+        .consumesOutsideLookupTouches(isActive: CardInProgress.shared.holdsLookup, dismiss: {})
         .onChange(of: scenePhase, initial: true) { _, phase in
             playback.setVideoStudyActive(phase == .active)
             // The controller distinguishes a paused Anki handoff from an ordinary suspension.
@@ -354,7 +356,7 @@ struct VideoPlayerView: View {
     }
 
     private var keyboardControlsEnabled: Bool {
-        !BugReportPresenter.shared.presented && playback.error == nil && showingOptions == nil &&
+        !BugReportPresenter.shared.presented && !CardInProgress.shared.holdsLookup && playback.error == nil && showingOptions == nil &&
             !showingTranscript && studySheet == nil && !importingSubtitle && translationPage == nil
     }
 
@@ -434,7 +436,7 @@ struct VideoPlayerView: View {
     }
 
     private func lookUp(_ selected: SubtitleWordSelection, in cue: SubtitleCue) {
-        guard playback.displayedCues.contains(where: { $0.id == cue.id }) else { return }
+        guard !CardInProgress.shared.holdsLookup, playback.displayedCues.contains(where: { $0.id == cue.id }) else { return }
         // Record the actual tap before asynchronous lookup. A rapid second tap may
         // cancel this lookup but should never erase the original interaction.
         playback.recordVideoEvent(.wordTap, cue: cue, source: "subtitle", value: Double(selected.tap.offset))
@@ -459,6 +461,7 @@ struct VideoPlayerView: View {
     }
 
     private func closeDictionary() {
+        guard !CardInProgress.shared.holdsLookup else { return }
         if lookupActive { playback.recordVideoEvent(.popupDismiss, source: "dictionary") }
         lookupTask?.cancel(); lookup.dismiss()
         selectedCueID = nil

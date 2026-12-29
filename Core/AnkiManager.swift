@@ -35,6 +35,7 @@ class AnkiManager {
     
     var savedWords: Set<String> = []
     private(set) var isImportingBackup = false
+    @ObservationIgnored private var wordsAddedDuringImport: Set<String> = []
     
     var isConnected: Bool {
         if useAnkiConnect {
@@ -983,7 +984,7 @@ class AnkiManager {
             case .documentTitle:
                 return MiningContext.highlighted(nil, in: context.documentTitle ?? "")
             case .popupSelectionText:
-                return content["popupSelectionText"] ?? ""
+                return MiningContext.highlighted(nil, in: content["popupSelectionText"] ?? "")
             case .videoScreenshot, .bookCover:
                 if let video = context.video {
                     guard !useAnkiConnect, let jpeg = video.picture else { return "" }
@@ -1041,12 +1042,14 @@ class AnkiManager {
         guard !isImportingBackup else { throw ColpkgError.inProgress }
         isImportingBackup = true
         defer { isImportingBackup = false }
+        wordsAddedDuringImport = []
         let before = savedWords
         let imported = try await Task.detached(priority: .userInitiated) {
             try Self.extractWordsFromBackup(url: url)
         }.value
-        // A large collection takes minutes. Cards added meanwhile are not in the backup.
-        let words = imported.union(savedWords.subtracting(before))
+        // A large collection takes minutes. Cards added meanwhile are not in the backup, also when
+        // the word was already known here from a card that is gone.
+        let words = imported.union(savedWords.subtracting(before)).union(wordsAddedDuringImport)
         try Self.saveWords(words)
         savedWords = words
     }
@@ -1099,6 +1102,7 @@ class AnkiManager {
 
     func addWord(_ word: String) {
         savedWords.insert(word)
+        if isImportingBackup { wordsAddedDuringImport.insert(word) }
         try? Self.saveWords(savedWords)
     }
     
