@@ -780,8 +780,11 @@ struct ScrollReaderWebView: UIViewRepresentable {
         func place(_ command: String, in webView: WKWebView) {
             isRestoring = true
             webView.scrollView.delegate = nil
+            let number = layout
             webView.evaluateJavaScript("window.hoshiReader ? (window.hoshiReader.\(command), true) : false") { [weak self] result, _ in
-                guard let self, !self.isDismantled, result as? Bool == false else { return }
+                // The answer of a page that has since been replaced says nothing about the new one.
+                guard let self, !self.isDismantled, self.layout == number, self.hasDocument,
+                      result as? Bool == false else { return }
                 webView.scrollView.delegate = self
                 self.isRestoring = false
             }

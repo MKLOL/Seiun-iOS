@@ -251,6 +251,39 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    @MainActor func testTextSkippedByALinkIsNotCountedAsRead() async throws {
+        let root = try BookStorage.getBooksDirectory().appendingPathComponent("link-\(UUID())", isDirectory: true)
+        try OpenBook.write(["<p>" + String(repeating: "日本語を読む。", count: 200) + "</p>"], to: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var book = BookMetadata(title: "Link", cover: nil, folder: root.lastPathComponent, lastAccess: .now, contentType: .epub)
+        book.isBundledSample = true
+        let model = ReaderViewModel(book: book, document: try EPUBParser().parse(documentAt: root), rootURL: root,
+                                    enableStatistics: true, autostartStatistics: false, showSentenceTranslations: false,
+                                    usageLog: UsageLog(directory: root.appendingPathComponent("usage")))
+        defer { model.finish() }
+        model.start()
+        model.loadOnOpen()
+        model.startTracking()
+        model.isPaused = false
+        try await Task.sleep(for: .milliseconds(20))
+        model.saveBookmark(progress: 0.1)
+        let read = model.sessionStatistics.charactersRead
+        XCTAssertGreaterThan(read, 0)
+        try await Task.sleep(for: .milliseconds(20))
+        model.syncProgressAfterLinkJump(0.9)
+        XCTAssertEqual(model.currentProgress, 0.9)
+        XCTAssertEqual(BookStorage.loadBookmark(root: root)?.progress, 0.9)
+        XCTAssertEqual(model.sessionStatistics.charactersRead, read)
+        try await Task.sleep(for: .milliseconds(20))
+        model.saveBookmark(progress: 1)
+        XCTAssertGreaterThan(model.sessionStatistics.charactersRead, read, "reading goes on from there")
+        XCTAssertLessThan(model.sessionStatistics.charactersRead, 2 * read + 5)
+    }
+
+    func testCountedTextHasNoEntityLeft() {
+        XCTAssertEqual("<body><p>猫&#8217;s&ldquo;犬&rdquo;&#x732B;&hellip;&nbsp;&amp;amp</p></body>".filtered(), "猫s犬猫amp")
+    }
+
     @MainActor func testMissingEPUBSpineFilesSkipToRealPagesOrOfferClose() async throws {
         let root = try BookStorage.getBooksDirectory().appendingPathComponent("spine-\(UUID())", isDirectory: true)
         try OpenBook.write(["<p>一</p>", "<p>二</p>", "<p>三</p>", "<p>四</p>"], to: root)

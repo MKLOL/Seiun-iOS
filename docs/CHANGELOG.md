@@ -100,6 +100,7 @@
 - Turning the page as a chapter changes, by hand or by the audiobook, no longer saves the old chapter's progress in the new one, and several fast swipes at a chapter's end turn one chapter instead of several.
 - Folding, unfolding or rotating the device, or moving a Split View divider, lays the open page of a book out again at once. It used to load the whole chapter anew, which took a second or more.
 - Following a link while folding or unfolding opens the link's target, not only its chapter. This now also works for links within the open chapter.
+- Text skipped by following a link no longer counts as read, and a character that a book writes as a code counts as one character.
 - The first swipe after going back from a link turns the page when the book's title is hidden. The page changed its size in that moment and stayed where it was.
 - iPhone Duo: a book fills the inner display after unfolding, Popup Cards settings and the reading heatmap follow the window, and the keyboard stays in Go to page.
 - A manga that ends on a two-page spread counts as finished there. If you got there by unfolding or rotating, one more swipe forward finishes it. Tapping a manga bubble opens the one under your finger, not a smaller one beside it.

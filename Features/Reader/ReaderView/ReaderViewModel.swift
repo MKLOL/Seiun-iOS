@@ -364,6 +364,8 @@ class ReaderViewModel {
         if let previous = lastUsagePosition, previous != position {
             usage?.record(.page, source: usageJumpPending ? "jump" : nil, chapter: index + 1, character: currentCharacter)
         }
+        // What a jump skipped was not read.
+        if usageJumpPending { resetTrackingBaseline() }
         usageJumpPending = false
         lastUsagePosition = position
         flushStats()
@@ -456,10 +458,10 @@ class ReaderViewModel {
     }
     
     func syncProgressAfterLinkJump(_ progress: Double) {
+        flushStats() // the time spent before the jump
         usageJumpPending = true
         pendingPageTurn = true
         saveBookmark(progress: progress)
-        resetTrackingBaseline()
     }
     
     func nextChapter() -> Bool {
