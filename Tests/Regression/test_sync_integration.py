@@ -242,6 +242,7 @@ class IosSyncIntegration(unittest.TestCase):
                     "testEditingOutOfRangeRestoredGoalKeepsHistoryUsable",
                 ],
                 "SyncReconcileRaceTests": [
+                    "testStaleShelfDeletionKeepsReplacementAndQueuesNoTombstone",
                     "testRestoredDuplicateCloudBooksPreserveNewestRequestsAndInstalledState",
                     "testTheLargestServerRevisionDoesNotCrashTheNextEdit",
                     "testBooksRestoreDropsCachedLessonsEvenWhenFoldersAndSpinesMatch",
@@ -255,6 +256,10 @@ class IosSyncIntegration(unittest.TestCase):
                     "testTranscriptChainRejectsInvalidTextBeforeAudioAndPublishesBothDownloads",
                 ],
                 "PodcastTranscriptPlaybackTests": [
+                    "testRemovingBackupRequiresTheVersionReviewedByTheUser",
+                    "testInterruptedRecordingRemovalIsRetryableAndPreservesNewRemoteFiles",
+                    "testCloudBackupRemovalRejectsStaleMetadataWithoutFetchingAssets",
+                    "testLocalTranscriptUsesMeasuredAudioDespiteStaleDuration",
                     "testLocalPodcastImportPairsByNameAndBookSyncExportID",
                     "testLocalPodcastImportNeverGuessesBetweenDuplicates",
                     "testLocalPodcastFilesRoundTripAndReplaceWithoutLosingPosition",
@@ -301,6 +306,8 @@ class IosSyncIntegration(unittest.TestCase):
                     "testDictionaryRefreshesAnkiAndAudioForTheVisibleResult",
                 ],
                 "AnkiAudioTests": [
+                    "testDesktopDuplicatesAndAddsStayOutOfMobileWordBackup",
+                    "testLateDesktopAcknowledgementCannotChangeMobileDuplicates",
                     "testAPopupCannotBeClosedWhileThatWouldLoseItsCard",
                     "testLegacyDesktopCatalogCannotActivateAnkiMobileEvenAfterRestart",
                     "testLateDesktopCatalogCannotReplaceMobileAfterSwitch",
@@ -344,6 +351,7 @@ class IosSyncIntegration(unittest.TestCase):
                     "testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo",
                 ],
                 "FeatureParityTests": [
+                    "testLargeConcurrentEPUBImportsKeepUIResponsiveAndPublishOnce",
                     "testBothEpubReadersPreserveSharedTypographyRubyAndBaseText",
                 ],
                 "SentenceTextViewTests": [
