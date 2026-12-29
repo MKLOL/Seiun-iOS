@@ -138,6 +138,7 @@
 - Generating subtitles for an MKV or WebM covers the whole file, or says that its audio could not be read, instead of stopping early.
 - Playing a word's audio while a podcast, audiobook or video is starting no longer leaves it stuck.
 - Video and podcast study days keep their dates, and streaks their length, after you travel to another time zone.
+- A video download that loses its connection keeps what it has and goes on later. It used to be dropped together with everything waiting behind it.
 - Pausing right after replaying a finished video pauses it. It could play on unseen.
 - Two video cards saved in quick succession both get their sentence audio.
 - Play works again after a video could not be opened, the subtitle returns when iOS discarded its page, and the audiobook highlight returns after the page is redrawn.

@@ -173,7 +173,9 @@ as watched for this suggestion once you reach 95% or the last second. A download
 doesn’t count as watching.
 
 iOS manages the transfer of each part in the background. If iOS suspends or ends the app,
-open Seiun to continue interrupted downloads. Pending downloads belong to the connected
+open Seiun to continue interrupted downloads. A download that loses its connection keeps its
+finished parts and waits. It goes on when you return to Seiun, refresh Book Sync, start another
+transfer or choose **Try again** on it. Pending downloads belong to the connected
 account. Switching accounts or disconnecting cancels them. Uploads must be started again
 after quitting the app.
 

@@ -112,7 +112,12 @@ struct VideoLibraryView: View {
                     Section("Transfers") {
                         ForEach(pending) { job in
                             HStack {
-                                Text(job.title)
+                                VStack(alignment: .leading) {
+                                    Text(job.title)
+                                    if library.videoTransfers.waiting.contains(job.id), let text = library.videoTransfers.failures[job.movieID] {
+                                        Text(text).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                                 Spacer()
                                 VideoTransferButton(library: library, job: job)
                             }

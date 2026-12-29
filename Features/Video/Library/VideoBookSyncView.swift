@@ -15,26 +15,38 @@ extension VideoEpisode {
 struct VideoTransferButton: View {
     let library: VideoLibraryStore
     let job: VideoTransfers.Job
-    private var active: Bool { library.videoTransfers.jobs.first?.id == job.id }
+    private var waiting: Bool { library.videoTransfers.waiting.contains(job.id) }
+    private var active: Bool { !waiting && library.videoTransfers.jobs.first?.id == job.id }
     private var progress: Double { active ? library.videoTransfers.fraction : 0 }
 
     var body: some View {
-        Button { library.videoTransfers.cancel(job, in: library) } label: {
-            ZStack {
-                Circle().stroke(.secondary.opacity(0.25), lineWidth: 3)
-                Circle().trim(from: 0, to: progress)
-                    .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 0.12), value: progress)
-                Image(systemName: active ? "stop.fill" : "clock").font(.caption)
-            }
-            .frame(width: 26, height: 26)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+        if waiting {
+            Menu {
+                Button("Try again", systemImage: "arrow.clockwise") { library.videoTransfers.resume(library) }
+                Button("Cancel download", systemImage: "xmark", role: .destructive) { library.videoTransfers.cancel(job, in: library) }
+            } label: { circle("arrow.clockwise") }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Interrupted download of \(job.title)")
+        } else {
+            Button { library.videoTransfers.cancel(job, in: library) } label: { circle(active ? "stop.fill" : "clock") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Cancel transfer of \(job.title)")
+                .accessibilityValue(active ? progress.formatted(.percent.precision(.fractionLength(0))) : "Queued")
         }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Cancel transfer of \(job.title)")
-        .accessibilityValue(active ? progress.formatted(.percent.precision(.fractionLength(0))) : "Queued")
+    }
+
+    private func circle(_ symbol: String) -> some View {
+        ZStack {
+            Circle().stroke(.secondary.opacity(0.25), lineWidth: 3)
+            Circle().trim(from: 0, to: progress)
+                .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.12), value: progress)
+            Image(systemName: symbol).font(.caption)
+        }
+        .frame(width: 26, height: 26)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
     }
 }
 

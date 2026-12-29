@@ -95,11 +95,17 @@ nonisolated enum MediaStudyKind: String, Sendable {
                 days = dated
                 return
             }
-            // Earlier versions stored the midnight that began the day where the phone was. Its noon
-            // still falls on that date in any zone up to twelve hours away.
+            // Earlier versions stored the instant that began the day where the phone was. While it is
+            // still a midnight here, that is the date. After travelling, the date is the one of its
+            // noon in UTC: that names the same date for any place from twelve hours behind UTC to
+            // twelve ahead, wherever the phone is now.
+            let utc = StatisticsZone.calendar(zone: .gmt)
             for (midnight, counts) in try values.decode([Date: MediaStudyCounts].self, forKey: .days) {
                 guard counts.valid else { throw CocoaError(.fileReadCorruptFile) }
-                days[ReadingDay.key(midnight.addingTimeInterval(12 * 3600), calendar: .current), default: MediaStudyCounts()].add(counts)
+                let key = Calendar.current.startOfDay(for: midnight) == midnight
+                    ? ReadingDay.key(midnight, calendar: .current)
+                    : ReadingDay.key(midnight.addingTimeInterval(12 * 3600), calendar: utc)
+                days[key, default: MediaStudyCounts()].add(counts)
             }
         }
     }
@@ -108,6 +114,7 @@ nonisolated enum MediaStudyKind: String, Sendable {
     private var totals = Totals()
     private var day: DateInterval?
     private var dayKey = ""
+    private var dayZone: TimeZone?
     private var lastTick: TimeInterval?
     private var lastActive: TimeInterval = 0
     private var wasPlaying = false
@@ -212,9 +219,11 @@ nonisolated enum MediaStudyKind: String, Sendable {
     private func add(_ delta: MediaStudyCounts, now: TimeInterval, endedAgo: TimeInterval = 0) {
         guard delta != MediaStudyCounts() else { return }
         let date = wallClock().addingTimeInterval(-endedAgo)
-        if day?.contains(date) != true || day?.end == date {
+        let zone = Calendar.current.timeZone
+        if dayZone != zone || day?.contains(date) != true || day?.end == date {
             day = Calendar.current.dateInterval(of: .day, for: date)
             dayKey = ReadingDay.key(date, calendar: .current)
+            dayZone = zone
         }
         let start = day?.start ?? Calendar.current.startOfDay(for: date)
         totals.lifetime.add(delta)

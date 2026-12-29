@@ -34,6 +34,9 @@ import ViewerCore
     }
 
     private(set) var jobs: [Job] = []
+    /// Downloads that a lost connection or a busy server interrupted. They keep their finished parts
+    /// and go on when the app comes back, the list is refreshed or another transfer is started.
+    private(set) var waiting = Set<UUID>()
     private(set) var fraction = 0.0
     private(set) var failures: [String: String] = [:]
     private(set) var remote: [BookSyncVideo] = [] {
@@ -83,7 +86,7 @@ import ViewerCore
     func connect(_ library: VideoLibraryStore) {
         guard !HttpSyncSettingsStore.shared.isKeychainLocked else { return }
         let current = connection()
-        guard current != config else { return }
+        guard current != config else { resume(library); return }
         worker?.cancel()
         worker = nil
         listingID = nil
@@ -95,6 +98,7 @@ import ViewerCore
         history = nil
         failures = [:]
         jobs = []
+        waiting = []
         let firstConnection = config == nil
         config = current
         let folder = Self.directory(library.root)
@@ -175,6 +179,7 @@ import ViewerCore
         guard let config, config.isConfigured, connection() == config,
               !jobs.contains(where: { $0.movieID == job.movieID }) else { return }
         failures[job.movieID] = nil
+        waiting = []
         jobs.append(job)
         if case .download = action {
             do { try persist(library) }
@@ -187,6 +192,13 @@ import ViewerCore
         startNext(library)
     }
 
+    /// Tries the interrupted downloads again.
+    func resume(_ library: VideoLibraryStore) {
+        guard !waiting.isEmpty else { return }
+        waiting = []
+        startNext(library)
+    }
+
     func cancel(_ job: Job, in library: VideoLibraryStore) {
         guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
         if index == 0 {
@@ -194,14 +206,18 @@ import ViewerCore
             worker = nil
         }
         jobs.remove(at: index)
+        if waiting.remove(job.id) != nil { failures[job.movieID] = nil }
         try? persist(library)
         try? FileManager.default.removeItem(at: Self.directory(library.root).appendingPathComponent(job.id.uuidString))
         startNext(library)
     }
 
     private func startNext(_ library: VideoLibraryStore) {
-        guard worker == nil, let job = jobs.first, let config, config == connection() else { return }
+        // Interrupted downloads are at the end. When one is first, there is nothing else to do.
+        guard worker == nil, let job = jobs.first, !waiting.contains(job.id),
+              let config, config == connection() else { return }
         fraction = 0
+        failures[job.movieID] = nil
         worker = Task {
             var lease = UIBackgroundTaskIdentifier.invalid
             lease = UIApplication.shared.beginBackgroundTask(withName: "Video transfer") {
@@ -216,7 +232,8 @@ import ViewerCore
                 }
             }
             let folder = Self.directory(library.root).appendingPathComponent(job.id.uuidString)
-            defer { try? FileManager.default.removeItem(at: folder) }
+            var interrupted = false
+            defer { if !interrupted { try? FileManager.default.removeItem(at: folder) } }
             let current = { self.jobs.first?.id == job.id && self.connection() == config }
             do {
                 try Task.checkCancellation()
@@ -257,7 +274,10 @@ import ViewerCore
                 }
             } catch {
                 if current() {
-                    if case .upload = job.action, let explanation = Self.uploadStorageIssue(error) {
+                    if case .download = job.action, Self.canContinueLater(error) {
+                        interrupted = true
+                        failures[job.movieID] = message(error, config)
+                    } else if case .upload = job.action, let explanation = Self.uploadStorageIssue(error) {
                         failures[job.movieID] = explanation
                     } else {
                         failures[job.movieID] = message(error, config)
@@ -266,10 +286,22 @@ import ViewerCore
             }
             guard jobs.first?.id == job.id else { return }
             jobs.removeFirst()
+            if interrupted {
+                jobs.append(job)
+                waiting.insert(job.id)
+            }
             worker = nil
             try? persist(library)
             startNext(library)
         }
+    }
+
+    /// Whether the same download can succeed as it is: without a connection, or with a server that
+    /// is busy or down. Anything else needs the user first.
+    private static func canContinueLater(_ error: Error) -> Bool {
+        guard let error = error as? HttpSyncError else { return (error as NSError).domain == NSURLErrorDomain }
+        guard let status = error.statusCode else { return true } // the server gave no answer
+        return status == 408 || status == 429 || status >= 500
     }
 
     static func uploadStorageIssue(_ error: Error) -> String? {

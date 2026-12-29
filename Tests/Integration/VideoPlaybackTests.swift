@@ -3094,6 +3094,44 @@ nonisolated final class VideoTransferQueueTests: XCTestCase {
         for job in queue.jobs { queue.cancel(job, in: library) }
     }
 
+    /// A lost connection dropped the download and everything it had, and the rest of the queue with it.
+    @MainActor func testInterruptedDownloadsKeepTheirPartsAndGoOn() async throws {
+        let account = Account(), library = try library(), queue = account.queue(), a = clip("5"), b = clip("6")
+        func settled(_ reads: Int) async throws {
+            for _ in 0..<300 {
+                if await account.kv.readCount == reads, queue.waiting.count == queue.jobs.count { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        for item in [a, b] { await account.kv.failRead(item.sourceKey) }
+        queue.connect(library)
+        for item in [a, b] { queue.enqueue(.download(item), in: library) }
+        let folder = library.root.appendingPathComponent("BookSyncDownloads")
+        let parts = folder.appendingPathComponent(try XCTUnwrap(queue.jobs.first).id.uuidString)
+        try await settled(2)
+        XCTAssertEqual(queue.waiting, Set(queue.jobs.map(\.id)), "each was tried once, and then it stops")
+        XCTAssertEqual(Set(queue.jobs.map(\.movieID)), [a.id, b.id])
+        XCTAssertEqual(Set(queue.failures.keys), [a.id, b.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: parts.path), "finished parts stay")
+        let reopened = account.queue()
+        let saved = try JSONDecoder().decode([[String: SavedValue]].self, from: Data(contentsOf: folder.appendingPathComponent("queue.json")))
+        XCTAssertEqual(saved.count, 2, "they survive closing the app")
+        XCTAssertTrue(reopened.jobs.isEmpty)
+
+        queue.connect(library) // the app came back to the front
+        try await settled(4)
+        XCTAssertEqual(queue.waiting.count, 2)
+        // The server answers again, without these episodes. That is final.
+        await account.kv.recoverReads()
+        queue.resume(library)
+        for _ in 0..<300 where !queue.jobs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(queue.jobs.isEmpty)
+        XCTAssertTrue(queue.waiting.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parts.path))
+    }
+
+    private struct SavedValue: Decodable { init(from decoder: Decoder) throws {} }
+
     @MainActor func testRestoredQueueSkipsInstalledVideoButStillRepairsMissingMedia() async throws {
         let account = Account(), first = try library(), item = clip("3")
         let queue = account.queue()
@@ -4580,6 +4618,55 @@ extension VideoPlaybackTests {
                 XCTAssertEqual(abroad.streak().current, 3, zone)
             }
         }
+    }
+
+    /// Days stored as instants by earlier versions, and first opened by this one after a journey.
+    /// The date chosen then is written back, so a wrong one would stay wrong.
+    @MainActor func testEarlierMediaDaysKeepTheirDatesWhenFirstOpenedAbroad() throws {
+        struct Legacy: Encodable {
+            let lifetime: MediaStudyCounts
+            let days: [Date: MediaStudyCounts]
+        }
+        let previous = NSTimeZone.default
+        defer { NSTimeZone.default = previous }
+        let counts = MediaStudyCounts(watched: 600, studied: 600)
+        let zones = ["Asia/Tokyo", "Pacific/Auckland", "America/Los_Angeles", "Europe/London", "Asia/Kolkata"]
+        for home in zones {
+            NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: home))
+            let days = [8, 9, 10].compactMap { Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: $0)) }
+            for away in zones {
+                NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: away))
+                let directory = try Self.folder()
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let file = directory.appendingPathComponent("VideoStudy.json")
+                try JSONEncoder().encode(Legacy(lifetime: MediaStudyCounts(watched: 1800, studied: 1800),
+                                                days: Dictionary(uniqueKeysWithValues: days.map { ($0, counts) }))).write(to: file)
+                let study = MediaStudy()
+                study.load(from: file)
+                XCTAssertNil(study.warning)
+                XCTAssertEqual(study.dailyCounts.keys.sorted().map { Calendar.current.component(.day, from: $0) }, [8, 9, 10], "\(home) to \(away)")
+            }
+        }
+    }
+
+    /// The app can stay open through a journey. Nine in the morning on the 10th in Tokyo is the 9th
+    /// in Los Angeles.
+    @MainActor func testStudyAfterAFlightCountsForTheDateOnTheClock() throws {
+        let previous = NSTimeZone.default, directory = try Self.folder()
+        defer { NSTimeZone.default = previous; try? FileManager.default.removeItem(at: directory) }
+        NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        var now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 9)))
+        let study = MediaStudy(wallClock: { now })
+        study.load(from: directory.appendingPathComponent("VideoStudy.json"))
+        for tick in 0...60 { study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick)) }
+        study.finish(now: 60)
+        NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        now.addTimeInterval(3600)
+        for tick in 100...160 { study.sample(playing: true, cues: [], time: Double(tick), now: Double(tick)) }
+        study.finish(now: 160)
+        let days = study.dailyCounts.map { (day: Calendar.current.component(.day, from: $0.key), watched: $0.value.watched) }
+        XCTAssertEqual(days.sorted { $0.day < $1.day }.map(\.day), [9, 10])
+        XCTAssertEqual(days.map(\.watched), [60, 60])
     }
 
     @MainActor func testVideoStreakSurvivesMonthlyRolloverReloadAndAMissedDay() throws {
