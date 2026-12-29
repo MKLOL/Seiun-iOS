@@ -85,6 +85,7 @@
 - A reading history too large to upload no longer stops the clean-up of expired downloads.
 - A podcast's text opens at its top. It often opened a few points further down.
 - A long reply from Claude is no longer cut off after 2,048 tokens. The limit is 8,192 now, and Claude has five minutes to write that much. Newer Claude models think before they answer, which could use up the old limit before the answer began.
+- Long replies from OpenAI and compatible services also have five minutes to arrive instead of 90 seconds.
 - The note below the word table of a translated subtitle, such as "Grammar: …", stands below the table instead of being its last row. The same goes for AI replies.
 - Book Sync suggests a show's first episode before its specials (season 0), which come after the seasons.
 - Covers for books that came without one are made in the background. The shelf used to stand still for them, for example after a big sync.

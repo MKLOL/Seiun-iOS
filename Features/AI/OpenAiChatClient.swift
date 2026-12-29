@@ -29,7 +29,8 @@ nonisolated struct OpenAiChatClient {
     /// must never be mislabeled as OpenAI failures.
     private let serviceName: String
     private let connectTimeout: TimeInterval = 30
-    private let readTimeout: TimeInterval = 90
+    /// The reply is not streamed: nothing arrives until a long answer is complete.
+    private static let replyTimeout: TimeInterval = 300
 
     /// `baseURL` lets the same Chat Completions client target any OpenAI-compatible provider
     /// (OpenAI, DeepSeek, Qwen, Moonshot, …); `/chat/completions` is appended to it.
@@ -71,8 +72,8 @@ nonisolated struct OpenAiChatClient {
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 90
+        config.timeoutIntervalForRequest = replyTimeout
+        config.timeoutIntervalForResource = replyTimeout
         return URLSession(configuration: config)
     }()
 
@@ -80,7 +81,7 @@ nonisolated struct OpenAiChatClient {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.httpBody = body
-        request.timeoutInterval = readTimeout
+        request.timeoutInterval = Self.replyTimeout
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
