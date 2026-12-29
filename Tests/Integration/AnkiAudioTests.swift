@@ -271,7 +271,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let note = try XCTUnwrap(server.requests("addNote").last?["note"] as? [String: Any])
             XCTAssertEqual((note["fields"] as? [String: String])?["Expression"], "ねこ")
             XCTAssertEqual((note["options"] as? [String: Any])?["allowDuplicate"] as? Bool, false)
-            anki.useAnkiConnect = false
+            Self.configureMatchingMobileCollection()
             let local = await anki.checkDuplicate(word: "猫")
             XCTAssertFalse(local, "Saved expressions cannot establish a duplicate reading in AnkiMobile")
             XCTAssertEqual(anki.fieldMappings, ["Expression": "{reading}"])
@@ -292,7 +292,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             server.beforeNextReply = { anki.editField("Expression", value: "{reading}") }
             let plain = await anki.addNote(content: ["expression": "犬", "reading": "いぬ"], context: context)
             XCTAssertTrue(plain.added)
-            anki.useAnkiConnect = false
+            Self.configureMatchingMobileCollection()
             anki.editField("Expression", value: "{expression}")
             let hits = await anki.duplicateWords(["猫", "犬"])
             XCTAssertEqual(hits, ["犬"])
@@ -707,13 +707,112 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testLegacyDesktopCatalogCannotActivateAnkiMobileEvenAfterRestart() async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let anki = AnkiManager.shared
+        let legacy = """
+        {"selectedDeck":"Desktop","selectedNoteType":"Basic","allowDupes":true,"tags":"study",
+         "useAnkiConnect":true,"fieldMappings":{"Front":"custom","SentenceAudio":"other"},
+         "availableDecks":["Desktop"],"availableNoteTypes":[{"name":"Basic","fields":["Front","Back"]},
+         {"name":"Lapis","fields":["Expression","SentenceAudio"]}]}
+        """
+        anki.restore(try JSONDecoder().decode(AnkiManager.SavedSettings.self, from: Data(legacy.utf8)))
+        XCTAssertTrue(anki.useAnkiConnect)
+        anki.useAnkiConnect = false
+        anki.save()
+        let file = try BookStorage.getAppDirectory().appendingPathComponent("anki_config.json")
+        let data = try Data(contentsOf: file)
+        XCTAssertTrue(try JSONDecoder().decode(AnkiConfig.self, from: data).availableDecks.isEmpty)
+        anki.useAnkiConnect = true
+        anki.restore(try JSONDecoder().decode(AnkiManager.SavedSettings.self, from: data))
+        XCTAssertFalse(anki.useAnkiConnect || anki.isConnected || anki.canAddNotes)
+        XCTAssertTrue(anki.availableDecks.isEmpty && anki.availableNoteTypes.isEmpty)
+        XCTAssertNil(anki.selectedDeck)
+        XCTAssertNil(anki.selectedNoteType)
+        let result = await anki.addNote(content: ["expression": "猫"],
+            context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil),
+            openAnkiMobile: { _ in XCTFail("Opened a desktop-only destination in AnkiMobile"); return true })
+        XCTAssertEqual(result.status, .unconfirmed)
+        anki.useAnkiConnect = true
+        XCTAssertFalse(anki.canAddNotes)
+        XCTAssertEqual(anki.availableDecks, ["Desktop"])
+        XCTAssertEqual(anki.selectedNoteType, "Basic")
+        XCTAssertEqual(anki.fieldMappings["Front"], "custom")
+        XCTAssertEqual(anki.mappingHistory.inactive["Lapis"], ["SentenceAudio": "other"])
+        XCTAssertTrue(anki.allowDupes)
+        XCTAssertEqual(anki.tags, "study")
+    }
+
+    @MainActor func testMobileAndDesktopTemplatesSurviveRefreshRestartAndOfflineSwitch() async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let server = try await StandIn.start()
+        let offline = try await StandIn.start(.ankiHangsUp)
+        defer { server.stop(); offline.stop() }
+        let anki = AnkiManager.shared
+        let legacy = """
+        {"selectedDeck":"Phone","selectedNoteType":"Basic","allowDupes":false,
+         "fieldMappings":{"Front":"{reading}","Back":"{single-glossary-old}"},
+         "availableDecks":["Phone"],"availableNoteTypes":[{"name":"Basic","fields":["Front","Back"]}]}
+        """
+        anki.restore(try JSONDecoder().decode(AnkiManager.SavedSettings.self, from: Data(legacy.utf8)))
+        XCTAssertTrue(anki.canAddNotes)
+        anki.useAnkiConnect = true
+        await anki.fetchAnkiConnect(address: "\(server.base)/anki")
+        XCTAssertTrue(anki.isConnected)
+        anki.selectDeck("Japanese")
+        anki.editField("Front", value: "{expression}")
+        anki.editField("Back", value: "")
+        anki.updateHandlebar(old: "old", new: "new")
+        let persisted = try JSONEncoder().encode(anki.savedSettings)
+        anki.useAnkiConnect = false
+        anki.restore(try JSONDecoder().decode(AnkiManager.SavedSettings.self, from: persisted))
+        XCTAssertTrue(anki.useAnkiConnect)
+        XCTAssertFalse(anki.canAddNotes)
+        await anki.fetchAnkiConnect(address: "\(offline.base)/anki")
+        XCTAssertNotNil(anki.connectionMessage)
+        anki.useAnkiConnect = false
+        XCTAssertTrue(anki.isConnected && anki.canAddNotes)
+        XCTAssertEqual(anki.availableDecks, ["Phone"])
+        XCTAssertEqual(anki.selectedDeck, "Phone")
+        XCTAssertEqual(anki.availableNoteTypes.map(\.name), ["Basic"])
+        XCTAssertEqual(anki.fieldMappings, ["Front": "{reading}", "Back": "{single-glossary-new}"])
+        anki.useAnkiConnect = true
+        XCTAssertEqual(anki.selectedDeck, "Japanese")
+        XCTAssertEqual(anki.fieldMappings, ["Front": "{expression}"])
+        XCTAssertTrue(anki.canReconnectFromPopup)
+        await anki.reconnectFromPopup()
+        XCTAssertTrue(anki.canAddNotes)
+        XCTAssertEqual(anki.fieldMappings, ["Front": "{expression}"])
+    }
+
+    @MainActor func testLateDesktopCatalogCannotReplaceMobileAfterSwitch() async throws {
+        let saved = Settings(); defer { saved.restore() }
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
+        anki.destination = .init(deck: "Phone", model: "Mobile", mappings: ["Word": "{reading}"],
+                                 decks: ["Phone"], models: [.init(name: "Mobile", fields: ["Word"])])
+        anki.useAnkiConnect = true
+        server.onAction = { action in
+            if action == "modelFieldNames" { anki.useAnkiConnect = false }
+        }
+        await anki.fetchAnkiConnect(address: "\(server.base)/anki")
+        XCTAssertFalse(anki.useAnkiConnect || anki.isConnecting || anki.isAnkiConnectReachable)
+        XCTAssertNil(anki.connectionMessage)
+        XCTAssertEqual(anki.availableDecks, ["Phone"])
+        XCTAssertEqual(anki.selectedNoteType, "Mobile")
+        XCTAssertEqual(anki.fieldMappings, ["Word": "{reading}"])
+        XCTAssertTrue(anki.canAddNotes)
+    }
+
     @MainActor func testOnlyAnOpenedAnkiMobileURLWaitsForConfirmation() async {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
         anki.selectedDeck = "Japanese"
         anki.selectedNoteType = "Lapis"
         anki.fieldMappings = ["Expression": "{expression}"]
-        anki.useAnkiConnect = false
         for opened in [false, true] {
             let card = await anki.addNote(content: ["expression": "猫"],
                                           context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil),
@@ -1114,7 +1213,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let note = try XCTUnwrap(server.requests("addNote").first?["note"] as? [String: Any])
             XCTAssertEqual(note["fields"] as? [String: String], ["Word": "星", "English Definition": "star"])
 
-            anki.useAnkiConnect = false
+            Self.configureMatchingMobileCollection()
             anki.selectModel(unknown.name)
             let mobile = await anki.addNote(content: content, context: context, openAnkiMobile: { _ in
                 XCTFail("Opened AnkiMobile with no mapped answer or word")
@@ -1187,7 +1286,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(fields["FreqSort"], "91")
             XCTAssertTrue(fields["ExpressionAudio"]?.hasPrefix("[sound:seiun_audio_") == true)
             XCTAssertTrue(fields["SentenceAudio"]?.hasPrefix("[sound:seiun_sasayaki_") == true)
-            anki.useAnkiConnect = false
+            Self.configureMatchingMobileCollection()
             XCTAssertFalse(anki.hasUnsupportedMobileAudioMapping)
             let mobile = try XCTUnwrap(anki.ankiMobileURL(content: content, context: context,
                                                           deck: "Mining ig", noteType: expanded.name))
@@ -1339,6 +1438,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let server = try await StandIn.start()
         defer { server.stop() }
         let anki = AnkiManager.shared
+        anki.useAnkiConnect = true
         anki.selectedDeck = "Mining ig"
         let model = AnkiNoteType(name: "Mining ig · Lapis", fields: [
             "Expression", "ExpressionAudio", "Sentence", "SentenceAudio", "Picture", "DefinitionPicture", "Glossary"
@@ -1347,7 +1447,6 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         anki.availableNoteTypes = [model]
         let defaults = AnkiFieldMapper.automaticMappings(model.name, fields: model.fields)
         anki.fieldMappings = defaults
-        anki.useAnkiConnect = true
         anki.ankiConnectConfig = AnkiConnectConfig(url: "\(server.base)/anki", timeout: 5, duplicateScope: .collection, forceSync: false)
         anki.isAnkiConnectReachable = true
         let content = ["expression": "猫", "matched": "猫", "audio": "\(server.base)/word?id=1"]
@@ -1368,7 +1467,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let filename = try XCTUnwrap(upload["filename"] as? String)
             XCTAssertEqual(fields[field], field == "Picture" ? "<img src=\"\(filename)\">" : "[sound:\(filename)]")
         }
-        anki.useAnkiConnect = false
+        Self.configureMatchingMobileCollection()
         XCTAssertTrue(anki.needsVideoPicture)
         var draft: URL?
         let pending = await anki.addNote(content: content, context: context, openAnkiMobile: { url in
@@ -1412,6 +1511,41 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         print("Verified video JPEG, pronunciation and \(supplied == nil ? "fixture" : "original video") audio through both Anki transports")
     }
 
+    @MainActor func testCoverInMixedAndDedicatedFieldsDoesNotLeaveTemporaryLinks() async throws {
+        let server = try await StandIn.start()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { server.stop(); try? FileManager.default.removeItem(at: file) }
+        let bytes = Data("fixture cover".utf8)
+        try bytes.write(to: file)
+        let mappings = ["Expression": "{expression}", "Picture": "{book-cover}", "Back": "Book {book-cover}"]
+        let content = ["expression": "本"]
+        let context = MiningContext(sentence: "", documentTitle: nil, coverURL: file)
+        try await withAnki(mappings, server: server) {
+            let card = await AnkiManager.shared.addNote(content: content, context: context)
+            XCTAssertTrue(card.added)
+            let uploads = server.requests("storeMediaFile")
+            XCTAssertEqual(uploads.count, 1)
+            XCTAssertEqual(uploads.first?["data"] as? String, bytes.base64EncodedString())
+            let name = try XCTUnwrap(uploads.first?["filename"] as? String)
+            XCTAssertTrue(name.hasPrefix("seiun_cover_") && name.hasSuffix(".png"))
+            let note = try XCTUnwrap(server.requests("addNote").last?["note"] as? [String: Any])
+            let fields = try XCTUnwrap(note["fields"] as? [String: String])
+            XCTAssertEqual(fields["Picture"], "<img src=\"\(name)\">")
+            XCTAssertEqual(fields["Back"], "Book <img src=\"\(name)\">")
+        }
+        let saved = Settings()
+        defer { saved.restore() }
+        let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
+        anki.availableNoteTypes = [AnkiNoteType(name: "Books", fields: ["Expression", "Back"])]
+        anki.selectedNoteType = "Books"
+        anki.fieldMappings = mappings.filter { $0.key != "Picture" }
+        let url = try XCTUnwrap(anki.ankiMobileURL(content: content, context: context, deck: "Japanese", noteType: "Books"))
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(items?.first { $0.name == "fldBack" }?.value?.trimmingCharacters(in: .whitespaces), "Book")
+        XCTAssertTrue(anki.needsSeparatePictureField("Back"))
+    }
+
     @MainActor func testVideoFrameTemplatesAndFailedUploads() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }
@@ -1451,7 +1585,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let note = try XCTUnwrap(server.requests("addNote").last?["note"] as? [String: Any])
             let fields = try XCTUnwrap(note["fields"] as? [String: String])
             XCTAssertTrue(fields["Sentence"]?.hasPrefix("猫です<br><img src=") == true)
-            anki.useAnkiConnect = false
+            Self.configureMatchingMobileCollection()
             XCTAssertFalse(anki.needsVideoPicture)
             XCTAssertTrue(anki.needsSeparatePictureField("Sentence"))
             anki.fieldMappings = ["Expression": "{expression}", "Picture": " {video-screenshot} "]
@@ -1486,24 +1620,28 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 
     // MARK: - Anki settings
 
+    /// Transport parity tests use the same deck and field fixtures in both apps.
+    @MainActor private static func configureMatchingMobileCollection() {
+        let anki = AnkiManager.shared
+        let fixture = anki.destination
+        anki.useAnkiConnect = false
+        anki.destination = fixture
+    }
+
     @MainActor private struct Settings {
-        let history = AnkiManager.shared.mappingHistory
-        let deck = AnkiManager.shared.selectedDeck, type = AnkiManager.shared.selectedNoteType
-        let mappings = AnkiManager.shared.fieldMappings, connect = AnkiManager.shared.useAnkiConnect
+        let settings = AnkiManager.shared.savedSettings
         let reachable = AnkiManager.shared.isAnkiConnectReachable
-        let config = AnkiManager.shared.ankiConnectConfig, types = AnkiManager.shared.availableNoteTypes
-        let words = AnkiManager.shared.savedWords, dupes = AnkiManager.shared.allowDupes
-        let decks = AnkiManager.shared.availableDecks
+        let config = AnkiManager.shared.ankiConnectConfig
+        let words = AnkiManager.shared.savedWords
         let configFile = try? Data(contentsOf: BookStorage.getAppDirectory().appendingPathComponent("anki_config.json"))
         let wordsFile = try? Data(contentsOf: BookStorage.getAppDirectory().appendingPathComponent("anki_words.json"))
 
         func restore() {
             let anki = AnkiManager.shared
-            anki.mappingHistory = history
-            anki.selectedDeck = deck; anki.selectedNoteType = type; anki.fieldMappings = mappings; anki.useAnkiConnect = connect
-            anki.configForPersistence = config; anki.availableNoteTypes = types; anki.savedWords = words; anki.allowDupes = dupes
+            anki.restore(settings)
+            anki.ankiConnectConfig = config
+            anki.savedWords = words
             anki.isAnkiConnectReachable = reachable
-            anki.availableDecks = decks
             if let settings = try? BookStorage.getAppDirectory().appendingPathComponent("anki_config.json") {
                 if let configFile { try? configFile.write(to: settings) } else { try? FileManager.default.removeItem(at: settings) }
             }
@@ -1515,11 +1653,12 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     @MainActor private func withAnki(_ mappings: [String: String], server: StandIn, _ body: () async throws -> Void) async throws {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
+        anki.useAnkiConnect = true
         anki.mappingHistory = AnkiMappingHistory()
         anki.selectedDeck = "Japanese"; anki.selectedNoteType = "Lapis"; anki.fieldMappings = mappings
         let fields = ["Expression"] + mappings.keys.filter { $0 != "Expression" }.sorted()
         anki.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: fields)]
-        anki.useAnkiConnect = true; anki.savedWords = []; anki.allowDupes = false
+        anki.savedWords = []; anki.allowDupes = false
         anki.ankiConnectConfig = AnkiConnectConfig(url: "\(server.base)/anki", timeout: 5, duplicateScope: .collection, forceSync: false)
         // Most cases start with a configured model. Connection cases explicitly fetch a new catalog.
         anki.isAnkiConnectReachable = true
@@ -1632,14 +1771,19 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                 return answer([["canAdd": true], ["canAdd": false, "error": "duplicate"], ["canAdd": false, "error": "invalid field"]])
             }
             if failure == .invalidFields { return answer([["canAdd": false, "error": "model not found"]]) }
-            if failure == .duplicate || !requests("addNote").isEmpty {
-                return answer([["canAdd": false, "error": "cannot create note because it is a duplicate"]])
-            }
-            return answer([["canAdd": true]])
+            let notes = params["notes"] as? [[String: Any]] ?? []
+            return answer(notes.map { note -> [String: Any] in
+                let fields = note["fields"] as? [String: String]
+                let word = fields?["Expression"] ?? fields?["Front"]
+                if failure == .duplicate || word.map(acceptedExpressions.contains) == true {
+                    return ["canAdd": false, "error": "cannot create note because it is a duplicate"]
+                }
+                return ["canAdd": true]
+            })
         case "addNote":
-            if failure == .duplicate, let note = params["note"] as? [String: Any],
-               let fields = note["fields"] as? [String: String], let word = fields["Expression"],
-               !acceptedExpressions.insert(word).inserted {
+            if let note = params["note"] as? [String: Any],
+               let fields = note["fields"] as? [String: String], let word = fields["Expression"] ?? fields["Front"],
+               !acceptedExpressions.insert(word).inserted, failure == .duplicate {
                 return json(["result": NSNull(), "error": "cannot create note because it is a duplicate"])
             }
             return answer(1_700_000_000_000)

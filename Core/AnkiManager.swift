@@ -204,8 +204,45 @@ class AnkiManager {
         }
     }
 
+    /// AnkiMobile and the desktop add-on can use unrelated collections, even
+    /// when a model has the same name in both. Keep manual edits with the model.
+    struct Destination: Codable {
+        var deck: String?
+        var model: String?
+        var mappings: [String: String] = [:]
+        var history = AnkiMappingHistory()
+        var decks: [String] = []
+        var models: [AnkiNoteType] = []
+    }
+
+    var destination: Destination {
+        get {
+            Destination(deck: selectedDeck, model: selectedNoteType, mappings: fieldMappings,
+                        history: mappingHistory, decks: availableDecks, models: availableNoteTypes)
+        }
+        set {
+            selectedDeck = newValue.deck
+            selectedNoteType = newValue.model
+            fieldMappings = newValue.mappings
+            mappingHistory = newValue.history
+            availableDecks = newValue.decks
+            availableNoteTypes = newValue.models
+        }
+    }
+
+    private var otherDestination: Destination?
     var useAnkiConnect: Bool = false {
-        didSet { if oldValue != useAnkiConnect { resetConnection() } }
+        didSet {
+            guard oldValue != useAnkiConnect else { return }
+            resetConnection()
+            errorMessage = nil
+            let previous = destination
+            // First desktop setup can reconcile existing templates after a
+            // successful fetch. Mobile has no reachability gate, so it must
+            // start empty unless its own destination was previously saved.
+            destination = otherDestination ?? (useAnkiConnect ? previous : Destination())
+            otherDestination = previous
+        }
     }
     var ankiConnectConfig: AnkiConnectConfig? = AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false) {
         didSet { if oldValue?.url != ankiConnectConfig?.url { resetConnection() } }
@@ -247,6 +284,7 @@ class AnkiManager {
     }
     
     func requestInfo() {
+        guard !useAnkiConnect else { return }
         var urlComponents = URLComponents(string: Self.infoCallback)
         urlComponents?.queryItems = [
             URLQueryItem(name: "x-success", value: Self.fetchCallback)
@@ -258,7 +296,9 @@ class AnkiManager {
     }
 
     private func open(_ url: URL) {
+        let id = endpointID
         UIApplication.shared.open(url) { [weak self] opened in
+            guard self?.endpointID == id else { return }
             if !opened { self?.errorMessage = "AnkiMobile is not installed. Get it from the App Store, or connect to Anki on a computer in Settings → Advanced → AnkiConnect." }
         }
     }
@@ -282,8 +322,11 @@ class AnkiManager {
     }
 
     func fetch(retryCount: Int = 0) {
+        guard !useAnkiConnect else { return }
+        let id = endpointID
         let delay = 0.8
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard self.endpointID == id else { return }
             self.performFetch(retryCount: retryCount)
         }
     }
@@ -504,6 +547,7 @@ class AnkiManager {
                                             isSourceCurrent: isSourceCurrent)
         }
 
+        let id = endpointID
         let fields = mappings(for: noteType)
         var content = content
         let server = LocalFileServer.shared
@@ -515,7 +559,7 @@ class AnkiManager {
             content["audio"] = audio.map { server.serveSound($0.data, extension: $0.fileExtension) }
             serving = audio != nil
         }
-        guard !Task.isCancelled, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
+        guard !Task.isCancelled, id == endpointID, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
               fields == mappings(for: noteType) else { return MinedCard() }
         let sentence = context.sasayakiAudioData != nil
         let lacksAudio = ankiMobileLacksAudio(wordLink: content["audio"], hasSentence: sentence)
@@ -527,7 +571,7 @@ class AnkiManager {
         if serving || server.latestMediaPath != previousMedia {
             guard await server.waitForMediaServer() else { return MinedCard() }
         }
-        guard !Task.isCancelled, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
+        guard !Task.isCancelled, id == endpointID, !useAnkiConnect, selectedDeck == deck, selectedNoteType == noteType,
               fields == mappings(for: noteType),
               await openAnkiMobile(url) else { return MinedCard() }
         return MinedCard(status: .pending, lacksAudio: lacksAudio)
@@ -605,14 +649,12 @@ class AnkiManager {
             let fieldContent = Self.untaggedSounds(mapping)
             var template = fieldContent.trimmingCharacters(in: .whitespacesAndNewlines)
             if template != Handlebars.audio.rawValue, template != Handlebars.sasayakiAudio.rawValue,
-               !(context.video != nil && Self.videoMarkers.contains(template)) {
-                // Next to other text a sound's address would stay on the card as text.
+               !Self.videoMarkers.contains(template) {
+                // AnkiMobile only downloads a local media URL when it occupies the whole field.
                 template = fieldContent
                     .replacingOccurrences(of: Handlebars.audio.rawValue, with: "")
                     .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: "")
-                if context.video != nil {
-                    for marker in Self.videoMarkers { template = template.replacingOccurrences(of: marker, with: "") }
-                }
+                for marker in Self.videoMarkers { template = template.replacingOccurrences(of: marker, with: "") }
             }
             var value = template.replacing(Self.handlebarRegex) { match in
                 return handlebarToValue(handlebar: String(match.0), context: context, content: content, singleGlossaries: singleGlossaries)
@@ -724,15 +766,27 @@ class AnkiManager {
         let needsSasayakiAudio = self.needsSasayakiAudio
         // Confirm storage before creating the note, including for mixed HTML fields.
         // An image rejected by Anki must not turn into a successful, pictureless card.
-        var videoImage = ""
+        // Upload once, even when the same cover appears in multiple templates.
+        // LocalFileServer links only live long enough for a mobile handoff.
+        let image: (bytes: Data, filename: String)?
         if let jpeg = context.video?.picture, needsVideoPicture {
-            let filename = "seiun_frame_\(jpeg.sha1).jpg"
+            image = (jpeg, "seiun_frame_\(jpeg.sha1).jpg")
+        } else if context.video == nil, fieldsToExport.values.contains(where: { $0.contains(Handlebars.bookCover.rawValue) }),
+                  let file = context.coverURL, let bytes = try? Data(contentsOf: file), !bytes.isEmpty {
+            let ext = file.pathExtension.lowercased()
+            let suffix = ["jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "bmp"].contains(ext) ? ext : "jpg"
+            image = (bytes, "seiun_cover_\(bytes.sha1).\(suffix)")
+        } else {
+            image = nil
+        }
+        var pictureHTML = ""
+        if let (bytes, filename) = image {
             do {
                 let stored = try await ankiConnectRequest(endpoint, action: "storeMediaFile", params: [
-                    "filename": filename, "data": jpeg.base64EncodedString()
+                    "filename": filename, "data": bytes.base64EncodedString()
                 ])
                 try AnkiConnectResponse.storedFilename(stored, expected: filename)
-                videoImage = "<img src=\"\(filename)\">"
+                pictureHTML = "<img src=\"\(filename)\">"
             } catch {
                 reportFailure(error)
                 return MinedCard(pictureFailed: true)
@@ -760,20 +814,16 @@ class AnkiManager {
             || (needsSasayakiAudio && context.sasayakiAudioData != nil && sentenceSound == nil)
 
         var fields: [String: String] = [:]
-        var pictureFields: [String] = []
-        
         for (field, fieldContent) in fieldsToExport {
-            if context.video == nil && fieldContent == Handlebars.bookCover.rawValue {
-                pictureFields.append(field)
-            } else {
-                let template = Self.untaggedSounds(fieldContent)
-                    .replacingOccurrences(of: Handlebars.audio.rawValue, with: wordSound ?? "")
-                    .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: sentenceSound ?? "")
-                fields[field] = template.replacing(Self.handlebarRegex) { match in
-                    let marker = String(match.0)
-                    if context.video != nil && Self.videoMarkers.contains(marker) { return videoImage }
-                    return handlebarToValue(handlebar: marker, context: context, content: content, singleGlossaries: singleGlossaries)
+            let template = Self.untaggedSounds(fieldContent)
+                .replacingOccurrences(of: Handlebars.audio.rawValue, with: wordSound ?? "")
+                .replacingOccurrences(of: Handlebars.sasayakiAudio.rawValue, with: sentenceSound ?? "")
+            fields[field] = template.replacing(Self.handlebarRegex) { match in
+                let marker = String(match.0)
+                if marker == Handlebars.bookCover.rawValue || (context.video != nil && marker == Handlebars.videoScreenshot.rawValue) {
+                    return pictureHTML
                 }
+                return handlebarToValue(handlebar: marker, context: context, content: content, singleGlossaries: singleGlossaries)
             }
         }
         
@@ -783,15 +833,6 @@ class AnkiManager {
             "fields": fields,
             "options": options
         ]
-        
-        if !pictureFields.isEmpty, let coverURL = context.coverURL,
-           let coverData = try? Data(contentsOf: coverURL) {
-            note["picture"] = [[
-                "data": coverData.base64EncodedString(),
-                "filename": "seiun_cover_\(coverData.sha1).\(coverURL.pathExtension)",
-                "fields": pictureFields
-            ]]
-        }
         
         if let json = content["dictionaryMedia"],
            let dictionaryMedia = try? JSONDecoder().decode([DictionaryMedia].self, from: Data(json.utf8)) {
@@ -911,6 +952,11 @@ class AnkiManager {
         }
         fieldMappings = fieldMappings.mapValues(rename)
         mappingHistory.inactive = mappingHistory.inactive.mapValues { $0.mapValues(rename) }
+        if var other = otherDestination {
+            other.mappings = other.mappings.mapValues(rename)
+            other.history.inactive = other.history.inactive.mapValues { $0.mapValues(rename) }
+            otherDestination = other
+        }
         
         save()
     }
@@ -927,8 +973,34 @@ class AnkiManager {
         }
     }
 
-    func save() {
-        let data = AnkiConfig(
+    /// Keep the existing top-level AnkiConfig keys for older app versions.
+    /// A legacy file belongs to its selected backend only.
+    struct SavedSettings: Codable {
+        let active: AnkiConfig
+        let otherDestination: Destination?
+
+        private enum CodingKeys: CodingKey { case otherDestination }
+
+        init(active: AnkiConfig, otherDestination: Destination?) {
+            self.active = active
+            self.otherDestination = otherDestination
+        }
+
+        init(from decoder: Decoder) throws {
+            active = try AnkiConfig(from: decoder)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            otherDestination = try container.decodeIfPresent(Destination.self, forKey: .otherDestination)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try active.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(otherDestination, forKey: .otherDestination)
+        }
+    }
+
+    var savedSettings: SavedSettings {
+        let config = AnkiConfig(
             selectedDeck: selectedDeck,
             selectedNoteType: selectedNoteType,
             allowDupes: allowDupes,
@@ -942,11 +1014,15 @@ class AnkiManager {
             ankiConnectConfig: configForPersistence,
             mappingHistory: mappingHistory
         )
+        return SavedSettings(active: config, otherDestination: otherDestination)
+    }
+
+    func save() {
         
         guard let directory = try? BookStorage.getAppDirectory() else {
             return
         }
-        try? BookStorage.save(data, inside: directory, as: Self.ankiConfig)
+        try? BookStorage.save(savedSettings, inside: directory, as: Self.ankiConfig)
     }
     
     private func handlebarToValue(handlebar: String, context: MiningContext, content: [String: String], singleGlossaries: [String: String]) -> String {
@@ -1011,10 +1087,17 @@ class AnkiManager {
         
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
               let data = try? Data(contentsOf: url),
-              let config = try? JSONDecoder().decode(AnkiConfig.self, from: data) else {
+              let settings = try? JSONDecoder().decode(SavedSettings.self, from: data) else {
             return
         }
-        
+        restore(settings)
+    }
+
+    func restore(_ settings: SavedSettings) {
+        resetConnection()
+        let config = settings.active
+        useAnkiConnect = config.useAnkiConnect ?? false
+        otherDestination = settings.otherDestination
         selectedDeck = config.selectedDeck
         selectedNoteType = config.selectedNoteType
         allowDupes = config.allowDupes
@@ -1025,7 +1108,6 @@ class AnkiManager {
         tags = config.tags ?? ""
         availableDecks = config.availableDecks
         availableNoteTypes = config.availableNoteTypes
-        useAnkiConnect = config.useAnkiConnect ?? false
         configForPersistence = config.ankiConnectConfig ?? AnkiConnectConfig(url: nil, timeout: 10, duplicateScope: .collection, forceSync: false)
     }
     
