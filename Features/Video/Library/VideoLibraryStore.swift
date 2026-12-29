@@ -73,6 +73,48 @@ nonisolated enum VideoFiles {
     }
 }
 
+/// Resolve duplicate episode names by folder before processing a multi-file selection.
+/// Keep the file provider's original URLs for reading. Directory listings lack their grants.
+private struct BatchSubtitleFolders {
+    private var siblings = [URL: String]()
+    private var rejectedPaths = Set<String>()
+    private(set) var reserved = Set<URL>()
+    private(set) var problems = [String]()
+
+    init(videos: Set<URL>, titles: [String], subtitles: [URL]) {
+        guard videos.count > 1, !subtitles.isEmpty else { return }
+        let repeated = Dictionary(grouping: videos) { $0.deletingPathExtension().lastPathComponent.lowercased() }
+            .filter { $0.value.count > 1 }
+        guard !repeated.isEmpty else { return }
+        for file in subtitles {
+            // Include existing library titles so “01 - Special” wins over “01”.
+            let stem = SubtitleSelection.isTranslationSidecar(file)
+                ? repeated.keys.first { SubtitleSelection.translationSidecar(for: $0, files: [file]) != nil }
+                : SubtitleSelection.assignments(movieStems: titles, files: [file]).keys.first?.lowercased()
+            guard let stem, let matches = repeated[stem] else { continue }
+            reserved.insert(file)
+            let folder = file.deletingLastPathComponent().standardizedFileURL.path
+            if matches.filter({ $0.deletingLastPathComponent().standardizedFileURL.path == folder }).count == 1 {
+                siblings[file] = folder
+            } else {
+                rejectedPaths.insert(file.standardizedFileURL.path)
+                problems.append("“\(file.lastPathComponent)” matches multiple videos. Select the video and subtitle file together.")
+            }
+        }
+    }
+
+    func selected(_ urls: [URL], in folder: URL) -> [URL] {
+        guard !reserved.isEmpty else { return urls }
+        let path = folder.standardizedFileURL.path
+        return urls.filter { !reserved.contains($0) || siblings[$0] == path }
+    }
+
+    func listed(_ urls: [URL]) -> [URL] {
+        guard !rejectedPaths.isEmpty else { return urls }
+        return urls.filter { !rejectedPaths.contains($0.standardizedFileURL.path) }
+    }
+}
+
 @MainActor @Observable
 final class VideoLibraryStore {
     private static let pendingPositionsKey = "videoHasPendingPositions"
@@ -569,14 +611,32 @@ final class VideoLibraryStore {
         // A sidecar the user selected always wins over one merely found next to the video.
         var sidecars: [(movieID: String, url: URL)] = []
         var opened: [LocalMovie] = []
+        // Collect folder listings once so matching never depends on picker order.
+        var inputs: [(url: URL, children: [URL]?)] = []
+        var batchVideos = Set(selectedVideos)
         for url in urls where !subtitleExtensions.contains(url.pathExtension.lowercased()) {
             do {
-                let values = try url.resourceValues(forKeys: [.isDirectoryKey])
-                if values.isDirectory == true {
+                if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
                     let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                    inputs.append((url, children))
+                    batchVideos.formUnion(children.filter(VideoOpenedFile.isVideo))
+                } else {
+                    inputs.append((url, nil))
+                }
+            } catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(url.lastPathComponent): \(error.localizedDescription)" }
+        }
+        let selectedStems = batchVideos.map { $0.deletingPathExtension().lastPathComponent }
+        let folders = BatchSubtitleFolders(videos: batchVideos, titles: movies.map(\.title) + selectedStems, subtitles: subtitles)
+        var reserved = folders.reserved
+        var problems = folders.problems
+        for (url, children) in inputs {
+            do {
+                let subtitles = folders.selected(subtitles, in: children == nil ? url.deletingLastPathComponent() : url)
+                if let children {
                     let videos = children.filter(VideoOpenedFile.isVideo)
-                    let files = SubtitleSelection.candidates(selected: subtitles, listed: children)
-                    let selected = SubtitleSelection.assignments(movieStems: movies.map(\.title) + videos.map { $0.deletingPathExtension().lastPathComponent }, files: files)
+                    let files = SubtitleSelection.candidates(selected: subtitles, listed: folders.listed(children))
+                    let stems = videos.map { $0.deletingPathExtension().lastPathComponent }
+                    let selected = SubtitleSelection.assignments(movieStems: movies.map(\.title) + stems, files: files)
                     for video in videos {
                         do {
                             importStatus = "\(storage == .external ? "Linking" : "Importing") \(video.lastPathComponent)…"
@@ -584,6 +644,7 @@ final class VideoLibraryStore {
                             handledMovies.insert(movie.id); opened.append(movie)
                             let stem = video.deletingPathExtension().lastPathComponent
                             if let sub = selected[stem] {
+                                reserved.insert(sub)
                                 try await attachSubtitle(sub, to: movie.id)
                             }
                             if let sidecar = SubtitleSelection.translationSidecar(for: stem, files: subtitles) ?? SubtitleSelection.translationSidecar(for: stem, files: files) { sidecars.append((movie.id, sidecar)) }
@@ -602,12 +663,13 @@ final class VideoLibraryStore {
                     // Files next to the video are only readable when the user selected them or opened
                     // their folder (the sandbox grants nothing for a listed sibling), so use the ones
                     // that can be read and explain the rest instead of failing the whole open.
-                    let listed = (try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+                    let listed = folders.listed((try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? [])
                     // Probe only subtitle files: opening a neighbouring cloud-only video would download it.
                     let files = SubtitleSelection.candidates(selected: subtitles, listed: listed.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) && Self.canRead($0) })
                     let stems = movies.map(\.title) + (urls + listed).filter(VideoOpenedFile.isVideo).map { $0.deletingPathExtension().lastPathComponent }
                     let stem = url.deletingPathExtension().lastPathComponent
                     if let sub = selectedJapanese ?? SubtitleSelection.assignments(movieStems: stems, files: files)[stem] {
+                        reserved.insert(sub)
                         try await attachSubtitle(sub, to: movie.id)
                     } else if movies.first(where: { $0.id == movie.id })?.subtitleFile == nil,
                               let unreadable = SubtitleSelection.assignments(movieStems: stems, files: listed)[stem] {
@@ -618,13 +680,26 @@ final class VideoLibraryStore {
             } catch { Diagnostics.failure("library.operation_failed", error); self.error = "\(url.lastPathComponent): \(error.localizedDescription)" }
         }
         var attachedExisting: [LocalMovie] = []
-        var problems: [String] = []
         // A standalone "01.srt" can match episode 01 in several shows. Resolve
         // the entire selection before changing any track or importing translations.
         let candidates = companion == nil && !subtitles.isEmpty ? movies : []
-        let assignments = SubtitleSelection.assignments(movieStems: candidates.map(\.title), files: subtitles)
+        // Reimporting a renamed movie preserves its original library title. Its
+        // selected filename still owns its companions, even if importing it failed.
+        let assignments = SubtitleSelection.assignments(movieStems: candidates.map(\.title) + selectedStems, files: subtitles)
+        reserved.formUnion(sidecars.map(\.url))
+        if !candidates.isEmpty {
+            for stem in Set(selectedStems) {
+                if let file = assignments[stem] { reserved.insert(file) }
+                if let file = SubtitleSelection.translationSidecar(for: stem, files: subtitles) { reserved.insert(file) }
+            }
+        }
+        func standalone(_ file: URL?) -> URL? {
+            guard let file, !reserved.contains(file) else { return nil }
+            return file
+        }
         let matches = candidates.map { movie in
-            (movie, assignments[movie.title], SubtitleSelection.translationSidecar(for: movie.title, files: subtitles))
+            (movie, standalone(assignments[movie.title]),
+             standalone(SubtitleSelection.translationSidecar(for: movie.title, files: subtitles)))
         }
         var owners: [URL: Set<String>] = [:]
         for (movie, japanese, translation) in matches {

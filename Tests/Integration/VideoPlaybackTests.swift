@@ -1459,6 +1459,127 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         }
     }
 
+    @MainActor func testBatchImportKeepsRenamedVideoCompanionsAndAddsStandaloneSubtitles() async throws {
+        let files = FileManager.default, folder = try Self.folder()
+        defer { try? files.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library")
+        let library = VideoLibraryStore(directory: root)
+        let batch = folder.appendingPathComponent("Batch")
+        try files.createDirectory(at: batch, withIntermediateDirectories: true)
+        let original = folder.appendingPathComponent("Original.mp4")
+        let other = folder.appendingPathComponent("01.mp4")
+        let extra = folder.appendingPathComponent("Bonus.mp4")
+        try Data([1]).write(to: original)
+        try Data([2]).write(to: other)
+        try Data([3]).write(to: extra)
+        await library.importURLs([original, other, extra])
+        XCTAssertNil(library.error)
+        let renamed = batch.appendingPathComponent("01.mp4")
+        try files.moveItem(at: original, to: renamed)
+        let second = batch.appendingPathComponent("02.mp4")
+        try Data([4]).write(to: second)
+        let japanese = batch.appendingPathComponent("01.srt")
+        let translation = batch.appendingPathComponent("01.translated.srt")
+        let standalone = batch.appendingPathComponent("Bonus.srt")
+        try Self.subtitles.write(to: japanese, atomically: true, encoding: .utf8)
+        try "1\n00:00:00,200 --> 00:00:02,800\nCats\n".write(to: translation, atomically: true, encoding: .utf8)
+        try "1\n00:00:00,100 --> 00:00:01,000\n別の話\n".write(to: standalone, atomically: true, encoding: .utf8)
+
+        await library.importURLs([standalone, second, translation, renamed, japanese])
+        XCTAssertNil(library.error)
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(reopened.movies.count, 4)
+        func movie(_ title: String) throws -> LocalMovie {
+            try XCTUnwrap(reopened.movies.first { $0.title == title })
+        }
+        let selected = try movie("Original")
+        let track = try XCTUnwrap(reopened.track(for: selected))
+        let lines = try await reopened.translatedLines(for: selected, track: track)
+        XCTAssertEqual(lines[track.cues[0].id], "Cats")
+        let unrelated = try movie("01")
+        XCTAssertNil(try reopened.track(for: unrelated))
+        XCTAssertNil(try reopened.track(for: movie("02")))
+        XCTAssertEqual(try reopened.track(for: movie("Bonus"))?.cues.first?.text, "別の話")
+
+        // A second import must not leak translations onto a different movie
+        // that already has Japanese subtitles with identical timestamps.
+        try await reopened.attachSubtitle(japanese, to: unrelated.id)
+        await reopened.importURLs([translation, second, renamed])
+        XCTAssertNil(reopened.error)
+        let otherTrack = try XCTUnwrap(reopened.track(for: unrelated))
+        let otherLines = try await reopened.translatedLines(for: unrelated, track: otherTrack)
+        XCTAssertTrue(otherLines.isEmpty)
+    }
+
+    @MainActor func testBatchImportWithAnotherShowNamedTheSameDoesNotReportFalseAmbiguity() async throws {
+        let files = FileManager.default, folder = try Self.folder()
+        defer { try? files.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let other = folder.appendingPathComponent("01.mp4")
+        try Data([1]).write(to: other)
+        let imported = await library.importURLs([other])
+        let existing = try XCTUnwrap(imported)
+        let batch = folder.appendingPathComponent("Batch")
+        try files.createDirectory(at: batch, withIntermediateDirectories: true)
+        let first = batch.appendingPathComponent("01.mp4")
+        let second = batch.appendingPathComponent("02.mp4")
+        try Data([2]).write(to: first)
+        try Data([3]).write(to: second)
+        let japanese = batch.appendingPathComponent("01.srt")
+        try Self.subtitles.write(to: japanese, atomically: true, encoding: .utf8)
+
+        await library.importURLs([first, second, japanese])
+        XCTAssertNil(library.error)
+        XCTAssertNil(try library.track(for: existing))
+        let selected = try XCTUnwrap(library.movies.first { $0.title == "01" && $0.id != existing.id })
+        XCTAssertEqual(try library.track(for: selected)?.cues.count, 2)
+    }
+
+    @MainActor func testBatchImportKeepsSameNumberedEpisodesWithTheirOwnFolders() async throws {
+        let files = FileManager.default, folder = try Self.folder()
+        defer { try? files.removeItem(at: folder) }
+        for useFolders in [false, true] {
+            let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library-\(useFolders)"))
+            // A longer existing title still owns its standalone track even though
+            // the selected shows both have the shorter prefix “01”.
+            let special = folder.appendingPathComponent("01 - Special.mp4")
+            try Data([10]).write(to: special)
+            let imported = await library.importURLs([special])
+            let existing = try XCTUnwrap(imported)
+            let inbox = folder.appendingPathComponent("Inbox-\(useFolders)")
+            try files.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let standalone = inbox.appendingPathComponent("01 - Special.ja.srt")
+            try Self.subtitles.write(to: standalone, atomically: true, encoding: .utf8)
+            var selection = [standalone]
+            var expected = [String: String]()
+            for series in ["Show A", "Show B"] {
+                let directory = folder.appendingPathComponent("\(series)-\(useFolders)", isDirectory: true)
+                try files.createDirectory(at: directory, withIntermediateDirectories: true)
+                let video = directory.appendingPathComponent("01.mp4")
+                try Data(series.utf8).write(to: video)
+                let movie = await library.importURLs([video])
+                expected[try XCTUnwrap(movie?.id)] = series
+                let sub = directory.appendingPathComponent("01.srt")
+                let translation = directory.appendingPathComponent("01.translated.srt")
+                let timestamp = "1\n00:00:00,200 --> 00:00:02,800\n"
+                try (timestamp + (series == "Show A" ? "春\n" : "夏\n")).write(to: sub, atomically: true, encoding: .utf8)
+                try (timestamp + series + "\n").write(to: translation, atomically: true, encoding: .utf8)
+                selection += [useFolders ? directory : video, sub, translation]
+            }
+            await library.importURLs(selection.reversed())
+            XCTAssertNil(library.error)
+            XCTAssertEqual(library.movies.count, 3)
+            XCTAssertEqual(try library.track(for: existing)?.cues.count, 2)
+            for movie in library.movies where movie.id != existing.id {
+                let track = try XCTUnwrap(library.track(for: movie))
+                let cue = try XCTUnwrap(track.cues.first)
+                XCTAssertEqual(cue.text, expected[movie.id] == "Show A" ? "春" : "夏")
+                let notes = try await library.translatedLines(for: movie, track: track)
+                XCTAssertEqual(notes[cue.id], expected[movie.id])
+            }
+        }
+    }
+
     @MainActor func testStandaloneSubtitlesCannotChangeDifferentMoviesWithSameName() async throws {
         let files = FileManager.default, folder = try Self.folder()
         defer { try? files.removeItem(at: folder) }
@@ -1478,6 +1599,10 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         try files.createDirectory(at: inbox, withIntermediateDirectories: true)
         let subtitles = inbox.appendingPathComponent("01.srt")
         try Self.subtitles.write(to: subtitles, atomically: true, encoding: .utf8)
+        await library.importURLs(sources + [subtitles])
+        XCTAssertTrue(library.movies.allSatisfy { $0.subtitleFile == nil })
+        XCTAssertNotNil(library.error)
+        library.error = nil
         await library.openReceivedFile(subtitles, documentsDirectory: folder)
         XCTAssertTrue(library.movies.allSatisfy { $0.subtitleFile == nil })
         XCTAssertNotNil(library.error)
