@@ -602,6 +602,75 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         }
     }
 
+    @MainActor func testDictionaryRefreshesVisibleGlossaryAndStyleAfterChangingDisplayPreferences() async throws {
+        let settings = UserConfig(), manager = DictionaryManager.shared
+        let mode = settings.collapseMode, expand = settings.expandFirstDictionary
+        let compact = settings.compactGlossaries, css = settings.customCSS, autoplay = settings.audioEnableAutoplay
+        defer {
+            settings.collapseMode = mode
+            settings.expandFirstDictionary = expand
+            settings.compactGlossaries = compact
+            settings.customCSS = css
+            settings.audioEnableAutoplay = autoplay
+        }
+        settings.collapseMode = .expandAll
+        settings.expandFirstDictionary = false
+        settings.compactGlossaries = false
+        settings.customCSS = ""
+        settings.audioEnableAutoplay = false
+
+        try await withSearchPage(settings: settings) { window, install in
+            @MainActor func page(_ view: UIView) -> WKWebView? {
+                if let web = view as? WKWebView { return web }
+                return view.subviews.lazy.compactMap { page($0) }.first
+            }
+            @MainActor func expect(_ condition: String, line: UInt = #line) async throws {
+                for _ in 0..<100 {
+                    if let web = page(window),
+                       (try? await web.evaluateJavaScript("Boolean(\(condition))")) as? Bool == true { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail("Visible glossary did not reflect display settings: \(condition)", line: line)
+            }
+            try install()
+            try await expect("document.querySelector('.glossary-group')?.open && document.body.innerText.includes('cat')")
+            settings.collapseMode = .collapseAll
+            settings.compactGlossaries = true
+            settings.customCSS = ".entry { --example: enabled; }"
+            try await expect("""
+                document.querySelector('.glossary-group')?.open === false &&
+                document.getElementById('popup-compact-glossaries') &&
+                getComputedStyle(document.querySelector('.entry')).getPropertyValue('--example').trim() === 'enabled' &&
+                window.refreshingResult
+                """)
+            let title = try XCTUnwrap(manager.termDictionaries.first(where: \.isEnabled)?.index.title)
+            let wasCollapsed = manager.collapsedDictionaries.contains(title)
+            if wasCollapsed { manager.toggleCollapsedDictionary(title: title) }
+            defer {
+                if manager.collapsedDictionaries.contains(title) != wasCollapsed {
+                    manager.toggleCollapsedDictionary(title: title)
+                }
+            }
+            settings.collapseMode = .custom
+            settings.compactGlossaries = false
+            settings.customCSS = ""
+            try await expect("window.collapseMode === 'Custom' && document.querySelector('.glossary-group')?.open && !document.getElementById('popup-custom-css') && !document.getElementById('popup-compact-glossaries')")
+            manager.toggleCollapsedDictionary(title: title)
+            try await expect("document.querySelector('.glossary-group')?.open === false && window.refreshingResult")
+            settings.expandFirstDictionary = true
+            try await expect("document.querySelector('.glossary-group')?.open && window.refreshingResult")
+            // Keep the page supplying an Anki draft intact until the card has its content.
+            let prior = try XCTUnwrap(page(window)), draft = UUID().uuidString
+            CardInProgress.shared.begin(draft)
+            defer { CardInProgress.shared.end(draft) }
+            settings.expandFirstDictionary = false
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(page(window) === prior)
+            CardInProgress.shared.end(draft)
+            try await expect("document.querySelector('.glossary-group')?.open === false && window.refreshingResult")
+        }
+    }
+
     @MainActor func testDictionaryRefreshesAnkiAndAudioForTheVisibleResult() async throws {
         let anki = AnkiManager.shared, settings = UserConfig()
         let mode = anki.useAnkiConnect, reachable = anki.isAnkiConnectReachable

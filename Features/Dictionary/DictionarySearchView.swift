@@ -114,6 +114,9 @@ struct DictionarySearchView: View {
         }
         .onDisappear { closePopups() }
         .onChange(of: resultSettings) { _, settings in refreshResultIfNeeded(settings) }
+        .onChange(of: CardInProgress.shared.holdsLookup) { _, held in
+            if !held { refreshResultIfNeeded(resultSettings) }
+        }
         .task(id: search) { await runLookup(search) }
         .sheet(isPresented: $showDictionaries) {
             NavigationStack {
@@ -251,48 +254,58 @@ struct DictionarySearchView: View {
         popups = Array(popups.prefix(parent + 1))
     }
 
-    /// Only changes to the pronunciation configuration require a new document.
+    /// Preferences baked into the result HTML require a new document.
     /// PopupWebView updates Anki in place, preserving nested lookups and scroll position.
     private struct ResultSettings: Equatable {
         let audioSources: [String]
         let audioEnableAutoplay: Bool
         let audioPlaybackMode: String
+        let collapseMode: CollapseMode
+        let expandFirstDictionary: Bool
+        let collapsedDictionaries: Set<String>
+        let compactGlossaries, showExpressionTags, harmonicFrequency: Bool
+        let deduplicatePitchAccents, compactPitchAccents: Bool
+        let customCSS: String
     }
 
     private var resultSettings: ResultSettings {
         ResultSettings(
             audioSources: userConfig.enabledAudioSources,
-            audioEnableAutoplay: userConfig.audioEnableAutoplay, audioPlaybackMode: userConfig.audioPlaybackMode.rawValue
+            audioEnableAutoplay: userConfig.audioEnableAutoplay, audioPlaybackMode: userConfig.audioPlaybackMode.rawValue,
+            collapseMode: userConfig.collapseMode, expandFirstDictionary: userConfig.expandFirstDictionary,
+            collapsedDictionaries: userConfig.collapseMode == .custom ? DictionaryManager.shared.collapsedDictionaries : [],
+            compactGlossaries: userConfig.compactGlossaries, showExpressionTags: userConfig.showExpressionTags,
+            harmonicFrequency: userConfig.harmonicFrequency, deduplicatePitchAccents: userConfig.deduplicatePitchAccents,
+            compactPitchAccents: userConfig.compactPitchAccents, customCSS: userConfig.customCSS
         )
     }
 
     private func refreshResultIfNeeded(_ settings: ResultSettings) {
-        guard !lookupEntries.isEmpty, settings != renderedSettings else { return }
+        guard !lookupEntries.isEmpty, settings != renderedSettings, !CardInProgress.shared.holdsLookup else { return }
         if !popups.isEmpty { closePopups() }
         // Preserve the submitted word even if the search field contains a newer, unsent edit.
         renderResult(settings, refreshing: true)
     }
 
     private func renderResult(_ settings: ResultSettings, refreshing: Bool) {
-        let collapsedDictionaries = userConfig.collapseMode == .custom
-        ? ((try? JSONEncoder().encode(DictionaryManager.shared.collapsedDictionaries))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]") : "[]"
+        let collapsedDictionaries = (try? JSONEncoder().encode(settings.collapsedDictionaries))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let audioSources = (try? JSONEncoder().encode(settings.audioSources))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        let customCSS = (try? JSONSerialization.data(withJSONObject: userConfig.customCSS, options: .fragmentsAllowed))
+        let customCSS = (try? JSONSerialization.data(withJSONObject: settings.customCSS, options: .fragmentsAllowed))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
 
         // Hoist every interpolated value into a typed local so the large multiline string literal
         // type-checks trivially. Mixed Bool/String/enum interpolations inside one big literal are
         // exactly the kind of expression that can trip "unable to type-check in reasonable time" and
         // cascade into spurious CHoshiDicts `String(...)` interop errors elsewhere in the file.
-        let collapseMode: String = userConfig.collapseMode.rawValue
-        let expandFirstDictionary: Bool = userConfig.expandFirstDictionary
-        let compactGlossaries: Bool = userConfig.compactGlossaries
-        let showExpressionTags: Bool = userConfig.showExpressionTags
-        let harmonicFrequency: Bool = userConfig.harmonicFrequency
-        let deduplicatePitchAccents: Bool = userConfig.deduplicatePitchAccents
-        let compactPitchAccents: Bool = userConfig.compactPitchAccents
+        let collapseMode: String = settings.collapseMode.rawValue
+        let expandFirstDictionary: Bool = settings.expandFirstDictionary
+        let compactGlossaries: Bool = settings.compactGlossaries
+        let showExpressionTags: Bool = settings.showExpressionTags
+        let harmonicFrequency: Bool = settings.harmonicFrequency
+        let deduplicatePitchAccents: Bool = settings.deduplicatePitchAccents
+        let compactPitchAccents: Bool = settings.compactPitchAccents
         content = """
         <style>.overlay { padding-bottom: 90px; }</style>
         <script>
