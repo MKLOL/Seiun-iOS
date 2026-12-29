@@ -1175,10 +1175,10 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(fields["scrollTop"] as? Double, 0)
     }
 
-    @MainActor func testVerticalDotRunsUseLessInkWithoutMovingText() async throws {
+    @MainActor func testVerticalDotRunsFitOneCellAndKeepThreeVisibleDots() async throws {
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
         defer { browser.close() }
-        let text = "ク．．．患者の\n・友・・・本"
+        let text = "と．．．ところで\n・友・・・本"
         let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
             textBoxes: [true, false].map { vertical in
                 MokuroTextBox(left: 32, top: vertical ? 40 : 450, width: vertical ? 180 : 270,
@@ -1205,7 +1205,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                 let rect = try await browser.web.callAsyncJavaScript("""
                     const dots = document.querySelectorAll('.ocr-dots')[index];
                     dots.closest('p').style.fontSize = size + 'px';
-                    dots.style.webkitTextStroke = original ? '0px' : '';
+                    dots.style.all = original ? 'unset' : '';
                     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
                     const r = dots.getBoundingClientRect();
                     return [r.x, r.y, r.width, r.height];
@@ -1222,12 +1222,72 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                 gray.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
                 let pixels = try XCTUnwrap(gray.data).assumingMemoryBound(to: UInt8.self)
                 ink.append((0..<(image.width * image.height)).reduce(0.0) { $0 + Double(255 - pixels[$1]) })
+                if !original {
+                    // Measure the painted dots independently of WebKit's reported glyph bounds.
+                    // Each third of a single cell needs one distinct dark mark, with white gaps.
+                    var bands = [Int]()
+                    var dark = false
+                    for y in 0..<image.height {
+                        let row = pixels.advanced(by: y * image.width)
+                        let now = (0..<image.width).contains { row[$0] < 185 }
+                        if now && !dark { bands.append(y) }
+                        dark = now
+                    }
+                    XCTAssertEqual(bands.count, 3, "Dot rows \(bands) at size \(size)")
+                    for (i, start) in bands.enumerated() {
+                        XCTAssertEqual(Double(start) / Double(image.height), (Double(i) + 0.5) / 3,
+                                       accuracy: 0.14)
+                    }
+                }
             }
-            XCTAssertEqual(bounds.first, bounds.last)
-            print("Vertical dots \(index) at \(size) pt, remaining ink \(ink[1] / ink[0])")
+            XCTAssertEqual(bounds[0].height, size * 3, accuracy: 1)
+            XCTAssertEqual(bounds[1].height, size, accuracy: 1, "Three dots must take one character cell")
             XCTAssertGreaterThan(ink[1], ink[0] * 0.15, "Dots should remain visible")
             XCTAssertLessThan(ink[1], ink[0] * 0.85, "Repeated dots should look smaller")
         }
+    }
+
+    @MainActor func testVerticalEllipsisVariantsKeepLookupOnPrintedCells() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
+        let variants = ["．．．", "・・・", "...", "･･･", "·．・", "・・", "・・・・", ".....", "．．．．．．", "・", "…", "……"]
+        let cells =    [1,       1,       1,     1,    1,       1,      2,        2,       2,          1,   1,   2]
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
+            textBoxes: variants.map {
+                MokuroTextBox(left: 60, top: 45, width: 120, height: 500, fontSize: 32,
+                              vertical: true, lines: ["と" + $0 + "ところで", "これからどこへ？"])
+            })
+        try await load(MangaPageHtml.build(page: page, backgroundCssColor: "#fff",
+            selectionScript: try String(contentsOf: url, encoding: .utf8), scanNonJapaneseText: false,
+            viewportCssWidth: 320, viewportCssHeight: 640, enlargeSmallText: false, showFurigana: false),
+            in: browser)
+        let errors = try await browser.web.callAsyncJavaScript("""
+            const manga = window.hoshiManga, selection = window.hoshiSelection, errors = [];
+            const boxes = document.querySelectorAll('.ocr-box.vertical[data-hoshi-block]');
+            if (boxes.length !== variants.length) return ['Missing fixtures'];
+            boxes.forEach((box, index) => {
+                const run = variants[index], p = box.querySelector('p');
+                if (run.length <= 1 || run.includes('…')) {
+                    if (p.querySelector('.ocr-dots')) errors.push('Changed single or native ellipsis ' + run);
+                }
+                for (const revealed of [false, true]) {
+                    box.classList.toggle('revealed', revealed);
+                    const em = parseFloat(getComputedStyle(p).fontSize), origin = p.getBoundingClientRect();
+                    for (let i = 0; i < 4; i++) {
+                        const hit = selection.getCharacterInContainerAtPoint(box,
+                            origin.right - em/2, origin.top + (1.5 + cells[index] + i) * em);
+                        const source = hit && selection.mangaContextAt(selection.createWalker(p), hit, box);
+                        if (source?.offset !== 1 + run.length + i || source.text !== manga.bubbleText(box)) {
+                            errors.push([run, revealed, i, source?.offset].join(':'));
+                        }
+                    }
+                }
+                manga.clearRevealed();
+            });
+            return errors;
+        """, arguments: ["variants": variants, "cells": cells], contentWorld: .page)
+        XCTAssertEqual(errors as? [String], [])
     }
 
     @MainActor func testVerticalHighlightCoversTheLastGlyphAndBlendsWrappedColumnsOnce() async throws {
@@ -1254,16 +1314,18 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
                 const em = parseFloat(getComputedStyle(p).fontSize), origin = p.getBoundingClientRect();
                 const lines = () => manga.renderedTextRects(box).map(r => [r.x, r.y, r.width, r.height]);
                 const before = JSON.stringify(lines());
-                const hit = selection.getCharacterInContainerAtPoint(box, origin.right - em/2, origin.top + 5.9*em);
+                const hit = selection.getCharacterInContainerAtPoint(box, origin.right - em/2, origin.top + 3.9*em);
                 if (!hit || hit.node.textContent[hit.offset] !== '者') return false;
+                const source = selection.mangaContextAt(selection.createWalker(p), hit, box);
+                if (source?.offset !== 5 || source.text !== box.dataset.ocrText) return false;
                 manga.selectBaseHit(hit, 16);
                 if (!selection.highlightSelection(2, undefined, '患')) return false;
                 const marks = p.querySelectorAll('.manga-word-highlight span');
                 if (marks.length !== 1) return false;
                 const first = marks[0].getBoundingClientRect(), last = marks[marks.length-1].getBoundingClientRect();
                 return JSON.stringify(lines()) === before &&
-                       Math.abs(first.top - origin.top - 4*em) <= 1 &&
-                       Math.abs(last.bottom - origin.top - 6*em) <= 1;
+                       Math.abs(first.top - origin.top - 2*em) <= 1 &&
+                       Math.abs(last.bottom - origin.top - 4*em) <= 1;
             """, arguments: ["font": font], contentWorld: .page)
             XCTAssertEqual(result as? Bool, true, font)
         }

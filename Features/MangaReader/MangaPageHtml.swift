@@ -356,8 +356,17 @@ nonisolated enum MangaPageHtml {
              positions after punctuation even when it paints full-width cells. */
           font-kerning: none;
         }
-        /* Trim only the ink. Smaller type would move the next kanji and its tap target. */
-        .ocr-box.vertical.revealed .ocr-dots { -webkit-text-stroke: 0.04em white; }
+        /* Give a printed ellipsis one cell even before reveal, so the first tap
+           and subsequent lookups use the same geometry. Keep its OCR text for
+           source offsets. Center the marks independently of the font's stops. */
+        .ocr-box.vertical .ocr-dots {
+          text-combine-upright: all;
+          -webkit-text-fill-color: transparent;
+          text-shadow: none;
+          background: radial-gradient(circle, currentColor 0.036em, transparent 0.06em)
+                      center top / 100% 33.333333% repeat-y;
+        }
+        .ocr-box.vertical .ocr-dots.pair { background-size: 100% 50%; }
         .ocr-box p {
           position: relative;
           margin: 0;
@@ -787,15 +796,21 @@ nonisolated enum MangaPageHtml {
             var paragraph = box.querySelector('p'), content = document.createDocumentFragment(), offset = 0;
             const vertical = box.classList.contains('vertical');
             function appendText(text) {
-              if (!vertical || !/[．・]/.test(text)) { content.append(text); return; }
-              // Keep full-width stops and middle dots verbatim for lookup and copy.
+              if (!vertical) { content.append(text); return; }
               let start = 0;
-              for (const run of text.matchAll(/[．・]{2,}/g)) {
+              for (const run of text.matchAll(/[.．・･·]{2,}/g)) {
                 if (run.index > start) content.append(text.slice(start, run.index));
-                const dots = document.createElement('span');
-                dots.className = 'ocr-dots';
-                dots.textContent = run[0];
-                content.append(dots);
+                // Use triples, except that four dots split into two pairs.
+                // A solitary stop, a name separator and a native … stay untouched.
+                for (let i = 0; i < run[0].length;) {
+                  const left = run[0].length - i;
+                  const count = left === 2 || left === 4 ? 2 : 3;
+                  const dots = document.createElement('span');
+                  dots.className = count === 2 ? 'ocr-dots pair' : 'ocr-dots';
+                  dots.textContent = run[0].slice(i, i + count);
+                  content.append(dots);
+                  i += count;
+                }
                 start = run.index + run[0].length;
               }
               if (start < text.length) content.append(text.slice(start));
