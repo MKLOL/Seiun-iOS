@@ -294,6 +294,28 @@ struct HttpSyncReconciler {
         let root: URL
         let contentType: ContentType
         let importedAt: String?
+
+        var copy: BookCopy { BookCopy(root: root, key: syncId, id: id) }
+    }
+
+    /// A delete followed by a new import can reuse the path, format and sync key.
+    /// Only the UUID identifies the local copy whose state was compared before a wait.
+    private struct BookCopy {
+        let root: URL
+        let key: String
+        let id: UUID
+
+        var isCurrent: Bool {
+            // A restored file can have the previous size and timestamp, so bypass the shelf cache.
+            guard let current = BookStorage.load(BookMetadata.self, from: root.appendingPathComponent(FileNames.metadata)) else {
+                return false
+            }
+            return current.id == id && syncId(for: current) == key
+        }
+
+        func check() throws {
+            guard isCurrent else { throw HttpSyncError("This book changed during sync. Sync again.") }
+        }
     }
 
     /// Reads every local book directory once, deriving syncIds. Skips blank-titled books.
@@ -393,16 +415,16 @@ struct HttpSyncReconciler {
         var stagedCloudIds: Set<String> = []
         // Manifests of manga only on the server; tapped ones download in pass 7.
         var cloudManifests: [String: HttpSyncKvKeyMeta] = [:]
-        var rootsBySyncId: [String: URL] = [:]
+        var copies: [String: BookCopy] = [:]
         var importedAtBySyncId: [String: String?] = [:]
         for book in localBooks {
-            rootsBySyncId[book.syncId] = book.root
+            copies[book.syncId] = book.copy
             importedAtBySyncId[book.syncId] = book.importedAt
         }
-        for id in requestedCloudIds where rootsBySyncId[id] == nil {
+        for id in requestedCloudIds where copies[id] == nil {
             let staged = cloudBooks.stagingRoot(syncId: id)
-            if BookStorage.loadMetadata(root: staged) != nil {
-                rootsBySyncId[id] = staged
+            if let book = BookStorage.loadMetadata(root: staged) {
+                copies[id] = BookCopy(root: staged, key: id, id: book.id)
                 // Staged bytes are not a deliberate local re-import after a deletion.
                 importedAtBySyncId[id] = nil
                 stagedCloudIds.insert(id)
@@ -448,7 +470,7 @@ struct HttpSyncReconciler {
                 case .epubManifest: epubManifests.append(meta)
                 case .bookmark, .chat, .pretranslations, .sentences:
                     if case .bookmark = parsed.kind, !exchangeLegacyBookmarks { markHandled(meta); return }
-                    if let root = rootsBySyncId[parsed.syncId],
+                    if let root = copies[parsed.syncId]?.root,
                        let applied = appliedKeys[meta.key],
                        applied.matches(meta),
                        localReadingArtifactIsPresent(
@@ -484,7 +506,7 @@ struct HttpSyncReconciler {
             let message = formatConflict(id)
             result.errors.append(message)
             failedCloudIds[id] = message
-            rootsBySyncId[id] = nil // Do not merge reading data into the other book.
+            copies[id] = nil // Do not merge reading data into the other book.
         }
         for book in localBooks { noteFormat(book.syncId, book.contentType) }
         for id in stagedCloudIds { noteFormat(id, .mokuro) }
@@ -551,12 +573,11 @@ struct HttpSyncReconciler {
                         result.errors.append("metadata \(parsed.syncId): deletion deferred while this book is open")
                         markUnhandled(meta)
                     } else {
-                        if let root = rootsBySyncId[parsed.syncId] {
-                            try deleteBook(root: root, bookId: BookStorage.loadMetadata(root: root)?.id ?? localBookId(localBooks, parsed.syncId),
-                                           expectedFormat: remote.blob.contentType)
-                            if isInstalledBookRoot(root) { result.localLibraryChanged = true }
+                        if let copy = copies[parsed.syncId] {
+                            try deleteBook(copy, expectedFormat: remote.blob.contentType)
+                            if isInstalledBookRoot(copy.root) { result.localLibraryChanged = true }
                         }
-                        rootsBySyncId.removeValue(forKey: parsed.syncId)
+                        copies.removeValue(forKey: parsed.syncId)
                         shelfState.removeValue(forKey: parsed.syncId)
                         deletedSyncIds.insert(parsed.syncId)
                         cloudBooks.remove(syncId: parsed.syncId)
@@ -595,13 +616,13 @@ struct HttpSyncReconciler {
             }
             return remote?.blob.deletedAt == nil
         }
-        func discardCloudCopy(_ id: String, root: URL? = nil) throws {
-            if let root = root ?? rootsBySyncId[id], FileManager.default.fileExists(atPath: root.path) {
-                try deleteBook(root: root, bookId: BookStorage.loadMetadata(root: root)?.id, expectedFormat: .mokuro)
-                if isInstalledBookRoot(root) { result.localLibraryChanged = true }
+        func discardCloudCopy(_ id: String, staged: BookCopy? = nil) throws {
+            if let copy = staged ?? copies[id], FileManager.default.fileExists(atPath: copy.root.path) {
+                try deleteBook(copy, expectedFormat: .mokuro)
+                if isInstalledBookRoot(copy.root) { result.localLibraryChanged = true }
             }
             cloudBooks.remove(syncId: id)
-            rootsBySyncId.removeValue(forKey: id)
+            copies.removeValue(forKey: id)
             deletedSyncIds.insert(id)
         }
 
@@ -675,7 +696,7 @@ struct HttpSyncReconciler {
             if pendingTombstones[parsed.syncId] != nil { markHandled(meta); continue }
             // A novel that only Android 0.11 ever uploaded has no keys of its own. It is read from the
             // old ones, and uploaded under its own from here.
-            if format == .mokuro, rootsBySyncId[parsed.syncId] == nil, remoteFormatBySyncId[parsed.syncId] != .mokuro {
+            if format == .mokuro, copies[parsed.syncId] == nil, remoteFormatBySyncId[parsed.syncId] != .mokuro {
                 do {
                     let manifest = try await payloadCodec.fetchManifest(transport: transport, keys: keys)
                     guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
@@ -698,7 +719,7 @@ struct HttpSyncReconciler {
             }
             // An import on this device may still arrive before the outbound scan.
             cursor.formats[parsed.syncId] = format
-            if format == .mokuro, rootsBySyncId[parsed.syncId] == nil || cloudBooks.record(syncId: parsed.syncId) != nil {
+            if format == .mokuro, copies[parsed.syncId] == nil || cloudBooks.record(syncId: parsed.syncId) != nil {
                 do {
                     guard let manifest = try await payloadCodec.fetchManifest(
                         transport: transport, keys: .forFormat(.mokuro, syncId: parsed.syncId, split: cursor.splitManifests.contains(meta.key))
@@ -709,7 +730,7 @@ struct HttpSyncReconciler {
                     if cloudBooks.recordListed(syncId: parsed.syncId, manifest: manifest, shelfName: remoteShelfBySyncId[parsed.syncId], title: remoteTitleBySyncId[parsed.syncId]) {
                         result.listedCloudBooks += 1
                     }
-                    if rootsBySyncId[parsed.syncId] == nil {
+                    if copies[parsed.syncId] == nil {
                         // Tapped manga download after the rest of the sync, one at a time (pass 7).
                         cloudManifests[parsed.syncId] = meta
                         if !requestedCloudIds.contains(parsed.syncId) { markHandled(meta) }
@@ -728,7 +749,7 @@ struct HttpSyncReconciler {
                     continue
                 }
             }
-            if let existingRoot = rootsBySyncId[parsed.syncId] {
+            if let existing = copies[parsed.syncId] {
                 let cloudTransfer = format == .mokuro && cloudBooks.requestedSyncIds.contains(parsed.syncId)
                     && cloudBooks.record(syncId: parsed.syncId) != nil
                 if cloudTransfer { cloudBooks.beginDownload(syncId: parsed.syncId) }
@@ -739,12 +760,12 @@ struct HttpSyncReconciler {
                         continue
                     }
                     if try await refreshExistingBookPayload(
-                        syncId: parsed.syncId,
+                        existing,
                         format: format,
-                        root: existingRoot, split: cursor.splitManifests.contains(meta.key)
+                        split: cursor.splitManifests.contains(meta.key)
                     ) {
                         result.downloadedPayloads += 1
-                        if isInstalledBookRoot(existingRoot) { result.localLibraryChanged = true }
+                        if isInstalledBookRoot(existing.root) { result.localLibraryChanged = true }
                     }
                     markHandled(meta)
                 } catch {
@@ -759,7 +780,7 @@ struct HttpSyncReconciler {
                 let staging = format == .mokuro ? cloudBooks.stagingRoot(syncId: parsed.syncId) : nil
                 if let imported = try await importRemoteOnlyBook(syncId: parsed.syncId, format: format, stagingRoot: staging, keys: keys) {
                     guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
-                    rootsBySyncId[parsed.syncId] = imported
+                    copies[parsed.syncId] = imported
                     if staging != nil { stagedCloudIds.insert(parsed.syncId) }
                     else { result.localLibraryChanged = true }
                     result.downloadedPayloads += 1
@@ -785,7 +806,7 @@ struct HttpSyncReconciler {
         for (meta, format) in allManifests where format == .mokuro {
             if let parsed = parseBookKey(meta.key), !deletedSyncIds.contains(parsed.syncId),
                pendingTombstones[parsed.syncId] == nil,
-               (rootsBySyncId[parsed.syncId] == nil || requestedCloudIds.contains(parsed.syncId) || stagedCloudIds.contains(parsed.syncId) || cloudBooks.record(syncId: parsed.syncId)?.awaitingBookmarkMap == true) {
+               (copies[parsed.syncId] == nil || requestedCloudIds.contains(parsed.syncId) || stagedCloudIds.contains(parsed.syncId) || cloudBooks.record(syncId: parsed.syncId)?.awaitingBookmarkMap == true) {
                 retainedCloudIds.insert(parsed.syncId)
             }
         }
@@ -804,11 +825,11 @@ struct HttpSyncReconciler {
             do {
                 let applied = try await applyShelfPlacementFromRemote(
                     syncId: parsed.syncId,
-                    bookId: rootsBySyncId[parsed.syncId].flatMap { BookStorage.loadMetadata(root: $0)?.id },
+                    copy: copies[parsed.syncId],
                     meta: meta,
                     shelfState: &shelfState
                 )
-                if applied == .applied, let root = rootsBySyncId[parsed.syncId], isInstalledBookRoot(root) {
+                if applied == .applied, let root = copies[parsed.syncId]?.root, isInstalledBookRoot(root) {
                     result.localLibraryChanged = true
                 }
                 if applied == .missingLocal {
@@ -833,13 +854,13 @@ struct HttpSyncReconciler {
                 total: bookmarksAndChats.count
             ))
             if deletedSyncIds.contains(parsed.syncId) { markHandled(meta); continue }
-            guard let root = rootsBySyncId[parsed.syncId] else {
+            guard let copy = copies[parsed.syncId] else {
                 if cloudBooks.record(syncId: parsed.syncId) != nil { markHandled(meta) } else { markUnhandled(meta) }
                 continue
             }
             do {
-                try await applyReadingItem(parsed, meta: meta, root: root, result: &result)
-                markHandled(meta, localArtifact: localArtifactAfterApplying(root: root, kind: parsed.kind))
+                try await applyReadingItem(parsed, meta: meta, copy: copy, result: &result)
+                markHandled(meta, localArtifact: localArtifactAfterApplying(root: copy.root, kind: parsed.kind))
             } catch {
                 guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
                 result.errors.append("\(parsed.syncId): \(errorText(error))")
@@ -847,10 +868,11 @@ struct HttpSyncReconciler {
             }
         }
 
-        for (id, root) in rootsBySyncId where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil {
+        for (id, copy) in copies where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             do {
-                try await HttpReadingStatisticsSync.shared.exchange(root: root, syncId: id, transport: transport, listing: statisticsMetas, stillCurrent: stillCurrent)
+                try await HttpReadingStatisticsSync.shared.exchange(root: copy.root, syncId: id, transport: transport, listing: statisticsMetas,
+                                                                    stillCurrent: { stillCurrent() && copy.isCurrent })
                 try checkCurrent()
                 for key in ["books/\(id)/statistics", "books/\(id)/manga_statistics"] {
                     if let meta = statisticsMetas[key] { markHandled(meta) }
@@ -867,11 +889,11 @@ struct HttpSyncReconciler {
                 cloudBooks.failDownload(syncId: id, message: message)
                 continue
             }
-            guard let root = rootsBySyncId[id], cloudBooks.requestedSyncIds.contains(id) else { continue }
+            guard let copy = copies[id], cloudBooks.requestedSyncIds.contains(id) else { continue }
             do {
                 guard try await cloudBookIsLive(id) else { try discardCloudCopy(id); continue }
                 if stagedCloudIds.contains(id) {
-                    rootsBySyncId[id] = try installStagedCloudBook(syncId: id, root: root)
+                    copies[id] = try installStagedCloudBook(copy)
                     result.localLibraryChanged = true
                 }
                 cloudBooks.markAwaitingBookmarkMap(syncId: id)
@@ -910,7 +932,7 @@ struct HttpSyncReconciler {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             try? FileManager.default.removeItem(at: cloudBooks.stagingRoot(syncId: id))
             cloudBooks.beginDownload(syncId: id)
-            let root: URL
+            let staged: BookCopy
             do {
                 guard try await cloudBookIsLive(id) else {
                     cloudBooks.endTransfer(syncId: id)
@@ -921,7 +943,7 @@ struct HttpSyncReconciler {
                 cloudBooks.endTransfer(syncId: id)
                 guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
                 guard let imported else { markUnhandled(meta); continue }
-                root = imported
+                staged = imported
                 result.downloadedPayloads += 1
                 markHandled(meta)
             } catch {
@@ -935,11 +957,10 @@ struct HttpSyncReconciler {
             }
             // Its shelf, translations, chats and statistics, as the passes above apply them to
             // installed books. Their errors are reported and retried later, never failing the manga.
-            let staged = BookStorage.loadMetadata(root: root)?.id
             var placement = HttpSyncShelfStateStore.load()
             for (parsed, placementMeta) in placementMetadataKeys where parsed.syncId == id {
                 do {
-                    _ = try await applyShelfPlacementFromRemote(syncId: id, bookId: staged, meta: placementMeta,
+                    _ = try await applyShelfPlacementFromRemote(syncId: id, copy: staged, meta: placementMeta,
                                                                 shelfState: &placement)
                     markHandled(placementMeta)
                 } catch { result.errors.append("metadata \(id): \(errorText(error))") }
@@ -947,12 +968,13 @@ struct HttpSyncReconciler {
             HttpSyncShelfStateStore.save(placement)
             for (parsed, itemMeta) in bookmarksAndChats where parsed.syncId == id {
                 do {
-                    try await applyReadingItem(parsed, meta: itemMeta, root: root, result: &result)
-                    markHandled(itemMeta, localArtifact: localArtifactAfterApplying(root: root, kind: parsed.kind))
+                    try await applyReadingItem(parsed, meta: itemMeta, copy: staged, result: &result)
+                    markHandled(itemMeta, localArtifact: localArtifactAfterApplying(root: staged.root, kind: parsed.kind))
                 } catch { result.errors.append("\(id): \(errorText(error))") }
             }
             do {
-                try await HttpReadingStatisticsSync.shared.exchange(root: root, syncId: id, transport: transport, listing: statisticsMetas, stillCurrent: stillCurrent)
+                try await HttpReadingStatisticsSync.shared.exchange(root: staged.root, syncId: id, transport: transport, listing: statisticsMetas,
+                                                                    stillCurrent: { stillCurrent() && staged.isCurrent })
                 try checkCurrent()
                 for key in ["books/\(id)/statistics", "books/\(id)/manga_statistics"] {
                     if let statisticsMeta = statisticsMetas[key] { markHandled(statisticsMeta) }
@@ -962,8 +984,8 @@ struct HttpSyncReconciler {
             // Cancelled while it downloaded: the staged copy is kept for a later tap.
             guard cloudBooks.requestedSyncIds.contains(id) else { continue }
             do {
-                guard try await cloudBookIsLive(id) else { try discardCloudCopy(id, root: root); continue }
-                rootsBySyncId[id] = try installStagedCloudBook(syncId: id, root: root)
+                guard try await cloudBookIsLive(id) else { try discardCloudCopy(id, staged: staged); continue }
+                copies[id] = try installStagedCloudBook(staged)
                 result.localLibraryChanged = true
                 cloudBooks.markAwaitingBookmarkMap(syncId: id)
             } catch {
@@ -984,7 +1006,7 @@ struct HttpSyncReconciler {
         // Plain loop, not `.filter{}.count`: a @MainActor closure into a stdlib generic carries a
         // dynamic executor check that traps if this runs off the main actor (see safeNewCursor).
         var remoteOnly = 0
-        for id in remoteSyncIds where rootsBySyncId[id] == nil && !deletedSyncIds.contains(id) {
+        for id in remoteSyncIds where copies[id] == nil && !deletedSyncIds.contains(id) {
             remoteOnly += 1
         }
         result.remoteOnlyBooks = remoteOnly
@@ -993,26 +1015,28 @@ struct HttpSyncReconciler {
     }
 
     /// Applies one remote bookmark, chat, offline translation set or sentence translation set.
-    private func applyReadingItem(_ parsed: ParsedBookKey, meta: HttpSyncKvKeyMeta, root: URL, result: inout HttpSyncResult) async throws {
+    private func applyReadingItem(_ parsed: ParsedBookKey, meta: HttpSyncKvKeyMeta, copy: BookCopy, result: inout HttpSyncResult) async throws {
         switch parsed.kind {
         case .bookmark:
-            if try await applyBookmarkFromRemote(root: root, meta: meta) {
+            if try await applyBookmarkFromRemote(copy: copy, meta: meta) {
                 result.downloadedBookmarks += 1
-                if isInstalledBookRoot(root) { result.localLibraryChanged = true }
+                if isInstalledBookRoot(copy.root) { result.localLibraryChanged = true }
             }
         case .chat:
-            if try await applyChatEntryFromRemote(root: root, meta: meta) { result.downloadedChatEntries += 1 }
+            if try await applyChatEntryFromRemote(copy: copy, meta: meta) { result.downloadedChatEntries += 1 }
         case .pretranslations:
-            if try await applyPretranslationsFromRemote(root: root, syncId: parsed.syncId, meta: meta) { result.downloadedPretranslations += 1 }
+            if try await applyPretranslationsFromRemote(copy: copy, meta: meta) { result.downloadedPretranslations += 1 }
         case .sentences:
-            if try await applySentenceTranslationsFromRemote(root: root, syncId: parsed.syncId, meta: meta) { result.downloadedPretranslations += 1 }
+            if try await applySentenceTranslationsFromRemote(copy: copy, meta: meta) { result.downloadedPretranslations += 1 }
         default: break
         }
     }
 
     /// Moves a downloaded manga from the catalogue's staging area into the library.
-    private func installStagedCloudBook(syncId id: String, root: URL) throws -> URL {
+    private func installStagedCloudBook(_ copy: BookCopy) throws -> BookCopy {
         try checkCurrent()
+        try copy.check()
+        let id = copy.key, root = copy.root
         let books = try BookStorage.getBooksDirectory()
         let installed = uniqueDirectory(base: books.appendingPathComponent(id, isDirectory: true))
         guard let old = BookStorage.loadMetadata(root: root) else { throw HttpSyncError("Downloaded manga metadata is missing.") }
@@ -1023,14 +1047,7 @@ struct HttpSyncReconciler {
         try FileManager.default.moveItem(at: root, to: installed)
         PretranslationStore.invalidate(root: installed)
         EpubTranslationStore.shared.invalidate(root: installed)
-        return installed
-    }
-
-    private func localBookId(_ books: [LocalBook], _ syncId: String) -> UUID? {
-        // Plain loop, not `.first {…}` — a @MainActor closure into a stdlib generic traps when this
-        // runs off the main actor (this exact site crashed; see safeNewCursor).
-        for book in books where book.syncId == syncId { return book.id }
-        return nil
+        return BookCopy(root: installed, key: id, id: old.id)
     }
 
     /// The applied-key ledger is only an optimization; it cannot stand in for the local data it
@@ -1101,7 +1118,8 @@ struct HttpSyncReconciler {
         }
     }
 
-    private func applyBookmarkFromRemote(root: URL, meta: HttpSyncKvKeyMeta) async throws -> Bool {
+    private func applyBookmarkFromRemote(copy: BookCopy, meta: HttpSyncKvKeyMeta) async throws -> Bool {
+        let root = copy.root
         guard let fetched = try await transport.get(key: meta.key) else {
             throw HttpSyncError("Bookmark at \(meta.key): listed but missing.")
         }
@@ -1112,6 +1130,7 @@ struct HttpSyncReconciler {
             throw HttpSyncError("Bookmark at \(meta.key): malformed JSON.")
         }
         try checkCurrent()
+        try copy.check()
         guard blob.isValid else { throw HttpSyncError("Bookmark at \(meta.key): invalid position or timestamp.") }
         let local = BookStorage.loadBookmark(root: root)
         var localModified: String? = nil
@@ -1142,7 +1161,8 @@ struct HttpSyncReconciler {
         return local?.chapterIndex != blob.chapterIndex || local?.progress != blob.progress || local?.characterCount != blob.characterCount
     }
 
-    private func applyChatEntryFromRemote(root: URL, meta: HttpSyncKvKeyMeta) async throws -> Bool {
+    private func applyChatEntryFromRemote(copy: BookCopy, meta: HttpSyncKvKeyMeta) async throws -> Bool {
+        let root = copy.root
         guard ContentType.detect(bookDir: root) == .mokuro else { return false }
         guard let fetched = try await transport.get(key: meta.key) else {
             throw HttpSyncError("Chat entry at \(meta.key): listed but missing.")
@@ -1153,6 +1173,7 @@ struct HttpSyncReconciler {
         } catch {
             throw HttpSyncError("Chat entry at \(meta.key): malformed JSON.")
         }
+        try copy.check()
         let incoming = blob.toEntry()
         var log = loadChatLog(root: root)
         for existingEntry in log.entries where existingEntry.matchesEntry(incoming) { return false }
@@ -1169,10 +1190,10 @@ struct HttpSyncReconciler {
     /// it is validated by decoding into the blob type first so a truncated download can't replace
     /// a good local cache.
     private func applyPretranslationsFromRemote(
-        root: URL,
-        syncId expectedSyncId: String,
+        copy: BookCopy,
         meta: HttpSyncKvKeyMeta
     ) async throws -> Bool {
+        let root = copy.root, expectedSyncId = copy.key
         // Not a manga book: this key can never apply here, so returning false (→ markHandled) is
         // correct and stops it being re-listed forever.
         guard ContentType.detect(bookDir: root) == .mokuro else { return false }
@@ -1196,6 +1217,7 @@ struct HttpSyncReconciler {
             throw HttpSyncError("Offline translations at \(meta.key): \(violation).")
         }
         try checkCurrent()
+        try copy.check()
         try fetched.body.write(to: target, options: .atomic)
         PretranslationStore.invalidate(root: root)
         return true
@@ -1208,10 +1230,10 @@ struct HttpSyncReconciler {
     /// volume's few hundred KB, and this reconciler is `@MainActor` — decoding that inline would
     /// visibly hitch the UI mid-"Sync now".
     private func applySentenceTranslationsFromRemote(
-        root: URL,
-        syncId expectedSyncId: String,
+        copy: BookCopy,
         meta: HttpSyncKvKeyMeta
     ) async throws -> Bool {
+        let root = copy.root, expectedSyncId = copy.key
         guard ContentType.detect(bookDir: root) == .epub else { return false }
         guard let localMetadata = BookStorage.loadMetadata(root: root),
               syncId(for: localMetadata) == expectedSyncId else {
@@ -1249,6 +1271,7 @@ struct HttpSyncReconciler {
             try body.write(to: staged, options: .atomic)
         }.value
         try checkCurrent()
+        try copy.check()
         if FileManager.default.fileExists(atPath: target.path) {
             _ = try FileManager.default.replaceItemAt(target, withItemAt: staged)
         } else {
@@ -1264,7 +1287,7 @@ struct HttpSyncReconciler {
 
     private func applyShelfPlacementFromRemote(
         syncId: String,
-        bookId: UUID?,
+        copy: BookCopy?,
         meta: HttpSyncKvKeyMeta,
         shelfState: inout [String: HttpSyncShelfPlacementRecord]
     ) async throws -> ShelfApplyResult {
@@ -1275,8 +1298,10 @@ struct HttpSyncReconciler {
             // Tombstones were already applied in pass 2; nothing to place.
             return .noop
         }
-        guard let bookId else { return .missingLocal }
+        guard let copy else { return .missingLocal }
         guard remote.hasShelfName else { return .noop }
+        try copy.check()
+        let bookId = copy.id
 
         // A drag/drop can save a newer placement while the metadata GET is suspended.
         // Compare against the live shelf and stamp together, after the network wait.
@@ -1355,7 +1380,7 @@ struct HttpSyncReconciler {
         try BookStorage.loadAllBooks().contains { syncId(for: $0) == id }
     }
 
-    private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil, keys: HttpSyncPayloadKeys) async throws -> URL? {
+    private func importRemoteOnlyBook(syncId: String, format: ContentType, stagingRoot: URL? = nil, keys: HttpSyncPayloadKeys) async throws -> BookCopy? {
         guard let booksDir = try? BookStorage.getBooksDirectory() else { return nil }
         // A deletion arriving while a long transfer runs must be newer than this import.
         let importStartedAt = rfc3339Now()
@@ -1434,7 +1459,8 @@ struct HttpSyncReconciler {
                     try? BookStorage.save(info, inside: root, as: FileNames.bookinfo)
                 }
             }
-            guard stagingRoot == nil else { return installed }
+            let copy = BookCopy(root: installed, key: syncId, id: metadata.id)
+            guard stagingRoot == nil else { return copy }
             // The same book may have been imported here since this pass listed the library.
             if try isInstalled(syncId) {
                 try? FileManager.default.removeItem(at: root)
@@ -1442,7 +1468,7 @@ struct HttpSyncReconciler {
             }
             try FileManager.default.moveItem(at: root, to: installed)
             BookStorage.invalidateBookTranslations(at: installed)
-            return installed
+            return copy
         } catch {
             try? FileManager.default.removeItem(at: root)
             throw error
@@ -1451,7 +1477,8 @@ struct HttpSyncReconciler {
 
     /// Replaces an existing book only when its one-time local content hash differs from a
     /// current-format remote manifest. Pre-map books compute that baseline once on upgrade.
-    private func refreshExistingBookPayload(syncId: String, format: ContentType, root: URL, split: Bool) async throws -> Bool {
+    private func refreshExistingBookPayload(_ copy: BookCopy, format: ContentType, split: Bool) async throws -> Bool {
+        let root = copy.root, syncId = copy.key
         // Reader persistence does not share the reconciler's directory-swap lock. Defer until
         // onDisappear closes the registry and immediately schedules another cheap preflight.
         if HttpSyncActiveBooks.contains(syncId) { return false }
@@ -1459,6 +1486,7 @@ struct HttpSyncReconciler {
         guard let remote = try await payloadCodec.fetchManifest(transport: transport, keys: keys) else {
             return false
         }
+        try copy.check()
         if payloadCodec.hasPayloadContentDirty(bookRoot: root) { return false }
         let cachedSha: String
         if let cached = payloadCodec.cachedPayloadSha(bookRoot: root) {
@@ -1466,6 +1494,7 @@ struct HttpSyncReconciler {
         } else {
             cachedSha = try await payloadCodec.ensurePayloadContentSha(bookRoot: root)
             try checkCurrent()
+            try copy.check()
         }
         if let remoteContentSha = remote.contentSha256, cachedSha == remoteContentSha { return false }
         // The server still points at the exact archive this install uploaded or installed, so the
@@ -1480,6 +1509,7 @@ struct HttpSyncReconciler {
         // identical content.
         let localSha = try await payloadCodec.refreshPayloadContentSha(bookRoot: root)
         try checkCurrent()
+        try copy.check()
         if let remoteContentSha = remote.contentSha256, localSha == remoteContentSha {
             // The bytes on disk are the archive the manifest describes, so a book that predates
             // the archive sidecar gains the baseline the guard above needs.
@@ -1536,6 +1566,8 @@ struct HttpSyncReconciler {
             guard let verifiedRemoteSha = manifest.contentSha256 else {
                 throw HttpSyncError("Downloaded payload did not produce a verified content hash.")
             }
+            guard ContentType.detect(bookDir: root) == format else { throw HttpSyncError(formatConflict(syncId)) }
+            try copy.check()
             if localSha == verifiedRemoteSha {
                 // Staging is discarded here; the real book root holds this exact archive, so
                 // remember it there or the next foreign hash costs this download again.
@@ -1553,8 +1585,6 @@ struct HttpSyncReconciler {
                 try? FileManager.default.removeItem(at: staging)
                 return false
             }
-            // A different book could now occupy this path after the suspended download.
-            guard ContentType.detect(bookDir: root) == format else { throw HttpSyncError(formatConflict(syncId)) }
             try payloadCodec.installReplacement(bookRoot: root, stagingRoot: staging, sha: verifiedRemoteSha)
             return true
         } catch {
@@ -1791,6 +1821,8 @@ struct HttpSyncReconciler {
                     total: localBooks.count
                 ))
                 let remoteMetadata = try await fetchRemoteMetadataForUpload(key: SyncKeys.metadata(book.syncId))
+                let copy = book.copy
+                try copy.check()
                 if let remoteMetadata, remoteMetadata.blob.contentType != book.contentType {
                     result.errors.append(formatConflict(book.syncId))
                     continue
@@ -1804,7 +1836,7 @@ struct HttpSyncReconciler {
                         result.errors.append("\(book.title): deletion deferred while this book is open")
                         continue
                     }
-                    try deleteBook(root: book.root, bookId: book.id, expectedFormat: book.contentType)
+                    try deleteBook(copy, expectedFormat: book.contentType)
                     result.localLibraryChanged = true
                     shelfState.removeValue(forKey: book.syncId)
                     continue
@@ -1812,9 +1844,10 @@ struct HttpSyncReconciler {
 
                 // Bookmark — only if local is strictly newer than the server's.
                 if exchangeLegacyBookmarks, let bookmark = BookStorage.loadBookmark(root: book.root) {
-                    if try await pushBookmarkIfLocalNewer(syncId: book.syncId, local: bookmark, root: book.root) {
+                    if try await pushBookmarkIfLocalNewer(copy: copy, local: bookmark) {
                         result.uploadedBookmarks += 1
                     }
+                    try copy.check()
                 }
 
                 while isCurrent {
@@ -1869,6 +1902,10 @@ struct HttpSyncReconciler {
                             contentType: Self.jsonContentType,
                             body: try jsonEncoder.encode(metaBlob)
                         )
+                        guard ContentType.detect(bookDir: book.root) == book.contentType else {
+                            throw HttpSyncError(formatConflict(book.syncId))
+                        }
+                        try copy.check()
                         HttpSyncRevisionStore.noteRemote(metadataKey, rev: uploadRev, appliedLocally: true)
                         result.uploadedMetadata += 1
                     }
@@ -1907,9 +1944,10 @@ struct HttpSyncReconciler {
                     guard ContentType.detect(bookDir: book.root) == book.contentType else {
                         throw HttpSyncError(formatConflict(book.syncId))
                     }
+                    try copy.check()
                     let alternate = HttpSyncPayloadKeys.forFormat(book.contentType, syncId: book.syncId, split: true)
                     let uploaded = try await payloadCodec.uploadIfChanged(
-                        transport: transport,
+                        transport: HttpSyncCurrentTransport(base: transport, stillCurrent: { copy.isCurrent }),
                         syncId: book.syncId,
                         bookRoot: book.root,
                         originalName: book.title,
@@ -1921,6 +1959,7 @@ struct HttpSyncReconciler {
 
                 // Chat entries (mokuro only) — push only entries the server doesn't already have.
                 if book.contentType == .mokuro {
+                    try copy.check()
                     let entries = loadChatLog(root: book.root).entries
                     if !entries.isEmpty {
                         var existing: Set<String> = []
@@ -1974,10 +2013,13 @@ struct HttpSyncReconciler {
 
     /// Fetches the remote bookmark; if it's newer, applies it locally and returns `false` (no
     /// push). Otherwise PUTs the local bookmark and returns `true`.
-    private func pushBookmarkIfLocalNewer(syncId: String, local: Bookmark, root: URL) async throws -> Bool {
+    private func pushBookmarkIfLocalNewer(copy: BookCopy, local: Bookmark) async throws -> Bool {
+        let syncId = copy.key, root = copy.root
         let key = SyncKeys.bookmark(syncId)
         let localRev = HttpSyncRevisionStore.current(key).localRev
-        if let remote = try await transport.get(key: key),
+        let fetched = try await transport.get(key: key)
+        try copy.check()
+        if let remote = fetched,
            let remoteBlob = try? jsonDecoder.decode(HttpSyncBookmarkBlob.self, from: remote.body) {
             var localStamp: String? = nil
             if let lm = local.lastModified { localStamp = rfc3339(from: lm) }
@@ -2114,25 +2156,25 @@ struct HttpSyncReconciler {
 
     // MARK: - Book deletion
 
-    private func deleteBook(root: URL, bookId: UUID?, expectedFormat: ContentType) throws {
+    private func deleteBook(_ copy: BookCopy, expectedFormat: ContentType) throws {
         try checkCurrent()
+        let root = copy.root, bookId = copy.id
         if FileManager.default.fileExists(atPath: root.path), ContentType.detect(bookDir: root) != expectedFormat {
             throw HttpSyncError(formatConflict(root.lastPathComponent))
         }
+        try copy.check()
         try BookStorage.delete(at: root)
-        if let bookId {
-            var shelves = BookStorage.loadShelves() ?? []
-            var changed = false
-            for i in shelves.indices {
-                let before = shelves[i].bookIds.count
-                var kept: [UUID] = []
-                for id in shelves[i].bookIds where id != bookId { kept.append(id) }
-                shelves[i].bookIds = kept
-                if shelves[i].bookIds.count != before { changed = true }
-            }
-            if changed, let booksDir = try? BookStorage.getBooksDirectory() {
-                try? BookStorage.save(shelves, inside: booksDir, as: FileNames.shelves)
-            }
+        var shelves = BookStorage.loadShelves() ?? []
+        var changed = false
+        for i in shelves.indices {
+            let before = shelves[i].bookIds.count
+            var kept: [UUID] = []
+            for id in shelves[i].bookIds where id != bookId { kept.append(id) }
+            shelves[i].bookIds = kept
+            if shelves[i].bookIds.count != before { changed = true }
+        }
+        if changed, let booksDir = try? BookStorage.getBooksDirectory() {
+            try? BookStorage.save(shelves, inside: booksDir, as: FileNames.shelves)
         }
     }
 

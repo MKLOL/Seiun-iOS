@@ -1000,6 +1000,73 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(result.uploadedMetadata, 0)
     }
 
+    /// A new local import may reuse both the path and sync ID while a network request is in flight.
+    @MainActor private static func reimport(_ book: BookMetadata, at root: URL) throws {
+        try BookStorage.delete(at: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(#"{"version":"reimported"}"#.utf8).write(to: root.appendingPathComponent(FileNames.mokuro))
+        try BookStorage.save(book, inside: root, as: FileNames.metadata)
+        try BookStorage.save([BookShelf(name: "New", bookIds: [book.id])],
+                             inside: root.deletingLastPathComponent(), as: FileNames.shelves)
+        HttpSyncPayloadCodec().markPayloadContentDirty(bookRoot: root)
+    }
+
+    @MainActor private func checkTombstoneDuringReimport(inbound: Bool) async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = inbound ? "inbound-reused" : "outbound-reused"
+        let root = env.books.appendingPathComponent(id), key = SyncKeys.metadata(id)
+        _ = try makeBook(id, root: root)
+        let replacement = BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, contentType: .mokuro,
+                                       importedAt: "2026-03-01T00:00:00Z", syncId: id)
+        let deletion = try metadata(id, deleted: "2026-02-01T00:00:00Z")
+        // An unlisted key is first read by the outbound phase.
+        if inbound { await transport.seed(key, body: deletion) }
+        await transport.beforeGet(key, number: 1) {
+            try Self.reimport(replacement, at: root)
+            await transport.seed(key, body: deletion)
+        }
+        _ = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.id, replacement.id)
+        XCTAssertEqual(BookStorage.loadShelves()?.first?.bookIds, [replacement.id])
+        XCTAssertEqual(try? Data(contentsOf: root.appendingPathComponent(FileNames.mokuro)), Data(#"{"version":"reimported"}"#.utf8))
+    }
+
+    @MainActor func testInboundTombstoneCannotDeleteReimportDuringFetch() async throws {
+        try await checkTombstoneDuringReimport(inbound: true)
+    }
+
+    @MainActor func testOutboundTombstoneCannotDeleteReimportDuringFetch() async throws {
+        try await checkTombstoneDuringReimport(inbound: false)
+    }
+
+    @MainActor func testSameFormatReimportSurvivesSuspendedDownload() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "reused-download"
+        let root = env.books.appendingPathComponent(id), remote = env.scratch.appendingPathComponent("server")
+        _ = try makeBook(id, root: root)
+        _ = try makeBook(id, root: remote, version: "server")
+        _ = try await publish(id, root: remote, transport: transport)
+        let replacement = BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, contentType: .mokuro,
+                                       importedAt: "2026-03-01T00:00:00Z", syncId: id)
+        await transport.beforeDownload(SyncKeys.payloadZip(id)) { try Self.reimport(replacement, at: root) }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.id, replacement.id)
+        XCTAssertEqual(try? Data(contentsOf: root.appendingPathComponent(FileNames.mokuro)), Data(#"{"version":"reimported"}"#.utf8))
+        XCTAssertEqual(result.downloadedPayloads, 0)
+    }
+
+    @MainActor func testSameFormatReimportCannotUploadThroughOldMetadata() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "reused-upload"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let replacement = BookMetadata(title: "Other", cover: nil, folder: id, lastAccess: .now, contentType: .mokuro,
+                                       importedAt: "2026-03-01T00:00:00Z", syncId: "other")
+        await transport.beforePut(SyncKeys.metadata(id)) { try Self.reimport(replacement, at: root) }
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(BookStorage.loadMetadata(root: root)?.id, replacement.id)
+        XCTAssertEqual(result.uploadedPayloads, 0)
+        let manifest = try await transport.get(key: SyncKeys.payloadManifest(id))
+        XCTAssertNil(manifest)
+    }
+
     @MainActor func testFormatChangeDuringDownloadPreservesTheNewBookAtTheSamePath() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "reused"
         let root = env.books.appendingPathComponent(id)
