@@ -33,7 +33,17 @@ class AnkiManager {
     
     var errorMessage: String?
     
-    var savedWords: Set<String> = []
+    // The existing on-disk backup belongs to AnkiMobile. Desktop collections
+    // can change on reconnect, so remember their hits only for this endpoint.
+    private var mobileWords: Set<String> = []
+    private var connectWords: Set<String> = []
+    var savedWords: Set<String> {
+        get { useAnkiConnect ? connectWords : mobileWords }
+        set {
+            if useAnkiConnect { connectWords = newValue }
+            else { mobileWords = newValue }
+        }
+    }
     private(set) var isImportingBackup = false
     @ObservationIgnored private var wordsAddedDuringImport: Set<String> = []
     
@@ -256,6 +266,7 @@ class AnkiManager {
 
     private func resetConnection() {
         endpointID = UUID()
+        connectWords.removeAll()
         isConnecting = false
         isAnkiConnectReachable = false
         connectionMessage = nil
@@ -867,7 +878,7 @@ class AnkiManager {
             let result = try await ankiConnectRequest(endpoint, action: "addNote", params: ["note": note])
             _ = try AnkiConnectResponse.noteID(result)
             if endpoint.id == endpointID, latestNoteRequest == requestID { connectionMessage = nil }
-            if let savedExpression { addWord(savedExpression) }
+            if endpoint.id == endpointID, let savedExpression { connectWords.insert(savedExpression) }
             
             if forceSync {
                 _ = try? await ankiConnectRequest(endpoint, action: "sync")
@@ -915,7 +926,7 @@ class AnkiManager {
             let duplicates = Set(zip(words, replies).compactMap { word, reply in
                 AnkiConnectResponse.isDuplicate([reply]) ? word : nil
             })
-            savedWords.formUnion(duplicates)
+            connectWords.formUnion(duplicates)
             return duplicates
         } catch {
             return []
@@ -1117,7 +1128,7 @@ class AnkiManager {
         defer { isImportingBackup = false }
         let words = try Self.extractWordsFromBackup(url: url)
         try Self.saveWords(words)
-        savedWords = words
+        mobileWords = words
     }
 
     func importAnkiBackupAsync(from url: URL) async throws {
@@ -1125,15 +1136,15 @@ class AnkiManager {
         isImportingBackup = true
         defer { isImportingBackup = false }
         wordsAddedDuringImport = []
-        let before = savedWords
+        let before = mobileWords
         let imported = try await Task.detached(priority: .userInitiated) {
             try Self.extractWordsFromBackup(url: url)
         }.value
         // A large collection takes minutes. Cards added meanwhile are not in the backup, also when
         // the word was already known here from a card that is gone.
-        let words = imported.union(savedWords.subtracting(before)).union(wordsAddedDuringImport)
+        let words = imported.union(mobileWords.subtracting(before)).union(wordsAddedDuringImport)
         try Self.saveWords(words)
-        savedWords = words
+        mobileWords = words
     }
 
     private nonisolated static func extractWordsFromBackup(url: URL) throws -> Set<String> {
@@ -1168,7 +1179,7 @@ class AnkiManager {
               let words = try? JSONDecoder().decode(Set<String>.self, from: data) else {
             return
         }
-        savedWords = words
+        mobileWords = words
     }
     
     func confirmAnkiMobileNote(_ callback: URL) {
@@ -1183,9 +1194,10 @@ class AnkiManager {
     }
 
     func addWord(_ word: String) {
-        savedWords.insert(word)
+        // AnkiMobile's confirmation may arrive after switching to AnkiConnect.
+        mobileWords.insert(word)
         if isImportingBackup { wordsAddedDuringImport.insert(word) }
-        try? Self.saveWords(savedWords)
+        try? Self.saveWords(mobileWords)
     }
     
     private static func saveWords(_ words: Set<String>) throws {

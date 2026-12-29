@@ -33,6 +33,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let valid = try archive(padding + frame)
         let truncated = try archive(frame.dropLast())
         let manager = AnkiManager.shared
+        manager.useAnkiConnect = false
         manager.savedWords = ["鳥", "魚"] // known from cards that may be gone by now
         let pending = Task { try await manager.importAnkiBackupAsync(from: valid) }
         for _ in 0..<100 where !manager.isImportingBackup { await Task.yield() }
@@ -41,9 +42,13 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             try await manager.importAnkiBackupAsync(from: truncated)
             XCTFail("Started two backup imports")
         } catch AnkiManager.ColpkgError.inProgress {}
-        manager.addWord("鳥") // a card added while the backup is being read
+        manager.useAnkiConnect = true
+        manager.savedWords = ["空"]
+        manager.addWord("鳥") // a mobile confirmation while the backup is being read
         try await pending.value
         XCTAssertFalse(manager.isImportingBackup)
+        XCTAssertEqual(manager.savedWords, ["空"])
+        manager.useAnkiConnect = false
         XCTAssertEqual(manager.savedWords, ["猫", "犬", "鳥"])
 
         do {
@@ -283,6 +288,10 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         defer { server.stop() }
         try await withAnki(["Expression": "{reading}"], server: server) {
             let anki = AnkiManager.shared
+            Self.configureMatchingMobileCollection()
+            anki.savedWords = []
+            anki.useAnkiConnect = true
+            anki.isAnkiConnectReachable = true
             let context = MiningContext(sentence: "猫が鳴く", documentTitle: nil, coverURL: nil)
             server.beforeNextReply = { anki.editField("Expression", value: "{expression}") }
             let custom = await anki.addNote(content: ["expression": "猫", "reading": "ねこ"], context: context)
@@ -292,10 +301,57 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             server.beforeNextReply = { anki.editField("Expression", value: "{reading}") }
             let plain = await anki.addNote(content: ["expression": "犬", "reading": "いぬ"], context: context)
             XCTAssertTrue(plain.added)
+            XCTAssertEqual(anki.savedWords, ["犬"], "Only the expression-first desktop card can enter its cache")
             Self.configureMatchingMobileCollection()
             anki.editField("Expression", value: "{expression}")
             let hits = await anki.duplicateWords(["猫", "犬"])
-            XCTAssertEqual(hits, ["犬"])
+            XCTAssertTrue(hits.isEmpty, "Matching field names do not mean the collections are shared")
+        }
+    }
+
+    @MainActor func testDesktopDuplicatesAndAddsStayOutOfMobileWordBackup() async throws {
+        let server = try await StandIn.start(.duplicate)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let anki = AnkiManager.shared
+            Self.configureMatchingMobileCollection()
+            anki.savedWords = ["鳥"]
+            anki.useAnkiConnect = true
+            anki.isAnkiConnectReachable = true
+            XCTAssertTrue(anki.savedWords.isEmpty)
+            let duplicate = await anki.checkDuplicate(word: "猫")
+            XCTAssertTrue(duplicate)
+            let added = await anki.addNote(content: ["expression": "犬"],
+                context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil))
+            XCTAssertTrue(added.added)
+            // A delayed mobile success must update the original cache and file.
+            anki.confirmAnkiMobileNote(try XCTUnwrap(URL(string: "seiun://ankiSuccess?expression=fish")))
+            XCTAssertEqual(anki.savedWords, ["猫", "犬"])
+            anki.useAnkiConnect = false
+            let local = await anki.duplicateWords(["鳥", "fish", "猫", "犬"])
+            XCTAssertEqual(local, ["鳥", "fish"])
+            let file = try BookStorage.getAppDirectory().appendingPathComponent("anki_words.json")
+            XCTAssertEqual(try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file)), local)
+        }
+    }
+
+    @MainActor func testLateDesktopAcknowledgementCannotChangeMobileDuplicates() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}"], server: server) {
+            let anki = AnkiManager.shared
+            Self.configureMatchingMobileCollection()
+            anki.savedWords = ["鳥"]
+            anki.useAnkiConnect = true
+            anki.isAnkiConnectReachable = true
+            server.beforeNextReply = { anki.useAnkiConnect = false }
+            let added = await anki.addNote(content: ["expression": "猫"],
+                context: MiningContext(sentence: "", documentTitle: nil, coverURL: nil))
+            XCTAssertTrue(added.added)
+            XCTAssertFalse(anki.useAnkiConnect)
+            XCTAssertEqual(anki.savedWords, ["鳥"])
+            anki.useAnkiConnect = true
+            XCTAssertTrue(anki.savedWords.isEmpty)
         }
     }
 
@@ -825,6 +881,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
     @MainActor func testAnkiMobileSuccessCarriesTheDraftEvenForAnExistingWord() async throws {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared
+        anki.useAnkiConnect = false
         anki.savedWords = ["猫"]
         anki.fieldMappings = ["Expression": "{expression}"]
         let draft = "1234-5678-9012-3456"
