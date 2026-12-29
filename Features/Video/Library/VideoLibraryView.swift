@@ -219,10 +219,7 @@ struct VideoLibraryView: View {
             // Start the video just opened; a folder of several episodes stays in the list.
             case .success(let urls):
                 Diagnostics.record("picker.selection_returned", ["count": .count(urls.count), "folder": .flag(importFolder)])
-                let tracks = urls.filter { SubtitleSelection.extensions.contains($0.pathExtension.lowercased()) }
-                if urls.count == 3, urls.contains(where: VideoOpenedFile.isVideo), tracks.count == 2,
-                   !tracks.contains(where: SubtitleSelection.isTranslationSidecar),
-                   tracks.contains(where: { $0.pathExtension.lowercased() == "srt" }) {
+                if VideoOpenedFile.needsTranslationChoice(urls) {
                     unlabelled = urls
                 } else {
                     startImport(urls)

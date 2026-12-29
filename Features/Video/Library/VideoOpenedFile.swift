@@ -28,6 +28,45 @@ nonisolated enum VideoOpenedFile {
         return isVideo(url)
     }
 
+    /// Shared by the track chooser and importer. Files accepts generic data for
+    /// subtitle providers, so unrelated files must not count as movies or tracks.
+    /// Call while the file provider grants are held.
+    struct Selection {
+        let urls: [URL]
+        let videos: [URL]
+        let subtitles: [URL]
+
+        init(_ picked: [URL]) {
+            var videos: [URL] = [], tracks: [URL] = []
+            urls = picked.filter { url in
+                if url.hasDirectoryPath { return true }
+                if SubtitleSelection.extensions.contains(url.pathExtension.lowercased()) {
+                    tracks.append(url)
+                    return true
+                }
+                if !VideoOpenedFile.isVideo(url) {
+                    let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentTypeKey])
+                    if info?.isDirectory == true { return true }
+                    guard info?.contentType?.conforms(to: .movie) == true else { return false }
+                }
+                videos.append(url)
+                return true
+            }
+            self.videos = videos
+            self.subtitles = tracks
+        }
+    }
+
+    static func needsTranslationChoice(_ picked: [URL]) -> Bool {
+        guard picked.count >= 3,
+              picked.contains(where: { $0.pathExtension.lowercased() == "srt" }) else { return false }
+        let granted = picked.filter { $0.startAccessingSecurityScopedResource() }
+        defer { granted.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let selection = Selection(picked)
+        return selection.urls.count == 3 && selection.videos.count == 1 && selection.subtitles.count == 2
+            && !selection.subtitles.contains(where: SubtitleSelection.isTranslationSidecar)
+    }
+
     /// Removes a transient copy iOS placed into `Documents/Inbox` (for example from AirDrop or a
     /// share sheet) once the Video library has imported it. Never touches files outside `Inbox`.
     static func removeInboxCopy(

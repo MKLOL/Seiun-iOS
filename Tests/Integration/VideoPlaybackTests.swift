@@ -1416,6 +1416,49 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: subtitle.path))
     }
 
+    @MainActor func testMixedVideoSelectionIgnoresUnrelatedFilesAndKeepsTheChosenTrack() async throws {
+        let files = FileManager.default, folder = try Self.folder()
+        defer { try? files.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Episode.mp4")
+        try await VideoTestClip.write(to: video, seconds: 6)
+        let japanese = folder.appendingPathComponent("Renamed by provider.srt")
+        try Self.subtitles.write(to: japanese, atomically: true, encoding: .utf8)
+        let poster = folder.appendingPathComponent("poster.jpg")
+        try Data([0xff, 0xd8, 0xff, 0xd9]).write(to: poster)
+        let notes = folder.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: notes)
+
+        let root = folder.appendingPathComponent("Library")
+        let library = VideoLibraryStore(directory: root)
+        let result = await library.importURLs([poster, japanese, notes, video], openForPlayback: true)
+        XCTAssertEqual(library.movies.map(\.title), ["Episode"])
+        XCTAssertNil(library.error)
+        let movie = try XCTUnwrap(result)
+        XCTAssertEqual(library.requestedPlayback?.movie.id, movie.id)
+        XCTAssertEqual(library.requestedPlayback?.movie.subtitleName, japanese.lastPathComponent)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Media").path).count, 1)
+        let reopened = VideoLibraryStore(directory: root)
+        XCTAssertEqual(reopened.movies.map(\.id), [movie.id])
+        XCTAssertEqual(try reopened.track(for: movie)?.cues.count, 2)
+    }
+
+    @MainActor func testUnsupportedVideoSelectionCannotCreateCopiesOrDriveLinks() async throws {
+        let files = FileManager.default, folder = try Self.folder()
+        defer { try? files.removeItem(at: folder) }
+        let notes = folder.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: notes)
+        for storage in [VideoStorage.copy, .external] {
+            let library = VideoLibraryStore(directory: folder.appendingPathComponent(UUID().uuidString))
+            let result = await library.importURLs([notes], openForPlayback: true, storage: storage)
+            XCTAssertNil(result)
+            XCTAssertNotNil(library.error)
+            XCTAssertTrue(library.movies.isEmpty)
+            XCTAssertTrue(library.states.isEmpty)
+            XCTAssertNil(library.requestedPlayback)
+            XCTAssertEqual(try Data(contentsOf: notes), Data("Notes".utf8))
+        }
+    }
+
     @MainActor func testStandaloneSubtitlesCannotChangeDifferentMoviesWithSameName() async throws {
         let files = FileManager.default, folder = try Self.folder()
         defer { try? files.removeItem(at: folder) }
@@ -2609,7 +2652,16 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         library.requestedPlayback = nil
         let english = root.appendingPathComponent("English.srt")
         try FileManager.default.copyItem(at: translated, to: english)
-        await library.importURLs([english, video, japanese], openForPlayback: true, translation: english)
+        let poster = root.appendingPathComponent("poster.jpg")
+        try Data([0xff, 0xd8, 0xff, 0xd9]).write(to: poster)
+        let mixed = [english, video, poster, japanese]
+        XCTAssertTrue(VideoOpenedFile.needsTranslationChoice([english, video, japanese]))
+        XCTAssertTrue(VideoOpenedFile.needsTranslationChoice(mixed))
+        XCTAssertFalse(VideoOpenedFile.needsTranslationChoice([translated, video, poster, japanese]))
+        XCTAssertFalse(VideoOpenedFile.needsTranslationChoice(mixed + [root.appendingPathComponent("Other.mkv")]))
+        XCTAssertFalse(VideoOpenedFile.needsTranslationChoice([poster, japanese, english]))
+        await library.importURLs(mixed, openForPlayback: true, translation: english)
+        XCTAssertEqual(library.movies.count, 1)
         XCTAssertEqual(library.requestedPlayback?.movie.subtitleName, japanese.lastPathComponent)
         library.requestedPlayback = nil
         try "1\n00:00:01,000 --> 00:00:03,000\nWrong".write(to: translated, atomically: true, encoding: .utf8)
@@ -2735,7 +2787,8 @@ extension VideoPlaybackTests {
                 host.view.layoutIfNeeded()
                 for _ in 0..<150 {
                     if let web = page(in: host.view),
-                       (try? await web.evaluateJavaScript("!!document.querySelector('[data-char]') && innerWidth === \(width) && Math.abs(innerHeight - root.offsetHeight) <= 1") as? Bool) == true { break }
+                       // A resize updates innerWidth before the ResizeObserver has fitted the new caption.
+                       (try? await web.evaluateJavaScript("!!document.querySelector('[data-char]') && innerWidth === \(width) && previousWidth === innerWidth && Math.abs(innerHeight - root.offsetHeight) <= 1") as? Bool) == true { break }
                     try await Task.sleep(for: .milliseconds(25))
                 }
                 let web = try XCTUnwrap(page(in: host.view))
@@ -4349,7 +4402,16 @@ extension VideoPlaybackTests {
             resume.resume(playback)
             XCTAssertFalse(playback.intendsToPlay, "\(reason)")
             if reason == .remoteProgress {
+                // SwiftUI mounts a new drawable for a changed surface ID. Mirror that
+                // here so the replacement decoder has a real destination for its preview.
+                let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .flatMap(\.windows).first(where: \.isKeyWindow))
+                let replacement = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+                window.addSubview(replacement)
+                defer { replacement.removeFromSuperview() }
+                playback.draw(in: replacement)
                 try await Self.wait(10, "remote place") { playback.player.state == .paused && abs(playback.time - 5) < 0.5 }
+                XCTAssertTrue(playback.player.hasVideoOut)
             }
         }
     }

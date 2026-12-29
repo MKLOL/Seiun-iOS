@@ -510,28 +510,33 @@ final class VideoLibraryStore {
         }
     }
 
-    private func performImportURLs(_ urls: [URL], storage: VideoStorage, translation: URL?) async -> LocalMovie? {
+    private func performImportURLs(_ selection: [URL], storage: VideoStorage, translation: URL?) async -> LocalMovie? {
         let started = ProcessInfo.processInfo.systemUptime
-        Diagnostics.record("import.started", ["count": .count(urls.count), "external": .flag(storage == .external)])
+        Diagnostics.record("import.started", ["count": .count(selection.count), "external": .flag(storage == .external)])
         importStatus = "Opening files…"
         defer {
             importStatus = nil
             Diagnostics.record("import.finished", ["elapsed": .number(ProcessInfo.processInfo.systemUptime - started), "error_present": .flag(error != nil), "movies": .count(movies.count)])
         }
         let subtitleExtensions = SubtitleSelection.extensions
-        let subtitles = urls.filter { subtitleExtensions.contains($0.pathExtension.lowercased()) }
         var handledMovies: Set<String> = []
         // Every URL the user chose is security-scoped: hold all of their grants for the whole
         // import (folder grants must outlive the loop so sidecars found inside still open), and
         // only probe readability while they are active.
-        let granted = urls.filter { $0.startAccessingSecurityScopedResource() }
-        Diagnostics.record("import.grants_acquired", ["selected": .count(urls.count), "granted": .count(granted.count)])
+        let granted = selection.filter { $0.startAccessingSecurityScopedResource() }
+        Diagnostics.record("import.grants_acquired", ["selected": .count(selection.count), "granted": .count(granted.count)])
         defer { granted.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let files = VideoOpenedFile.Selection(selection)
+        let urls = files.urls, selectedVideos = files.videos, subtitles = files.subtitles
+        guard !urls.isEmpty else {
+            if !selection.isEmpty { error = "Choose a video, a folder of videos, or subtitles in SRT, ASS, SSA or WebVTT format." }
+            return nil
+        }
         // A single movie + one Japanese track + one translation is an explicit choice.
         // File providers can rename the three downloads independently. Never let a
         // better-ranked sibling or an older library title steal one of these selections.
         if urls.count == 3, subtitles.count == 2,
-           let video = urls.first(where: VideoOpenedFile.isVideo),
+           let video = selectedVideos.first,
            let translated = translation ?? subtitles.first(where: SubtitleSelection.isTranslationSidecar),
            subtitles.contains(translated),
            let japanese = subtitles.first(where: { $0 != translated && !SubtitleSelection.isTranslationSidecar($0) }) {
@@ -555,7 +560,7 @@ final class VideoLibraryStore {
         }
         // A single selected companion belongs only to the selected video, even when a
         // provider renamed the files or another movie in the library has the same stem.
-        let companion = urls.count == 2 && subtitles.count == 1 && urls.contains(where: VideoOpenedFile.isVideo)
+        let companion = urls.count == 2 && subtitles.count == 1 && !selectedVideos.isEmpty
             ? subtitles.first : nil
         let selectedTranslation = companion.flatMap { SubtitleSelection.isTranslationSidecar($0) ? $0 : nil }
         let selectedJapanese = selectedTranslation == nil ? companion : nil
