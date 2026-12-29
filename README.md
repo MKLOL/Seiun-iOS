@@ -61,8 +61,9 @@ with a small offline glossary and an English translation to try on page 2.
 ### Listen to podcasts and recordings
 
 - Add a podcast episode or any Japanese recording from Files. It keeps playing in the background.
-- On iOS 26 or later, Seiun can write down what is said, on your device. **Read along** then highlights
-  the current line. Tap a line's time to play from there, or tap a word to pause and look it up.
+- Select a timed SRT, VTT or Book Sync JSON transcript with the audio, or tap **Import transcript**
+  on a recording you already have. On supported devices with iOS 26 or later you can also generate one.
+- **Read along** highlights the current line. Tap a timestamp to play from there, or tap a word to look it up.
 - Back up a recording to your iCloud if you want to. Nothing is sent until you choose to.
 
 [More about podcasts](docs/IOS_PODCASTS.md)

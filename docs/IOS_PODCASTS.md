@@ -2,6 +2,10 @@
 
 ## Your own recordings (Japanese Podcasts)
 
+In **Podcasts → +**, select an audio file and a timed SRT, WebVTT (.vtt) or Book Sync transcript (.json) together. For multiple episodes, match the filenames, such as `Morning.m4a` and `Morning.srt`. Seiun also pairs Book Sync’s `<id>-original.mp3` and `<id>-transcript.json`. Use the original recording because the generated lesson has different timing.
+
+To add text later, tap **Import transcript** under the recording. If it already has text, choose **More → Replace transcript**. Seiun checks the new file before asking you to confirm. Invalid files leave the existing transcript and audio alone. Imported text works offline without speech recognition or a library account.
+
 The Podcasts tab is shown to every reader and opens on **Japanese Podcasts**: recordings the reader adds from Files. Nothing in this part leaves the device until the reader backs a recording up (see *Backing recordings up* below). A library account that offers lessons adds a **My audio / Lessons** switch to the same tab; everything below this section describes those lessons.
 
 | Piece | File | What it does |
@@ -21,10 +25,14 @@ Playback and the transcript screen are shared with the lessons through `PodcastM
 Known limits:
 
 - Transcription runs only while the app is running. If iOS closes the app in the background, the recording shows **Transcribe** again and starts over.
-- Transcripts are Japanese only; there is no translation line.
+- Speech recognition generates Japanese text. Imported Book Sync JSON can also supply English translations and readings.
 - Recordings and transcripts stay separate from `.seiun` backups and full library sync. Back up each recording on request.
 - Listening positions are not backed up.
 - The iOS simulator has no usable Japanese speech model, so the hosted tests use a scripted transcriber. To run the real model, set `TEST_RUNNER_HOSHI_SPEECH_FIXTURE` to a Japanese recording and run `PodcastTranscriptPlaybackTests/testAppleTranscriberProducesTimedJapaneseLines` on a device. With the welcome samples in the build, `TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE=1` runs `DeviceAcceptanceTests` and `DeviceAcceptanceUITests` on a device signed in to iCloud: transcription, playback in the background, the lock screen, and a backup that is restored and removed again. iOS asks for the passcode on the device before the first UI test.
+
+### Checking imports in Files
+
+Use a fresh disposable iPad simulator in English. Run `python3 tools/seed_podcast_fixture.py <simulator-UDID>` once to create a silent WAV and test transcripts in **On My iPad → Seiun Tests**. Set `TEST_RUNNER_SEIUN_PODCAST_FILES=1` when running `HoshiReaderUITests/PodcastFilesUITests` on that simulator. The tests use a separate library, attach a VTT, import an audio/SRT pair, reject an invalid file and check both canceling and confirming an English JSON replacement.
 
 ### Backing recordings up
 

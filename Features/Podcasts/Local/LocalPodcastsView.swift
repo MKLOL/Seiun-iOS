@@ -15,7 +15,11 @@ struct LocalPodcastsView: View {
     @State private var transcriptions: LocalPodcastTranscriptions
     @State private var playback: PodcastPlayback
     @State private var choosingFiles = false
-    @State private var importing = 0
+    @State private var importing = false
+    @State private var attachTo: LocalPodcastEpisode?
+    @State private var attachingID: String?
+    @State private var replacement: (file: LocalTranscriptImport, hash: String)?
+    @State private var retranscribe: LocalPodcastEpisode?
     @State private var transcriptionOffer: [String] = []
     @State private var offeredAtImport = Set<String>()
     @State private var playbackOffer: LocalPodcastEpisode?
@@ -50,82 +54,7 @@ struct LocalPodcastsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let playing = playback.episode {
-                    Section("Now playing") {
-                        Text(PodcastRules.display(playing.title) ?? "Recording").font(.headline)
-                        PodcastPlaybackControls(playback: playback)
-                    }
-                }
-                if let error = playback.error {
-                    Section { Text(error).foregroundStyle(.red) }
-                }
-                if let importError {
-                    Section {
-                        HStack {
-                            Text(importError).foregroundStyle(.red)
-                            Spacer()
-                            Button { self.importError = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Dismiss")
-                        }
-                    }
-                }
-                if importing > 0 {
-                    Section { ProgressView(importing == 1 ? "Adding recording…" : "Adding \(importing) recordings…") }
-                }
-                ForEach(library.episodes) { episode in
-                    Section { row(episode) }
-                }
-                let waiting = HoshiAutomation.isDeviceAcceptance ? [] : backups.remoteOnly
-                if !waiting.isEmpty {
-                    Section {
-                        ForEach(waiting) { entry in backedUpRow(entry) }
-                    } header: {
-                        Text(backups.destination == .library ? "In your library" : "In iCloud")
-                    } footer: {
-                        Text("Backed up from another device. Download a recording to listen to it here.")
-                    }
-                }
-                if let listError = backups.listError {
-                    Section { Text(listError).font(.caption).foregroundStyle(.secondary) }
-                }
-                if !library.episodes.isEmpty, !transcriptions.isSupported {
-                    Section { Text("Transcription needs iOS 26 or later. Recordings still play.").font(.caption).foregroundStyle(.secondary) }
-                }
-            }
-            .overlay {
-                if library.episodes.isEmpty, importing == 0, backups.remoteOnly.isEmpty {
-                    ContentUnavailableView {
-                        Label("Add Japanese audio", systemImage: "waveform")
-                    } description: {
-                        Text(transcriptions.isSupported
-                             ? "Choose Japanese audio from Files. You can generate a timed transcript on this device and tap words to look them up."
-                             : "Choose a podcast episode or any Japanese recording from Files to listen here. Transcription needs iOS 26 or later.")
-                    } actions: {
-                        Button("Add audio") { choosingFiles = true }
-                            .accessibilityIdentifier("local-podcast-add-empty")
-                    }
-                }
-            }
-            .navigationTitle(HoshiAutomation.isDeviceAcceptance ? "Seiun device test" : "Japanese Podcasts")
-            .toolbar {
-                if !HoshiAutomation.isDeviceAcceptance {
-                    PodcastSourcePicker()
-                    PodcastStatisticsToolbar()
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { choosingFiles = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Add audio")
-                        .accessibilityIdentifier("local-podcast-add")
-                }
-            }
-            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
-                switch result {
-                case .success(let urls): add(urls)
-                case .failure: importError = LocalPodcastError.unreadable.errorDescription
-                }
-            }
+            importControls
             .onChange(of: backups.scopeKey) { removingBackup = nil }
             .onChange(of: library.episodes.first { $0.id == playback.episode?.id }?.title) { _, title in
                 if let title { playback.retitle(title) }
@@ -135,7 +64,7 @@ struct LocalPodcastsView: View {
                 if scenePhase == .active { await backups.refresh() }
             }
             .alert(transcriptionOffer.count == 1 ? "Transcribe this recording?" : "Transcribe \(transcriptionOffer.count) recordings?",
-                   isPresented: Binding(get: { importing == 0 && playbackOffer == nil && !transcriptionOffer.isEmpty },
+                   isPresented: Binding(get: { !importing && importError == nil && playbackOffer == nil && !transcriptionOffer.isEmpty },
                                         set: { if !$0 { transcriptionOffer = [] } }), presenting: transcriptionOffer) { ids in
                 Button("Transcribe") { transcriptions.startConfirmedRecordings(ids) }
                 Button("Not now", role: .cancel) {}
@@ -150,6 +79,13 @@ struct LocalPodcastsView: View {
                 Button("Not now", role: .cancel) { playback.resumeOriginal(episode.episode) }
             } message: { _ in transcriptionMessage }
             .refreshable { await backups.refresh() }
+            .alert("Generate a new transcript?", isPresented: Binding(get: { retranscribe != nil },
+                   set: { if !$0 { retranscribe = nil } }), presenting: retranscribe) { episode in
+                Button("Transcribe again", role: .destructive) { transcriptions.start(episode.id) }
+                Button("Cancel", role: .cancel) {}
+            } message: { episode in
+                Text("When finished, this replaces the transcript for “\(episode.title)”, including any imported translations and readings.")
+            }
             .fullScreenCover(item: $transcriptEpisode) { episode in
                 NavigationStack { PodcastTranscriptView(episode: episode.episode, store: library, playback: playback) }
             }
@@ -174,6 +110,100 @@ struct LocalPodcastsView: View {
         }
     }
 
+    private var recordingList: some View {
+        List {
+            if let playing = playback.episode {
+                Section("Now playing") {
+                    Text(PodcastRules.display(playing.title) ?? "Recording").font(.headline)
+                    PodcastPlaybackControls(playback: playback)
+                }
+            }
+            if let error = playback.error {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+            if importing {
+                Section { ProgressView("Importing…") }
+            }
+            ForEach(library.episodes) { episode in
+                Section { row(episode) }
+            }
+            let waiting = HoshiAutomation.isDeviceAcceptance ? [] : backups.remoteOnly
+            if !waiting.isEmpty {
+                Section {
+                    ForEach(waiting) { entry in backedUpRow(entry) }
+                } header: {
+                    Text(backups.destination == .library ? "In your library" : "In iCloud")
+                } footer: {
+                    Text("Backed up from another device. Download a recording to listen to it here.")
+                }
+            }
+            if let listError = backups.listError {
+                Section { Text(listError).font(.caption).foregroundStyle(.secondary) }
+            }
+            if !library.episodes.isEmpty {
+                Section {} footer: {
+                    Text("Select audio and an SRT, VTT, or Book Sync JSON transcript together in Files. Match filenames for multiple recordings. For Book Sync, use the original audio.")
+                    if !transcriptions.isSupported {
+                        Text("Generating a transcript requires a supported device with iOS 26 or later.")
+                    }
+                }
+            }
+        }
+        .overlay {
+            if library.episodes.isEmpty, !importing, backups.remoteOnly.isEmpty {
+                ContentUnavailableView {
+                    Label("Add Japanese audio", systemImage: "waveform")
+                } description: {
+                    Text("Choose Japanese audio from Files. You can select an SRT, VTT, or Book Sync JSON transcript with it to read along and look up words.")
+                } actions: {
+                    Button("Add audio") { choosingFiles = true }
+                        .accessibilityIdentifier("local-podcast-add-empty")
+                }
+            }
+        }
+        .navigationTitle(HoshiAutomation.isDeviceAcceptance ? "Seiun device test" : "Japanese Podcasts")
+        .toolbar {
+            if !HoshiAutomation.isDeviceAcceptance {
+                PodcastSourcePicker()
+                PodcastStatisticsToolbar()
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { choosingFiles = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Add audio")
+                    .accessibilityHint("Select audio with an optional transcript")
+                    .accessibilityIdentifier("local-podcast-add")
+                    .disabled(importing)
+            }
+        }
+    }
+
+    private var importControls: some View {
+        recordingList
+            .fileImporter(isPresented: $choosingFiles,
+                          allowedContentTypes: (attachTo == nil ? [UTType.audio] : []) + LocalPodcastImport.transcriptTypes,
+                          allowsMultipleSelection: attachTo == nil) { result in
+                defer { attachTo = nil }
+                switch result {
+                case .success(let urls): add(urls, to: attachTo)
+                case .failure: importError = LocalPodcastError.unreadable.errorDescription
+                }
+            } onCancellation: { attachTo = nil }
+            .alert("Couldn’t import files", isPresented: Binding(get: { importError != nil },
+                   set: { if !$0 { importError = nil } }), presenting: importError) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { Text(verbatim: $0) }
+            .alert("Replace this transcript?", isPresented: Binding(get: { replacement != nil },
+                   set: { if !$0 { replacement = nil } }), presenting: replacement) { item in
+                Button("Replace", role: .destructive) {
+                    do { try install(item.file, replacing: item.hash) }
+                    catch { importError = error.localizedDescription }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { item in
+                Text("This replaces the saved transcript for “\(item.file.episode.title)” on this device. Your audio and listening position stay the same.")
+            }
+    }
+
     private var transcriptionMessage: Text {
         Text("Generate timed Japanese text with Apple’s on-device speech recognition. The first use may download a language model. You can also transcribe later.")
     }
@@ -181,7 +211,7 @@ struct LocalPodcastsView: View {
     private func play(_ episode: LocalPodcastEpisode) {
         // An import already asked once. Resume the current recording without interrupting it.
         let justImported = offeredAtImport.remove(episode.id) != nil
-        if !justImported, playback.episode?.id != episode.id, transcriptions.isSupported,
+        if !importing, !justImported, playback.episode?.id != episode.id, transcriptions.isSupported,
            !transcriptions.isBusy(episode.id), !library.hasTranscript(episode.id) {
             playbackOffer = episode
         } else {
@@ -196,6 +226,8 @@ struct LocalPodcastsView: View {
         if hasTranscript {
             Button { transcriptEpisode = episode } label: { Label("Read along", systemImage: "text.alignleft") }
                 .accessibilityIdentifier("local-podcast-read-along")
+        } else {
+            importTranscriptButton(episode, replace: false)
         }
         if !hasTranscript || transcriptions.states[episode.id] != nil {
             switch transcriptions.states[episode.id] {
@@ -213,11 +245,14 @@ struct LocalPodcastsView: View {
                 Button("Cancel") { transcriptions.cancel(episode.id) }
             case .failed(let message):
                 Text(message).font(.caption).foregroundStyle(.red)
-                Button { transcriptions.start(episode.id) } label: { Label("Try again", systemImage: "arrow.clockwise") }
+                Button {
+                    if hasTranscript { retranscribe = episode } else { transcriptions.start(episode.id) }
+                } label: { Label("Try again", systemImage: "arrow.clockwise") }
             case nil:
                 if transcriptions.isSupported {
                     Button { transcriptions.start(episode.id) } label: { Label("Transcribe", systemImage: "waveform.badge.magnifyingglass") }
                         .accessibilityIdentifier("local-podcast-transcribe")
+                        .disabled(attachingID == episode.id)
                 }
             }
         }
@@ -226,9 +261,10 @@ struct LocalPodcastsView: View {
         backupProgress(episode.id)
         Menu {
             Button { newTitle = episode.title; renaming = episode } label: { Label("Rename", systemImage: "pencil") }
+            if hasTranscript { importTranscriptButton(episode, replace: true) }
             backupActions(episode.id)
             if hasTranscript, transcriptions.isSupported, transcriptions.states[episode.id] == nil {
-                Button { transcriptions.start(episode.id) } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
+                Button { retranscribe = episode } label: { Label("Transcribe again", systemImage: "arrow.clockwise") }
             }
             BugReportMenuButton(area: .podcasts)
             Button(role: .destructive) { deleting = episode } label: { Label("Delete", systemImage: "trash") }
@@ -239,6 +275,18 @@ struct LocalPodcastsView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier("local-podcast-more")
+        .disabled(attachingID == episode.id)
+    }
+
+    private func importTranscriptButton(_ episode: LocalPodcastEpisode, replace: Bool) -> some View {
+        Button {
+            attachTo = episode
+            choosingFiles = true
+        } label: {
+            Label(replace ? "Replace transcript…" : "Import transcript", systemImage: "doc.badge.plus")
+        }
+        .accessibilityIdentifier("local-podcast-import-transcript")
+        .disabled(importing || transcriptions.isBusy(episode.id) || backups.activity[episode.id] != nil)
     }
 
     /// What the backup of a recording on this device is doing, or how it stands.
@@ -309,24 +357,58 @@ struct LocalPodcastsView: View {
         }
     }
 
-    private func add(_ urls: [URL]) {
+    private func add(_ urls: [URL], to target: LocalPodcastEpisode?) {
+        guard !urls.isEmpty, !importing else { return }
         importError = nil
-        for url in urls {
-            importing += 1
-            Task {
-                defer { importing -= 1 }
+        importing = true
+        Task {
+            defer { importing = false; attachingID = nil }
+            if let target {
                 do {
-                    let episode = try await library.importAudio(from: url)
-                    if transcriptions.isSupported, !library.hasTranscript(episode.id) {
+                    attachingID = target.id
+                    let hash = library.transcriptHash(target.id)
+                    let file = try await LocalTranscriptImport.read(urls[0], for: target, audio: library.audioURL(target.id))
+                    if let hash { replacement = (file, hash) }
+                    else { try install(file) }
+                } catch { importError = error.localizedDescription }
+                return
+            }
+
+            let batch = LocalPodcastImport(urls)
+            var errors = [String]()
+            if !batch.unmatched.isEmpty {
+                let names = batch.unmatched.prefix(3).map(\.lastPathComponent).joined(separator: ", ")
+                errors.append("Unmatched files (\(batch.unmatched.count)): \(names). Select one transcript per recording with a matching filename. For a recording already here, choose Import transcript or More → Replace transcript.")
+            }
+            // Copy one recording at a time so a folder of large episodes does not
+            // open every file at once. A bad transcript never discards good audio.
+            for item in batch.recordings {
+                do {
+                    let episode = try await library.importAudio(from: item.audio)
+                    if let url = item.transcript {
+                        attachingID = episode.id
+                        defer { attachingID = nil }
+                        do { try install(try await LocalTranscriptImport.read(url, for: episode, audio: library.audioURL(episode.id))) }
+                        catch { errors.append("Audio added. “\(url.lastPathComponent)”: \(error.localizedDescription)") }
+                    } else if transcriptions.isSupported, batch.unmatched.isEmpty {
                         transcriptionOffer.append(episode.id)
                         offeredAtImport.insert(episode.id)
                     }
                 } catch {
-                    let reason = (error as? LocalPodcastError ?? .storage).errorDescription ?? ""
-                    importError = [importError, "“\(url.lastPathComponent)”: \(reason)"].compactMap { $0 }.joined(separator: "\n")
+                    errors.append("“\(item.audio.lastPathComponent)”: \(error.localizedDescription)")
                 }
             }
+            if !errors.isEmpty { importError = errors.prefix(4).joined(separator: "\n") }
         }
+    }
+
+    private func install(_ file: LocalTranscriptImport, replacing hash: String? = nil) throws {
+        let id = file.episode.id
+        guard !transcriptions.isBusy(id), backups.activity[id] == nil else { throw TranscriptImportError.changed }
+        try library.installTranscript(file, replacing: hash)
+        transcriptions.cancel(id) // Clear a previous speech recognition error.
+        offeredAtImport.remove(id)
+        transcriptionOffer.removeAll { $0 == id }
     }
 
     private func delete(_ episode: LocalPodcastEpisode) {

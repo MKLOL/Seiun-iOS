@@ -260,13 +260,26 @@ nonisolated enum LocalPodcastError: LocalizedError {
     func saveTranscript(_ transcript: PodcastTranscript, id: String) throws {
         guard episodes.contains(where: { $0.id == id }), let url = transcriptURL(id),
               let valid = transcript.validated(episodeID: id) else { throw LocalPodcastError.storage }
-        do {
-            let data = try PodcastRules.encoder().encode(valid)
-            // A replacement must fit the reader's limit before the previous copy is touched.
-            guard data.count <= PodcastTranscript.maximumBytes else { throw LocalPodcastError.storage }
-            try data.write(to: url, options: .atomic)
-        } catch { throw LocalPodcastError.storage }
-        transcriptPlayback?.setStudyTranscript(valid)
+        guard let data = try? PodcastRules.encoder().encode(valid) else { throw LocalPodcastError.storage }
+        try writeTranscript(valid, data: data, to: url)
+    }
+
+    /// An automatic transcription or backup restore may finish during the file picker
+    /// or replacement alert. Only replace the exact transcript the reader confirmed.
+    func installTranscript(_ file: LocalTranscriptImport, replacing expectedHash: String? = nil) throws {
+        let id = file.episode.id
+        guard !writesBlocked, episodes.contains(file.episode), let url = transcriptURL(id),
+              hasTranscript(id) == (expectedHash != nil), transcriptHash(id) == expectedHash else {
+            throw TranscriptImportError.changed
+        }
+        try writeTranscript(file.transcript, data: file.encoded, to: url)
+    }
+
+    private func writeTranscript(_ transcript: PodcastTranscript, data: Data, to url: URL) throws {
+        guard data.count <= PodcastTranscript.maximumBytes else { throw LocalPodcastError.storage }
+        do { try data.write(to: url, options: .atomic) }
+        catch { throw LocalPodcastError.storage }
+        transcriptPlayback?.setStudyTranscript(transcript)
         revision += 1
     }
 

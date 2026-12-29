@@ -1836,6 +1836,121 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertEqual(studied.first?.metrics.lookups, 1)
     }
 
+    func testLocalPodcastImportPairsByNameAndBookSyncExportID() {
+        let files = ["02 River.vtt", "01 Sky.wav", "df9012345678-transcript.json", "02 River.wav",
+                     "ab0012345678-original.mp3", "01 SKY.SRT", "df9012345678-original.mp3",
+                     "ab0012345678-transcript.json"].map { URL(fileURLWithPath: $0) }
+        let batch = LocalPodcastImport(files)
+        XCTAssertEqual(batch.recordings.map(\.audio), [files[1], files[3], files[4], files[6]])
+        XCTAssertEqual(batch.recordings.compactMap(\.transcript), [files[5], files[0], files[7], files[2]])
+        XCTAssertTrue(batch.unmatched.isEmpty)
+        XCTAssertEqual(LocalPodcastImport([files[1], files[0]]).recordings.first?.transcript, files[0])
+    }
+
+    func testLocalPodcastImportNeverGuessesBetweenDuplicates() {
+        let files = ["ep.m4a", "ep.srt", "ep.vtt", "ep.mp3", "other.wav", "missing.json"]
+            .map { URL(fileURLWithPath: $0) }
+        for batch in [LocalPodcastImport(files), LocalPodcastImport(Array(files.prefix(3))),
+                      LocalPodcastImport([files[0], files[1], files[3]])] {
+            XCTAssertTrue(batch.recordings.allSatisfy { $0.transcript == nil })
+            XCTAssertTrue(batch.unmatched.contains(files[1]))
+        }
+        XCTAssertEqual(LocalPodcastImport([files[1]]).unmatched, [files[1]])
+        XCTAssertTrue(LocalPodcastImport([files[0]]).unmatched.isEmpty)
+    }
+
+    @MainActor func testLocalPodcastFilesRoundTripAndReplaceWithoutLosingPosition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("test.wav")
+        let wave = Self.silentWAV(seconds: 10)
+        try wave.write(to: source)
+        let library = LocalPodcastLibrary(root: root.appendingPathComponent("library"))
+        let episode = try await library.importAudio(from: source)
+        let audio = try XCTUnwrap(library.audioURL(episode.id))
+        let srt = root.appendingPathComponent("test.srt")
+        try "1\r\n00:00:00,000 --> 00:00:03,001\r\n朝です。\r\n\r\n2\r\n00:00:03,001 --> 00:00:10,200\r\n昼です。"
+            .write(to: srt, atomically: true, encoding: .utf8)
+        let first = try await LocalTranscriptImport.read(srt, for: episode, audio: audio)
+        try library.installTranscript(first)
+        XCTAssertEqual(first.transcript.lines.map(\.text), ["朝です。", "昼です。"])
+        XCTAssertEqual(first.transcript.line(at: 3), 0)
+        XCTAssertEqual(first.transcript.line(at: 3.001), 1)
+        XCTAssertEqual(first.transcript.lines.last?.end, 10)
+        let firstHash = try XCTUnwrap(library.transcriptHash(episode.id))
+        library.savePosition(3.5, account: LocalPodcastLibrary.deviceAccount, id: episode.id, original: true)
+        let vtt = root.appendingPathComponent("other.VTT")
+        try "WEBVTT\n\n00:00:00.100 --> 00:00:04.050\n駅に着いた。".write(to: vtt, atomically: true, encoding: .utf8)
+        let second = try await LocalTranscriptImport.read(vtt, for: episode, audio: audio)
+        XCTAssertThrowsError(try library.installTranscript(second))
+        XCTAssertEqual(library.transcript(episode.id), first.transcript)
+        try library.installTranscript(second, replacing: firstHash)
+        XCTAssertEqual(library.transcript(episode.id)?.lines.first?.text, "駅に着いた。")
+        XCTAssertEqual(second.transcript.lines.first?.start, 0.1)
+        XCTAssertThrowsError(try library.installTranscript(first, replacing: firstHash))
+        let secondHash = try XCTUnwrap(library.transcriptHash(episode.id))
+        let serverID = String(repeating: "b", count: 64)
+        let server = PodcastTranscript(episode: serverID, duration: 10, lines: [
+            .init(start: 0, end: 4, text: "今日は晴れです。", english: "It's sunny.",
+                  readings: [SubtitleReading(offset: 0, surface: "今日", reading: "きょう")])
+        ])
+        let json = root.appendingPathComponent("transcript.json")
+        try PodcastRules.encoder().encode(server).write(to: json)
+        let final = try await LocalTranscriptImport.read(json, for: episode, audio: audio)
+        try library.installTranscript(final, replacing: secondHash)
+        XCTAssertEqual(final.transcript.episode, episode.id)
+        XCTAssertEqual(final.transcript.lines, server.lines)
+        let backup = try XCTUnwrap(library.transcriptForBackup(episode.id))
+        XCTAssertNil(PodcastTranscript.parse(data: backup, episodeID: serverID))
+        XCTAssertEqual(PodcastTranscript.parse(data: backup, episodeID: episode.id), final.transcript)
+        let reopened = LocalPodcastLibrary(root: library.root)
+        XCTAssertEqual(reopened.transcript(episode.id), final.transcript)
+        XCTAssertEqual(reopened.position(account: LocalPodcastLibrary.deviceAccount, id: episode.id, original: true), 3.5)
+        XCTAssertEqual(try Data(contentsOf: audio), wave)
+        library.delete(episode.id)
+        XCTAssertThrowsError(try library.installTranscript(first))
+    }
+
+    @MainActor func testAttachTranscriptToRecoveredAudioWithoutDuration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent(String(repeating: "a", count: 64))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appendingPathComponent("audio.wav")
+        try Self.silentWAV(seconds: 5).write(to: audio)
+        let library = LocalPodcastLibrary(root: root)
+        let episode = try XCTUnwrap(library.episodes.first)
+        XCTAssertEqual(episode.durationSeconds, 0)
+        let srt = root.appendingPathComponent("timing.srt")
+        try "1\n00:00:00,000 --> 00:00:04,000\n空".write(to: srt, atomically: true, encoding: .utf8)
+        let parsed = try await LocalTranscriptImport.read(srt, for: episode, audio: audio)
+        try library.installTranscript(parsed)
+        XCTAssertEqual(library.transcript(episode.id)?.duration, 5)
+    }
+
+    func testLocalPodcastRejectsInvalidOrOversizedTranscripts() throws {
+        let episode = LocalPodcastEpisode(id: String(repeating: "f", count: 64), title: "Demo",
+                                         addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        func decode(_ data: Data, _ name: String = "test.json") throws -> LocalTranscriptImport {
+            try LocalTranscriptImport(data: data, filename: name, episode: episode)
+        }
+        XCTAssertThrowsError(try decode(Data("not timed".utf8), "bad.srt"))
+        XCTAssertThrowsError(try decode(Data("WEBVTT\n".utf8), "bad.vtt"))
+        XCTAssertThrowsError(try decode(Data("{}".utf8)))
+        XCTAssertThrowsError(try decode(Data(count: PodcastTranscript.maximumBytes + 1)))
+        let line = PodcastTranscriptLine(start: 1, end: 3, text: "一")
+        for candidate in [PodcastTranscript(version: 2, lines: [line]),
+                          PodcastTranscript(lines: Array(repeating: line, count: 10_001)),
+                          PodcastTranscript(lines: [.init(start: 0, end: 1, text: String(repeating: "あ", count: 2_001))]),
+                          PodcastTranscript(lines: [.init(start: 1, end: 99, text: "異なる録音")]),
+                          PodcastTranscript(lines: [line, .init(start: 0, end: 1, text: "前")]),
+                          PodcastTranscript(lines: [line, .init(start: 4, end: 2, text: "逆")])] {
+            let data = try PodcastRules.encoder().encode(candidate)
+            XCTAssertThrowsError(try decode(data))
+        }
+    }
+
     private static func silentWAV(seconds: Int, sampleRate: Int = 8_000) -> Data {
         let samples = seconds * sampleRate
         var data = Data("RIFF".utf8)

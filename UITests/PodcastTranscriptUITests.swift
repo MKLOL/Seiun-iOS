@@ -132,3 +132,99 @@ final class PodcastTranscriptUITests: XCTestCase {
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
 }
+
+#if targetEnvironment(simulator)
+/// Run only on a disposable simulator with "Seiun Tests" under On My iPad.
+final class PodcastFilesUITests: XCTestCase {
+    @MainActor private func launchLibrary() throws -> XCUIApplication {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SEIUN_PODCAST_FILES"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_DEVICE_ACCEPTANCE"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Welcome to Seiun"].firstMatch.waitForExistence(timeout: 20))
+        return app
+    }
+
+    @MainActor private func file(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        func cell(_ label: String) -> XCUIElement {
+            app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        }
+        let result = cell(name)
+        if !result.waitForExistence(timeout: 1) {
+            if !cell("Seiun Tests").exists {
+                if !cell("On My iPad").exists, app.buttons["Browse"].exists { app.buttons["Browse"].tap() }
+                XCTAssertTrue(cell("On My iPad").waitForExistence(timeout: 4))
+                cell("On My iPad").tap()
+            }
+            XCTAssertTrue(cell("Seiun Tests").waitForExistence(timeout: 5))
+            cell("Seiun Tests").tap()
+        }
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        return result
+    }
+
+    @MainActor func testAttachToExistingRecording() throws {
+        let app = try launchLibrary()
+        app.buttons["local-podcast-import-transcript"].firstMatch.tap()
+        file("02 River, vtt", in: app).tap()
+        let read = app.buttons["local-podcast-read-along"].firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        read.tap()
+        XCTAssertTrue(app.webViews["podcast-transcript-lines"].buttons["Play from 0m 0s"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testImportFromFilesAndReplace() throws {
+        let app = try launchLibrary()
+        app.buttons["local-podcast-add"].tap()
+        file("01 Sky, wav", in: app).tap()
+        app.cells["01 Sky, srt"].tap()
+        let open = app.buttons["Open"]
+        XCTAssertTrue(app.cells["01 Sky, wav"].isSelected && app.cells["01 Sky, srt"].isSelected)
+        XCTAssertTrue(open.isEnabled)
+        XCTAssertTrue(app.buttons["Deselect All"].waitForExistence(timeout: 3))
+        open.tap()
+        if !open.waitForNonExistence(timeout: 3) {
+            app.typeKey(XCUIKeyboardKey.enter.rawValue, modifierFlags: [])
+        }
+        XCTAssertTrue(open.waitForNonExistence(timeout: 6), app.debugDescription)
+        let read = app.buttons["local-podcast-read-along"].firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        read.tap()
+        let text = app.webViews["podcast-transcript-lines"]
+        XCTAssertTrue(text.buttons["Play from 0m 7s"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["podcast-toggle-english"].exists)
+        app.buttons["Close"].tap()
+
+        func replace(_ name: String) {
+            app.buttons.matching(identifier: "local-podcast-more").firstMatch.tap()
+            app.buttons["local-podcast-import-transcript"].firstMatch.tap()
+            file(name, in: app).tap()
+        }
+        replace("05 Invalid")
+        XCTAssertTrue(app.alerts["Couldn’t import files"].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["OK"].tap()
+        replace("04 Replace")
+        let alert = app.alerts["Replace this transcript?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), app.debugDescription)
+        alert.buttons["Cancel"].tap()
+        read.tap()
+        XCTAssertTrue(text.buttons["Play from 0m 7s"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["podcast-toggle-english"].exists)
+        app.buttons["Close"].tap()
+        replace("04 Replace")
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Replace"].tap()
+        read.tap()
+        let english = app.buttons["podcast-toggle-english"]
+        XCTAssertTrue(english.waitForExistence(timeout: 5))
+        if english.label == "Show English" { english.tap() }
+        XCTAssertTrue(app.staticTexts["It is sunny today."].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
+    }
+}
+#endif
