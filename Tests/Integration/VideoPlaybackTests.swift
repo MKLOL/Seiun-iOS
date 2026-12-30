@@ -3040,7 +3040,7 @@ private nonisolated final class StuckPlayer: VLCMediaPlayer, @unchecked Sendable
 }
 
 /// A library account held in memory. Like the sync server, it reports each body's SHA-256.
-private actor MemoryVideoKV: HttpSyncKvTransport {
+actor MemoryVideoKV: HttpSyncKvTransport {
     private(set) var bodies: [String: Data] = [:]
     private var etags: [String: String] = [:]
     private var offline = false

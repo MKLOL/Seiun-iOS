@@ -105,6 +105,7 @@ struct VideoTranslationHistory: View {
     @State private var archive: VideoTranslationArchive?
     @State private var matches: [VideoTranslationArchive.Row] = []
     @State private var searchRevision = 0
+    @State private var lesson: VideoGrammarNotes.Match?
 
     init(library: VideoLibraryStore, movie: LocalMovie? = nil, onSeek: ((VideoTranslationArchive.Row) -> Void)? = nil) {
         self.library = library
@@ -161,6 +162,8 @@ struct VideoTranslationHistory: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
+        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
         .task(id: library.translationRevision) {
             archive = nil
             guard let loaded = try? await VideoTranslationArchive.load(library: library, movieID: movie?.id),
@@ -184,6 +187,8 @@ struct VideoTranslationHistory: View {
             Text(verbatim: row.model).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: row.japanese).font(.headline).textSelection(.enabled)
             VideoStudyNotes(markdown: row.translation)
+            VideoGrammarLinks(cache: library.grammar, movieID: row.movieID, fingerprint: row.subtitleHash,
+                              source: row.japanese, translation: row.translation, refresh: false, selected: $lesson)
             if let onSeek, movie?.id == row.movieID {
                 Button("Jump to subtitle", systemImage: "play.circle") {
                     onSeek(row)

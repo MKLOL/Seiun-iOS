@@ -114,6 +114,7 @@ struct VideoTranslationPanel: View {
     let play: (SubtitleCue) -> Void
     @Environment(UserConfig.self) private var config
     @State private var selection: Int?
+    @State private var lesson: VideoGrammarNotes.Match?
     @State private var newTranslations: [String: String] = [:]
     private var index: Int { selection ?? page.openingIndex }
     private var current: VideoTranslationPage.Line { page.currentLine(at: index) }
@@ -163,7 +164,7 @@ struct VideoTranslationPanel: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("video-translation-card")
                 .background {
-                    VideoPlayerKeyCommands(enabled: !BugReportPresenter.shared.presented, seek: step,
+                    VideoPlayerKeyCommands(enabled: lesson == nil && !BugReportPresenter.shared.presented, seek: step,
                         previousSubtitle: {}, translationClose: close, translationPlay: { play(current.cue) })
                         .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -187,6 +188,8 @@ struct VideoTranslationPanel: View {
             .accessibilityAction(.escape, close)
         }
         .preferredColorScheme(.dark)
+        .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
+        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
     }
 
     private var header: some View {
@@ -299,6 +302,10 @@ struct VideoTranslationPanel: View {
                         if let markdown = line.markdown ?? newTranslations[line.id] {
                             VideoStudyNotes(markdown: markdown)
                                 .modifier(CardFont(style: .body))
+                            VideoGrammarLinks(cache: library.grammar, movieID: page.movieID, fingerprint: page.fingerprint,
+                                              source: Furigana.stripInlineReadings(line.cue.text), translation: markdown,
+                                              refresh: movie.localVideoFile != nil && movie.subtitleName?.hasSuffix(".ja.srt") == true,
+                                              selected: $lesson)
                         } else {
                             Text("No translation saved for this subtitle.").foregroundStyle(.secondary)
                             if let track = playback.track, track.fingerprint == page.fingerprint {

@@ -255,6 +255,13 @@ import ViewerCore
                     let download = try await store.download(entry, to: folder, progress: report)
                     try await library.install(download, isCurrent: current)
                     missing.remove(entry.id)
+                    // Optional notes never hold the queue open or turn a good video into a failed transfer.
+                    let fingerprint = download.track.fingerprint
+                    Task(priority: .utility) {
+                        guard connection() == config else { return }
+                        _ = await library.grammar.refresh(config, movieID: entry.id, fingerprint: fingerprint,
+                                                          entry: entry, client: clientFor(config) { _ in })
+                    }
                 case .upload(let movie, let episode):
                     let files = try await library.transferSource(for: movie)
                     guard current() else { throw CancellationError() }
