@@ -302,10 +302,10 @@ struct VideoTranslationPanel: View {
                         if let markdown = line.markdown ?? newTranslations[line.id] {
                             VideoStudyNotes(markdown: markdown)
                                 .modifier(CardFont(style: .body))
-                            VideoGrammarLinks(cache: library.grammar, movieID: page.movieID, fingerprint: page.fingerprint,
+                            VideoGrammarLinks(cache: library.grammar,
+                                              subject: library.grammarSubject(movieID: page.movieID, fingerprint: page.fingerprint),
                                               source: Furigana.stripInlineReadings(line.cue.text), translation: markdown,
-                                              refresh: movie.localVideoFile != nil && movie.subtitleName?.hasSuffix(".ja.srt") == true,
-                                              selected: $lesson)
+                                              refresh: true, selected: $lesson)
                         } else {
                             Text("No translation saved for this subtitle.").foregroundStyle(.secondary)
                             if let track = playback.track, track.fingerprint == page.fingerprint {

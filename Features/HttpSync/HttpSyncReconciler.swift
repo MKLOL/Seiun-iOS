@@ -1252,6 +1252,13 @@ struct HttpSyncReconciler {
         try copy.check()
         try fetched.body.write(to: target, options: .atomic)
         PretranslationStore.invalidate(root: root)
+        if let account {
+            Task(priority: .utility) { @MainActor in
+                let config = HttpSyncSettingsStore.shared.currentConfig()
+                guard config.account == account else { return }
+                await VideoGrammarCache.shared.prefetchManga(expectedSyncId, config: config)
+            }
+        }
         return true
     }
 

@@ -19,6 +19,7 @@ nonisolated struct LocalMovie: Codable, Identifiable, Sendable {
     var localVideoFile: String?
     var subtitleFile: String?
     var subtitleName: String?
+    var grammarRevision: VideoGrammarCache.Revision?
     var addedAt: Date
     var show: String?
     var season: Int?
@@ -201,7 +202,7 @@ final class VideoLibraryStore {
         defer { Diagnostics.record("library.load_finished", ["movies": .count(movies.count), "translations": .count(translations.count), "writes_blocked": .flag(writesBlocked)]) }
         root = directory ?? (try? VideoFiles.directory()) ?? FileManager.default.temporaryDirectory.appendingPathComponent("HoshiVideo")
         artwork = VideoShowArtwork(root: root)
-        grammar = VideoGrammarCache(root: root)
+        grammar = directory == nil ? .shared : VideoGrammarCache(root: root)
         writer = defaults.string(forKey: VideoDefaults.writerKey) ?? UUID().uuidString
         // A restored backup can contain another device's writer. Keep each device's key distinct.
         progressWriter = String(ContentHash.text(writer + (UIDevice.current.identifierForVendor?.uuidString ?? "")).prefix(32))
@@ -1002,6 +1003,7 @@ final class VideoLibraryStore {
                 try commitImport {
                     movies[index].subtitleFile = name
                     movies[index].subtitleName = url.lastPathComponent
+                    movies[index].grammarRevision = nil
                     states[id]?.subtitleHash = stamp(track.fingerprint)
                     dirtyStates.insert(id)
                 }
@@ -1199,9 +1201,15 @@ extension VideoLibraryStore {
         Set(movies.filter { missingCopy($0, root: root) }.map(\.id))
     }
 
+    func grammarSubject(movieID: String, fingerprint: String) -> VideoGrammarCache.Subject {
+        let revision = movies.first { $0.id == movieID }?.grammarRevision
+        return .video(movieID: movieID, fingerprint: fingerprint, revision: revision)
+    }
+
     /// All network work and file validation finish in private staging. Only publish the
     /// movie once both subtitle files are ready. Never replace a local or linked copy.
-    func install(_ download: DownloadedVideo, duration: Double? = nil, isCurrent: () -> Bool) async throws {
+    func install(_ download: DownloadedVideo, duration: Double? = nil, account: String? = nil,
+                 isCurrent: () -> Bool) async throws {
         let entry = download.entry
         let fm = FileManager.default
         let videoName = entry.id + "." + entry.container
@@ -1254,6 +1262,7 @@ extension VideoLibraryStore {
         if !keepTrack {
             movie.subtitleFile = subName
             movie.subtitleName = entry.title + ".ja.srt"
+            movie.grammarRevision = account.map { .init(account: $0, entry: entry) }
             var state = previous ?? MovieState(id: entry.id, title: movie.title)
             if let duration, previous == nil { state.duration = stampAutomatic(duration) }
             state.subtitleHash = stamp(download.track.fingerprint)

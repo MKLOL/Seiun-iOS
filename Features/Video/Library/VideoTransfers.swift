@@ -253,14 +253,18 @@ import ViewerCore
                     }
                     let store = BookSyncVideoStore(transport: client)
                     let download = try await store.download(entry, to: folder, progress: report)
-                    try await library.install(download, isCurrent: current)
+                    try await library.install(download, account: config.account, isCurrent: current)
                     missing.remove(entry.id)
                     // Optional notes never hold the queue open or turn a good video into a failed transfer.
-                    let fingerprint = download.track.fingerprint
-                    Task(priority: .utility) {
-                        guard connection() == config else { return }
-                        _ = await library.grammar.refresh(config, movieID: entry.id, fingerprint: fingerprint,
-                                                          entry: entry, client: clientFor(config) { _ in })
+                    if let movie = library.movies.first(where: { $0.id == entry.id }),
+                       let revision = movie.grammarRevision, let fingerprint = library.states[entry.id]?.subtitleHash.value {
+                        // A media-only repair may have kept an older local track and translation.
+                        let subject = VideoGrammarCache.Subject.video(movieID: movie.id,
+                            fingerprint: fingerprint, revision: revision)
+                        Task(priority: .utility) {
+                            guard connection() == config else { return }
+                            _ = await library.grammar.refresh(config, for: subject, client: clientFor(config) { _ in })
+                        }
                     }
                 case .upload(let movie, let episode):
                     let files = try await library.transferSource(for: movie)

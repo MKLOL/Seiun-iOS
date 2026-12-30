@@ -187,7 +187,8 @@ struct VideoTranslationHistory: View {
             Text(verbatim: row.model).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: row.japanese).font(.headline).textSelection(.enabled)
             VideoStudyNotes(markdown: row.translation)
-            VideoGrammarLinks(cache: library.grammar, movieID: row.movieID, fingerprint: row.subtitleHash,
+            VideoGrammarLinks(cache: library.grammar,
+                              subject: library.grammarSubject(movieID: row.movieID, fingerprint: row.subtitleHash),
                               source: row.japanese, translation: row.translation, refresh: false, selected: $lesson)
             if let onSeek, movie?.id == row.movieID {
                 Button("Jump to subtitle", systemImage: "play.circle") {

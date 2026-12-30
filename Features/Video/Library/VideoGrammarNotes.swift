@@ -3,8 +3,8 @@
 import Foundation
 import ViewerCore
 
-/// Episode annotations are private sidecars. Only they change when a subtitle translation changes.
-/// The larger, content-addressed lesson library can be shared across a whole series.
+/// Episode and manga annotations are private sidecars, matched to the saved Markdown.
+/// The larger, content-addressed lesson library can be shared by every episode and volume.
 nonisolated struct VideoGrammarNotes: Sendable {
     struct Match: Identifiable, Sendable {
         let id: Int
@@ -51,14 +51,17 @@ nonisolated struct VideoGrammarNotes: Sendable {
         static let limit = 2 * 1024 * 1024
         static func key(_ digest: String) -> String { "study/grammar/video/v1/\(digest)/notes.json" }
 
+        static func mangaKey(_ syncID: String) -> String { "study/grammar/manga/v1/\(syncID)/notes.json" }
+
         fileprivate struct Reference: Decodable, Sendable {
             let id: Int
             let note: String
         }
         private struct Payload: Decodable {
             let version: Int
-            let japanese: String
-            let translated: String
+            let japanese: String?
+            let translated: String?
+            let syncId: String?
             let library: String
             let lines: [String: [Reference]]
         }
@@ -66,11 +69,20 @@ nonisolated struct VideoGrammarNotes: Sendable {
         fileprivate let lines: [String: [Reference]]
 
         init(_ data: Data, japanese: String, translated: String) throws {
+            guard PodcastRules.validID(japanese), PodcastRules.validID(translated) else { throw Failure.invalid }
+            try self.init(data, japanese: japanese, translated: translated, syncID: nil)
+        }
+
+        init(_ data: Data, syncID: String) throws {
+            guard StatisticsHistory.validID(syncID) else { throw Failure.invalid }
+            try self.init(data, japanese: nil, translated: nil, syncID: syncID)
+        }
+
+        private init(_ data: Data, japanese: String?, translated: String?, syncID: String?) throws {
             guard data.count <= Self.limit else { throw Failure.invalid }
             let payload = try JSONDecoder().decode(Payload.self, from: data)
             guard payload.version == 1, PodcastRules.validID(payload.library),
-                  PodcastRules.validID(japanese), PodcastRules.validID(translated),
-                  payload.japanese == japanese, payload.translated == translated,
+                  payload.japanese == japanese, payload.translated == translated, payload.syncId == syncID,
                   payload.lines.count <= 5_000 else { throw Failure.invalid }
             for (key, refs) in payload.lines {
                 guard PodcastRules.validID(key), refs.count <= 3, Set(refs.map(\.id)).count == refs.count,

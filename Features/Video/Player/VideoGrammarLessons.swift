@@ -7,8 +7,7 @@ import Textual
 /// or the Markdown a learner exports. Each lesson has an application specific to this cue.
 struct VideoGrammarLinks: View {
     let cache: VideoGrammarCache
-    let movieID: String
-    let fingerprint: String
+    let subject: VideoGrammarCache.Subject
     let source: String
     let translation: String
     let refresh: Bool
@@ -16,8 +15,7 @@ struct VideoGrammarLinks: View {
     var session: () -> HttpSyncConfig = { HttpSyncSettingsStore.shared.currentConfig() }
 
     private struct Request: Equatable {
-        let movieID: String
-        let fingerprint: String
+        let subject: VideoGrammarCache.Subject
         let generation: UInt64
         let source: String
         let translation: String
@@ -26,20 +24,20 @@ struct VideoGrammarLinks: View {
 
     var body: some View {
         let config = session()
-        let request = Request(movieID: movieID, fingerprint: fingerprint, generation: config.generation,
+        let request = Request(subject: subject, generation: config.generation,
                               source: source, translation: translation)
         if config.isConfigured {
             VStack(spacing: 0) {
                 if let result, result.request == request { links(result.matches) }
             }
             .task(id: request) {
-                if let notes = await cache.cached(config, movieID: movieID, fingerprint: fingerprint) {
+                if let notes = await cache.cached(config, for: subject) {
                     await show(notes, for: request)
                 }
                 // History may include hundreds of videos. Scrolling it only reads cached notes.
                 guard refresh, !Task.isCancelled else { return }
                 let client = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
-                if let notes = await cache.refresh(config, movieID: movieID, fingerprint: fingerprint, client: client) {
+                if let notes = await cache.refresh(config, for: subject, client: client) {
                     await show(notes, for: request)
                 }
             }
@@ -114,6 +112,7 @@ struct VideoGrammarLesson: View {
                     .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                     // The translation parser strips all links and image URLs before layout.
                     StructuredText(match.markdown, parser: TranslationMarkdownParser())
+                        .textual.tableStyle(.overflow(relativeWidth: 3))
                         .textual.structuredTextStyle(HoshiMarkdownStyle(
                             useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize
                         ))

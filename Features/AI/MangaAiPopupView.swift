@@ -32,6 +32,7 @@ struct MangaAiPopupView: View {
 
     @State private var settings = AiChatSettingsStore.shared
     @State private var showHistory = false
+    @State private var lesson: VideoGrammarNotes.Match?
     @State private var historyEntries: [AiChatEntry]?
     /// Screenshot opened in the fullscreen pinch-zoom viewer, if any.
     @State private var zoomedScreenshot: UIImage?
@@ -77,6 +78,8 @@ struct MangaAiPopupView: View {
             // Opened from the reader's "Chat history" menu item → start in the history list.
             if controller.state == .browsingHistory { showHistory = true }
         }
+        .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
+        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
         .task(id: historyRequest) {
             guard let request = historyRequest else { historyEntries = nil; return }
             guard let folder = request.folder else { historyEntries = []; return }
@@ -192,6 +195,13 @@ struct MangaAiPopupView: View {
                 .modifier(CardFont(style: .subheadline))
         case .result(let entry):
             entryView(entry)
+            if controller.isShowingPretranslation, book.resolvedContentType == .mokuro,
+               let id = syncId(for: book) {
+                // Match the untouched cached Markdown, before thinking-text filtering or layout.
+                VideoGrammarLinks(cache: .shared, subject: .manga(syncID: id),
+                                  source: entry.bubbleText, translation: entry.response,
+                                  refresh: true, selected: $lesson)
+            }
             // A pre-translated reply is instant and free, so it is what a tap shows. Offer the
             // live model for the times it isn't enough.
             if controller.isShowingPretranslation && settings.canTranslate {
