@@ -100,7 +100,7 @@ The [privacy manifest](../PrivacyInfo.xcprivacy) and [public policy source](../P
 
 ## Suggested review notes
 
-Seiun helps people study Japanese with their own files. No account is required. The sample manga, glossary, recording and subtitled video work offline. The supplied login is for optional Book Sync only.
+Seiun helps people study Japanese with their own files. No account is required. The sample manga, glossary, recording and subtitled video work offline. The supplied login is for optional Book Sync only. On compact screens, look under More for toolbar items such as Add and Book Sync.
 
 1. Choose Continue without downloading, then Read sample manga. Tap the first bubble with 単語, then either character of 単語 for the definition. Swipe right to page 2. Tap the bottom bubble and EN for the English translation and grammar note. To reopen the sample, choose Books > + > Seiun Welcome · 3 pages.
 
@@ -108,7 +108,7 @@ Seiun helps people study Japanese with their own files. No account is required. 
 
 3. In Podcasts, play Welcome to Seiun. If prompted, choose Not now to listen immediately or Transcribe to create a transcript. Lock the screen to test background audio. Use + to import audio together with a matching SRT, VTT or Book Sync JSON transcript. Choose Read along and tap a line or word.
 
-4. In Video, open Welcome to Seiun. While a subtitle is visible, tap the translation button to see the included explanation. Tap a Japanese subtitle word to pause and look it up. Japanese audio transcription and subtitle generation require a supported device running iOS 26 or later and may need an initial model download.
+4. In Video, open Welcome to Seiun. While a subtitle is visible, tap the translation button to see the included explanation. Tap a Japanese subtitle word to pause and look it up. Japanese audio transcription and subtitle generation require a supported device running iOS 26 or later and may need an initial model download. On an Apple silicon Mac, press X during a subtitled video with saved translations to open Live Translation in a separate window.
 
 5. The chart button in Books opens Statistics, including optional iCloud sync. A recording’s Back up action uses iCloud when Book Sync is disconnected and the connected library otherwise.
 
@@ -120,4 +120,4 @@ Seiun helps people study Japanese with their own files. No account is required. 
 
 9. Optional live manga translation is in Settings > About > Private access > Translation provider. Select a model, enter a provider key and enable sharing with that provider. In a manga, tap a bubble and the sparkles button. The included EN example and video translation work without a key.
 
-10. For optional flashcards go to Settings > Anki. Fetch decks and models from AnkiMobile or set up AnkiConnect with desktop Anki. Select Deck and Model, check the fields and tap + on a word card.
+10. For optional flashcards go to Settings > Anki. Fetch decks and models from AnkiMobile or set up AnkiConnect with desktop Anki. When running on an Apple silicon Mac, choose Connect to Anki on this Mac. Select Deck and Model, check the fields and tap + on a word card.
