@@ -1139,6 +1139,67 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testCompactVerticalRubyPreservesColumnAndTapGeometry() async throws {
+        let viewport = CGSize(width: 500, height: 500)
+        let browser = try MangaTestBrowser(viewport: viewport)
+        defer { browser.close() }
+        let lines = ["学校だ", "働いて", "志を", "旅行と", "新聞を"]
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 500, imageHeight: 500,
+            textBoxes: [MokuroTextBox(left: 150, top: 100, width: 150, height: 90,
+                fontSize: 24, vertical: true, lines: lines)])
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
+        let settings = config(enlarge: false, viewport: viewport, selectionScript: try String(contentsOf: url, encoding: .utf8))
+        try await load(await MangaPageRenderCache().htmlFor(page: page, config: settings), in: browser)
+        let result = try await browser.web.evaluateJavaScript("""
+        (() => {
+          const box = document.querySelector('.ocr-box'), manga = window.hoshiManga;
+          const p = box.querySelector('p');
+          const em = parseFloat(getComputedStyle(box).fontSize);
+          // Exercise known short and long readings independently of the system dictionary version.
+          const words = [['学校','がっこう'], ['働','はたら'], ['志','こころざし'], ['旅行','りょこう'], ['新聞','しんぶん']];
+          box.dataset.readings = JSON.stringify(words.map(([text, reading]) => ({
+            start: box.dataset.ocrText.indexOf(text), length: text.length, reading
+          })));
+          manga.applyFurigana();
+          const runs = [...box.querySelectorAll('ruby')];
+          manga.prepareReveal(box);
+          box.classList.add('revealed');
+          manga.fitFurigana(box);
+          const plate = box.getBoundingClientRect();
+          const cells = runs.map(run => run.querySelector('span').getBoundingClientRect());
+          const readings = runs.map(run => run.querySelector('rt').getBoundingClientRect());
+          const pitches = cells.slice(1).map((cell,i) => (cells[i].left - cell.left) / em);
+          const work = readings[1]; // Three kana on 働.
+          const readingSize = i => parseFloat(getComputedStyle(runs[i].querySelector('rt')).fontSize) / em;
+          manga.handleTap(work.left + work.width / 2, work.top + work.height / 2, 16);
+          window.hoshiSelection.highlightSelection(1);
+          const marks = [...(CSS.highlights.get('hoshi-selection') ?? [])];
+          const mark = p.querySelector('.manga-word-highlight span')?.getBoundingClientRect();
+          return {
+            source: manga.bubbleText(box), width: plate.width / em, pitches,
+            readingSize: readingSize(0), longReadingSize: readingSize(2),
+            fits: readings.every((r,i) => r.right <= plate.right + 0.5 &&
+              r.left >= cells[i].right - 0.12 * em && r.bottom <= plate.bottom + 0.5),
+            compact: work.top >= cells[1].top - 0.5 && work.bottom <= cells[1].bottom + 0.5,
+            selected: marks.map(range => range.toString()).join(''),
+            aligned: !!mark && ['top','left','bottom','right'].every(edge => Math.abs(mark[edge] - cells[1][edge]) < 1)
+          };
+        })()
+        """)
+        let values = try XCTUnwrap(result as? [String: Any])
+        XCTAssertEqual(values["source"] as? String, lines.joined(separator: "\n"))
+        XCTAssertLessThan(try XCTUnwrap(values["width"] as? Double), 7.4)
+        let pitches = try XCTUnwrap(values["pitches"] as? [Double])
+        XCTAssertEqual(pitches.count, lines.count - 1)
+        for pitch in pitches { XCTAssertEqual(pitch, 1.37, accuracy: 0.04) }
+        XCTAssertEqual(try XCTUnwrap(values["readingSize"] as? Double), 0.4, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(values["longReadingSize"] as? Double), 0.34, accuracy: 0.01)
+        XCTAssertEqual(values["fits"] as? Bool, true)
+        XCTAssertEqual(values["compact"] as? Bool, true)
+        XCTAssertEqual(values["selected"] as? String, "働")
+        XCTAssertEqual(values["aligned"] as? Bool, true)
+    }
+
     @MainActor func testLongRubyBubbleScrollsWithoutShrinkingAndReopensAtBeginning() async throws {
         let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
             textBoxes: [MokuroTextBox(left: 280, top: 600, width: 30, height: 30,

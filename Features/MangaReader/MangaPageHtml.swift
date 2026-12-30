@@ -401,6 +401,20 @@ nonisolated enum MangaPageHtml {
           font-size: 0.5em; line-height: 1; -webkit-user-select: none; user-select: none;
         }
         .ocr-box.revealed.has-furigana p, .ocr-box.revealed.has-furigana rt { background: #fff; }
+        /* Keep the lesson aligned to its printed glyphs. On imported vertical pages WebKit
+           reserves the full ascenders of both fonts even at a tighter line-height. Trim
+           the ruby's side bearings and leave room at the scrollable paragraph's edge. */
+        .ocr-layer:not(.welcome-page) .ocr-box.vertical.has-furigana {
+          line-height: 1.37;
+          padding: 0.08em;
+          text-shadow: none;
+        }
+        .ocr-layer:not(.welcome-page) .ocr-box.vertical.has-furigana p { padding-right: 0.14em; }
+        .ocr-layer:not(.welcome-page) .ocr-box.vertical.has-furigana rt {
+          font-size: clamp(0.34em, var(--ruby-fit, 1em), 0.4em);
+          margin: 0 -0.225em;
+          background: transparent;
+        }
         .ocr-box.furigana-scroll p { width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; }
         .ocr-actions {
           display: none;
@@ -824,6 +838,12 @@ nonisolated enum MangaPageHtml {
                 if (!segment[1]) { appendText(segment[0]); return; }
                 var ruby = document.createElement('ruby'), base = document.createElement('span'), rt = document.createElement('rt');
                 base.textContent = segment[0]; rt.textContent = segment[1];
+                // Fit readings like 働／はたら to the vertical cells, clamped in CSS to keep
+                // longer ones like 志／こころざし legible. Lookup offsets remain UTF-16.
+                if (vertical) {
+                  const fit = Array.from(segment[0]).length / Array.from(segment[1]).length;
+                  rt.style.setProperty('--ruby-fit', fit + 'em');
+                }
                 ruby.append(base, rt); content.append(ruby);
               });
               offset = start + length;
