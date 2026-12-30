@@ -24,6 +24,14 @@ Verify the [support](https://dragos.games/seiun), [privacy](https://dragos.games
 5. **Confirm distribution rights and disclosures.** Keep written permission for the supplied artwork, recording, video, manga and original fork. The maintainer previously reported the Hoshi author’s permission. Verify the [source and notices](../README.md), matching source and build instructions for the shipped revision, and GPL and VLCKit LGPL distribution obligations. Check provider data handling and retention before making privacy assurances. Verify the current encryption answer against the embedded libraries and selected markets, especially France. [Apple’s encryption guidance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/) · [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/)
 6. **Finish the [listing](https://appstoreconnect.apple.com/apps/6849882125).** Check the fields below and confirm privacy, age rating, rights, pricing, territories, applicable trader details, Mac availability and review contact. Confirm both URLs on a signed-out phone. Attach screenshots and the build that passed testing, provide demo access, then [submit for review](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/).
 
+## Immediately after App Store approval
+
+- [ ] **Start the next version’s external TestFlight beta as soon as Apple approves Seiun 1.2.0.**
+  Set the next marketing version in [Version.xcconfig](../Version.xcconfig) and [upload the first tested build](TESTFLIGHT.md).
+  Once Apple processes it, add it to the external tester group and submit it for TestFlight App Review.
+  [Apple reviews the first external build of a version](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/).
+  Later builds of that version may clear faster, so start this review before an urgent fix is needed.
+
 ## Statistics screenshots
 
 Use a fresh simulator in dark mode with English (US) selected. Set
