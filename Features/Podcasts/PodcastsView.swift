@@ -71,6 +71,9 @@ struct PodcastsView: View {
                 }
 
             }
+            .scrollContentBackground(.hidden)
+            .seiunBackground(grouped: true)
+            .tint(Color.seiunAccent)
             .navigationTitle("Podcasts")
             .fullScreenCover(item: $transcriptEpisode) { episode in
                 NavigationStack { PodcastTranscriptView(episode: episode) }
@@ -100,7 +103,7 @@ struct PodcastsView: View {
     private func showButton(_ title: String, id: String?) -> some View {
         Button(title) { showID = id }
             .buttonStyle(.bordered)
-            .tint(showID == id ? .accentColor : .secondary)
+            .tint(showID == id ? .seiunAccent : .secondary)
     }
     @ViewBuilder private func episodeRow(_ episode: PodcastEpisode) -> some View {
         Text(PodcastRules.display(episode.title) ?? "Podcast lesson").font(.headline)

@@ -174,6 +174,8 @@ struct LocalPodcastsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .seiunBackground(grouped: true)
         .overlay {
             if library.episodes.isEmpty, !importing, backups.remoteOnly.isEmpty {
                 ContentUnavailableView {
@@ -187,6 +189,7 @@ struct LocalPodcastsView: View {
             }
         }
         .navigationTitle(HoshiAutomation.isDeviceAcceptance ? "Seiun device test" : "Japanese Podcasts")
+        .tint(Color.seiunAccent)
         .toolbar {
             if !HoshiAutomation.isDeviceAcceptance {
                 PodcastSourcePicker()
@@ -194,6 +197,7 @@ struct LocalPodcastsView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { choosingFiles = true } label: { Image(systemName: "plus") }
+                    .seiunAddButton()
                     .accessibilityLabel("Add audio")
                     .accessibilityHint("Select audio with an optional transcript")
                     .accessibilityIdentifier("local-podcast-add")

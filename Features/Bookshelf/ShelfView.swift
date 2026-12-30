@@ -8,8 +8,43 @@
 
 import SwiftUI
 
+/// Installed and cloud shelves share the same grid. The collapsed preview
+/// shows exactly one row, even in a narrow window.
+enum ShelfLayout {
+    static let expanded = [GridItem(.adaptive(minimum: 152), spacing: 20, alignment: .top)]
+    private nonisolated static let previewWidth: CGFloat = 80
+    private nonisolated static let previewSpacing: CGFloat = 12
+    static let compact = [GridItem(.adaptive(minimum: previewWidth), spacing: previewSpacing)]
+
+    nonisolated static func previewCount(width: CGFloat) -> Int {
+        max(1, Int((width + previewSpacing) / (previewWidth + previewSpacing)))
+    }
+}
+
+struct ShelfHeading: View {
+    let title: String
+    let count: Int
+    var expanded: Bool? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.title2.bold()).lineLimit(1)
+            Text(count, format: .number).font(.subheadline).foregroundStyle(Color.seiunMetadata)
+            Spacer(minLength: 0)
+            if let expanded {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
 struct ShelfView: View {
-    @Environment(UserConfig.self) var userConfig
     @State private var isCollapsed: Bool
     @State private var compactRowCount = 4
     var viewModel: BookshelfViewModel
@@ -19,12 +54,6 @@ struct ShelfView: View {
     @Binding var selectedBooks: Set<UUID>
     let onOpen: (BookMetadata) -> Void
     var onMatch: (BookMetadata) -> Void
-    private let columns = [
-        GridItem(.adaptive(minimum: 160), spacing: 20)
-    ]
-    private let compactColumns = [
-        GridItem(.adaptive(minimum: 80), spacing: 12)
-    ]
     
     init(
         viewModel: BookshelfViewModel,
@@ -46,44 +75,25 @@ struct ShelfView: View {
     }
     
     var body: some View {
-        VStack {
+        VStack(spacing: 6) {
             if showTitle {
-                if section.shelf != nil {
+                if let shelf = section.shelf {
                     Button {
                         withAnimation(.default.speed(1.5)) {
                             isCollapsed.toggle()
                         }
                     } label: {
-                        HStack {
-                            Text(section.shelf!.name)
-                                .font(.title3.bold())
-                                .lineLimit(1)
-                            Text("\(section.books.count)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                        .padding(.horizontal)
+                        ShelfHeading(title: shelf.name, count: section.books.count, expanded: !isCollapsed)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
                 } else {
-                    HStack {
-                        Text("Unshelved")
-                            .font(.title3.bold())
-                        Text("\(section.books.count)")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
+                    ShelfHeading(title: String(localized: "Unshelved"), count: section.books.count)
                 }
             }
             
             if isCollapsed && section.shelf != nil {
-                LazyVGrid(columns: compactColumns, spacing: 12) {
+                LazyVGrid(columns: ShelfLayout.compact, spacing: 12) {
                     ForEach(section.books.prefix(compactRowCount)) { book in
                         Button {
                             withAnimation(.default.speed(1.5)) {
@@ -97,13 +107,12 @@ struct ShelfView: View {
                     }
                 }
                 .onGeometryChange(for: Int.self) { proxy in
-                    max(1, Int((proxy.size.width + 12) / (80 + 12)))
+                    ShelfLayout.previewCount(width: proxy.size.width)
                 } action: { count in
                     compactRowCount = count
                 }
-                .padding(.horizontal)
             } else {
-                LazyVGrid(columns: columns, spacing: 20) {
+                LazyVGrid(columns: ShelfLayout.expanded, spacing: 22) {
                     ForEach(section.books) { book in
                         BookCell(
                             book: book,
@@ -118,7 +127,6 @@ struct ShelfView: View {
                         .disabled(FirstLaunchSetup.shared.isOpening && book.id == WelcomeManga.registeredID)
                     }
                 }
-                .padding(.horizontal)
             }
         }
     }

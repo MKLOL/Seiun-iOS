@@ -97,17 +97,21 @@ struct DictionarySearchView: View {
                 }
             }
             .overlay(alignment: .top) {
-                LinearGradient(colors: [Color(.systemBackground), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea + 50))
-                    .allowsHitTesting(false)
+                if !content.isEmpty {
+                    LinearGradient(colors: [Color(.systemBackground), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: max(geometry.safeAreaInsets.top, UIApplication.topSafeArea + 50))
+                        .allowsHitTesting(false)
+                }
             }
         }
         // Typed searches and their stacked definitions stay local until the reader taps Add.
         .environment(\.localAnkiDuplicateChecks, true)
         .ignoresSafeArea()
-        .overlay { if content.isEmpty { emptyPage } }
+        .seiunBackground()
+        .overlay { if content.isEmpty { emptyPage.tint(Color.seiunAccent) } }
         .safeAreaInset(edge: .top) {
             DictionarySearchBar(text: $query, isFocused: $searchFocused, onSubmit: submit)
+                .tint(Color.seiunAccent)
         }
         .onChange(of: shouldFocus) {
             searchFocused = true

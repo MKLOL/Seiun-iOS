@@ -20,28 +20,24 @@ struct CloudBookshelfView: View {
     var body: some View {
         let items = self.items
         if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 Button {
                     withAnimation(.default.speed(1.5)) { expanded.toggle() }
                 } label: {
-                    HStack {
-                        Text("Not downloaded").font(.title3.bold())
-                        Text("\(items.count)").font(.subheadline).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
-                        Spacer()
-                    }.contentShape(Rectangle())
+                    ShelfHeading(title: String(localized: "Not downloaded"), count: items.count, expanded: expanded)
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("cloud-manga-section")
 
                 if expanded {
                     Text("Tap a manga to download it for offline reading.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 20)], spacing: 20) {
+                    LazyVGrid(columns: ShelfLayout.expanded, spacing: 22) {
                         ForEach(items) { record in cloudCell(record) }
                     }
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 12)], spacing: 12) {
+                    LazyVGrid(columns: ShelfLayout.compact, spacing: 12) {
                         ForEach(items.prefix(compactRowCount)) { record in
                             Button {
                                 withAnimation { expanded = true }
@@ -51,15 +47,13 @@ struct CloudBookshelfView: View {
                         }
                     }
                     .onGeometryChange(for: Int.self) { proxy in
-                        max(1, Int((proxy.size.width + 12) / (80 + 12)))
+                        ShelfLayout.previewCount(width: proxy.size.width)
                     } action: { count in
                         compactRowCount = count
                     }
                 }
             }
-            .padding(.horizontal)
-            .padding(.top, 20)
-            .padding(.bottom)
+            .tint(Color.seiunAccent)
             .animation(.snappy, value: items.map(\.syncId))
         }
     }
@@ -76,8 +70,7 @@ struct CloudBookshelfView: View {
             .accessibilityValue(Self.caption(state) ?? "")
             .accessibilityIdentifier("cloud-manga-\(record.syncId)")
 
-            Text(record.title).font(.system(size: 16)).lineLimit(2)
-                .frame(height: 40, alignment: .top)
+            Text(record.title).font(.callout.weight(.semibold)).lineLimit(2)
             switch state {
             case .queued, .downloading, .finishing:
                 HStack {
@@ -143,12 +136,10 @@ struct CloudBookshelfView: View {
             // The shelf's book shape, filled rather than stretched (see BookView).
             Color.clear.aspectRatio(0.709, contentMode: .fit)
                 .overlay { image.resizable().scaledToFill() }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .contentShape(RoundedRectangle(cornerRadius: 6))
         } placeholder: {
-            RoundedRectangle(cornerRadius: 6).fill(.gray.opacity(0.25))
-                .aspectRatio(0.709, contentMode: .fit)
+            Color.gray.opacity(0.25).aspectRatio(0.709, contentMode: .fit)
         }
+        .shelfArtwork()
         .overlay(alignment: .topTrailing) {
             Image(systemName: record.downloadError == nil ? "icloud.and.arrow.down" : "exclamationmark.icloud")
                 .font(.system(size: 15, weight: .semibold))

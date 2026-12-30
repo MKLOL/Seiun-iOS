@@ -77,33 +77,37 @@ struct BookshelfView: View {
             Tab("Books", systemImage: "books.vertical", value: 0) {
                 NavigationStack(path: $navigationPath) {
                     ScrollView {
-                        let sections = viewModel.shelfSections(sortedBy: userConfig.bookshelfSortOption, showReading: userConfig.bookshelfShowReading)
-                        if viewModel.books.isEmpty && !(privateLibrary.isConfigured && HttpSyncCloudBooks.shared.hasRecords) {
-                            ContentUnavailableView {
-                                Label("No Books", systemImage: "books.vertical")
-                            } description: {
-                                Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a link to a ZIP or CBZ.")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 160)
-                        } else {
-                            ForEach(sections) { section in
-                                if section.books.count > 0 {
-                                    ShelfView(
-                                        viewModel: viewModel,
-                                        section: section,
-                                        showTitle: sections.count > 1,
-                                        isSelecting: isSelecting,
-                                        selectedBooks: $selectedBooks,
-                                        onOpen: { openBook($0) },
-                                        onMatch: { sasayakiBook = $0 }
-                                    )
+                        VStack(spacing: contentSizeClass == .regular ? 24 : 20) {
+                            let sections = viewModel.shelfSections(sortedBy: userConfig.bookshelfSortOption, showReading: userConfig.bookshelfShowReading)
+                            if viewModel.books.isEmpty && !(privateLibrary.isConfigured && HttpSyncCloudBooks.shared.hasRecords) {
+                                ContentUnavailableView {
+                                    Label("No Books", systemImage: "books.vertical")
+                                } description: {
+                                    Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a link to a ZIP or CBZ.")
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 160)
+                            } else {
+                                ForEach(sections) { section in
+                                    if section.books.count > 0 {
+                                        ShelfView(
+                                            viewModel: viewModel,
+                                            section: section,
+                                            showTitle: sections.count > 1,
+                                            isSelecting: isSelecting,
+                                            selectedBooks: $selectedBooks,
+                                            onOpen: { openBook($0) },
+                                            onMatch: { sasayakiBook = $0 }
+                                        )
+                                    }
                                 }
                             }
+                            if privateLibrary.isConfigured {
+                                CloudBookshelfView(installedBooks: viewModel.books, sortOption: userConfig.bookshelfSortOption)
+                            }
                         }
-                        if privateLibrary.isConfigured {
-                            CloudBookshelfView(installedBooks: viewModel.books, sortOption: userConfig.bookshelfSortOption)
-                        }
+                        .padding(.horizontal, contentSizeClass == .regular ? 30 : 20)
+                        .padding(.vertical, 10)
                     }
                     // iPadOS looks for something to give the keyboard focus after every change on the
                     // screen. Books are not offered for it, so it went through every one of them in
@@ -111,6 +115,7 @@ struct BookshelfView: View {
                     // the focus. Full Keyboard Access does not use this focus and reaches every book.
                     .focusable(interactions: .activate)
                     .focusEffectDisabled()
+                    .seiunBackground()
                     .navigationTitle("Books")
                     .scrollIndicators(.hidden)
                     .toolbar {
@@ -189,88 +194,84 @@ struct BookshelfView: View {
             Tab("Settings", systemImage: "gearshape", value: 2) {
                 NavigationStack {
                     List {
-                        Button {
-                            showDictionaries = true
-                        } label: {
-                            Label("Dictionaries", systemImage: "character.book.closed.ja")
+                        Section {
+                            Button {
+                                showDictionaries = true
+                            } label: {
+                                SettingsLabel("Dictionaries", systemImage: "character.book.closed.ja", disclosure: true)
+                            }
+                            Button {
+                                showAnkiSettings = true
+                            } label: {
+                                SettingsLabel("Anki", systemImage: "tray.full", disclosure: true)
+                            }
                         }
-                        .foregroundStyle(.primary)
-                        Button {
-                            showAnkiSettings = true
-                        } label: {
-                            Label("Anki", systemImage: "tray.full")
+                        Section {
+                            Button {
+                                showAppearance = true
+                            } label: {
+                                SettingsLabel("App & reading", systemImage: "paintpalette", disclosure: true)
+                            }
+                            NavigationLink {
+                                MangaReaderSettingsView()
+                            } label: {
+                                SettingsLabel("Manga", systemImage: "book.pages")
+                            }
+                            .accessibilityIdentifier("settings-manga")
+                            NavigationLink {
+                                AppearanceView(userConfig: userConfig, showDismiss: false)
+                            } label: {
+                                SettingsLabel("EPUB", systemImage: "book")
+                            }
+                            .accessibilityIdentifier("settings-epub")
                         }
-                        .foregroundStyle(.primary)
-                        Button {
-                            showAppearance = true
-                        } label: {
-                            Label("App & reading", systemImage: "paintpalette")
+                        Section {
+                            NavigationLink {
+                                HttpSyncSettingsView()
+                            } label: {
+                                SettingsLabel("Book Sync", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .accessibilityIdentifier("settings-book-sync")
+                            Button {
+                                showAdvanced = true
+                            } label: {
+                                SettingsLabel("Advanced", systemImage: "gearshape.2", disclosure: true)
+                            }
+                            NavigationLink {
+                                PopupCardsView(userConfig: userConfig)
+                            } label: {
+                                SettingsLabel("Popup Cards", systemImage: "rectangle.on.rectangle")
+                            }
+                            .accessibilityIdentifier("settings-popup-cards")
                         }
-                        .foregroundStyle(.primary)
-                        NavigationLink {
-                            MangaReaderSettingsView()
-                        } label: {
-                            Label("Manga", systemImage: "book.pages")
-                        }
-                        .foregroundStyle(.primary)
-                        .accessibilityIdentifier("settings-manga")
-                        NavigationLink {
-                            AppearanceView(userConfig: userConfig, showDismiss: false)
-                        } label: {
-                            Label("EPUB", systemImage: "book")
-                        }
-                        .foregroundStyle(.primary)
-                        .accessibilityIdentifier("settings-epub")
-                        NavigationLink {
-                            HttpSyncSettingsView()
-                        } label: {
-                            Label("Book Sync", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .foregroundStyle(.primary)
-                        .accessibilityIdentifier("settings-book-sync")
-                        Button {
-                            showAdvanced = true
-                        } label: {
-                            Label("Advanced", systemImage: "gearshape.2")
-                        }
-                        .foregroundStyle(.primary)
-                        
-                        NavigationLink {
-                            PopupCardsView(userConfig: userConfig)
-                        } label: {
-                            Label("Popup Cards", systemImage: "rectangle.on.rectangle")
-                        }
-                        .foregroundStyle(.primary)
-                        .accessibilityIdentifier("settings-popup-cards")
                         Section {
                             Button {
                                 FirstLaunchSetup.shared.showTutorial()
                             } label: {
-                                Label("Reader tutorial", systemImage: "book.pages")
+                                SettingsLabel("Reader tutorial", systemImage: "book.pages")
                             }
-                            .foregroundStyle(.primary)
                             NavigationLink {
                                 BugReportView()
                             } label: {
-                                Label("Report a Bug", systemImage: "ladybug")
+                                SettingsLabel("Report a Bug", systemImage: "ladybug")
                             }
-                            .foregroundStyle(.primary)
                             .accessibilityIdentifier("settings-report-bug")
                             NavigationLink {
                                 DiagnosticsView()
                             } label: {
-                                Label("Diagnostics", systemImage: "stethoscope")
+                                SettingsLabel("Diagnostics", systemImage: "stethoscope")
                             }
-                            .foregroundStyle(.primary)
                             .accessibilityIdentifier("settings-diagnostics")
                             Button {
                                 showAbout = true
                             } label: {
-                                Label("About", systemImage: "info.circle")
+                                SettingsLabel("About", systemImage: "info.circle", disclosure: true)
                             }
-                            .foregroundStyle(.primary)
                         }
                     }
+                    .listSectionSpacing(contentSizeClass == .regular ? .default : .custom(20))
+                    .scrollContentBackground(.hidden)
+                    .seiunBackground(grouped: true)
                     .navigationTitle("Settings")
                     .navigationDestination(isPresented: $showDictionaries) {
                         DictionaryView()
@@ -525,10 +526,13 @@ struct BookshelfView: View {
                         }
                     }
                 } label: {
-                    Label("Bookshelf options", systemImage: "ellipsis.circle")
+                    Label("Bookshelf options", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                 }
                 .accessibilityIdentifier("bookshelf-options")
+            }
+            if #available(iOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -541,6 +545,7 @@ struct BookshelfView: View {
                     Label("Add manga", systemImage: "plus")
                         .labelStyle(.iconOnly)
                 }
+                .seiunAddButton()
                 .accessibilityIdentifier("bookshelf-add-manga")
             }
         }
@@ -554,6 +559,35 @@ struct BookshelfView: View {
             isSelecting = false
             selectedBooks.removeAll()
         }
+    }
+}
+
+private struct SettingsLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    let disclosure: Bool
+
+    init(_ title: LocalizedStringKey, systemImage: String, disclosure: Bool = false) {
+        self.title = title
+        self.systemImage = systemImage
+        self.disclosure = disclosure
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            SeiunIcon(systemName: systemImage)
+            Text(title).foregroundStyle(Color(uiColor: .label))
+            // Buttons driving navigationDestination need the same cue as the links.
+            if disclosure {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
     }
 }
 

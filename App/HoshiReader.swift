@@ -80,8 +80,11 @@ struct SeiunApp: App {
     private func configureTabBarAppearance() {
         let tab = UITabBarAppearance()
         tab.configureWithDefaultBackground()
-        tab.stackedLayoutAppearance.selected.iconColor = .label
-        tab.stackedLayoutAppearance.selected.titleTextAttributes = [.foregroundColor: UIColor.label]
+        for layout in [tab.stackedLayoutAppearance, tab.inlineLayoutAppearance, tab.compactInlineLayoutAppearance] {
+            layout.selected.iconColor = .seiunAccent
+            layout.selected.titleTextAttributes = [.foregroundColor: UIColor.seiunAccent]
+        }
+        UITabBar.appearance().tintColor = .seiunAccent
         UITabBar.appearance().standardAppearance = tab
         UITabBar.appearance().scrollEdgeAppearance = tab
     }

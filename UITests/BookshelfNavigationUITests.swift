@@ -113,9 +113,11 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(instructions.waitForExistence(timeout: 5))
         capture(app, "seiun-book-sync")
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(sync.waitForExistence(timeout: 5))
         let about = app.buttons["About"]
-        XCTAssertTrue(about.waitForExistence(timeout: 5))
-        if !about.isHittable { app.swipeUp() }
+        // On compact screens the List may only create its final row after a scroll.
+        if !about.exists || !about.isHittable { app.swipeUp() }
+        XCTAssertTrue(about.waitForExistence(timeout: 5) && about.isHittable)
         about.tap()
         let original = app.staticTexts["credits-hoshi"]
         XCTAssertTrue(original.waitForExistence(timeout: 5))
@@ -202,24 +204,28 @@ final class BookshelfNavigationUITests: XCTestCase {
         }
     }
 
-    @MainActor private func launch() throws -> XCUIApplication {
+    @MainActor private func launch() -> XCUIApplication {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
-        guard let url = environment["HOSHI_KV_BASE_URL"], let token = environment["HOSHI_KV_TOKEN"] else {
-            throw XCTSkip("Run with the local sync test server to enable the Podcasts tab")
-        }
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
-        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = url
-        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = token
+        // All five tabs and both import menus are available when signed out.
+        if let url = environment["HOSHI_KV_BASE_URL"], let token = environment["HOSHI_KV_TOKEN"] {
+            app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = url
+            app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = token
+        } else {
+            app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = "http://localhost"
+            app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
+        }
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(app.waitForHoshiTab("Podcasts", timeout: 15).exists, app.debugDescription)
         return app
     }
 
-    @MainActor func testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations() throws {
-        let app = try launch()
+    @MainActor func testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations() {
+        let app = launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
         let orientations: [UIDeviceOrientation] = app.frame.width > 600 ? [.portrait, .landscapeLeft] : [.portrait]
         for orientation in orientations {
             XCUIDevice.shared.orientation = orientation
@@ -265,11 +271,10 @@ final class BookshelfNavigationUITests: XCTestCase {
             XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
             cancel.tap()
         }
-        XCUIDevice.shared.orientation = .portrait
     }
 
-    @MainActor func testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions() throws {
-        let app = try launch()
+    @MainActor func testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions() {
+        let app = launch()
         app.buttons["bookshelf-add-manga"].tap()
         app.buttons["bookshelf-manga-files"].tap()
         let cancel = app.buttons["Cancel"].firstMatch
@@ -587,8 +592,13 @@ extension BookshelfNavigationUITests {
         capture(app, "seiun-welcome-finale")
         back.tap()
         XCTAssertTrue(app.buttons["bookshelf-add-manga"].waitForExistence(timeout: 10))
-        let tutorial = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'manga-book-' AND label CONTAINS 'Tutorial'"))
-        XCTAssertTrue(tutorial.firstMatch.waitForExistence(timeout: 10))
+        let tutorial = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'manga-book-' AND label CONTAINS 'Tutorial'")).firstMatch
+        // A pre-existing library can put the unshelved sample below the visible rows.
+        for _ in 0..<3 {
+            if tutorial.exists && tutorial.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(tutorial.waitForExistence(timeout: 10) && tutorial.isHittable)
         capture(app, "tutorial-cover")
         XCTAssertTrue(app.hoshiTabButton("Podcasts").exists, "The reader's own recordings need no library account.")
         XCTAssertFalse(app.buttons["Sync now"].exists)

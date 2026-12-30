@@ -17,52 +17,67 @@ struct BookView: View {
     var hasPretranslations: Bool = false
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             BookCover(
                 book: book,
-                progress: progress,
-                pageLabel: pageLabel,
+                isFinished: fraction >= 0.999,
                 isSelected: isSelected,
                 hasPretranslations: hasPretranslations
             )
-            
+
             Text(book.title ?? "")
-                .font(.system(size: 16))
+                .font(.callout.weight(.semibold))
                 .lineLimit(2)
-                .frame(height: 40, alignment: .top)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    progressBar.frame(minWidth: 32)
+                    progressLabel.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    progressBar
+                    progressLabel
+                }
+            }
         }
+        .contentShape(Rectangle())
+    }
+
+    private var fraction: Double {
+        progress.isFinite ? min(1, max(0, progress)) : 0
+    }
+
+    private var progressBar: some View {
+        ProgressView(value: fraction)
+            .tint(Color.seiunAccent)
+    }
+
+    private var progressLabel: some View {
+        Text(pageLabel ?? String(format: "%.1f%%", fraction * 100))
+            .font(.caption.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(Color.seiunMetadata)
+    }
+}
+
+extension View {
+    func shelfArtwork() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return clipShape(shape)
+            .contentShape(shape)
+            .overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
+            .shadow(color: .black.opacity(0.12), radius: 3, y: 2)
     }
 }
 
 struct BookCover: View {
     let book: BookMetadata
-    var progress: Double? = nil
-    /// When set (mokuro books), shown in place of the percentage label.
-    var pageLabel: String? = nil
+    var isFinished: Bool = false
     var isSelected: Bool = false
     var hasPretranslations: Bool = false
     
     private let coverAspectRatio: CGFloat = 0.709
-    private let innerCornerRadius: CGFloat = 6
-    private let outerCornerRadius: CGFloat = 7
-    
-    var body: some View {
-        if #available(iOS 26, *) {
-            cover
-                .padding(3)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous))
-        } else {
-            cover
-                .padding(3)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous)
-                        .stroke(.primary.opacity(0.06), lineWidth: 1)
-                }
-                .shadow(color: .black.opacity(0.12), radius: 3, x: 0, y: 2)
-        }
-    }
     
     // The installed sample has its own shelf art. A Files import keeps its original cover.
     var showsTutorialCover: Bool {
@@ -99,54 +114,37 @@ struct BookCover: View {
         }
     }
 
-    private var cover: some View {
-        VStack(spacing: progress == nil ? 0 : 3) {
-            artwork
-                .clipShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
-                .overlay(alignment: .topTrailing) {
-                    if isSelected {
-                        checkmark(color: .blue)
-                            .padding(6)
-                    }
+    var body: some View {
+        artwork
+            .shelfArtwork()
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    checkmark(color: .seiunAccent)
+                        .padding(6)
                 }
-                .overlay(alignment: .topLeading) {
-                    if hasPretranslations {
-                        Image(systemName: "translate")
-                            .font(.system(size: 14, weight: .semibold))
-                            .padding(5)
-                            .background(.regularMaterial, in: Circle())
-                            .padding(6)
-                            .accessibilityLabel("Offline translations available")
-                            .accessibilityIdentifier("book-pretranslation-badge")
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if !isSelected, let progress, progress >= 0.999 {
-                        checkmark(color: .gray)
-                            .padding(6)
-                    }
-                }
-
-            if let progress {
-                HStack(spacing: 8) {
-                    ProgressView(value: progress.isFinite ? min(1, max(0, progress)) : 0)
-                        .tint(.secondary.opacity(0.4))
-                    Text(pageLabel ?? String(format: "%.1f%%", progress * 100))
-                        .font(.caption2)
-                        .fontWeight(.medium)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 2)
             }
-        }
+            .overlay(alignment: .topLeading) {
+                if hasPretranslations {
+                    Image(systemName: "translate")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(5)
+                        .background(.regularMaterial, in: Circle())
+                        .padding(6)
+                        .accessibilityLabel("Offline translations available")
+                        .accessibilityIdentifier("book-pretranslation-badge")
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !isSelected, isFinished {
+                    checkmark(color: .gray)
+                        .padding(6)
+                }
+            }
     }
     
     private func checkmark(color: Color) -> some View {
         Image(systemName: "checkmark.circle.fill")
             .font(.system(size: 22))
-            .foregroundStyle(.white, color)
+            .foregroundStyle(isSelected ? Color.seiunOnAccent : .white, color)
     }
 }

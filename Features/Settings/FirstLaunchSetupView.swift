@@ -2,15 +2,21 @@ import SwiftUI
 
 /// Keep the full store identity inside the app and the short name on the Home Screen.
 struct SeiunHeader: View {
+    var isWelcome = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .title) private var size: CGFloat = 68
 
     var body: some View {
-        HStack(spacing: 16) {
-            let edge = min(size, 80)
+        let layout = isWelcome && dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 16))
+        layout {
+            let edge = min(isWelcome ? size * 1.1 : size, 80)
             Image("SeiunMark")
                 .resizable()
                 .frame(width: edge, height: edge)
                 .clipShape(RoundedRectangle(cornerRadius: edge * 0.225, style: .continuous))
+                .shadow(color: .black.opacity(isWelcome ? 0.09 : 0), radius: 10, y: 4)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Seiun")
@@ -33,7 +39,8 @@ struct FirstLaunchSetupView: View {
     @State private var dictionaries = DictionaryManager.shared
     @State private var showingTutorial = false
     @State private var downloadFailure: String?
-    @ScaledMetric(relativeTo: .body) private var padding: CGFloat = 24
+    @ScaledMetric(relativeTo: .title2) private var headingSize: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var dictionaryTextInset: CGFloat = 28
 
     var body: some View {
         NavigationStack {
@@ -46,10 +53,12 @@ struct FirstLaunchSetupView: View {
                     }
                 }
                 .labelStyle(.titleAndIcon)
-                .frame(maxWidth: 560)
-                .padding(padding)
+                .frame(maxWidth: showingTutorial ? 560 : 506)
+                .padding(24)
                 .frame(maxWidth: .infinity)
             }
+            .seiunBackground()
+            .tint(Color.seiunAccent)
             .navigationTitle("Welcome to Seiun")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -57,13 +66,23 @@ struct FirstLaunchSetupView: View {
     }
 
     @ViewBuilder private var dictionarySetup: some View {
-        SeiunHeader()
-        Text("Set up your dictionaries")
-            .font(.title2.bold())
-            .accessibilityAddTraits(.isHeader)
-        Text("Download these once to look up Japanese while you read offline.")
-        Label("JMdict gives you English definitions.", systemImage: "character.book.closed")
-        Label("Jiten shows how common each word is.", systemImage: "chart.bar")
+        SeiunHeader(isWelcome: true)
+            .padding(.bottom, 20)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Set up your dictionaries")
+                .font(.system(size: headingSize, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+            Text("Download these once to look up Japanese while you read offline.")
+                .lineSpacing(2)
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            dictionaryRow("JMdict gives you English definitions.", systemImage: "character.book.closed.ja")
+            Divider().padding(.leading, dictionaryTextInset + 14)
+            dictionaryRow("Jiten shows how common each word is.", systemImage: "chart.bar")
+        }
+        .padding(.leading, 19)
+        .background(Color.seiunAccent.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.vertical, 5)
         if dictionaries.hasRecommendedDictionaries {
             Label("Both dictionaries are installed.", systemImage: "checkmark.circle.fill")
             Button {
@@ -72,16 +91,35 @@ struct FirstLaunchSetupView: View {
                 Text("Continue to tutorial")
                     .frame(maxWidth: .infinity)
             }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityIdentifier("dictionary-setup-continue")
+            .setupPrimaryAction()
+            .accessibilityIdentifier("dictionary-setup-continue")
         } else {
+            downloadActions
+        }
+    }
+
+    private func dictionaryRow(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        HStack(spacing: 14) {
+            SeiunIcon(systemName: systemImage)
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.trailing, 19)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 11)
+        .frame(minHeight: 59)
+    }
+
+    private var downloadActions: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if dictionaries.isImporting || dictionaries.isUpdating {
                 ProgressView(dictionaries.currentImport)
+                    .frame(maxWidth: .infinity, minHeight: 54)
                     .accessibilityIdentifier("dictionary-setup-progress")
             } else {
                 if let downloadFailure {
                     Text(downloadFailure).font(.footnote).foregroundStyle(.red)
+                        .padding(.bottom, 12)
                 }
                 Button {
                     downloadFailure = nil
@@ -92,17 +130,19 @@ struct FirstLaunchSetupView: View {
                     Text(downloadFailure == nil ? "Download dictionaries (22 MB)" : "Retry download")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .setupPrimaryAction()
                 .accessibilityIdentifier("dictionary-setup-download")
             }
-            Button(dictionaries.isImporting || dictionaries.isUpdating ? "Continue to tutorial" : "Continue without downloading") {
+            Button {
                 showingTutorial = true
+            } label: {
+                Text(dictionaries.isImporting || dictionaries.isUpdating ? "Continue to tutorial" : "Continue without downloading")
+                    .setupSecondaryLabel()
             }
-            .frame(maxWidth: .infinity)
             .accessibilityIdentifier("dictionary-setup-continue")
             Text("The sample manga has its own offline glossary. You can also download dictionaries later in Settings.")
                 .font(.footnote).foregroundStyle(.secondary)
+                .lineSpacing(2)
         }
     }
 
@@ -122,23 +162,47 @@ struct FirstLaunchSetupView: View {
         if let error = setup.errorMessage {
             Text("Couldn’t open the sample. \(error)").foregroundStyle(.red)
         }
-        Button {
-            Task {
-                if let book = await setup.openSample() { onOpen(book) }
+        VStack(spacing: 0) {
+            Button {
+                Task {
+                    if let book = await setup.openSample() { onOpen(book) }
+                }
+            } label: {
+                HStack {
+                    if setup.isOpening { ProgressView().tint(Color.seiunOnAccent) }
+                    Text(setup.isOpening ? "Opening sample…" : "Read sample manga")
+                }.frame(maxWidth: .infinity)
             }
-        } label: {
-            HStack {
-                if setup.isOpening { ProgressView() }
-                Text(setup.isOpening ? "Opening sample…" : "Read sample manga")
-            }.frame(maxWidth: .infinity)
+            .setupPrimaryAction()
+            .accessibilityIdentifier("read-tutorial-manga")
+            Button {
+                setup.finish()
+            } label: {
+                Text("Go to my library").setupSecondaryLabel()
+            }
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
         .disabled(setup.isOpening)
-        .accessibilityIdentifier("read-tutorial-manga")
-        Button("Go to my library") { setup.finish() }
+    }
+}
+
+private extension View {
+    func setupPrimaryAction() -> some View {
+        self
+            .font(.headline)
+            .foregroundStyle(Color.seiunOnAccent)
+            .multilineTextAlignment(.center)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+    }
+
+    func setupSecondaryLabel() -> some View {
+        self
+            .font(.body.weight(.medium))
+            .multilineTextAlignment(.center)
+            .padding(.vertical, 15)
             .frame(maxWidth: .infinity)
-            .disabled(setup.isOpening)
+            .contentShape(Rectangle())
     }
 }
 
