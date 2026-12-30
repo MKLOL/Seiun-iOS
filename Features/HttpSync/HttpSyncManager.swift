@@ -68,6 +68,7 @@ final class HttpSyncManager {
     private(set) var usageTask: Task<Void, Never>?
     private var usageTaskId: UUID?
     private var bookmarkSyncTask: Task<Void, Never>?
+    private var nextGrammarPoll: (generation: UInt64, after: ContinuousClock.Instant)?
     private var pollID = UUID()
     private var foreground = true
     /// A backup is replacing the library. Unpacking one takes minutes, and a sync that started
@@ -265,6 +266,7 @@ final class HttpSyncManager {
         guard !Task.isCancelled, settings.currentConfig() == config else { return }
         HttpUsageLane.shared.beginFullSync(transport)
         defer { HttpUsageLane.shared.endFullSync(transport) }
+        scheduleGrammarRecovery(mapChanges, config: config, transport: transport, manual: preflight == nil)
         libraryChanged = mapChanges.downloadedBookmarks > 0
         let positions = await HttpReadingPositionLane.shared.run(
             transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config)
@@ -658,6 +660,19 @@ final class HttpSyncManager {
         }
     }
 
+    /// Ordinary foreground polls can skip reconciliation entirely. Reuse the authenticated
+    /// listing and local scan, but avoid checking the filesystem on every five-second poll.
+    private func scheduleGrammarRecovery(_ changes: HttpSyncMapChanges, config: HttpSyncConfig,
+                                         transport: any HttpSyncKvTransport, manual: Bool) {
+        guard settings === HttpSyncSettingsStore.shared, !changes.localTranslationRoots.isEmpty else { return }
+        if !manual, let nextGrammarPoll, nextGrammarPoll.generation == config.generation,
+           ContinuousClock.now < nextGrammarPoll.after { return }
+        nextGrammarPoll = (config.generation, ContinuousClock.now.advanced(by: .seconds(600)))
+        Task(priority: .utility) {
+            await VideoGrammarCache.shared.backfillManga(changes, config: config, client: transport)
+        }
+    }
+
     /// One cheap list every five seconds while configured; local turns share one shard PUT.
     private func scheduleBookmarkSync() {
         guard foreground, !restoringLibrary, settings.enabled, settings.isConfigured, bookmarkSyncTask == nil else { return }
@@ -751,6 +766,7 @@ final class HttpSyncManager {
             // A manga left waiting by a stopped or failed pass is shown once its maps were exchanged.
             if !ready.isEmpty, settings.currentConfig() == config { HttpSyncCloudBooks.shared.reveal(ready) }
             if pollCompanionLanes {
+                scheduleGrammarRecovery(changes, config: config, transport: transport, manual: false)
                 if settings === HttpSyncSettingsStore.shared, let library = VideoLibraryStore.existing {
                     library.progressSync.poll(library, listing: changes.statisticsMetadata, config: config)
                 }

@@ -16,7 +16,11 @@ actor VideoGrammarCache {
         let japanese: String
         let translated: String
 
-        init(account: String, entry: BookSyncVideo) {
+        /// Derived from the verified download. Old pins have no proof of normalized identity.
+        let verifiedFingerprint: String?
+
+        init(account: String, entry: BookSyncVideo, verifiedFingerprint: String? = nil) {
+            self.verifiedFingerprint = verifiedFingerprint
             self.account = account
             japanese = entry.japanese
             translated = entry.translated
@@ -46,7 +50,14 @@ actor VideoGrammarCache {
     private var libraryLoads: [URL: Task<Library, Error>] = [:]
     private var episodeLoads: [URL: Task<VideoGrammarNotes?, Never>] = [:]
     private var nextCheck: [URL: Date] = [:]
-    private var queued: [(HttpSyncConfig, Subject)] = []
+    private struct MangaIndex {
+        let account: String
+        let generation: UInt64
+        let expires = Date.now.addingTimeInterval(600)
+        let keys: Set<String>
+    }
+    private var mangaIndex: MangaIndex?
+    private var queued: [(HttpSyncConfig, Subject, any HttpSyncKvTransport, Bool)] = []
 
     init(root: URL, current: @escaping @MainActor @Sendable (HttpSyncConfig) -> Bool = {
         HttpSyncSettingsStore.shared.currentConfig() == $0
@@ -67,7 +78,8 @@ actor VideoGrammarCache {
             var identity = movieID + "|" + fingerprint
             if let revision {
                 guard revision.account == config.account, PodcastRules.validID(revision.japanese),
-                      PodcastRules.validID(revision.translated) else { return nil }
+                      PodcastRules.validID(revision.translated),
+                      revision.verifiedFingerprint == nil || revision.verifiedFingerprint == fingerprint else { return nil }
                 identity += "|" + revision.japanese + "|" + revision.translated
             }
             // Unpinned movies keep the original cache path so upgrades work offline.
@@ -171,13 +183,32 @@ actor VideoGrammarCache {
         return (entry.japanese, entry.translated)
     }
 
+    // A sync ID can contain the book title. Never send a local title to an unrelated
+    // server when opening an old pretranslation after a change of account.
+    private func listsManga(_ key: String, config: HttpSyncConfig,
+                            client: any HttpSyncKvTransport) async throws -> Bool {
+        if let index = mangaIndex, index.account == config.account,
+           index.generation == config.generation, index.expires > .now {
+            return index.keys.contains(key)
+        }
+        var keys = Set<String>()
+        try await client.listAll(prefix: Episode.mangaPrefix, since: nil) { meta in
+            if (meta.size ?? 0) <= Episode.limit { keys.insert(meta.key) }
+        }
+        guard await current(config) else { throw CancellationError() }
+        mangaIndex = MangaIndex(account: config.account, generation: config.generation, keys: keys)
+        return keys.contains(key)
+    }
+
     private func fetch(_ subject: Subject, config: HttpSyncConfig, file: URL,
                        client: any HttpSyncKvTransport) async throws -> VideoGrammarNotes? {
         let episode: Episode
         let data: Data
         switch subject {
         case .manga(let syncID):
-            guard let fetched = try await client.getBounded(key: Episode.mangaKey(syncID), maxBytes: Episode.limit)
+            let key = Episode.mangaKey(syncID)
+            guard try await listsManga(key, config: config, client: client), await current(config),
+                  let fetched = try await client.getBounded(key: key, maxBytes: Episode.limit)
             else { return nil }
             episode = try Episode(fetched.body, syncID: syncID)
             data = fetched.body
@@ -191,8 +222,15 @@ actor VideoGrammarCache {
                 (japanese, translated) = pair
             }
             let source = root.appending(path: "Subtitles").appending(path: fingerprint + ".srt")
-            guard await current(config), ContentHash.data(try read(source, limit: BookSyncVideo.textLimit)) == japanese,
-                  let fetched = try await client.getBounded(key: Episode.key(translated), maxBytes: Episode.limit)
+            guard await current(config) else { return nil }
+            let local = try read(source, limit: BookSyncVideo.textLimit)
+            // Installation can reuse a track saved with different line endings or encoding.
+            // Only a verified pin can authorize that equivalence. Keep the raw hashes for the pack.
+            if ContentHash.data(local) != japanese {
+                guard revision?.verifiedFingerprint == fingerprint,
+                      SubtitleTrack.fingerprint(local) == fingerprint else { return nil }
+            }
+            guard let fetched = try await client.getBounded(key: Episode.key(translated), maxBytes: Episode.limit)
             else { return nil }
             episode = try Episode(fetched.body, japanese: japanese, translated: translated)
             data = try PropertyListEncoder().encode(Record(japanese: japanese, translated: translated, data: fetched.body))
@@ -230,17 +268,38 @@ actor VideoGrammarCache {
         return await task.value
     }
 
+    /// Recover missing companions for already installed translations. Never walk the filesystem
+    /// for remote-only volumes or download the same files on every unchanged sync.
+    func backfillManga(_ changes: HttpSyncMapChanges, config: HttpSyncConfig,
+                       client: any HttpSyncKvTransport) async {
+        guard config.isConfigured, await current(config) else { return }
+        let keys = Set(changes.statisticsMetadata.values.compactMap { meta in
+            meta.key.hasPrefix(Episode.mangaPrefix) && (meta.size ?? 0) <= Episode.limit ? meta.key : nil
+        })
+        mangaIndex = MangaIndex(account: config.account, generation: config.generation, keys: keys)
+        guard !keys.isEmpty else { return }
+        for (id, folder) in changes.localTranslationRoots where keys.contains(Episode.mangaKey(id)) {
+            let subject = Subject.manga(syncID: id)
+            guard let url = file(config, subject), !FileManager.default.fileExists(atPath: url.path),
+                  FileManager.default.fileExists(atPath: folder.appending(path: FileNames.pretranslations).path)
+            else { continue }
+            guard await current(config) else { return }
+            await prefetchManga(id, config: config, client: client, force: false)
+        }
+    }
+
     /// A first sync can install dozens of volumes. Limit speculative reads to one at a
     /// time while allowing a foreground tap to fetch its own index immediately.
-    func prefetchManga(_ syncID: String, config: HttpSyncConfig) async {
+    func prefetchManga(_ syncID: String, config: HttpSyncConfig,
+                       client: (any HttpSyncKvTransport)? = nil, force: Bool = true) async {
         let subject = Subject.manga(syncID: syncID)
-        guard file(config, subject) != nil, !queued.contains(where: { $0 == (config, subject) }) else { return }
-        queued.append((config, subject))
+        guard file(config, subject) != nil, !queued.contains(where: { $0.0 == config && $0.1 == subject }) else { return }
+        let transport = client ?? HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
+        queued.append((config, subject, transport, force))
         guard queued.count == 1 else { return }
-        while let (session, next) = queued.first {
+        while let (session, next, client, force) = queued.first {
             if await current(session) {
-                let client = HttpSyncKvClient(baseURL: session.baseURL, bearerToken: session.token)
-                _ = await refresh(session, for: next, client: client, force: true)
+                _ = await refresh(session, for: next, client: client, force: force)
             }
             queued.removeFirst()
         }

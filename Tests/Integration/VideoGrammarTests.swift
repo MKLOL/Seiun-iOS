@@ -7,7 +7,8 @@ import ViewerCore
 
 nonisolated final class VideoGrammarTests: XCTestCase {
     private func subject(_ item: BookSyncVideo) -> VideoGrammarCache.Subject {
-        .video(movieID: item.id, fingerprint: item.japanese, revision: .init(account: config.account, entry: item))
+        .video(movieID: item.id, fingerprint: item.japanese,
+               revision: .init(account: config.account, entry: item, verifiedFingerprint: item.japanese))
     }
 
     private typealias Library = VideoGrammarNotes.Library
@@ -253,6 +254,50 @@ nonisolated final class VideoGrammarTests: XCTestCase {
         XCTAssertEqual(stillAvailable?.map(\.id), [42])
     }
 
+    func testAccountSwitchDoesNotSendMangaTitleToAnotherLibrary() async throws {
+        let root = try root(), kv = MemoryVideoKV(), other = MemoryVideoKV()
+        let cache = VideoGrammarCache(root: root, current: { _ in true })
+        let id = "private_title", volume = VideoGrammarCache.Subject.manga(syncID: id)
+        let bytes = try library(), key = Episode.mangaKey(id)
+        _ = try await kv.put(key: key, contentType: "application/json",
+                             body: try manga(id, library: bytes, reply: translation))
+        _ = try await kv.put(key: Library.key(ContentHash.data(bytes)), contentType: "application/json", body: bytes)
+        let original = await cache.refresh(config, for: volume, client: kv)
+        XCTAssertNotNil(original)
+        let different = HttpSyncConfig(baseURL: config.baseURL, token: "different-account")
+        _ = try await other.put(key: Episode.mangaKey(id + "_other"), contentType: "application/json", body: bytes)
+        let missing = await cache.refresh(different, for: volume, client: other)
+        XCTAssertNil(missing)
+        let reads = await other.readKeys
+        XCTAssertTrue(reads.isEmpty)
+    }
+
+    func testUnchangedSyncRecoversOnlyMissingInstalledMangaLessonsForOfflineUse() async throws {
+        let root = try root(), kv = MemoryVideoKV(), bytes = try library()
+        let id = "existing", key = Episode.mangaKey(id), libraryKey = Library.key(ContentHash.data(bytes))
+        let cache = VideoGrammarCache(root: root, current: { _ in true })
+        try Data("{}".utf8).write(to: root.appending(path: FileNames.pretranslations))
+        _ = try await kv.put(key: libraryKey, contentType: "application/json", body: bytes)
+        var changes = HttpSyncMapChanges()
+        changes.localTranslationRoots = [id: root, "not_installed": root.appending(path: "absent"), "unlisted": root]
+        for book in [id, "not_installed", "remote_only", "oversized"] {
+            let k = Episode.mangaKey(book)
+            _ = try await kv.put(key: k, contentType: "application/json",
+                                 body: try manga(book, library: bytes, reply: translation))
+            changes.statisticsMetadata[k] = HttpSyncKvKeyMeta(key: k, lastModified: "",
+                                                              size: book == "oversized" ? Episode.limit + 1 : nil)
+        }
+        changes.localTranslationRoots["oversized"] = root
+        await cache.backfillManga(changes, config: config, client: kv)
+        let restarted = VideoGrammarCache(root: root, current: { _ in true })
+        await restarted.backfillManga(changes, config: config, client: kv)
+        let reads = await kv.readKeys
+        XCTAssertEqual(reads, [key, libraryKey])
+        let offline = await restarted.cached(config, for: .manga(syncID: id))
+        let hits = await offline?.matches(translation: translation, source: "猫")
+        XCTAssertEqual(hits?.map(\.id), [42])
+    }
+
     func testMangaRejectsUnsafeIDsWrongBookAndInvalidReferences() async throws {
         let kv = MemoryVideoKV(), cache = VideoGrammarCache(root: try root(), current: { _ in true })
         let bytes = try library(), id = "book_1"
@@ -269,6 +314,50 @@ nonisolated final class VideoGrammarTests: XCTestCase {
         XCTAssertThrowsError(try Episode(episode(movie("one"), library: bytes), syncID: id))
         XCTAssertThrowsError(try Episode(manga(id, library: bytes, reply: translation, ids: [42, 42]), syncID: id))
         XCTAssertThrowsError(try Episode(valid + Data(repeating: 32, count: Episode.limit), syncID: id))
+    }
+
+    @MainActor func testVerifiedDownloadReusesLFTrackForCRLFPackWithoutWeakeningLegacyChecks() async throws {
+        let kv = MemoryVideoKV(), root = try root()
+        let crlf = Data(String(decoding: source, as: UTF8.self).replacingOccurrences(of: "\n", with: "\r\n").utf8)
+        let track = try SubtitleTrack(data: crlf, filename: "test.srt")
+        let existing = root.appending(path: "Subtitles/\(track.fingerprint).srt")
+        XCTAssertEqual(try Data(contentsOf: existing), source)
+        XCTAssertNotEqual(track.fingerprint, ContentHash.data(crlf))
+        let translated = Data(PretranslatedSRT.render(source: track, translations: [track.cues[0].id: translation]).utf8)
+        let media = Data(repeating: 1, count: 10), file = root.appending(path: "sample.mp4")
+        try media.write(to: file)
+        let item = BookSyncVideo(id: try ContentHash.movie(at: file), title: "Test", container: "mp4",
+                                 bytes: media.count, digest: ContentHash.data(media),
+                                 japanese: ContentHash.data(crlf), translated: ContentHash.data(translated))
+        for (key, data) in [(item.sourceKey, crlf), (item.translationKey, translated), (item.partKey(0), media)] {
+            _ = try await kv.put(key: key, contentType: "application/octet-stream", body: data)
+        }
+        try await publish(item, library: library(), kv: kv)
+        let download = try await BookSyncVideoStore(transport: kv).download(item, to: root.appending(path: "Staging")) { _ in }
+        let store = VideoLibraryStore(directory: root)
+        try await store.install(download, account: config.account) { true }
+        XCTAssertEqual(try Data(contentsOf: existing), source)
+
+        let restarted = VideoLibraryStore(directory: root)
+        let pinned = restarted.grammarSubject(movieID: item.id, fingerprint: track.fingerprint)
+        let legacy = VideoGrammarCache.Subject.video(movieID: item.id, fingerprint: track.fingerprint)
+        let oldPin = VideoGrammarCache.Subject.video(movieID: item.id, fingerprint: track.fingerprint,
+                                                      revision: .init(account: config.account, entry: item))
+        let cache = VideoGrammarCache(root: root, current: { _ in true })
+        for target in [legacy, oldPin] {
+            let notes = await cache.refresh(config, for: target, client: kv)
+            XCTAssertNil(notes)
+        }
+        try Data("Changed.".utf8).write(to: existing)
+        let changed = await cache.refresh(config, for: pinned, client: kv, force: true)
+        XCTAssertNil(changed)
+        let reads = await kv.readKeys
+        XCTAssertFalse(reads.contains(Episode.key(item.translated)))
+
+        try source.write(to: existing)
+        let notes = await cache.refresh(config, for: pinned, client: kv, force: true)
+        let hits = await notes?.matches(translation: translation, source: "サンプル")
+        XCTAssertEqual(hits?.map(\.id), [42])
     }
 
     @MainActor func testInstalledAndLegacyRevisionsSurviveCatalogueChangeAndOfflineRestart() async throws {

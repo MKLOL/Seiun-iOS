@@ -187,6 +187,7 @@ nonisolated struct HttpSyncMapChanges: Sendable {
     // Reuse the map preflight's metadata to recover a lost local sidecar even when the
     // library map is unchanged. Converged statistics still need no per-book requests.
     var statisticsMetadata: [String: HttpSyncKvKeyMeta] = [:]
+    var localTranslationRoots: [String: URL] = [:]
 }
 
 /// A logical bookmark map is physically sharded by installation. Each client only overwrites its
@@ -475,7 +476,12 @@ final class HttpSyncBatchState {
 
         let ids = Set(localBooks.compactMap { syncId(for: $0) })
         var hashes: [String: String] = [:]
-        for book in library.books { if let id = syncId(for: book.metadata), let sha = book.payloadSha { hashes[id] = sha } }
+        var translationRoots: [String: URL] = [:]
+        for book in library.books {
+            guard let id = syncId(for: book.metadata) else { continue }
+            if let sha = book.payloadSha { hashes[id] = sha }
+            if listing.all[SyncKeys.pretranslations(id)] != nil { translationRoots[id] = book.root }
+        }
         let missingHash = ids.subtracting(hashes.keys).contains { !HttpSyncActiveBooks.contains($0) }
         let knownIds = ids.union(HttpSyncCloudBooks.shared.records.map(\.syncId).filter { remoteBooks[$0] != nil })
         let mismatch = knownIds != Set(remoteBooks.keys) || missingHash || hashes.contains { id, sha in
@@ -498,7 +504,8 @@ final class HttpSyncBatchState {
             uploadedBookmarks: uploaded,
             downloadedBookmarks: downloaded,
             observedLegacyEtags: legacyKeyEtags,
-            statisticsMetadata: statisticsMetadata
+            statisticsMetadata: statisticsMetadata,
+            localTranslationRoots: translationRoots
         )
     }
 

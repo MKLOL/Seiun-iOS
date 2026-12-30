@@ -51,7 +51,8 @@ nonisolated struct VideoGrammarNotes: Sendable {
         static let limit = 2 * 1024 * 1024
         static func key(_ digest: String) -> String { "study/grammar/video/v1/\(digest)/notes.json" }
 
-        static func mangaKey(_ syncID: String) -> String { "study/grammar/manga/v1/\(syncID)/notes.json" }
+        static let mangaPrefix = "study/grammar/manga/v1/"
+        static func mangaKey(_ syncID: String) -> String { mangaPrefix + "\(syncID)/notes.json" }
 
         fileprivate struct Reference: Decodable, Sendable {
             let id: Int

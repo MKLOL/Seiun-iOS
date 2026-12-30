@@ -90,7 +90,7 @@ public struct SubtitleTrack: Sendable {
     }
 
     /// Names the saved copy and its translations. It must never change for a file someone already uses.
-    private static func fingerprint(_ data: Data) -> String {
+    public static func fingerprint(_ data: Data) -> String {
         let text: String?
         if data.starts(with: [0xff, 0xfe]) { text = String(data: data, encoding: .utf16LittleEndian) }
         else if data.starts(with: [0xfe, 0xff]) { text = String(data: data, encoding: .utf16BigEndian) }

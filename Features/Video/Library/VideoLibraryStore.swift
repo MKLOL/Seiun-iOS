@@ -1262,7 +1262,9 @@ extension VideoLibraryStore {
         if !keepTrack {
             movie.subtitleFile = subName
             movie.subtitleName = entry.title + ".ja.srt"
-            movie.grammarRevision = account.map { .init(account: $0, entry: entry) }
+            movie.grammarRevision = account.map {
+                .init(account: $0, entry: entry, verifiedFingerprint: download.track.fingerprint)
+            }
             var state = previous ?? MovieState(id: entry.id, title: movie.title)
             if let duration, previous == nil { state.duration = stampAutomatic(duration) }
             state.subtitleHash = stamp(download.track.fingerprint)

@@ -1025,6 +1025,23 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         try await checkMoveMergesWithConcurrentFirstImport(immediate: false)
     }
 
+    @MainActor func testUnchangedPreflightKeepsInstalledTranslationRootsForGrammarRecovery() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "grammar-upgrade"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let sync = HttpSyncReconciler(transport: transport, cloudBooks: env.cloud)
+        let first = await sync.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(first.errors, [])
+        let maps = HttpSyncBatchState(booksDirectory: env.books)
+        await transport.seed(SyncKeys.pretranslations(id), body: Data("{}".utf8))
+        await transport.seed(SyncKeys.pretranslations("remote"), body: Data("{}".utf8))
+        let etags = try await maps.observeLegacyEtags(transport: transport)
+        _ = try await maps.publishMaps(transport: transport, acknowledgedLegacyEtags: etags)
+        let unchanged = try await maps.syncMaps(transport: transport)
+        XCTAssertFalse(unchanged.needsBootstrap || unchanged.booksChanged || unchanged.otherChanged)
+        XCTAssertEqual(unchanged.localTranslationRoots.mapValues { $0.path }, [id: root.path])
+    }
+
     @MainActor func testPreflightRetriesOfflineShelfEditAndStopsAfterAcknowledgement() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "offline-shelf"
         let root = env.books.appendingPathComponent(id)
