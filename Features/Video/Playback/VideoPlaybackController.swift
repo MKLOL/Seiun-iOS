@@ -381,6 +381,8 @@ final class VideoPlaybackController: NSObject {
     var track: SubtitleTrack? {
         didSet {
             if oldValue?.fingerprint != track?.fingerprint {
+                subtitleTranslations = nil
+                subtitleTranslationError = nil
                 videoStudy.resetPass()
                 videoStudy.episodes.resetCues()
                 recordVideoEvent(.trackChanged)
@@ -492,6 +494,11 @@ final class VideoPlaybackController: NSObject {
     static let maximumDisplayedCues = 8
     /// Stored so SwiftUI only re-renders when the active cue set actually changes, not at 10 Hz.
     private(set) var displayedCues: [SubtitleCue] = []
+    /// Both windows read the same merged track. Nil means it hasn't loaded yet.
+    var subtitleTranslations: [String: String]?
+    var subtitleTranslationError: String?
+    var allowsTranslationWindowControls = false
+
     private func syncDisplayedCues() {
         let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle,
                                  limit: Self.maximumDisplayedCues) ?? []

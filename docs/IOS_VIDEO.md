@@ -17,7 +17,7 @@ reader already has one.
   For two unlabelled SRTs, select the translated one when prompted. The Japanese file may have
   a different name. Translations use UTF-8 with the source cue numbers and exact timestamps.
   Partial translations merge by cue. Mistimed or duplicate entries are rejected.
-- Tap the speech bubble next to a caption to open its translation and recent subtitles.
+- On iPhone and iPad, tap the speech bubble next to a caption to open its translation and recent subtitles.
   A missing translation offers **Translate on device**. **Prepare translations** fills
   missing lines in batches using Apple Translate. A language download may be needed.
   A user action starts translation. Browsing never makes a request.
@@ -45,7 +45,7 @@ reader already has one.
 - Per video, remembered between launches: position, subtitle delay (positive is later), playback
   speed, subtitle size, furigana, height and background, picture crop and zoom, audio track.
 - Space plays and pauses. Left and Right follow the double-tap seek interval in **Subtitle Settings**.
-  **B** replays the previous line. **X** opens the translation panel. Up and Down browse
+  **B** replays the previous line. On iPhone and iPad, **X** opens the translation panel. Up and Down browse
   its last 36 lines. **X** or Escape dismisses the panel and restores the earlier playback state.
   **Play from here** or Return plays the selected subtitle, including its timing adjustment.
 - The panel shows the recent list on the left or in a menu on narrow screens. The opening
@@ -57,6 +57,22 @@ reader already has one.
   An existing manual adjustment wins. The picture is sized independently of text.
 - Turn an iPhone sideways and the picture takes the whole screen; the button in the corner brings
   the controls back. The rest of the app stays upright on an iPhone, as before.
+
+## Live Translation on Mac
+
+1. Open a video with Japanese subtitles. Use **Prepare translations** or import a matching
+   translated SRT if you haven't saved any translations yet.
+2. Press **X** in the player, click **Live Translation**, or click the bubble beside a translated
+   line. Drag the new window to your other display, then put the movie in full screen. Use the
+   expand button on the picture to hide the player controls.
+3. Choose **Translation** for large captions or **Study notes** for Japanese, translations and
+   vocabulary tables. Use the text size buttons to adjust the window independently of the movie.
+
+The window follows the player's position, subtitle delay and **Keep last subtitle** setting.
+It can stay open across episodes. Space, Left, Right and **B** work from either window while
+the player is available. Closing the translation window leaves playback alone.
+For the paused browser, choose **Player options → Recent subtitles**. The bubble on an
+untranslated line still offers on-device translation.
 
 ## Episode statistics
 

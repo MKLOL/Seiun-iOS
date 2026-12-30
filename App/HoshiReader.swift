@@ -114,6 +114,14 @@ struct SeiunApp: App {
             reader
             #endif
         }
+        // A single typed value lets the player raise the same window across episodes.
+        // Only the library should receive files, URLs and launch-time setup.
+        WindowGroup("Live Translation", for: VideoTranslationWindow.Destination.self) { _ in
+            VideoTranslationWindow(playback: .shared)
+                .handlesExternalEvents(preferring: [], allowing: [])
+                .environment(\.openURL, OpenURLAction { _ in .discarded })
+        }
+        .handlesExternalEvents(matching: [])
     }
 
     private var reader: some View {

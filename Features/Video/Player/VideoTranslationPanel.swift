@@ -370,7 +370,7 @@ struct VideoTranslationPanel: View {
 
 /// The translation header uses native TextKit 2 ruby: base text and readings are laid out
 /// synchronously in the same frame, without creating/loading a WebView when the sheet opens.
-private struct VideoFuriganaText: View {
+struct VideoFuriganaText: View {
     let tokens: [RubyToken]
     let fontSize: Double
     var showFurigana = true

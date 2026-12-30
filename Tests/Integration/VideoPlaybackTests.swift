@@ -139,6 +139,44 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(content.link)
     }
 
+    @MainActor func testLiveTranslationFollowsOverlapsDelayAndTrackReplacement() throws {
+        let overlap = Self.subtitles.replacingOccurrences(of: "00:00:02,800", with: "00:00:04,800")
+        let track = try SubtitleTrack(data: Data(overlap.utf8), filename: "overlap.srt")
+        let playback = VideoPlaybackController()
+        XCTAssertNil(playback.subtitleTranslations)
+        playback.track = track
+        let second = try XCTUnwrap(track.cues.last)
+        playback.subtitleTranslations = [second.id: "I'm going to school."]
+        // Move the subtitle clock while the video stays paused at zero.
+        playback.delay = -4
+        XCTAssertEqual(playback.liveTranslationLines.map(\.cue), track.cues)
+        XCTAssertEqual(playback.liveTranslationLines.map(\.markdown), [nil, "I'm going to school."])
+        playback.delay = -6
+        playback.keepLastSubtitle = false
+        XCTAssertTrue(playback.liveTranslationLines.isEmpty)
+        playback.keepLastSubtitle = true
+        XCTAssertEqual(playback.liveTranslationLines.map(\.markdown), ["I'm going to school."])
+
+        playback.delay = -5
+        playback.track = try SubtitleTrack(data: Data(Self.subtitles.utf8), filename: "original.srt")
+        XCTAssertNil(playback.subtitleTranslations)
+        XCTAssertEqual(playback.liveTranslationLines.map(\.markdown), [nil])
+    }
+
+    @MainActor func testLiveCaptionKeepsDialogueWithoutLinksOrStudyNotes() throws {
+        let notes = """
+        Are you [ready](https://example.com)?
+        **Yes!**
+        | Word | Reading |
+        |---|---|
+        | 準備 | じゅんび |
+        Grammar: A question.
+        """
+        let caption = try XCTUnwrap(VideoTranslationWindow.caption(from: notes))
+        XCTAssertEqual(String(caption.characters), "Are you ready?\nYes!")
+        XCTAssertTrue(caption.runs.allSatisfy { $0.link == nil })
+    }
+
     /// A subtitle cannot hold a blank line, so the grammar note stands right below the word table.
     @MainActor func testANoteBelowTheWordTableIsNotItsLastRow() throws {
         func parts(_ notes: String, _ parse: @MainActor (String) throws -> AttributedString = VideoStudyNotesParser().attributedString) throws -> (rows: [String], text: [String]) {
