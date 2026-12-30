@@ -80,9 +80,9 @@ struct CSSEditorView: View {
                 Image(systemName: "character.book.closed.ja")
                 Text("Insert Selector")
             }
-            .font(.system(size: 16))
+            .font(.callout)
             .foregroundStyle(.primary)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .padding(.horizontal, 12)
         }
         .buttonStyle(.plain)

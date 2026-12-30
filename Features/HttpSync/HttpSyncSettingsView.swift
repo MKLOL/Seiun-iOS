@@ -144,6 +144,7 @@ struct HttpSyncSettingsView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Private library")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {

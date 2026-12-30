@@ -71,9 +71,7 @@ struct PodcastsView: View {
                 }
 
             }
-            .scrollContentBackground(.hidden)
-            .seiunBackground(grouped: true)
-            .tint(Color.seiunAccent)
+            .seiunGroupedScreen()
             .navigationTitle("Podcasts")
             .fullScreenCover(item: $transcriptEpisode) { episode in
                 NavigationStack { PodcastTranscriptView(episode: episode) }

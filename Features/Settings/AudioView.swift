@@ -61,9 +61,12 @@ struct AudioView: View {
                         }
                     } label: {
                         Image(systemName: "plus")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Add Source")
                     .disabled(urlInput.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty || nameInput.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                 }
             } header: {
                 Text("Add Source")
@@ -98,6 +101,7 @@ struct AudioView: View {
                 Text("Import a local audio database for offline dictionary audio. The local audio source is automatically added when enabled.")
             }
         }
+        .seiunSettingsScreen()
         .fileImporter(
             isPresented: $isImporting,
             allowedContentTypes: [UTType(filenameExtension: "db")!]

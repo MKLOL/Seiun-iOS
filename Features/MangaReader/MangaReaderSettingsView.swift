@@ -50,6 +50,7 @@ struct MangaReaderSettingsView: View {
             }
         }
         .fullScreenCover(isPresented: $showPagePreview) { MangaTextPreviewLauncher(source: previewSource).environment(userConfig) }
+        .seiunSettingsScreen()
         .navigationTitle("Manga")
         .accessibilityIdentifier("manga-settings")
     }
@@ -57,6 +58,7 @@ struct MangaReaderSettingsView: View {
 
 private struct MangaTextEnlargementControls: View {
     @Binding var settings: MangaTextEnlargement
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let configuration = MangaTextEnlargement.configuration
 
     var body: some View {
@@ -65,7 +67,10 @@ private struct MangaTextEnlargementControls: View {
                 .accessibilityIdentifier("manga-text-enlargement-enabled")
 
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 8) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+                layout {
                     ForEach(configuration.presets, id: \.id) { preset in
                         presetButton(preset)
                     }
@@ -118,9 +123,9 @@ private struct MangaTextEnlargementControls: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .foregroundStyle(selected ? Color.accentColor : Color.primary)
-            .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+            .foregroundStyle(selected ? Color.seiunAccent : Color.primary)
+            .background(selected ? Color.seiunAccent.opacity(0.12) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? Color.seiunAccent : .clear, lineWidth: 2))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("manga-text-preset-\(preset.id)")

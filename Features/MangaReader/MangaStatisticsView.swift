@@ -60,6 +60,7 @@ struct MangaStatisticsView: View {
                 model.persistStatistics()
             }
             .task(id: model.bookRoot) { forecast = await model.loadForecast() }
+            .seiunSettingsScreen()
             .navigationTitle("Manga Statistics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -41,6 +41,7 @@ struct AppReadingSettingsView: View {
                 Text("Stops the screen dimming and locking while a book or manga is open.")
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("App & reading")
         .accessibilityIdentifier("app-reading-settings")
     }

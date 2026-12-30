@@ -135,15 +135,11 @@ struct VideoLibraryView: View {
                     localRow(movie)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .seiunBackground(grouped: true)
-            .tint(Color.seiunAccent)
+            .seiunGroupedScreen()
             .navigationDestination(item: $openShow) { key in
                 if let group = VideoShowGroup.group(library.movies).first(where: { $0.id == key }) {
                     List(group.items) { movie in localRow(movie) }
-                        .scrollContentBackground(.hidden)
-                        .seiunBackground(grouped: true)
-                        .tint(Color.seiunAccent)
+                        .seiunGroupedScreen()
                         .navigationTitle(group.name ?? "")
                         .toolbar {
                             ToolbarItem(placement: .primaryAction) {
@@ -167,9 +163,8 @@ struct VideoLibraryView: View {
                         Text("Choose a video and Japanese subtitles (SRT, ASS, SSA or WebVTT). Tap a word to look it up. Include a matching .translated.srt for offline translations.")
                     } actions: {
                         Button("Add video & subtitles…") { beginImport() }
-                            .tint(Color.seiunAccent)
-                            .foregroundStyle(Color.seiunOnAccent)
-                            .buttonStyle(.borderedProminent).accessibilityIdentifier("video-add")
+                            .seiunProminentButton()
+                            .accessibilityIdentifier("video-add")
                         Button("Play from a drive…") { beginImport(storage: .external) }
                             .tint(Color.seiunAccent)
                             .accessibilityIdentifier("video-add-external")

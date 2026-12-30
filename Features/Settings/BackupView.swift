@@ -73,6 +73,7 @@ struct BackupView: View {
                 Text("Restoring will overwrite the current collection.")
             }
         }
+        .seiunSettingsScreen()
         .fileMover(isPresented: $isExporting, file: exportURL) { result in
             switch result {
             case .success:

@@ -111,7 +111,7 @@ struct VideoFrameTranslation: View {
                                 playback.recordVideoEvent(.frameTranslation, source: area == VideoFrameOCR.full ? "whole" : "region")
                                 translating = true
                             }
-                                .buttonStyle(.borderedProminent)
+                                .seiunProminentButton()
                                 .accessibilityIdentifier("image-translation-translate")
                                 .translationPresentation(isPresented: $translating, text: recognized)
                             #endif
@@ -125,6 +125,7 @@ struct VideoFrameTranslation: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
             }
+            .seiunScreen()
             .navigationTitle("Translate frame")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

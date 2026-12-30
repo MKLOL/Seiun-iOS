@@ -55,6 +55,7 @@ struct StorageCleanupView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Storage Cleanup")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Delete \(Self.size(total)) of leftover files? This cannot be undone.",

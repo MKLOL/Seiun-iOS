@@ -167,6 +167,7 @@ struct VideoPrepareTranslations: View {
                     Text("To prepare translations elsewhere, keep the cue numbers and timestamps, then import the translated SRT in Subtitle Settings.")
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Prepare translations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

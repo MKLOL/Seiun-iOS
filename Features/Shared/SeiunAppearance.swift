@@ -35,6 +35,32 @@ extension View {
         }
     }
 
+    /// Use on the root of a screen, outside scroll content. Reader pages and
+    /// playback surfaces own their own palettes, independent of the controls.
+    func seiunScreen() -> some View {
+        seiunBackground().tint(Color.seiunAccent)
+    }
+
+    func seiunGroupedScreen() -> some View {
+        scrollContentBackground(.hidden)
+            .seiunBackground(grouped: true)
+            .tint(Color.seiunAccent)
+    }
+
+    // Keep a row's label and control within reach of each other on large windows.
+    // Constrain the scroll view, not its rendered content or the navigation stack.
+    func seiunSettingsScreen() -> some View {
+        frame(maxWidth: 840)
+            .frame(maxWidth: .infinity)
+            .seiunGroupedScreen()
+    }
+
+    func seiunProminentButton() -> some View {
+        buttonStyle(.borderedProminent)
+            .tint(Color.seiunAccent)
+            .foregroundStyle(Color.seiunOnAccent)
+    }
+
     func seiunBackground(grouped: Bool = false) -> some View {
         background {
             LibraryBackground(grouped: grouped)
@@ -89,5 +115,37 @@ struct SeiunIcon: View {
             .frame(width: size, height: size)
             .background(Color.seiunAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: size / 4))
             .accessibilityHidden(true)
+    }
+}
+
+struct SettingsLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    let disclosure: Bool
+
+    init(_ title: LocalizedStringKey, systemImage: String, disclosure: Bool = false) {
+        self.title = title
+        self.systemImage = systemImage
+        self.disclosure = disclosure
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            SeiunIcon(systemName: systemImage)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            Text(title)
+                .allowsTightening(true)
+                .foregroundStyle(Color(uiColor: .label))
+            // Buttons driving navigationDestination need the same cue as the links.
+            if disclosure {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
     }
 }

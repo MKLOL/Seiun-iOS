@@ -180,6 +180,7 @@ struct BugReportView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .disabled(delivery.sending)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Report a Bug")
@@ -220,6 +221,8 @@ struct BugReportView: View {
                 if let attachment {
                     NavigationStack {
                         image(attachment)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .seiunScreen()
                             .navigationTitle("Screenshot")
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar { Button("Done") { sheet = nil } }

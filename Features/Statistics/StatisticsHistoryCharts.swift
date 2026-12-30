@@ -16,7 +16,7 @@ struct ReadingHeatmap: View {
         let week: Int, weekday: Int, date: Date, seconds: Double
     }
     static func color(_ level: Int) -> Color {
-        level == 0 ? Color(.systemFill) : Color.accentColor.opacity([0.35, 0.55, 0.8, 1][level - 1])
+        level == 0 ? Color(.systemFill) : Color.seiunAccent.opacity([0.35, 0.55, 0.8, 1][level - 1])
     }
 
     var body: some View {
@@ -165,7 +165,7 @@ struct WeekdayReadingChart: View {
         GeometryReader { geometry in
             Capsule().fill(Color(.tertiarySystemFill))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(Color.accentColor)
+                    Capsule().fill(Color.seiunAccent)
                         .frame(width: geometry.size.width * min(1, max(0, row.seconds / maximum)))
                 }
         }

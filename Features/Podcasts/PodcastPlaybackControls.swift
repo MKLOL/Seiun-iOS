@@ -52,6 +52,7 @@ struct PodcastPlaybackControls: View {
                 }
             }.frame(maxWidth: .infinity)
         }
+        .tint(Color.seiunAccent)
         .onChange(of: scenePhase, initial: true) { _, phase in
             playback.setStudyVisible(phase == .active, view: visibilityID)
         }

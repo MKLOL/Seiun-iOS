@@ -41,6 +41,7 @@ struct MangaTextPreviewLauncher: View {
                             .disabled(loading)
                     }
                 }
+                .seiunSettingsScreen()
                 .navigationTitle("Choose manga")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
                 .task {

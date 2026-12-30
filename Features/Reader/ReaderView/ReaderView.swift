@@ -62,12 +62,14 @@ struct ReaderLoader: View {
                     Text("Its files may be missing or damaged. Importing the book again usually fixes this.")
                 } actions: {
                     Button("Close") { dismissReader?() }
-                        .buttonStyle(.borderedProminent)
+                        .seiunProminentButton()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(.systemBackground))
+                .seiunScreen()
             } else {
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .seiunScreen()
             }
         }
         .task {

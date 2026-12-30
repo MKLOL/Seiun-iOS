@@ -51,7 +51,9 @@ struct ChapterListView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
+            .seiunScreen()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -113,6 +115,7 @@ struct HeaderView: View {
                 Rectangle().fill(Color.secondary.opacity(0.2))
             }
             .frame(width: 50, height: 75)
+            .shelfArtwork()
             
             VStack(alignment: .leading, spacing: 4) {
                 Text(title ?? "")

@@ -115,7 +115,7 @@ struct BookshelfView: View {
                     // the focus. Full Keyboard Access does not use this focus and reaches every book.
                     .focusable(interactions: .activate)
                     .focusEffectDisabled()
-                    .seiunBackground()
+                    .seiunScreen()
                     .navigationTitle("Books")
                     .scrollIndicators(.hidden)
                     .toolbar {
@@ -270,8 +270,7 @@ struct BookshelfView: View {
                         }
                     }
                     .listSectionSpacing(contentSizeClass == .regular ? .default : .custom(20))
-                    .scrollContentBackground(.hidden)
-                    .seiunBackground(grouped: true)
+                    .seiunSettingsScreen()
                     .navigationTitle("Settings")
                     .navigationDestination(isPresented: $showDictionaries) {
                         DictionaryView()
@@ -401,7 +400,7 @@ struct BookshelfView: View {
                     .safeAreaInset(edge: .bottom) {
                         if viewModel.isRecognizingManga {
                             Button("Cancel recognition", role: .cancel) { viewModel.cancelOCR() }
-                                .buttonStyle(.borderedProminent)
+                                .seiunProminentButton()
                                 .padding()
                         }
                     }
@@ -562,35 +561,6 @@ struct BookshelfView: View {
     }
 }
 
-private struct SettingsLabel: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let disclosure: Bool
-
-    init(_ title: LocalizedStringKey, systemImage: String, disclosure: Bool = false) {
-        self.title = title
-        self.systemImage = systemImage
-        self.disclosure = disclosure
-    }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            SeiunIcon(systemName: systemImage)
-            Text(title).foregroundStyle(Color(uiColor: .label))
-            // Buttons driving navigationDestination need the same cue as the links.
-            if disclosure {
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(minHeight: 28)
-        .contentShape(Rectangle())
-    }
-}
-
 private struct DictionaryRoute {
     let id = UUID()
     let query: String
@@ -651,6 +621,7 @@ private struct MokuroLinkSheet: View {
                     }
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Import from URL")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

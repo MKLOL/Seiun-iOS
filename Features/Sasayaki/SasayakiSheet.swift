@@ -101,6 +101,7 @@ struct SasayakiSheet: View {
                     ColorPicker("Background Color", selection: Bindable(userConfig).sasayakiDarkBackgroundColor)
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Sasayaki")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

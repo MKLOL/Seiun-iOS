@@ -20,7 +20,7 @@ struct StatisticsValueRow: View {
     let label: String
     let value: String
     var icon: String?
-    var color: Color = .accentColor
+    var color: Color = .seiunAccent
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {

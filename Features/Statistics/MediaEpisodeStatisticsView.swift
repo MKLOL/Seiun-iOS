@@ -185,7 +185,7 @@ private struct MediaTimeBar: View {
             Color.orange
                 .opacity(metrics.elapsed > 0 ? 1 : 0)
                 .overlay(alignment: .leading) {
-                    Color.accentColor.frame(width: geometry.size.width * fraction)
+                    Color.seiunAccent.frame(width: geometry.size.width * fraction)
                 }
                 .background(Color(.tertiarySystemFill))
                 .clipShape(Capsule())
@@ -267,6 +267,7 @@ private struct MediaEpisodeDetail: View {
         }
         .accessibilityIdentifier("\(study.kind.rawValue)-episode-details")
         .modifier(StatisticsReadableWidth())
+        .seiunGroupedScreen()
         .navigationTitle("Episode statistics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -292,7 +293,7 @@ private struct MediaEpisodeDetail: View {
 
 @MainActor private func metric(_ kind: MediaStudyKind, _ label: String, _ value: String, _ id: String, icon: String? = nil) -> some View {
     StatisticsValueRow(label: label, value: value, icon: icon,
-                       color: icon == "play.fill" ? .accentColor : .orange)
+                       color: icon == "play.fill" ? .seiunAccent : .orange)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(label)
     .accessibilityValue(value)
@@ -388,6 +389,7 @@ private struct MediaHistoryOptions: View {
                 if let status { Text(status).foregroundStyle(.secondary) }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("History Options")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

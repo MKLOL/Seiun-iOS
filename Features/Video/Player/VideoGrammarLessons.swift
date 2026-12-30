@@ -123,6 +123,7 @@ struct VideoGrammarLesson: View {
                 .frame(maxWidth: 700, alignment: .leading)
                 .padding(20)
             }
+            .seiunScreen()
             .navigationTitle("Grammar lesson")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

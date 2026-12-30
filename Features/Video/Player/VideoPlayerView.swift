@@ -124,6 +124,7 @@ struct VideoPlayerView: View {
                         VideoPrepareTranslations(library: library, movie: movie, track: track, playback: playback)
                     } else {
                         ContentUnavailableView("No subtitles", systemImage: "captions.bubble")
+                            .seiunScreen()
                     }
                 }
             }
@@ -801,6 +802,7 @@ struct VideoPlayerView: View {
             Form {
                 if panel == .picture { pictureOptions } else { subtitleOptions }
             }
+            .seiunSettingsScreen()
             .navigationTitle(panel.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOptions = nil } } }
@@ -904,7 +906,7 @@ struct VideoPlayerView: View {
                             Image(systemName: "checkmark").opacity(selected ? 1 : 0).accessibilityHidden(true)
                         }
                     }
-                    .buttonStyle(.bordered).tint(selected ? Color.accentColor : nil)
+                    .buttonStyle(.bordered).tint(selected ? Color.seiunAccent : nil)
                     .accessibilityValue(selected ? "Selected" : "")
                     .accessibilityIdentifier(identifier)
                 }
@@ -944,6 +946,7 @@ struct VideoPlayerView: View {
                     }.id(cue.id)
                 }.onAppear { if let cue = playback.displayedCues.first { proxy.scrollTo(cue.id, anchor: .center) } }
             }
+            .seiunGroupedScreen()
             .navigationTitle("Subtitles")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingTranscript = false } } }

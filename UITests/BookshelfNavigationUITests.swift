@@ -104,7 +104,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         let sync = app.buttons["settings-book-sync"]
         XCTAssertTrue(sync.waitForExistence(timeout: 10))
         capture(app, "seiun-settings")
-        if !sync.isHittable { app.swipeUp() }
+        if !sync.isHittable { app.collectionViews.firstMatch.swipeUp() }
         sync.tap()
         for identifier in ["book-sync-account", "book-sync-delete"] {
             XCTAssertTrue(app.descendants(matching: .any)[identifier].firstMatch.waitForExistence(timeout: 5))
@@ -116,7 +116,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(sync.waitForExistence(timeout: 5))
         let about = app.buttons["About"]
         // On compact screens the List may only create its final row after a scroll.
-        if !about.exists || !about.isHittable { app.swipeUp() }
+        if !about.exists || !about.isHittable { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(about.waitForExistence(timeout: 5) && about.isHittable)
         about.tap()
         let original = app.staticTexts["credits-hoshi"]
@@ -222,6 +222,72 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(app.waitForHoshiTab("Podcasts", timeout: 15).exists, app.debugDescription)
         return app
     }
+
+    #if targetEnvironment(simulator)
+    /// Check both kinds of Settings rows (NavigationLink and programmatic push)
+    /// with a signed-out library. Target the list so a swipe has a window in visionOS.
+    @MainActor private func openRow(_ name: String, title: String, in app: XCUIApplication) {
+        let row = app.buttons[name].firstMatch
+        for _ in 0..<3 {
+            if row.exists && row.isHittable { break }
+            app.collectionViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 4) && row.isHittable, name)
+        row.tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 6), title)
+        capture(app, "route-" + title)
+    }
+
+    @MainActor private func goBack(to title: String, in app: XCUIApplication) {
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Back'")).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable, "Back to " + title)
+        back.tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), title)
+    }
+
+    @MainActor func testSettingsDestinationsRemainReachable() {
+        let app = launch()
+        app.hoshiTabButton("Settings").tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        capture(app, "route-Settings")
+        for (row, title) in [
+            ("Dictionaries", "Dictionaries"), ("Anki", "Anki"), ("App & reading", "App & reading"),
+            ("settings-manga", "Manga"), ("settings-epub", "EPUB"), ("settings-book-sync", "Private library"),
+            ("settings-popup-cards", "Popup Cards"), ("settings-report-bug", "Report a Bug"),
+            ("settings-diagnostics", "Diagnostics")
+        ] {
+            openRow(row, title: title, in: app)
+            goBack(to: "Settings", in: app)
+        }
+        openRow("About", title: "About", in: app)
+        openRow("Privacy Policy", title: "Privacy", in: app)
+        goBack(to: "About", in: app)
+        openRow("about-private-access", title: "Private settings", in: app)
+        openRow("Translation provider", title: "Translation provider", in: app)
+        goBack(to: "Private settings", in: app)
+    }
+
+    @MainActor func testAdvancedDestinationsAndShelfManagement() {
+        let app = launch()
+        app.buttons["bookshelf-options"].tap()
+        app.buttons["Manage shelves"].tap()
+        XCTAssertTrue(app.navigationBars["Manage Shelves"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Shelf name"].exists)
+        XCTAssertFalse(app.buttons["Add Shelf"].isEnabled)
+        capture(app, "route-Shelves")
+        app.buttons["Done"].tap()
+        app.hoshiTabButton("Settings").tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        openRow("Advanced", title: "Advanced", in: app)
+        for (row, title) in [
+            ("Audio", "Audio"), ("Statistics", "Statistics"), ("Sasayaki (Audiobooks)", "Sasayaki"),
+            ("AnkiConnect", "AnkiConnect"), ("Backup", "Backup"), ("Storage Cleanup", "Storage Cleanup")
+        ] {
+            openRow(row, title: title, in: app)
+            goBack(to: "Advanced", in: app)
+        }
+    }
+    #endif
 
     @MainActor func testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations() {
         let app = launch()
@@ -643,7 +709,7 @@ final class ExternalWebsiteUITests: XCTestCase {
         app.waitForHoshiTab("Settings", timeout: 15).tap()
         let sync = app.buttons["settings-book-sync"]
         XCTAssertTrue(sync.waitForExistence(timeout: 10))
-        if !sync.isHittable { app.swipeUp() }
+        if !sync.isHittable { app.collectionViews.firstMatch.swipeUp() }
         sync.tap()
         let manage = app.descendants(matching: .any)["book-sync-delete"].firstMatch
         XCTAssertTrue(manage.waitForExistence(timeout: 5))

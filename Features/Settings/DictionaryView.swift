@@ -105,6 +105,7 @@ struct DictionaryView: View {
                 .padding(.bottom, 12)
             }
         }
+        .seiunSettingsScreen()
         .sheet(isPresented: $showCSSEditor) {
             DictionaryDetailSettingView()
         }
@@ -146,6 +147,7 @@ struct DictionaryView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .seiunAddButton()
                 .accessibilityLabel("Import dictionary")
                 .fileImporter(
                     isPresented: $isImporting,
@@ -222,6 +224,7 @@ struct DictionarySettingsView: View {
                 Toggle("Compact Pitch Accents", isOn: Bindable(userConfig).compactPitchAccents)
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -246,6 +249,7 @@ struct CollapsedDictionariesView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Collapse Dictionaries")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -261,7 +265,7 @@ struct DictionaryDetailSettingView: View {
             CSSEditorView(text: $customCSS)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
-                .background(Color(.secondarySystemBackground).ignoresSafeArea())
+                .seiunScreen()
                 .navigationTitle("Custom CSS")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

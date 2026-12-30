@@ -109,6 +109,7 @@ struct VideoBookSyncView: View {
                     catalogue
                 }
             }
+            .seiunGroupedScreen()
             .navigationTitle("Book Sync")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -222,6 +223,7 @@ struct VideoBookSyncView: View {
             List(group.items) { item in
                 episodeRow(item, upNext: item.id == suggestion?.id).id(item.id)
             }
+            .seiunGroupedScreen()
             .navigationTitle(group.name ?? "")
             .onAppear {
                 if let next = selected[group.id] ?? suggestion?.id { proxy.scrollTo(next, anchor: .center) }

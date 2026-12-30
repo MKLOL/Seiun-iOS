@@ -358,6 +358,7 @@ struct MangaReaderView: View {
                 .padding()
                 .textSelection(.enabled)
             }
+            .seiunScreen()
             .navigationTitle("Pre-translated")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

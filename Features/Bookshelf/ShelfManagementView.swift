@@ -50,12 +50,16 @@ struct ShelfManagementView: View {
                             }
                         } label: {
                             Image(systemName: "plus")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Add Shelf")
                         .disabled(newShelfName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                     }
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Manage Shelves")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

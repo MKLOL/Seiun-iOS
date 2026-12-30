@@ -78,6 +78,7 @@ struct AnkiConnectView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("AnkiConnect")
         .onChange(of: ankiManager.ankiConnectConfig?.url, initial: true) { _, address in
             draftAddress = address ?? ""

@@ -77,7 +77,7 @@ private struct MediaStatisticsView: View {
                     .id(tab)
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .seiunGroupedScreen()
             .navigationTitle("\(kind.name) statistics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

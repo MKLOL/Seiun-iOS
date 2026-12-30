@@ -266,6 +266,7 @@ struct AppearanceView: View {
                 }
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle(textOnly ? "Transcript text" : "EPUB")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

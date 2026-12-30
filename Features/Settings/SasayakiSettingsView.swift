@@ -46,6 +46,7 @@ struct SasayakiSettingsView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Sasayaki")
     }
 }

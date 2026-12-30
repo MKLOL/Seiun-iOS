@@ -32,13 +32,13 @@ struct AboutView: View {
                 Button {
                     showPrivateAccess = true
                 } label: {
-                    Label("Private access", systemImage: "key")
+                    SettingsLabel("Private access", systemImage: "key", disclosure: true)
                 }
                 .accessibilityIdentifier("about-private-access")
                 NavigationLink {
                     PrivacyPolicyView()
                 } label: {
-                    Label("Privacy Policy", systemImage: "hand.raised")
+                    SettingsLabel("Privacy Policy", systemImage: "hand.raised")
                 }
             }
 
@@ -229,19 +229,29 @@ struct AboutView: View {
                 )
             }
         }
+        .seiunSettingsScreen()
         .navigationDestination(isPresented: $showPrivateAccess) {
             List {
                 Section {
-                    NavigationLink("Private library") { HttpSyncSettingsView() }
+                    NavigationLink {
+                        HttpSyncSettingsView()
+                    } label: {
+                        SettingsLabel("Private library", systemImage: "arrow.triangle.2.circlepath")
+                    }
                 } footer: {
                     Text("Enter a library token to sync books and reading progress. Some libraries also include podcasts.")
                 }
                 Section {
-                    NavigationLink("Translation provider") { AiSettingsView() }
+                    NavigationLink {
+                        AiSettingsView()
+                    } label: {
+                        SettingsLabel("Translation provider", systemImage: "character.bubble")
+                    }
                 } footer: {
                     Text("Add your own provider key to ask about selected manga text or images.")
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Private settings")
         }
         .navigationTitle("About")
@@ -415,6 +425,7 @@ private struct LicenseTextView: View {
             .font(.caption)
             .padding()
         }
+        .seiunScreen()
         .navigationTitle(file)
         .navigationBarTitleDisplayMode(.inline)
     }

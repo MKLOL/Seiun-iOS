@@ -71,9 +71,12 @@ struct PopupCardsView: View {
                     } footer: {
                         Text("Changes save automatically. Unchanged controls follow the available window. Cards stay inside the reading area and dictionary placement keeps the selected text visible.")
                     }
-                }.accessibilityIdentifier("card-controls")
+                }
+                .scrollContentBackground(.hidden)
+                .accessibilityIdentifier("card-controls")
             }
         }
+        .seiunSettingsScreen()
         // Fills the page, so that it is laid out again, and measures again, whenever the window changes.
         .background(CardWindowReader(size: $windowSize))
         .navigationTitle("Popup Cards")
@@ -86,8 +89,11 @@ struct PopupCardsView: View {
             GeometryReader { geometry in
                 preview.frame(width: max(1, min(size.width, geometry.size.width - 24)), height: max(1, min(size.height, geometry.size.height - 24)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }.navigationTitle("Card preview").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { fullPreview = false } } }
+            }
+            .seiunScreen()
+            .navigationTitle("Card preview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { fullPreview = false } } }
         }
     }
 

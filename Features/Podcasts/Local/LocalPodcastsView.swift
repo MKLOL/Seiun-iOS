@@ -174,8 +174,6 @@ struct LocalPodcastsView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .seiunBackground(grouped: true)
         .overlay {
             if library.episodes.isEmpty, !importing, backups.remoteOnly.isEmpty {
                 ContentUnavailableView {
@@ -184,12 +182,13 @@ struct LocalPodcastsView: View {
                     Text("Choose Japanese audio from Files. You can select an SRT, VTT, or Book Sync JSON transcript with it to read along and look up words.")
                 } actions: {
                     Button("Add audio") { choosingFiles = true }
+                        .seiunProminentButton()
                         .accessibilityIdentifier("local-podcast-add-empty")
                 }
             }
         }
+        .seiunGroupedScreen()
         .navigationTitle(HoshiAutomation.isDeviceAcceptance ? "Seiun device test" : "Japanese Podcasts")
-        .tint(Color.seiunAccent)
         .toolbar {
             if !HoshiAutomation.isDeviceAcceptance {
                 PodcastSourcePicker()

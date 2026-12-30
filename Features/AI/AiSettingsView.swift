@@ -167,6 +167,7 @@ struct AiSettingsView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Translation provider")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { load() }

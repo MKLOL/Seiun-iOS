@@ -132,7 +132,7 @@ struct TranslationHistoryButton: View {
                 if AiChatRequests.shared.hasRunning(book) {
                     ProgressView().controlSize(.mini).offset(x: 7, y: -7)
                 } else if AiChatRequests.shared.hasUnseen(book) {
-                    Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 5, y: -5)
+                    Circle().fill(Color.seiunAccent).frame(width: 7, height: 7).offset(x: 5, y: -5)
                 }
             }
         }

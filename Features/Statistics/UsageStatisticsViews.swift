@@ -399,7 +399,7 @@ struct StatisticsTrendChart: View {
                     chart
                     StatisticsFlowLayout(spacing: 16) {
                         Label { Text("Daily") } icon: { RoundedRectangle(cornerRadius: 2).fill(barColor).frame(width: 10, height: 10) }
-                        Label { Text("3-day average") } icon: { Capsule().fill(Color.accentColor).frame(width: 14, height: 3) }
+                        Label { Text("3-day average") } icon: { Capsule().fill(Color.seiunAccent).frame(width: 14, height: 3) }
                     }
                     .labelStyle(StatisticsLegendLabelStyle())
                     .font(.caption).foregroundStyle(.secondary)
@@ -414,7 +414,7 @@ struct StatisticsTrendChart: View {
         }
     }
 
-    private var barColor: Color { Color.accentColor.opacity(colorScheme == .dark ? 0.5 : 0.35) }
+    private var barColor: Color { Color.seiunAccent.opacity(colorScheme == .dark ? 0.5 : 0.35) }
 
     private func readout(_ point: ReadingTrendPoint) -> some View {
         let has = hasRate(point)
@@ -427,7 +427,7 @@ struct StatisticsTrendChart: View {
             if !typeSize.isAccessibilitySize { Spacer(minLength: 12) }
             VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                 Text("3-day average").font(.subheadline).foregroundStyle(.secondary)
-                Text(has ? format(point.average) : "–").font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color.accentColor)
+                Text(has ? format(point.average) : "–").font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color.seiunAccent)
             }
         }
         .accessibilityElement(children: .combine)
@@ -447,20 +447,20 @@ struct StatisticsTrendChart: View {
                 RectangleMark(xStart: .value("Day", day.date.addingTimeInterval(inset)), xEnd: .value("Day end", next.addingTimeInterval(-inset)),
                               yStart: .value("Daily", 0.0), yEnd: .value("Daily", day.value))
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2))
-                    .foregroundStyle(day.date == selectedDate ? Color.accentColor.opacity(0.8) : barColor)
+                    .foregroundStyle(day.date == selectedDate ? Color.seiunAccent.opacity(0.8) : barColor)
                     .accessibilityLabel(StatisticsFormat.weekdayDay(day.date))
                     .accessibilityValue(hasRate(day) || day.value > 0 ? format(day.value) : missingRate)
             }
             ForEach(runs, id: \.point.id) { run, day in
                 LineMark(x: .value("Day", middle(day.date)), y: .value("3-day average", day.average), series: .value("Run", run))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.seiunAccent)
                     .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                     .accessibilityHidden(true)
             }
             if let point, hasRate(point) {
                 PointMark(x: .value("Day", middle(point.date)), y: .value("3-day average", point.average))
                     .symbolSize(40)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.seiunAccent)
                     .accessibilityHidden(true)
             }
         }

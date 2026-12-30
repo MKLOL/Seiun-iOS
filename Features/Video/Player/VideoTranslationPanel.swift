@@ -187,6 +187,7 @@ struct VideoTranslationPanel: View {
             .accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape, close)
         }
+        .tint(Color.seiunAccent)
         .preferredColorScheme(.dark)
         .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
         .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
@@ -250,7 +251,7 @@ struct VideoTranslationPanel: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(9)
-                                .background(index == i ? Color.accentColor.opacity(0.24) : .clear,
+                                .background(index == i ? Color.seiunAccent.opacity(0.24) : .clear,
                                             in: RoundedRectangle(cornerRadius: 10))
                                 .contentShape(Rectangle())
                             }
@@ -338,7 +339,7 @@ struct VideoTranslationPanel: View {
                 Label("Play from here", systemImage: "play.fill")
                     .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 30)
             }
-            .buttonStyle(.borderedProminent)
+            .seiunProminentButton()
             .accessibilityIdentifier("play-translation-subtitle")
             .help("Play the selected subtitle (Return)")
         }

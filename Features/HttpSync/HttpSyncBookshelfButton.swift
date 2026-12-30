@@ -55,6 +55,7 @@ struct HttpSyncBookshelfButton: View {
                             }
                         }
                     }
+                    .seiunSettingsScreen()
                     .navigationTitle("HTTP Sync")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {

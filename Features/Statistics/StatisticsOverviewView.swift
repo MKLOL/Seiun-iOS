@@ -21,6 +21,7 @@ struct StatisticsOverviewView: View {
         .modifier(StatisticsReadableWidth())
         .environment(\.calendar, StatisticsZone.calendar)
         .environment(\.timeZone, StatisticsZone.calendar.timeZone)
+        .seiunGroupedScreen()
         .navigationTitle("Statistics")
         .onAppear { refresh(); HttpSyncManager.shared.syncInBackground(); Task { await HttpStatisticsLane.shared.refresh() } }
         .task { await usage.reload() }
@@ -202,7 +203,7 @@ struct StatisticsStreakSection: View {
                 }
                 .accessibilityElement(children: .combine)
                 VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: min(todaySeconds / goalSeconds, 1)).tint(reached ? .orange : .accentColor)
+                    ProgressView(value: min(todaySeconds / goalSeconds, 1)).tint(reached ? .orange : .seiunAccent)
                         .accessibilityLabel("Today's goal")
                         .accessibilityIdentifier("\(prefix)-streak-progress")
                         .accessibilityValue("\(StatisticsMath.readingTime(min(todaySeconds, goalSeconds))) of \(Self.minutes(goalMinutes))")
@@ -369,6 +370,7 @@ struct BookStatisticsDetailView: View {
         .modifier(StatisticsReadableWidth())
         .environment(\.calendar, StatisticsZone.calendar)
         .environment(\.timeZone, StatisticsZone.calendar.timeZone)
+        .seiunGroupedScreen()
         .navigationTitle(item?.book.title ?? "Book")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.scheduleReload(resetHour: resetHour) }

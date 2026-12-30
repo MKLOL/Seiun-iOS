@@ -54,7 +54,12 @@ struct PodcastTranscriptView: View {
                     }
                 } else if loaded {
                     ContentUnavailableView("Transcript unavailable", systemImage: "text.alignleft", description: Text("Download the transcript and original recording again from Podcasts."))
-                } else { ProgressView() }
+                        .seiunScreen()
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .seiunScreen()
+                }
                 NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
                     screenSize: geometry.size, documentTitle: episode.title,
                     sentenceAudio: selectedSentenceAudio,
@@ -210,7 +215,7 @@ struct PodcastTranscriptView: View {
                         recordEnglishLine()
                     } label: {
                         Label("Follow playback", systemImage: "location.fill")
-                    }.buttonStyle(.borderedProminent).padding()
+                    }.seiunProminentButton().padding()
                 }
             }
     }

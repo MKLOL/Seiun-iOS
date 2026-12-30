@@ -172,6 +172,7 @@ struct DictionarySearchView: View {
         } actions: {
             if missing {
                 Button(turnedOff ? "Open dictionaries" : "Get dictionaries") { showDictionaries = true }
+                    .seiunProminentButton()
                     .accessibilityIdentifier("dictionary-search-install")
             }
         }

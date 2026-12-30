@@ -1075,3 +1075,99 @@ private actor MissingCoverKV: HttpSyncKvTransport {
     func list(prefix: String?, since: String?, cursor: String?, limit: Int?) async throws -> HttpSyncKvList { .init(keys: []) }
     func delete(key: String) async throws { }
 }
+
+#if targetEnvironment(simulator)
+/// Render the real views at point sizes that need not match the simulator's glass.
+/// This catches regressions in narrow split views and large resizable windows.
+nonisolated final class SeiunAppearanceTests: XCTestCase {
+    @MainActor func testControlContrastInBothSchemes() throws {
+        func luminance(_ color: UIColor, traits: UITraitCollection) throws -> Double {
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let values = try XCTUnwrap(color.resolvedColor(with: traits).cgColor
+                .converted(to: space, intent: .defaultIntent, options: nil)?.components)
+            let linear = values.map { value -> Double in
+                let v = Double(value)
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let tint = try luminance(.seiunAccent, traits: traits)
+            for color in [UIColor(Color.seiunOnAccent), .systemBackground, .secondarySystemGroupedBackground] {
+                let surface = try luminance(color, traits: traits)
+                XCTAssertGreaterThanOrEqual((max(tint, surface) + 0.05) / (min(tint, surface) + 0.05), 4.5)
+            }
+        }
+    }
+
+    @MainActor func testSettingsAndWelcomeAtResizableWindowSizes() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let container = UIViewController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+
+        let config = UserConfig()
+        let setup = FirstLaunchSetup()
+        let pages: [(String, AnyView)] = [
+            ("Welcome", AnyView(FirstLaunchSetupView(setup: setup) { _ in })),
+            ("About", AnyView(NavigationStack { AboutView() })),
+            ("Advanced", AnyView(NavigationStack { AdvancedView() })),
+            ("Manga", AnyView(NavigationStack { MangaReaderSettingsView() })),
+            ("Popup", AnyView(NavigationStack { PopupCardsView(userConfig: config) }))
+        ]
+        let sizes = [CGSize(width: 320, height: 640), CGSize(width: 1024, height: 800),
+                     CGSize(width: 2560, height: 1440)]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for (name, page) in pages {
+            let host = UIHostingController(rootView: page.environment(config))
+            container.addChild(host)
+            container.view.addSubview(host.view)
+            host.didMove(toParent: container)
+            defer {
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+            for size in sizes {
+                let narrow = size.width < 600
+                host.traitOverrides.horizontalSizeClass = narrow ? .compact : .regular
+                host.traitOverrides.preferredContentSizeCategory = narrow ? .accessibilityMedium : .large
+                host.overrideUserInterfaceStyle = size.width > 1200 ? .dark : .light
+                let bounds = CGRect(origin: .zero, size: size)
+                host.view.frame = bounds
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(350))
+                let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+                    host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "\(name)-\(Int(size.width))"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+
+                func checkScrollBounds(_ view: UIView) -> Int {
+                    if view.isHidden || view.alpha == 0 { return 0 }
+                    if let scroll = view as? UIScrollView, scroll.bounds.width > min(300, size.width * 0.4) {
+                        if name != "Welcome" {
+                            XCTAssertLessThanOrEqual(scroll.bounds.width, 840, "Keep settings in a readable column")
+                        }
+                        // The actual-size preview pans on both axes. Still inspect the controls below it.
+                        if name == "Popup", scroll.accessibilityIdentifier == "card-preview" { return 0 }
+                        XCTAssertLessThanOrEqual(scroll.contentSize.width, scroll.bounds.width + 1,
+                                                 "\(name) overflows at \(size)")
+                        return 1
+                    }
+                    return view.subviews.reduce(0) { $0 + checkScrollBounds($1) }
+                }
+                XCTAssertGreaterThan(checkScrollBounds(host.view), 0, "\(name) missing at \(size)")
+            }
+        }
+    }
+}
+#endif

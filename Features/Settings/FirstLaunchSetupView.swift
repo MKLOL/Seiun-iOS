@@ -7,7 +7,7 @@ struct SeiunHeader: View {
     @ScaledMetric(relativeTo: .title) private var size: CGFloat = 68
 
     var body: some View {
-        let layout = isWelcome && dynamicTypeSize.isAccessibilitySize
+        let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
             : AnyLayout(HStackLayout(spacing: 16))
         layout {
@@ -57,8 +57,7 @@ struct FirstLaunchSetupView: View {
                 .padding(24)
                 .frame(maxWidth: .infinity)
             }
-            .seiunBackground()
-            .tint(Color.seiunAccent)
+            .seiunScreen()
             .navigationTitle("Welcome to Seiun")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -189,9 +188,8 @@ private extension View {
     func setupPrimaryAction() -> some View {
         self
             .font(.headline)
-            .foregroundStyle(Color.seiunOnAccent)
             .multilineTextAlignment(.center)
-            .buttonStyle(.borderedProminent)
+            .seiunProminentButton()
             .buttonBorderShape(.capsule)
             .controlSize(.large)
     }
@@ -244,6 +242,7 @@ struct PrivacyPolicyView: View {
                     .textSelection(.enabled)
             }
         }
+        .seiunSettingsScreen()
         .navigationTitle("Privacy")
     }
 }

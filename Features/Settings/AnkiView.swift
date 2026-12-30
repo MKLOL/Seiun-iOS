@@ -230,6 +230,7 @@ struct AnkiView: View {
                 }
             }
         }
+        .seiunSettingsScreen()
         .fileImporter(
             isPresented: $isImporting,
             allowedContentTypes: ["colpkg", "apkg"].map { UTType(filenameExtension: $0)! }

@@ -147,6 +147,8 @@ struct VideoTranslationHistory: View {
                     ProgressView("Loading saved translations…")
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .seiunGroupedScreen()
             .navigationTitle("Translation history")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "Search Japanese or translations")

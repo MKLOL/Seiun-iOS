@@ -55,11 +55,7 @@ struct VideoShowTile<Action: View>: View {
                             .padding(10)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
-                    }
+                    .shelfArtwork()
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -67,7 +63,7 @@ struct VideoShowTile<Action: View>: View {
             .accessibilityValue(cover == nil ? "Folder" : "Cover artwork")
             .accessibilityIdentifier(identifier)
             HStack(spacing: 2) {
-                Text(caption).font(.subheadline).foregroundStyle(.secondary)
+                Text(caption).font(.subheadline).foregroundStyle(Color.seiunMetadata)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 action()

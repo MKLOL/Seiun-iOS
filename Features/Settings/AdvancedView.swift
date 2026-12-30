@@ -16,32 +16,28 @@ struct AdvancedView: View {
                 NavigationLink {
                     AudioView()
                 } label: {
-                    Label("Audio", systemImage: "speaker.wave.2")
+                    SettingsLabel("Audio", systemImage: "speaker.wave.2")
                 }
-                .foregroundStyle(.primary)
                 
                 NavigationLink {
                     StatisticsSettingsView()
                 } label: {
-                    Label("Statistics", systemImage: "chart.xyaxis.line")
+                    SettingsLabel("Statistics", systemImage: "chart.xyaxis.line")
                 }
-                .foregroundStyle(.primary)
                 
                 NavigationLink {
                     SasayakiSettingsView()
                 } label: {
-                    Label("Sasayaki (Audiobooks)", systemImage: "waveform")
+                    SettingsLabel("Sasayaki (Audiobooks)", systemImage: "waveform")
                 }
-                .foregroundStyle(.primary)
             }
             
             Section {
                 NavigationLink {
                     AnkiConnectView()
                 } label: {
-                    Label("AnkiConnect", systemImage: "app.connected.to.app.below.fill")
+                    SettingsLabel("AnkiConnect", systemImage: "app.connected.to.app.below.fill")
                 }
-                .foregroundStyle(.primary)
             }
 
             Section {
@@ -56,19 +52,18 @@ struct AdvancedView: View {
                 NavigationLink {
                     BackupView()
                 } label: {
-                    Label("Backup", systemImage: "externaldrive")
+                    SettingsLabel("Backup", systemImage: "externaldrive")
                 }
-                .foregroundStyle(.primary)
 
                 NavigationLink {
                     StorageCleanupView()
                 } label: {
-                    Label("Storage Cleanup", systemImage: "trash")
+                    SettingsLabel("Storage Cleanup", systemImage: "trash")
                 }
-                .foregroundStyle(.primary)
             }
             
         }
+        .seiunSettingsScreen()
         .navigationTitle("Advanced")
     }
 }

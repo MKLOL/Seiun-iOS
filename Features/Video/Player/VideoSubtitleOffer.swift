@@ -60,7 +60,7 @@ struct VideoSubtitleOffer: View {
                     Button(state == nil ? "Generate" : "Try again") {
                         queue.startVideo(movie, store: library)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .seiunProminentButton()
                     .accessibilityIdentifier("video-generate-subtitles")
                 }
                 if !queue.isBusy(VideoSpeechJob.key(movie.id)) {
@@ -74,6 +74,7 @@ struct VideoSubtitleOffer: View {
             }
             .buttonStyle(.bordered)
         }
+        .tint(Color.seiunAccent)
         .font(.caption)
         .multilineTextAlignment(.center)
         .frame(maxWidth: 460)

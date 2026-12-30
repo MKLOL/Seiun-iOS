@@ -89,17 +89,17 @@ struct LoadingOverlay: View {
             Group {
                 if #available(iOS 26, *) {
                     VStack(spacing: 12) {
-                        ProgressView()
+                        ProgressView().tint(Color.seiunAccent)
                         Text(message)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.center)
                     }
                     .padding(24)
                     .glassEffect()
                 } else {
                     VStack(spacing: 12) {
-                        ProgressView()
+                        ProgressView().tint(Color.seiunAccent)
                         Text(message)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.center)
                     }
                     .padding(24)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))

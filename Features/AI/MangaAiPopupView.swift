@@ -115,6 +115,7 @@ struct MangaAiPopupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         }
+        .tint(Color.seiunAccent)
         .environment(\.cardFontScale, userConfig.translationCard.normalized.fontScale ?? 1)
         .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.primary.opacity(0.12), lineWidth: 1))
@@ -144,7 +145,7 @@ struct MangaAiPopupView: View {
                 settings.setUseUniformMarkdownTextSize(!settings.useUniformMarkdownTextSize)
             } label: {
                 Image(systemName: "textformat.size")
-                    .foregroundStyle(settings.useUniformMarkdownTextSize ? Color.accentColor : Color.primary)
+                    .foregroundStyle(settings.useUniformMarkdownTextSize ? Color.seiunAccent : Color.primary)
             }
             .help(settings.useUniformMarkdownTextSize
                   ? "Use Markdown heading sizes"
@@ -563,12 +564,21 @@ struct ZoomableScreenshotViewer: View {
             ZoomableImageScrollView(image: image)
                 .ignoresSafeArea()
             Button(action: onDismiss) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(.white.opacity(0.9))
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(.primary)
+                    .frame(width: 34, height: 34)
+                    .background(.black.opacity(0.72), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .padding(.top, 12)
-            .padding(.trailing, 16)
+            .buttonStyle(.plain)
+            // The backing circle stays dark even over a light page in light mode.
+            .environment(\.colorScheme, .dark)
+            .accessibilityLabel("Close screenshot")
+            .padding(.top, 5)
+            .padding(.trailing, 9)
         }
     }
 }

@@ -72,7 +72,7 @@ struct HighlightListView: View {
                 }
             }
             .listStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .seiunSettingsScreen()
             .overlay {
                 if highlights.isEmpty {
                     ContentUnavailableView("No Highlights", systemImage: "highlighter")

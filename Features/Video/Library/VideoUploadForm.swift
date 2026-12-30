@@ -111,6 +111,7 @@ struct VideoUploadForm: View {
                     }
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Upload video")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

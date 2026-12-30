@@ -74,6 +74,7 @@ struct SasayakiMatchView: View {
                     }
                 }
             }
+            .seiunSettingsScreen()
             .navigationTitle("Match")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
