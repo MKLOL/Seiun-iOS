@@ -1160,15 +1160,24 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["video-add"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["video-add-external"].exists)
         capture(app, "video-empty")
-        let cloud = app.buttons["video-book-sync"]
-        XCTAssertTrue(cloud.waitForExistence(timeout: 5), app.debugDescription)
-        cloud.tap()
+        // A folded phone can move the trailing toolbar into the system More menu.
+        func chooseToolbarItem(_ identifier: String, label: String) {
+            let item = app.buttons[identifier].firstMatch
+            if item.exists && item.isHittable { item.tap(); return }
+            let overflow = app.buttons["BottomOverflowBarButtonItem"].firstMatch
+            XCTAssertTrue(overflow.waitForExistence(timeout: 5), app.debugDescription)
+            overflow.tap()
+            let choice = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label)).firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), app.debugDescription)
+            choice.tap()
+        }
+        chooseToolbarItem("video-book-sync", label: "Book Sync")
         XCTAssertTrue(app.navigationBars["Book Sync"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Connect private library"].waitForExistence(timeout: 5)
                       || app.buttons["Refresh"].exists, app.debugDescription)
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Book Sync"].waitForNonExistence(timeout: 5))
-        app.buttons["video-add-menu"].tap()
+        chooseToolbarItem("video-add-menu", label: "Add")
         XCTAssertTrue(app.buttons["Add a folder…"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Play from a drive…"].exists)
         capture(app, "video-add-menu")
