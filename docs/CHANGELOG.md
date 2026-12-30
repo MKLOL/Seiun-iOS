@@ -23,7 +23,7 @@
 - Manga OCR bubbles show offline furigana by default. Long text scrolls inside its bubble, and nearby pages prepare three ahead and two behind for faster turns.
 - Sentence reading offers stacked and side-by-side Japanese/English panes. Sentence turns update the regular bookmark and reading statistics, and **Finish book** records completion.
 - Manga, EPUB, shared appearance, Popup Cards and Sasayaki reading preferences sync across devices, including resets to defaults. Custom font files still need importing on each device.
-- Optional anonymous usage reporting has a 20-hour first-report delay and a switch in **Settings → Advanced**. Reports exclude reading content, titles, credentials and sync addresses; turning it off removes the local report identifier.
+- Optional usage reporting starts off on each installation, including after a restore. Turn it on in **Settings → Advanced**. The first report waits 20 hours. Reports exclude reading content, titles, credentials and sync addresses. Turning it off removes the local identifier.
 
 - Today, repeated words, manga bubble and translation counts, reading timelines and trends include activity from every device using HTTP sync. Logs upload as compressed daily files and compact older months automatically.
 

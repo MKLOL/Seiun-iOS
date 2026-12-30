@@ -73,6 +73,8 @@ nonisolated struct AnonymousStatsPayload: Encodable, Sendable {
 }
 
 nonisolated struct AnonymousStatsState: Codable, Equatable, Sendable {
+    // This opt-in is local only. It never enters the network payload.
+    var consent: UUID?
     var installId: String?
     var notBefore: Date?
     var lastSentAt: Date?
@@ -94,7 +96,7 @@ final class AnonymousStatsReporter {
     private let post: (Data) async throws -> Int
     private var pending: Task<Void, Never>?
     private var sending = false
-    private static let enabledKey = "anonymousStats.enabled"
+    private static let consentKey = "anonymousStats.consent.v1"
 
     init(defaults: UserDefaults = .standard, directory: URL? = nil,
          now: @escaping () -> Date = Date.init,
@@ -108,7 +110,17 @@ final class AnonymousStatsReporter {
         self.automated = automated
         self.collect = collect
         self.post = post
-        self.enabled = defaults.bool(forKey: Self.enabledKey)
+        self.enabled = false
+        // Preferences can come back from an older installation. Require a matching
+        // opt-in in the backup-excluded state directory before enabling reports.
+        defaults.removeObject(forKey: "anonymousStats.enabled")
+        if defaults.string(forKey: Self.consentKey) != nil, readState() != nil {
+            self.enabled = true
+        } else {
+            // A disabled installation never schedules a report to clean up stale files.
+            defaults.removeObject(forKey: Self.consentKey)
+            try? FileManager.default.removeItem(at: self.directory.appendingPathComponent("state.json"))
+        }
     }
 
     /// One delayed attempt per foreground transition; a pending attempt is shared by all scenes.
@@ -123,9 +135,19 @@ final class AnonymousStatsReporter {
     }
 
     func setEnabled(_ enabled: Bool) {
-        self.enabled = enabled
-        defaults.set(enabled, forKey: Self.enabledKey)
-        if !enabled {
+        if enabled {
+            guard !self.enabled else { return }
+            let consent = UUID()
+            do {
+                try writeState(.init(consent: consent, notBefore: now().addingTimeInterval(Self.sendInterval)))
+                defaults.set(consent.uuidString, forKey: Self.consentKey)
+                self.enabled = true
+            } catch {
+                defaults.removeObject(forKey: Self.consentKey)
+            }
+        } else {
+            self.enabled = false
+            defaults.removeObject(forKey: Self.consentKey)
             pending?.cancel()
             // A cancelled task's defer clears its own pending slot. Cancellation propagates
             // through URLSession.data, so opting out also cancels a request already in flight.
@@ -140,8 +162,8 @@ final class AnonymousStatsReporter {
         let at = now()
         do {
             guard var state = readState() else {
-                try writeState(.init(notBefore: at.addingTimeInterval(Self.sendInterval)))
-                return .notDue
+                setEnabled(false)
+                return .disabled
             }
             // A clock set backward leaves these dates further ahead than any wait set here. The
             // wait then starts again from the corrected clock: the old date is never waited for,
@@ -185,7 +207,9 @@ final class AnonymousStatsReporter {
 
     func readState() -> AnonymousStatsState? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent("state.json")),
-              var state = try? JSONDecoder().decode(AnonymousStatsState.self, from: data) else { return nil }
+              var state = try? JSONDecoder().decode(AnonymousStatsState.self, from: data),
+              let consent = state.consent,
+              consent.uuidString == defaults.string(forKey: Self.consentKey) else { return nil }
         if let id = state.installId {
             let characters = Array(id)
             if UUID(uuidString: id) == nil || id != id.lowercased() || characters.count != 36 || characters[14] != "4" || !"89ab".contains(characters[19]) {

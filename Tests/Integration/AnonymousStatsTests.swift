@@ -51,6 +51,46 @@ nonisolated final class AnonymousStatsTests: XCTestCase {
         }
     }
 
+    @MainActor func testRestoringPreferencesAloneCannotStartReporting() async throws {
+        try await withReporter { defaults, directory in
+            defaults.set(true, forKey: "anonymousStats.enabled")
+            let restored = AnonymousStatsReporter(defaults: defaults, directory: directory, automated: { false })
+            XCTAssertFalse(restored.enabled)
+            expect(await restored.reportIfDue(), .disabled)
+            restored.setEnabled(true)
+            expect(await restored.reportIfDue(), .notDue)
+            XCTAssertTrue(AnonymousStatsReporter(defaults: defaults, directory: directory).enabled)
+            // iCloud restores preferences without the backup-excluded reporting directory.
+            try FileManager.default.removeItem(at: directory)
+            let newDevice = AnonymousStatsReporter(defaults: defaults, directory: directory, automated: { false })
+            XCTAssertFalse(newDevice.enabled)
+            expect(await newDevice.reportIfDue(), .disabled)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        }
+    }
+
+    @MainActor func testWithdrawalStillWinsIfAStaleFileReturns() async throws {
+        try await withReporter { defaults, directory in
+            let reporter = AnonymousStatsReporter(defaults: defaults, directory: directory, automated: { false })
+            reporter.setEnabled(true)
+            _ = await reporter.reportIfDue()
+            let file = directory.appendingPathComponent("state.json")
+            let old = try Data(contentsOf: file)
+            reporter.setEnabled(false)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try old.write(to: file)
+            XCTAssertFalse(AnonymousStatsReporter(defaults: defaults, directory: directory).enabled)
+            reporter.setEnabled(true)
+            _ = await reporter.reportIfDue()
+            try old.write(to: file)
+            let stale = AnonymousStatsReporter(defaults: defaults, directory: directory, automated: { false })
+            XCTAssertFalse(stale.enabled)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            XCTAssertNil(defaults.object(forKey: "anonymousStats.consent.v1"))
+            expect(await stale.reportIfDue(), .disabled)
+        }
+    }
+
     @MainActor func testRetryBackoffAndPermanentRejection() async throws {
         try await withReporter { defaults, directory in
             var now = Date(timeIntervalSince1970: 1_000_000)

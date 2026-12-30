@@ -229,7 +229,7 @@ struct PrivacyPolicyView: View {
                 SeiunWebsite.account.link("Delete my account on dragos.games")
             }
             Section("Usage reporting and diagnostics") {
-                Text("Optional usage reporting sends a random installation identifier, app and device details and aggregate settings and counts to dragos.games. Reports exclude titles and reading text. The server expires inactive installation records and old activity after 400 days. Turn reporting off in Advanced to stop sending and clear the local identifier.")
+                Text("If you opt in to help improve Seiun, usage reporting sends a random installation identifier, app and device details and aggregate settings and counts to dragos.games. Reports exclude titles and reading text. The server keeps 90 days of activity and expires the installation record after 90 days of inactivity. Turn reporting off in Advanced to withdraw consent and clear the local identifier.")
                 Text("Diagnostics stay on your device unless you share them. Seiun does not use advertising or cross-app tracking.")
             }
             Section {
@@ -238,7 +238,7 @@ struct PrivacyPolicyView: View {
             Section("Privacy contact") {
                 Text("Bug reports include your description, the selected area, app version, build, device type and system version. Seiun only includes a screenshot if you capture or choose one in the report. Review it before sharing.")
                 Text("If you confirm Send to Book Sync, your connected account sends the report to dragos.games. Only the administrator can read it. Reports expire after 30 days. Save the report ID for follow-up. Email works without an account.")
-                Text("Email ristachedragos@gmail.com for privacy questions or to request deletion of hosted data. Leave tokens and API keys out of the message.")
+                Text("Dragos Ristache (United States) operates Seiun and Book Sync. Email ristachedragos@gmail.com to request a copy, correction or deletion of your data, or to ask a privacy question. Leave passwords, tokens and API keys out of the message.")
                     .textSelection(.enabled)
             }
         }

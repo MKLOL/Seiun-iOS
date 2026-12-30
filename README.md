@@ -190,10 +190,11 @@ are no ads and no tracking across apps.
 - Recognizing text in manga and speech in recordings or videos happens on the device.
 - iCloud statistics, recording backups, the private library and translation are all off until you set
   them up.
-- An **anonymous usage report** is **off** in new installations. If you turn it on in **Settings →
+- **Usage reporting** starts **off** on each installation. If you turn it on in **Settings →
   Advanced**, it sends a random ID, the app and system version, device type, screen size, language,
   library counts and a few settings to `dragos.games`. It never includes titles, text, words or names.
-  Turning it off deletes the ID.
+  Turning it off clears the local ID. The service keeps 90 days of activity and expires the
+  installation record after 90 days without a report. Restoring a backup cannot turn this on.
 
 The [privacy policy](PRIVACY.md) has the details and the contact for questions.
 

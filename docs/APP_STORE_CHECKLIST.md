@@ -1,5 +1,11 @@
 # Seiun – Japanese Immersion
 
+## Privacy release gate
+
+- [ ] Deploy the matching Book Sync server, public notice and daily expiry timer before distributing the build with 90-day reporting disclosures. Verify that the published policy and App Privacy answers match the candidate.
+- [ ] Confirm the actual hosting, mail, edge and backup providers, retention and transfer terms. Complete the Book Sync privacy runbook. Before offering the service in the EEA, resolve the Article 27 representative assessment and publish the contact if applicable.
+- [ ] Test an access request and deletion using a disposable account and document the restore check. Do not use the App Review login for this.
+
 ## App Store release checklist
 
 Version 1.2.0 · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`

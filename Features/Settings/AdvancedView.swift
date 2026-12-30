@@ -45,7 +45,7 @@ struct AdvancedView: View {
                     get: { anonymousStats.enabled }, set: { anonymousStats.setEnabled($0) }
                 ))
             } footer: {
-                Text("A random install ID, app and iOS version, device model, screen size, language, library counts, reading settings and reader layout, about once a day. No book titles, reading text, account or sync token. The first report waits 20 hours; turning this off deletes the ID.")
+                Text("Help improve Seiun by sharing a random install ID, device and app details, screen size, language, library counts and reading settings with dragos.games. No titles, reading text or account details. Reports start after 20 hours, about once a day. Activity expires after 90 days and the install record after 90 days of inactivity. Turn off anytime to stop and clear the local ID.")
             }
             
             Section {

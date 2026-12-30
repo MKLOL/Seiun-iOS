@@ -7,6 +7,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ReaderPrivacyManifestTests(unittest.TestCase):
+    def test_consent_and_retention_are_disclosed_where_sharing_starts(self):
+        for path in ("PRIVACY.md", "Features/Settings/AdvancedView.swift", "Features/Settings/FirstLaunchSetupView.swift"):
+            notice = (ROOT / path).read_text()
+            self.assertIn("90 days", notice)
+            self.assertNotIn("400 days", notice)
+            self.assertIn("dragos.games", notice)
+        policy = (ROOT / "PRIVACY.md").read_text()
+        for term in ("Dragos Ristache", "United States", "withdraw", "data protection authority"):
+            self.assertIn(term, policy)
+
     def test_library_and_installation_records_are_declared(self):
         manifest = ROOT / "PrivacyInfo.xcprivacy"
         with manifest.open("rb") as stream:
