@@ -1175,7 +1175,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
           window.hoshiSelection.highlightSelection(1);
           const marks = [...(CSS.highlights.get('hoshi-selection') ?? [])];
           const mark = p.querySelector('.manga-word-highlight span')?.getBoundingClientRect();
-          return {
+          const result = {
             source: manga.bubbleText(box), width: plate.width / em, pitches,
             readingSize: readingSize(0), longReadingSize: readingSize(2),
             fits: readings.every((r,i) => r.right <= plate.right + 0.5 &&
@@ -1184,6 +1184,15 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             selected: marks.map(range => range.toString()).join(''),
             aligned: !!mark && ['top','left','bottom','right'].every(edge => Math.abs(mark[edge] - cells[1][edge]) < 1)
           };
+          // The right edge of 校 overlaps its own reading. The left edge of 旅
+          // overlaps the next column's reading before the bubble expands.
+          window.hoshiSelection.clearSelection();
+          result.right = manga.handleTap(cells[0].right - 0.06 * em, cells[0].top + 1.5 * em, 16);
+          manga.clearRevealed();
+          manga.setSingleTapLookup(true);
+          const trip = runs[3].querySelector('span').getBoundingClientRect();
+          result.left = manga.handleTap(trip.left + 0.06 * em, trip.top + 0.5 * em, 16);
+          return result;
         })()
         """)
         let values = try XCTUnwrap(result as? [String: Any])
@@ -1198,6 +1207,8 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(values["compact"] as? Bool, true)
         XCTAssertEqual(values["selected"] as? String, "働")
         XCTAssertEqual(values["aligned"] as? Bool, true)
+        XCTAssertTrue((values["right"] as? String)?.hasPrefix("校") == true)
+        XCTAssertTrue((values["left"] as? String)?.hasPrefix("旅行") == true)
     }
 
     @MainActor func testLongRubyBubbleScrollsWithoutShrinkingAndReopensAtBeginning() async throws {

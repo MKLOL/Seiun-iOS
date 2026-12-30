@@ -939,6 +939,20 @@ nonisolated enum MangaPageHtml {
             for (var j = 0; j < rects.length; j++) {
               var r = rects[j];
               if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+              // The negative side margins let compact vertical readings overlap a glyph
+              // in this or the next column. Split that overlap at its midpoint, but
+              // only yield to an actual base glyph, never the nearby-tap tolerance.
+              const edge = Math.min(x - r.left, r.right - x);
+              if (box.classList.contains('vertical') && edge < -parseFloat(getComputedStyle(annotations[i]).marginLeft) / 2) {
+                const selection = window.hoshiSelection;
+                const hit = selection?.getCharacterInContainerAtPoint?.(box, x, y);
+                if (hit) {
+                  const glyph = document.createRange();
+                  glyph.setStart(hit.node, hit.offset);
+                  glyph.setEnd(hit.node, hit.offset + String.fromCodePoint(hit.node.textContent.codePointAt(hit.offset)).length);
+                  if (selection.inCharRange(glyph, x, y)) return hit;
+                }
+              }
               var base = annotations[i].parentElement.querySelector('span');
               var node = base && base.firstChild;
               if (node && node.nodeType === Node.TEXT_NODE && node.textContent) return {node:node, offset:0};
