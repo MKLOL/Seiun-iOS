@@ -59,21 +59,29 @@ Keep the full resolution when exporting opaque RGB PNGs.
 | Name | Seiun – Japanese Immersion |
 | Subtitle | Manga, Books, Podcasts & Video |
 | Primary category | Books |
-| Keywords | Japanese,manga,podcast,video,subtitles,dictionary,reader,Mokuro,furigana,offline,EPUB,kanji |
+| Keywords | anime,subtitles,dictionary,reader,furigana,offline,EPUB,kanji,OCR,flashcards,transcript,study |
 | Support URL | https://dragos.games/seiun |
 | Privacy policy URL | https://dragos.games/seiun/privacy |
 | Support and privacy contact | ristachedragos@gmail.com |
 | Screenshots | Eight English-language portraits per set covering manga, podcasts, video and Statistics. Use 1320 × 2868 PNGs for iPhone, 2064 × 2752 for 13-inch iPad and native cover or inner display sizes for iPhone Duo. |
 
-Meet Narwhy, Pandica and Manatoto in Seiun Welcome, a three-page manga. Tap a speech bubble to reveal Japanese text, look up a word and try the English translation on page two. The sample glossary and translation work offline.
+Seiun helps you learn Japanese by watching anime, reading manga or listening to podcasts. With built-in OCR or preprocessed text, you can tap words to see their English definitions.
 
-Bring your own manga as a folder, ZIP or CBZ, or read Japanese EPUBs. Include a Mokuro text layer or choose Fast or Accurate recognition for Japanese scans on your device. Download JMdict for English definitions and Jiten to see how common a word is. Once downloaded, both work offline.
+Read your own manga
 
-Add your own Japanese podcast episodes or recordings from Files to listen in the background, transcribe them on device (iOS 26 or later), read along with highlighted lines, tap any word to look it up, and optionally back recordings up to your own iCloud.
+Import a folder of manga, a ZIP file or a CBZ file. As you read, tap words to see their definitions. Bring your own OCR results from Mokuro or use Seiun’s built-in Fast or Accurate recognition on your device.
 
-Watch your own videos (MKV, MP4 and more) with Japanese subtitle files (SRT, ASS, SSA or WebVTT), copied into the app or played directly from a drive. Choose a matching translated SRT to reveal offline explanations. Tap a word in a subtitle to pause and look it up. For videos without subtitles, generate a Japanese track on supported devices with iOS 26 or later.
+Listen and read along
 
-Your bookshelf remembers where you stopped. Track reading time, pages and characters, and turn on iCloud in Statistics to keep reading totals across your Apple devices. Optional Book Sync accounts include 500 MB for syncing your library.
+Add podcast episodes or audio recordings and listen to them in the background. On supported devices running iOS 26 or later, you can transcribe Japanese audio on your device so you can read along while you listen. And of course, you can tap words to see their definitions. When Book Sync is disconnected, you can back up your recordings to iCloud.
+
+Watch videos with subtitles
+
+Bring your own videos with Japanese subtitles and tap words to see their definitions. For videos without subtitles, you can generate a Japanese subtitle track to help you follow the show. This feature requires a supported device running iOS 26 or later.
+
+Track your progress
+
+Seiun remembers where you left off in your manga, podcasts and videos. You can see how much time you’ve spent reading, how many pages you’ve turned and which words you’ve looked up more than once. All of this, together with Anki integration, helps you study in a fun, productive way!
 
 ## Privacy questionnaire worksheet
 
@@ -84,14 +92,32 @@ The [privacy manifest](../PrivacyInfo.xcprivacy) and [public policy source](../P
 | App functionality | Email address for Book Sync registration, user ID, device ID, customer support (optional Book Sync bug reports), other user content, audio data, photos or videos, search history, product interaction, other usage data | Yes | No |
 | Optional analytics | Device ID, product interaction, other usage data, other diagnostic data | Yes | No |
 
+## Review access checks
+
+- Test the demo login before submission and during review. Use an empty library or cleared examples. Use a disposable signup for the deletion check. Generating a replacement token disconnects clients using the previous one.
+- Check each optional feature with the permissions Apple will receive. Arrange restricted access to the translation provider and a cleared example for library-dependent lessons. Keep personal accounts, credentials and personal libraries out of screenshots and public notes.
+- Test the exact signed archive with Production iCloud and the current server. Record its source revision, build number and checksum. Check that the selected screenshots show the current interface and confirm the release option before submitting.
+
 ## Suggested review notes
 
-No account is required to read local files, use the sample glossary or play the included audio and video. The demo account is only for the optional Book Sync service in step 6.
+Seiun helps people study Japanese with their own files. No account is required. The sample manga, glossary, recording and subtitled video work offline. The supplied login is for optional Book Sync only.
 
-1. Choose **Continue without downloading**, then **Read sample manga**. On page 1, tap the bubble starting with 単語 and then tap either character of 単語 to look up the word. Swipe right to page 2. Tap the middle left bubble to see furigana, then the bottom bubble and **EN** for the included English translation and grammar note. Close it and swipe right to the last page. **Books → + → Seiun Welcome · 3 pages** replays or restores the comic. For other books, recordings and video subtitles, download JMdict in Settings.
-2. In **Books**, tap **+** to import your own manga. **From URL** accepts an HTTPS address you enter for a ZIP or CBZ, including a reader link containing one. No manga source is suggested. The bookshelf menu also imports EPUBs.
-3. In **Podcasts**, play **Welcome to Seiun**. On supported iOS 26+ devices choose **Not now** for audio only, or **Transcribe** to generate a transcript on device. Alternatively, choose **+** to import audio and an SRT, VTT or Book Sync JSON transcript together from Files. Open **Read along** and tap a line or word. Lock the screen to test background playback.
-4. In **Video**, open **Welcome to Seiun**, choose **Show translation** to see vocabulary and tap a Japanese subtitle word to pause and look it up. The practice video includes its own Japanese and translated subtitles.
-5. **Books → Statistics** can optionally sync totals via iCloud. With Book Sync disconnected, recording backups also use the reader’s own iCloud.
-6. For optional Book Sync, open **Settings → Book Sync**. Use the supplied demo account on the linked site, copy the library token from the Sync tab and paste it into Seiun. Choose **Connect**. Video transfers are manual. The account management link opens the website where the account holder can enter their password under **Delete my account** and confirm deletion. Self-registered accounts sync their own files and have no access to the maintainer’s private podcast lessons.
-7. Optional translation uses a separate provider key under **Settings → About → Private access → Translation provider**. Grant sharing permission for the chosen provider and select a speech bubble to translate. The sample manga and video translations work without a provider key.
+1. Choose Continue without downloading, then Read sample manga. Tap the first bubble with 単語, then either character of 単語 for the definition. Swipe right to page 2. Tap the bottom bubble and EN for the English translation and grammar note. To reopen the sample, choose Books > + > Seiun Welcome · 3 pages.
+
+2. For lookups outside the sample manga, open Settings > Dictionaries > Download Recommended Dictionaries. In Books, use + > From Files for manga, or the … menu > Import EPUB. From URL accepts a user-supplied HTTPS archive or supported reader link.
+
+3. In Podcasts, play Welcome to Seiun. If prompted, choose Not now to listen immediately or Transcribe to create a transcript. Lock the screen to test background audio. Use + to import audio together with a matching SRT, VTT or Book Sync JSON transcript. Choose Read along and tap a line or word.
+
+4. In Video, open Welcome to Seiun. While a subtitle is visible, tap the translation button to see the included explanation. Tap a Japanese subtitle word to pause and look it up. Japanese audio transcription and subtitle generation require a supported device running iOS 26 or later and may need an initial model download.
+
+5. The chart button in Books opens Statistics, including optional iCloud sync. A recording’s Back up action uses iCloud when Book Sync is disconnected and the connected library otherwise.
+
+6. For Book Sync, use a clean test library. Go to Settings > Book Sync > Create an account or get a token. Sign in on the website with the supplied login. On the Sync tab choose Generate token. If a previous token is masked, Regenerate token replaces it and disconnects devices using it. Copy the newly displayed token, return to Seiun, paste it into Library token and choose Connect. Video uploads are manual.
+
+7. To test deletion, use a separate disposable account created on the linked website. Sign out of the shared demo first. Open Settings > Book Sync > Manage or delete account. Sign in to the disposable account, verify the username, enter its password under Delete my account and confirm. Deletion removes the online library. Disconnect this device only stops sync on that device.
+
+8. Matching study notes in a connected library appear under Grammar lessons below the saved manga or video translation. Tap a lesson title to read it. The separate Podcasts > Lessons picker appears only for libraries with a private lesson catalogue. Standard accounts can import their own recordings and transcripts from Files.
+
+9. Optional live manga translation is in Settings > About > Private access > Translation provider. Select a model, enter a provider key and enable sharing with that provider. In a manga, tap a bubble and the sparkles button. The included EN example and video translation work without a key.
+
+10. For optional flashcards go to Settings > Anki. Fetch decks and models from AnkiMobile or set up AnkiConnect with desktop Anki. Select Deck and Model, check the fields and tap + on a word card.

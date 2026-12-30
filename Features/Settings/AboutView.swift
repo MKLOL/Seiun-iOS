@@ -152,8 +152,15 @@ struct AboutView: View {
                 LicenseRow(
                     name: "VLCKit 4.0.0-a22",
                     license: "LGPLv2.1",
-                    url: "https://code.videolan.org/videolan/VLCKit",
-                    text: "The video player by VideoLAN, included unchanged as a separate framework."
+                    url: "https://github.com/videolan/vlckit/tree/5d3535a664e7815765a5cee40d9b22527d7299cc",
+                    text: """
+                    Seiun includes VLCKit unchanged as a separate framework.
+                    Copyright (C) 2007-2010 Pierre d'Herbemont
+                    Copyright (C) 2007, 2013-2025 VLC authors and VideoLAN
+                    LibVLC copyright © 1996-2026 the VideoLAN team
+
+                    See GNU Lesser General Public License v2.1 in the License section above.
+                    """
                 )
                 LicenseRow(
                     name: "Seiun Core",
@@ -164,7 +171,7 @@ struct AboutView: View {
                 LicenseRow(
                     name: "Rust libraries (Seiun Core)",
                     license: "MIT",
-                    url: "https://crates.io",
+                    url: "https://github.com/MKLOL/Seiun-Core/blob/164e90014a030820c52521bb288360d1ab05865c/Cargo.lock",
                     text: mitLicense(copyright: """
                     chrono: Copyright (c) 2014, Kang Seonghoon and contributors
                     chrono-tz: Copyright (c) 2016-2024 Benjamin Sago & the chronotope maintainers

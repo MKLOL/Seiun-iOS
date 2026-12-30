@@ -1,4 +1,5 @@
 """Keep App Store privacy disclosures, Info.plist ranks, and license notices aligned."""
+import json
 import plistlib
 import unittest
 from pathlib import Path
@@ -77,6 +78,16 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         for package in ("Textual", "swiftui-math", "swift-concurrency-extras", "VLCKit"):
             self.assertIn(package, about, f"{package} attribution missing from AboutView.swift")
 
+    def test_vlc_notice_matches_the_shipped_library(self):
+        lock = ROOT / "Hoshi Reader.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+        pins = json.loads(lock.read_text())["pins"]
+        vlc = next(pin["state"] for pin in pins if pin["identity"] == "vlckit")
+        about = (ROOT / "Features/Settings/AboutView.swift").read_text()
+        self.assertIn(f'https://github.com/videolan/vlckit/tree/{vlc["revision"]}', about)
+        self.assertIn("Pierre d'Herbemont", about)
+        self.assertIn("VLC authors and VideoLAN", about)
+        self.assertIn('LicenseTextView(file: "LGPL-2.1")', about)
+
     def test_credits_acknowledge_the_original_reader_and_the_sample_creators(self):
         about = (ROOT / "Features/Settings/AboutView.swift").read_text()
         self.assertIn('Section("Credits")', about)
@@ -90,6 +101,10 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         self.assertIn("| Privacy policy URL | https://dragos.games/seiun/privacy |", checklist)
         notes = checklist.split("## Suggested review notes", 1)[1]
         self.assertIn("No account is required", notes)
+        self.assertLessEqual(len(notes.strip().encode("utf-8")), 4000)
+        for instruction in ("separate disposable account", "Regenerate token", "Grammar lessons",
+                            "Translation provider", "AnkiMobile"):
+            self.assertIn(instruction, notes)
         self.assertNotRegex(notes, r"(?i)\b(?:Hoshi|Sui)\b")
 
         about = (ROOT / "Features/Settings/AboutView.swift").read_text()
