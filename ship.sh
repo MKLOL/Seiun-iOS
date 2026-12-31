@@ -180,9 +180,16 @@ done
 # compiled tutorial catalog even on a local build without the welcome media.
 app_path=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:ApplicationPath" "$ARCHIVE_INFO")
 app="$ARCHIVE/Products/$app_path"
-if [[ ! -s "$app/Seiun" || -e "$app/SeiunMacGrammar" ]] ||
-    LC_ALL=C grep -aEq 'study-window-reading-options|study-add-selected-anki|SeiunMacGrammar' "$app/Seiun"; then
-    echo "error: iOS archive is missing its executable or contains private Mac study code or resources" >&2
+if [[ ! -s "$app/Seiun" || -e "$app/SeiunMacGrammar" ]]; then
+    echo "error: iOS archive is missing its executable or contains private Mac study resources" >&2
+    exit 1
+fi
+# Only a completed search with no matches (status 1) clears the executable.
+if LC_ALL=C grep -aEq 'study-window-reading-options|study-add-selected-anki|SeiunMacGrammar' "$app/Seiun"; then
+    echo "error: iOS archive contains private Mac study code" >&2
+    exit 1
+elif [[ $? != 1 ]]; then
+    echo "error: could not inspect iOS executable for private Mac study code" >&2
     exit 1
 fi
 "$GATE_PYTHON" tools/test_ios_parity.py --verify-welcome-assets "$ARCHIVE/Products/$app_path/Assets.car"

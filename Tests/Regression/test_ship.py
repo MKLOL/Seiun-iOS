@@ -42,8 +42,8 @@ class ShippingTests(unittest.TestCase):
         self.executable("xcodebuild", """#!/bin/bash
 set -eu
 if [[ "$1" == archive ]]; then
-    [[ " $* " == *" -onlyUsePackageVersionsFromResolvedFile "* ]]
-    [[ " $* " == *" -IDEPackageEnablePrebuilts=NO "* ]]
+    [[ " $* " == *" -onlyUsePackageVersionsFromResolvedFile "* ]] || exit 1
+    [[ " $* " == *" -IDEPackageEnablePrebuilts=NO "* ]] || exit 1
     while (( $# )); do
         case "$1" in
             -archivePath) archive=$2; shift ;;
@@ -73,8 +73,8 @@ if [[ "$1" == archive ]]; then
     /usr/libexec/PlistBuddy -c "Set :ApplicationProperties:CFBundleVersion $build" "$archive/Info.plist"
     echo "archive $build" >> calls
 else
-    [[ "$1" == -exportArchive ]]
-    [[ "$(command -v rsync)" == "/usr/bin/rsync" ]]
+    [[ "$1" == -exportArchive ]] || exit 1
+    [[ "$(command -v rsync)" == "/usr/bin/rsync" ]] || exit 1
     if [[ "${FAIL_STAGE:-}" == export ]]; then exit 1; fi
     mkdir -p build/testflight/export
     touch 'build/testflight/export/Seiun.ipa'
@@ -83,9 +83,9 @@ fi
 """)
         self.executable("xcrun", """#!/bin/bash
 set -eu
-[[ "$1" == altool ]] && [[ "$2" == --validate-app || "$2" == --upload-app ]]
+[[ "$1" == altool ]] && [[ "$2" == --validate-app || "$2" == --upload-app ]] || exit 1
 echo "$2" >> calls
-[[ "${FAIL_STAGE:-}" != upload || "$2" != --upload-app ]]
+[[ "${FAIL_STAGE:-}" != upload || "$2" != --upload-app ]] || exit 1
 """)
         self.executable("rsync", "#!/bin/bash\nexit 1\n")
         self.executable("security", "#!/bin/bash\nexit 0\n")
@@ -154,6 +154,31 @@ echo "$2" >> calls
                 result = self.run_ship("--build-only", fail=stage)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("private Mac study", result.stdout)
+                self.assertNotIn("export", self.calls())
+
+    def test_unreadable_executable_cannot_pass_mac_study_gate(self):
+        self.executable("grep", """#!/bin/bash
+if [[ "${1:-}" == -aEq && "${2:-}" == *study-window-reading-options* ]]; then
+    exit 2
+fi
+exec /usr/bin/grep "$@"
+""")
+        for stage in ("", "private-code"):
+            with self.subTest(stage=stage):
+                result = self.run_ship("--build-only", fail=stage)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("could not inspect iOS executable", result.stdout)
+                self.assertNotIn("export", self.calls())
+
+    def test_mock_archive_rejects_each_missing_package_flag(self):
+        script = self.root / "ship.sh"
+        original = script.read_text()
+        for flag in ("-onlyUsePackageVersionsFromResolvedFile", "-IDEPackageEnablePrebuilts=NO"):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, original)
+                script.write_text(original.replace(flag, ""))
+                result = self.run_ship("--build-only")
+                self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("export", self.calls())
 
     def test_build_only_exports_current_version(self):
