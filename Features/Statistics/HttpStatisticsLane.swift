@@ -234,7 +234,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 for folder in try manager.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey]) {
                     let id = folder.lastPathComponent
                     guard StatisticsHistory.validID(id) else { continue }
-                    guard let info = (try? Data(contentsOf: folder.appendingPathComponent("history.json"))).flatMap({ try? decoder.decode(StatisticsHistoryInfo.self, from: $0) }),
+                    guard let info = StatisticsHistory.info(folder),
                           info.syncId == id else { disk.errors.append("\(id): Unreadable retained history at \(id)"); continue }
                     let retained = StatisticsRoot(syncId: id, root: folder, title: info.title, contentType: info.contentType, book: nil)
                     if let edition = installed[id]?.contentType {
@@ -375,6 +375,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             do {
                 let reading = Statistics.merged(try rows(item.root, FileNames.statistics)).filter { $0.deviceId == device && ReadingDay.parse($0.dateKey) != nil }
                 let text = MangaTextStatistic.merged(try rows(item.root, FileNames.mangaStatistics)).filter { $0.deviceId == device && ReadingDay.parse($0.dateKey) != nil }
+                guard item.isCurrent else { throw CancellationError() }
                 let grouped = Dictionary(grouping: reading, by: { String($0.dateKey.prefix(7)) })
                 let groupedText = Dictionary(grouping: text, by: { String($0.dateKey.prefix(7)) })
                 for month in Set(grouped.keys).union(groupedText.keys) {
@@ -389,6 +390,52 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             encoded[month] = (body, SHA256.hash(data: body).lowercaseHex)
         }
         return (encoded, errors)
+    }
+}
+
+/// Reconciliation runs after the monthly exchange. It must respect the same
+/// evidence even if a legacy record carries no edition and no archive remains.
+nonisolated struct LegacyStatisticsAccess: Sendable {
+    var pendingMetadata: Set<String> = []
+    var conflicts: Set<String> = []
+
+    var editions: [String: ContentType] = [:]
+
+    func allows(_ id: String, format: ContentType? = nil, afterMetadata: Bool = false) -> Bool {
+        if let format, let known = editions[id], format != known { return false }
+        return !conflicts.contains(id) && (afterMetadata || !pendingMetadata.contains(id))
+    }
+
+    struct Rejection: Codable, Equatable, Sendable {
+        var version: String
+        var edition: ContentType?
+    }
+
+    // A repaired month does not clear the rejection of identical legacy bytes.
+    // A return to the other edition can safely re-evaluate its own records.
+    static func check(held: Set<String>, conflicting: Set<String>, editions: [String: ContentType],
+                      listing: [String: HttpSyncKvKeyMeta], rejected: inout [String: Rejection]?,
+                      unreadableMonth: Bool) -> Self {
+        var versions: [String: Rejection] = [:]
+        var blocked = conflicting
+        for (key, meta) in listing where key.hasPrefix("books/") &&
+            (key.hasSuffix("/statistics") || key.hasSuffix("/manga_statistics")) {
+            let parts = key.split(separator: "/")
+            guard parts.count == 3 else { continue }
+            let id = String(parts[1])
+            let version = meta.etag.flatMap { $0.isEmpty ? nil : $0 } ?? BookSyncStatistics.listed(meta)
+            if let previous = rejected?[key], previous.version == version,
+               conflicting.contains(id) || editions[id] == nil || previous.edition == editions[id] {
+                // A cached conflict can outlive a format change during backoff.
+                // Do not reassign that rejection to the replacement edition.
+                versions[key] = previous
+            } else if conflicting.contains(id) {
+                versions[key] = Rejection(version: version, edition: editions[id])
+            }
+            if versions[key] != nil || unreadableMonth { blocked.insert(id) }
+        }
+        rejected = versions.isEmpty ? nil : versions
+        return Self(pendingMetadata: held, conflicts: blocked, editions: editions)
     }
 }
 
@@ -412,6 +459,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         /// Conflicting monthly records identify an incompatible edition even when no
         /// manifest remains. Legacy rows have no format, so remember these across retries.
         var editionConflicts: [String: Set<String>]?
+        var rejectedLegacyVersions: [String: LegacyStatisticsAccess.Rejection]?
         /// The local file signature last checked against the cached, accepted shard evidence.
         var validatedDisk: String?
     }
@@ -520,7 +568,8 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         problem = error is URLError ? "No connection. Other devices’ reading may be out of date." : "Could not check other devices’ reading: \(error.localizedDescription)"
     }
     func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], scope: String = "", flush: Bool = false, retryFailed: Bool = false,
-             onOversizedWrite: ((String) -> Void)? = nil, stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
+             onOversizedWrite: ((String) -> Void)? = nil, onLegacyAccess: ((LegacyStatisticsAccess) -> Void)? = nil,
+             stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
         if busy { await withCheckedContinuation { waiters.append($0) } }
         busy = true
         defer { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
@@ -540,6 +589,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             let stored = FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) ? index : nil
             if index.scope != scope { index = Index(scope: scope); failures = [:]; lastPush = .distantPast; lastLegacyPush = .distantPast }
             var rootErrors: [String] = []
+            var legacyNotice: String?
             func finish() async throws {
                 try checkCurrent()
                 if let usageLane {
@@ -552,6 +602,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     try BookStorage.save(index, inside: booksDirectory, as: file.lastPathComponent)
                 }
                 problem = failures.values.compactMap(\.message).first.map { "Some reading history could not be synced: " + $0 }
+                if problem == nil { problem = legacyNotice }
                 if let usageProblem = usageLane?.problem { problem = usageProblem }
                 if !rootErrors.isEmpty { problem = "Some retained reading history could not be read." }
                 if problem == nil { lastChecked = now }
@@ -562,7 +613,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             // ETag did not change. A failed repair must not let a manual retry upload fewer rows.
             for key in disk.invalidShards { index.applied[key] = nil }
             let listed = BookSyncStatistics.statisticsListing(listing)
-            if !flush, !retryFailed, failures.isEmpty, rootErrors.isEmpty, disk.invalidShards.isEmpty,
+            if onLegacyAccess == nil, !flush, !retryFailed, failures.isEmpty, rootErrors.isEmpty, disk.invalidShards.isEmpty,
                index.settled == settledSignature(disk, listed) {
                 try await finish()
                 return errors
@@ -582,9 +633,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 }
             }
             func rootFor(_ id: String, title: String?, type: String?) throws -> URL {
-                if let existing = roots[id], let book = existing.book,
-                   let current = BookStorage.loadMetadata(root: existing.root), current.id == book.id,
-                   syncId(for: current) == id { return existing.root }
+                if let existing = roots[id], existing.book != nil, existing.isCurrent { return existing.root }
                 // An installed book may have been removed/replaced while decoding or merging.
                 // Keep remote evidence in retained history; never recreate its payload folder.
                 if roots[id]?.book != nil { roots.removeValue(forKey: id) }
@@ -594,7 +643,8 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 roots[id] = StatisticsRoot(syncId: id, root: root, title: info?.title, contentType: info?.contentType, book: nil)
                 return root
             }
-            let held = try await HttpSyncEditionCheck.deferred(
+            let checkedEditions = roots.compactMapValues(\.contentType)
+            var held = try await HttpSyncEditionCheck.deferred(
                 books: roots.values.compactMap { $0.contentType == nil ? nil : StatisticsHistory.metadata(for: $0) },
                 listing: listing, scope: scope,
                 transport: transport, stillCurrent: stillCurrent
@@ -654,6 +704,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                                 do { prepared = try await HttpStatisticsPreparedBook.prepare(root: root, reading: reading, text: text) }
                                 catch where !FileManager.default.fileExists(atPath: root.path) { continue }
                                 try checkCurrent()
+                                guard roots[id]?.isCurrent == true else { continue }
                                 if try prepared.commit(stillCurrent: stillCurrent) {
                                     if prepared.changed { touched.insert(id) }
                                     committed = true; break
@@ -682,20 +733,47 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 } catch { try checkCurrent(); fail(meta.key, meta.etag, error, quiet: (error as? HttpSyncError)?.skip == true) }
             }
             index.editionConflicts = editionConflicts.isEmpty ? nil : editionConflicts
-            let blockedLegacy = editionConflicts.values.reduce(into: held) { $0.formUnion($1) }
+            let unreadableMonth = listing.values.contains { meta in
+                guard let shard = Self.parse(meta.key), shard.month != "settings" else { return false }
+                // A backoff for known conflicting books in an already decoded
+                // version of a month must not block the healthy titles in it.
+                if let failure = failures[meta.key], failure.etag == meta.etag, !failure.books.isEmpty { return false }
+                return !readThisPass.contains(meta.key) && (meta.etag == nil || index.applied[meta.key] != meta.etag)
+            }
             // Legacy keys for every book on the server, regardless of payload availability or tombstones.
             for key in listed.keys.filter({ $0.hasPrefix("books/") }).sorted() {
                 let parts = key.split(separator: "/").map(String.init)
                 guard parts.count == 3, parts[0] == "books", StatisticsHistory.validID(parts[1]), ["statistics", "manga_statistics"].contains(parts[2]), roots[parts[1]] == nil else { continue }
                 _ = try rootFor(parts[1], title: nil, type: listing["books/\(parts[1])/manga_statistics"] == nil ? nil : "mokuro")
             }
+            // A first download may have acquired its format from a month or
+            // manga text above. Check those titles before merging untyped rows.
+            let editions = roots.compactMapValues(\.contentType)
+            let discovered = roots.values.compactMap { item -> BookMetadata? in
+                guard let type = item.contentType, checkedEditions[item.syncId] != type else { return nil }
+                return StatisticsHistory.metadata(for: item)
+            }
+            if !discovered.isEmpty {
+                held.formUnion(try await HttpSyncEditionCheck.deferred(
+                    books: discovered, listing: listing, scope: scope, transport: transport, stillCurrent: stillCurrent
+                ))
+                try checkCurrent()
+            }
+            let access = LegacyStatisticsAccess.check(
+                held: held, conflicting: editionConflicts.values.reduce(into: Set<String>()) { $0.formUnion($1) },
+                editions: editions, listing: listing, rejected: &index.rejectedLegacyVersions, unreadableMonth: unreadableMonth
+            )
+            if unreadableMonth && !access.conflicts.isEmpty {
+                legacyNotice = "Sync with older devices is waiting for unreadable monthly reading history."
+            }
+            onLegacyAccess?(access)
             let legacyDue = flush || now.timeIntervalSince(lastLegacyPush) >= 180
             var legacy = index.legacy ?? [:], quietBooks: [String] = [], legacySettled = true
             func legacySignature(_ id: String, _ stamps: String?) -> String? {
                 stamps.map { $0 + "|" + (listed["books/\(id)/statistics"] ?? "") + "|" + (listed["books/\(id)/manga_statistics"] ?? "") }
             }
             for item in roots.values.sorted(by: { $0.syncId < $1.syncId }) {
-                if blockedLegacy.contains(item.syncId) {
+                if !access.allows(item.syncId) {
                     legacy[item.syncId] = nil
                     legacySettled = false
                     continue
@@ -715,8 +793,12 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 }
                 legacy[item.syncId] = nil
                 do {
-                    let exchanged = try await HttpReadingStatisticsSync.shared.exchange(root: item.root, syncId: item.syncId, transport: transport, listing: listing, uploadLocal: legacyDue, stillCurrent: stillCurrent)
+                    let exchanged = try await HttpReadingStatisticsSync.shared.exchange(
+                        root: item.root, syncId: item.syncId, transport: transport, listing: listing, uploadLocal: legacyDue,
+                        stillCurrent: { stillCurrent() && item.isCurrent }
+                    )
                     try checkCurrent()
+                    guard item.isCurrent else { legacySettled = false; continue }
                     if exchanged {
                         legacySettled = false
                     } else { quietBooks.append(item.syncId) }
@@ -724,6 +806,11 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                         _ = try rootFor(item.syncId, title: title, type: item.contentType?.rawValue)
                     }
                     failures.removeValue(forKey: key)
+                } catch is CancellationError {
+                    try checkCurrent()
+                    // The title changed while its request was in flight. Retry
+                    // with a fresh library scan, without backing off other titles.
+                    legacySettled = false
                 } catch { try checkCurrent(); legacySettled = false; fail(key, listing[key]?.etag, error, quiet: (error as? HttpSyncError)?.skip == true) }
             }
             if legacyDue { lastLegacyPush = now }

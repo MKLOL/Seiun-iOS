@@ -561,6 +561,81 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: novel.path))
     }
 
+    @MainActor func testDamagedRetainedDescriptorCannotRelabelEarlierRows() throws {
+        let root = try directory(), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let old = try StatisticsHistory.historyRoot("fixture", type: .epub, directory: root)
+        let earlier = row("2026-10-01", seconds: 600)
+        try BookStorage.save([earlier], inside: old, as: FileNames.statistics)
+        let sibling = try StatisticsHistory.historyRoot("fixture", type: .mokuro, directory: root)
+        let keep = row("2026-10-02", seconds: 45)
+        try BookStorage.save([keep], inside: sibling, as: FileNames.statistics)
+        try Data("bad".utf8).write(to: old.appendingPathComponent("history.json"))
+        let next = try StatisticsHistory.historyRoot("fixture", type: .mokuro, directory: root)
+        XCTAssertEqual(StatisticsHistory.info(next)?.contentType, .mokuro)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: next), [keep])
+        XCTAssertFalse(fm.fileExists(atPath: sibling.path))
+        let backup = old.deletingLastPathComponent().appendingPathComponent("@recovery")
+        let folder = try XCTUnwrap(fm.contentsOfDirectory(at: backup, includingPropertiesForKeys: nil).first)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: folder), [earlier])
+    }
+
+    @MainActor func testTemporarilyUnreadableHistoryCannotBeRelabelledOrHidden() throws {
+        let root = try directory(), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let primary = try StatisticsHistory.historyRoot("fixture", directory: root)
+        let sidecar = primary.appendingPathComponent(FileNames.mangaStatistics)
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try StatisticsHistory.historyRoot("fixture", type: .epub, directory: root))
+        try fm.removeItem(at: sidecar)
+        XCTAssertNil(StatisticsHistory.info(primary)?.contentType)
+        let text = MangaTextStatistic(dateKey: "2026-10-01", charactersRead: 10, deviceId: "android")
+        try BookStorage.save([text], inside: primary, as: FileNames.mangaStatistics)
+        let sibling = try StatisticsHistory.historyRoot("fixture", type: .epub, directory: root)
+        try fm.removeItem(at: primary)
+        let file = sibling.appendingPathComponent("history.json")
+        let original = try Data(contentsOf: file)
+        try fm.removeItem(at: file)
+        try fm.createDirectory(at: file, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try StatisticsHistory.historyRoot("fixture", type: .epub, directory: root))
+        XCTAssertFalse(fm.fileExists(atPath: primary.path))
+        try fm.removeItem(at: file)
+        try original.write(to: file)
+        _ = try StatisticsHistory.historyRoot("fixture", type: .epub, directory: root)
+        XCTAssertFalse(fm.fileExists(atPath: sibling.path))
+        XCTAssertEqual(StatisticsHistory.info(primary)?.contentType, .epub)
+    }
+
+    func testCorrectedMonthlyHistoryDoesNotUnblockUnchangedLegacyKeys() {
+        let reading = "books/book/statistics", text = "books/book/manga_statistics"
+        var versions: [String: LegacyStatisticsAccess.Rejection]?
+        func policy(_ rejected: Set<String>, _ keys: [String: String], type: ContentType = .epub,
+                    modified: String = "first") -> LegacyStatisticsAccess {
+            let listing = keys.map { key, etag in (key, HttpSyncKvKeyMeta(key: key, lastModified: modified, etag: etag)) }
+            return LegacyStatisticsAccess.check(held: ["replacement"], conflicting: rejected, editions: ["book": type],
+                listing: Dictionary(uniqueKeysWithValues: listing), rejected: &versions, unreadableMonth: false)
+        }
+        let failed = policy(["book"], [reading: "v1", text: "old"])
+        XCTAssertFalse(failed.allows("book", afterMetadata: true))
+        XCTAssertTrue(failed.allows("unrelated"))
+        XCTAssertFalse(failed.allows("replacement"))
+        XCTAssertTrue(failed.allows("replacement", afterMetadata: true))
+        XCTAssertFalse(policy([], [reading: "v1", text: "old"]).allows("book"))
+        XCTAssertFalse(policy([], [reading: "v2", text: "old"]).allows("book"))
+        XCTAssertTrue(policy([], [reading: "v2"]).allows("book"))
+        XCTAssertNil(versions)
+        _ = policy(["book"], [reading: "sha256:abc"])
+        XCTAssertFalse(policy([], [reading: "sha256:abc"], modified: "republished").allows("book"))
+        // A failed fetch can leave the old month conflict in force for
+        // another pass. That cannot reassign the rejection to the new edition.
+        XCTAssertFalse(policy(["book"], [reading: "sha256:abc"], type: .mokuro).allows("book"))
+        let restored = policy([], [reading: "sha256:abc"], type: .mokuro)
+        XCTAssertTrue(restored.allows("book", format: .mokuro))
+        XCTAssertFalse(restored.allows("book", format: .epub))
+        XCTAssertFalse(restored.allows("book", format: .epub, afterMetadata: true))
+        XCTAssertNil(versions)
+    }
+
     @MainActor func testReinstalledBookAbsorbsHistoryWithoutDoubleCounting() throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let history = try StatisticsHistory.historyRoot("fixture", title: "Fixture", type: .epub, directory: root)

@@ -133,6 +133,9 @@ struct HttpSyncReconciler {
     private let stillCurrent: @MainActor () -> Bool
     private let exchangeLegacyBookmarks: Bool
     private let remoteBookmarkIDs: Set<String>
+    /// A nil value means the manual statistics pass stopped before it could
+    /// establish which untyped records are safe to exchange.
+    private let legacyAccess: LegacyStatisticsAccess?
     private let onOversizedStatisticsWrite: ((String) -> Void)?
     private let account: String?
     private let payloadCodec: HttpSyncPayloadCodec
@@ -146,7 +149,7 @@ struct HttpSyncReconciler {
     /// `account` selects the staged deletions to publish; without one, none are.
     init(transport: HttpSyncKvTransport, account: String? = nil, exchangeLegacyBookmarks: Bool = true, cloudBooks: HttpSyncCloudBooks = .shared,
          parts: HttpSyncBookParts = HttpSyncBookParts(),
-         remoteBookmarkIDs: Set<String> = [],
+         remoteBookmarkIDs: Set<String> = [], legacyAccess: LegacyStatisticsAccess? = LegacyStatisticsAccess(),
          onOversizedStatisticsWrite: ((String) -> Void)? = nil,
          stillCurrent: @escaping @MainActor () -> Bool = { true }) {
         self.payloadCodec = HttpSyncPayloadCodec(parts: parts)
@@ -155,6 +158,7 @@ struct HttpSyncReconciler {
         self.account = account
         self.exchangeLegacyBookmarks = exchangeLegacyBookmarks
         self.remoteBookmarkIDs = remoteBookmarkIDs
+        self.legacyAccess = legacyAccess
         self.onOversizedStatisticsWrite = onOversizedStatisticsWrite
         self.cloudBooks = cloudBooks
     }
@@ -945,6 +949,7 @@ struct HttpSyncReconciler {
         }
 
         for (id, copy) in copies where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil && !cursor.mustDefer(id) && !cursor.changingEdition.contains(id) {
+            guard legacyAccess?.allows(id, format: ContentType.detect(bookDir: copy.root)) == true else { continue }
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             do {
                 try await HttpReadingStatisticsSync.shared.exchange(root: copy.root, syncId: id, transport: transport, listing: statisticsMetas,
@@ -1049,14 +1054,16 @@ struct HttpSyncReconciler {
                     markHandled(itemMeta, localArtifact: localArtifactAfterApplying(root: staged.root, kind: parsed.kind))
                 } catch { result.errors.append("\(id): \(errorText(error))") }
             }
-            do {
-                try await HttpReadingStatisticsSync.shared.exchange(root: staged.root, syncId: id, transport: transport, listing: statisticsMetas,
-                                                                    stillCurrent: { stillCurrent() && staged.isCurrent })
-                try checkCurrent()
-                for key in ["books/\(id)/statistics", "books/\(id)/manga_statistics"] {
-                    if let statisticsMeta = statisticsMetas[key] { markHandled(statisticsMeta) }
-                }
-            } catch { reportStatisticsFailure(error, id: id, result: &result) }
+            if legacyAccess?.allows(id, format: ContentType.detect(bookDir: staged.root)) == true {
+                do {
+                    try await HttpReadingStatisticsSync.shared.exchange(root: staged.root, syncId: id, transport: transport, listing: statisticsMetas,
+                                                                        stillCurrent: { stillCurrent() && staged.isCurrent })
+                    try checkCurrent()
+                    for key in ["books/\(id)/statistics", "books/\(id)/manga_statistics"] {
+                        if let statisticsMeta = statisticsMetas[key] { markHandled(statisticsMeta) }
+                    }
+                } catch { reportStatisticsFailure(error, id: id, result: &result) }
+            }
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             // Cancelled while it downloaded: the staged copy is kept for a later tap.
             guard cloudBooks.requestedSyncIds.contains(id) else { continue }
@@ -2040,14 +2047,16 @@ struct HttpSyncReconciler {
                         result.uploadedBookmarks += 1
                     }
                     try copy.check()
-                    do {
-                        try await HttpReadingStatisticsSync.shared.exchange(
-                            root: book.root, syncId: book.syncId, transport: transport, listing: [:],
-                            stillCurrent: { stillCurrent() && copy.isCurrent }
-                        )
-                    } catch {
-                        guard isCurrent else { return }
-                        reportStatisticsFailure(error, id: book.syncId, result: &result)
+                    if legacyAccess?.allows(book.syncId, format: book.contentType, afterMetadata: true) == true {
+                        do {
+                            try await HttpReadingStatisticsSync.shared.exchange(
+                                root: book.root, syncId: book.syncId, transport: transport, listing: [:],
+                                stillCurrent: { stillCurrent() && copy.isCurrent }
+                            )
+                        } catch {
+                            guard isCurrent else { return }
+                            reportStatisticsFailure(error, id: book.syncId, result: &result)
+                        }
                     }
                 }
 

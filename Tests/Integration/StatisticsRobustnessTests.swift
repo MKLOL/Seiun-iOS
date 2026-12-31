@@ -488,6 +488,90 @@ extension StatisticsRobustnessTests {
 }
 
 extension StatisticsRobustnessTests {
+    @MainActor func testUntypedHistoryWaitsForItsFormatBeforeCloudUpload() async throws {
+        let (directory, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+        let unknown = try StatisticsHistory.historyRoot("fixture", directory: directory)
+        try BookStorage.save([row(600)], inside: unknown, as: FileNames.statistics)
+        let empty = try StatisticsHistory.historyRoot("empty", directory: directory)
+        try BookStorage.save([Statistics](), inside: empty, as: FileNames.statistics)
+        let known = try StatisticsHistory.historyRoot("other", type: .epub, directory: directory)
+        try BookStorage.save([row(45)], inside: known, as: FileNames.statistics)
+
+        let calendar = StatisticsZone.calendar
+        let local = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar)
+        XCTAssertEqual(local.books.map(\.seconds), [600, 45])
+        let pending = try await ICloudStatisticsDay.localDays(directory: directory, previous: .init())
+        XCTAssertFalse(pending.incomplete)
+        XCTAssertTrue(pending.waitingForFormat)
+        XCTAssertEqual(pending.days.map(\.book), [ICloudStatisticsDay.bookKey("other")])
+        let cache = Dictionary(uniqueKeysWithValues: pending.days.map { ($0.key, $0) })
+
+        let installed = directory.appendingPathComponent("fixture")
+        try FileManager.default.createDirectory(at: installed, withIntermediateDirectories: true)
+        let book = BookMetadata(title: "Fixture", cover: nil, folder: "fixture", lastAccess: .now, syncId: "fixture")
+        try BookStorage.save(book, inside: installed, as: FileNames.metadata)
+        try Data("{}".utf8).write(to: installed.appendingPathComponent(FileNames.mokuro))
+        let resolved = try await ICloudStatisticsDay.localDays(directory: directory, previous: pending)
+        XCTAssertFalse(resolved.incomplete)
+        XCTAssertFalse(resolved.waitingForFormat)
+        let records = try ICloudStatisticsDay.uploads(resolved.days, matching: cache)
+        let grouped = Dictionary(grouping: records, by: \.group)
+        XCTAssertEqual(grouped[ICloudStatisticsDay.bookKey("fixture")]?.map(\.manga), [true])
+        let synced = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                           reusing: local, cloudBooks: grouped)
+        XCTAssertEqual(synced.books.map(\.seconds), [600, 45])
+        XCTAssertEqual(synced.days.reduce(0) { $0 + $1.seconds }, 645)
+    }
+
+    @MainActor func testLegacyMangaTextIdentifiesRetainedEditionForCloudAndReinstall() async throws {
+        let (directory, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+        let kept = try StatisticsHistory.historyRoot("fixture", directory: directory)
+        try BookStorage.save([row(60)], inside: kept, as: FileNames.statistics)
+        try BookStorage.save([MangaTextStatistic](), inside: kept, as: FileNames.mangaStatistics)
+        let empty = try await ICloudStatisticsDay.localDays(directory: directory, previous: .init())
+        XCTAssertTrue(empty.waitingForFormat)
+        let text = MangaTextStatistic(dateKey: "2026-10-01", charactersRead: 300, lastModified: 30, deviceId: "ios")
+        try BookStorage.save([text], inside: kept, as: FileNames.mangaStatistics)
+        let resolved = try await ICloudStatisticsDay.localDays(directory: directory, previous: empty)
+        XCTAssertFalse(resolved.waitingForFormat)
+        XCTAssertEqual(resolved.days.map(\.manga), [true])
+        let novel = try StatisticsHistory.historyRoot("fixture", type: .epub, directory: directory)
+        XCTAssertNotEqual(novel, kept)
+        XCTAssertTrue(try ReadingStatisticsStore.strictReading(root: novel).isEmpty)
+        XCTAssertEqual(StatisticsHistory.info(kept)?.contentType, .mokuro)
+    }
+
+    @MainActor func testCloudScanRejectsAPathReusedByTheOtherEdition() async throws {
+        let (directory, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+        let primary = try StatisticsHistory.historyRoot("fixture", type: .epub, directory: directory)
+        let alternate = try StatisticsHistory.historyRoot("fixture", type: .mokuro, directory: directory)
+        try BookStorage.save([row(600)], inside: primary, as: FileNames.statistics)
+        try BookStorage.save([row(45)], inside: alternate, as: FileNames.statistics)
+        let disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: "test", includeEditions: true)
+        let original = try await ICloudStatisticsDay.localDays(from: disk, previous: .init())
+        XCTAssertEqual(original.days.count, 2)
+
+        // Reinstall the primary after enumerating the folders but before reading their rows.
+        let installed = directory.appendingPathComponent("fixture")
+        try FileManager.default.createDirectory(at: installed, withIntermediateDirectories: true)
+        let book = BookMetadata(title: "Fixture", cover: nil, folder: "fixture", lastAccess: .now, syncId: "fixture")
+        try BookStorage.save(book, inside: installed, as: FileNames.metadata)
+        _ = try StatisticsHistory.roots(directory: directory)
+        XCTAssertEqual(StatisticsHistory.info(primary)?.contentType, .mokuro)
+        for previous in [ICloudStatisticsDay.LocalScan(), original] {
+            let stale = try await ICloudStatisticsDay.localDays(from: disk, previous: previous)
+            XCTAssertTrue(stale.incomplete)
+            XCTAssertTrue(stale.days.isEmpty)
+        }
+        let fresh = try await ICloudStatisticsDay.localDays(directory: directory, previous: original)
+        XCTAssertFalse(fresh.incomplete)
+        XCTAssertEqual(fresh.days.filter(\.manga).flatMap(\.reading).map(\.readingTime), [45])
+        XCTAssertEqual(fresh.days.filter { !$0.manga }.flatMap(\.reading).map(\.readingTime), [600])
+    }
+
     @MainActor func testRecoveredAlternateRecognizesMangaDespiteStaleMetadata() async throws {
         let (directory, defaults, suite) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }

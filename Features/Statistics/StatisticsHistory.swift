@@ -14,6 +14,18 @@ nonisolated struct StatisticsRoot: Sendable {
     var contentType: ContentType?
     var book: BookMetadata?
 
+    // A retained folder can be promoted into the exact path just vacated
+    // by a different edition. Re-read identity before acting after an await.
+    nonisolated var isCurrent: Bool {
+        if let book {
+            guard let current = BookStorage.load(BookMetadata.self, from: root.appendingPathComponent(FileNames.metadata)) else { return false }
+            return current.id == book.id && current.syncId == book.syncId &&
+                (current.syncId != nil || current.title == book.title) && ContentType.detect(bookDir: root) == contentType
+        }
+        guard let info = StatisticsHistory.info(root) else { return false }
+        return info.syncId == syncId && info.contentType == contentType
+    }
+
     // The transport uses one title ID. The stats UI can show two deleted
     // editions with that ID, each with its own stable identity and totals.
     var statisticsKey: String {
@@ -28,8 +40,24 @@ nonisolated struct StatisticsRoot: Sendable {
     nonisolated static func validID(_ id: String) -> Bool {
         BookSyncStatistics.validID(id)
     }
+    private nonisolated static func readInfo(_ root: URL) throws -> StatisticsHistoryInfo {
+        let data = try Data(contentsOf: root.appendingPathComponent("history.json"))
+        var value = try JSONDecoder().decode(StatisticsHistoryInfo.self, from: data)
+        // Old backups can omit the format. A nonempty manga text history is
+        // positive evidence, unlike the empty sidecar written for novels too.
+        if value.contentType == nil {
+            do {
+                if try !ReadingStatisticsStore.strictText(root: root).isEmpty { value.contentType = .mokuro }
+            } catch {
+                // Keep the descriptor in place until its edition can be read.
+                throw HttpSyncError("Could not verify manga history for \(value.syncId)")
+            }
+        }
+        return value
+    }
+
     nonisolated static func info(_ root: URL) -> StatisticsHistoryInfo? {
-        BookStorage.load(StatisticsHistoryInfo.self, from: root.appendingPathComponent("history.json"))
+        try? readInfo(root)
     }
     // A sync ID can be reused by a book of the other format. Keep both
     // histories separate, preserving the original location for older clients.
@@ -47,7 +75,9 @@ nonisolated struct StatisticsRoot: Sendable {
         guard !manager.fileExists(atPath: primary.path) else { return }
         for type in [ContentType.epub, .mokuro] {
             let sibling = alternate(primary, type)
-            if let value = info(sibling), value.syncId == primary.lastPathComponent, value.contentType == type {
+            guard manager.fileExists(atPath: sibling.path) else { continue }
+            let value = try readInfo(sibling)
+            if value.syncId == primary.lastPathComponent, value.contentType == type {
                 try manager.moveItem(at: sibling, to: primary)
                 return
             }
@@ -58,12 +88,34 @@ nonisolated struct StatisticsRoot: Sendable {
         guard validID(id) else { throw HttpSyncError("Invalid statistics book ID") }
         let books = try directory ?? BookStorage.getBooksDirectory()
         var root = books.appendingPathComponent(directoryName).appendingPathComponent(id)
-        try recoverPrimary(root)
-        if let type, let previous = info(root)?.contentType, previous != type {
-            root = alternate(root, type)
+        let manager = FileManager.default
+        // Preserve unidentifiable rows, but propagate temporary I/O failures.
+        // Repair the primary before looking for an existing alternate edition.
+        func validated(_ folder: URL, requiring format: ContentType? = nil) throws -> StatisticsHistoryInfo? {
+            guard manager.fileExists(atPath: folder.path) else { return nil }
+            do {
+                let value = try readInfo(folder)
+                if value.syncId == id && (format == nil || value.contentType == format) { return value }
+            } catch is DecodingError {
+            } catch CocoaError.fileReadNoSuchFile {
+            } catch CocoaError.fileNoSuchFile {
+            }
+            let backup = books.appendingPathComponent(directoryName).appendingPathComponent("@recovery")
+            try manager.createDirectory(at: backup, withIntermediateDirectories: true)
+            try manager.moveItem(at: folder, to: backup.appendingPathComponent(UUID().uuidString))
+            return nil
         }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        var value = info(root) ?? StatisticsHistoryInfo(syncId: id)
+        var retained = try validated(root)
+        if retained == nil {
+            try recoverPrimary(root)
+            retained = try validated(root)
+        }
+        if let type, let previous = retained?.contentType, previous != type {
+            root = alternate(root, type)
+            retained = try validated(root, requiring: type)
+        }
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        var value = retained ?? StatisticsHistoryInfo(syncId: id)
         if let title, !title.isEmpty { value.title = title }
         if let type { value.contentType = type }
         try BookStorage.save(value, inside: root, as: "history.json")
@@ -179,7 +231,9 @@ nonisolated struct StatisticsRoot: Sendable {
         let kept = try historyRoot(id, title: book.title, type: type)
         try BookStorage.save(Statistics.merged(reading + (try ReadingStatisticsStore.strictReading(root: kept))), inside: kept, as: FileNames.statistics)
         try BookStorage.save(MangaTextStatistic.merged(text + (try ReadingStatisticsStore.strictText(root: kept))), inside: kept, as: FileNames.mangaStatistics)
-        var value = info(kept)!
+        guard var value = info(kept), value.syncId == id, value.contentType == type else {
+            throw HttpSyncError("Could not verify retained history for \(id)")
+        }
         let bookmark = BookStorage.loadBookmark(root: root)
         if let total = BookStorage.loadBookInfo(root: root)?.characterCount, total > 0, let bookmark {
             value.progress = Double(bookmark.characterCount) / Double(total)

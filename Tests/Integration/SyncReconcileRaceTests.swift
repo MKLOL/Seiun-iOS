@@ -963,6 +963,9 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         _ = try await maps.publishMaps(transport: transport, acknowledgedLegacyEtags: [:])
         let root = env.books.appendingPathComponent(id)
         _ = try makeBook(id, root: root)
+        var stale = try XCTUnwrap(BookStorage.loadMetadata(root: root))
+        stale.contentType = .epub // The actual directory is still a manga.
+        try BookStorage.save(stale, inside: root, as: FileNames.metadata)
         let old = "2025-12-31T00:00:00Z"
         let deletion = HttpSyncMetadataBlob(title: id, contentType: .epub, deletedAt: old, rev: 2)
         let page = HttpSyncBookmarkBlob(chapterIndex: 4, progress: 0.45, characterCount: 98, lastModified: old, rev: 1)
@@ -1040,6 +1043,106 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(preserved?.body, original)
         let legacy = try await transport.get(key: "books/\(conflict)/statistics")
         XCTAssertNil(legacy)
+    }
+
+    @MainActor func testFullReconciliationCannotUndoAMonthlyEditionConflict() async throws {
+        let env = try prepare(), kv = ReconcileRaceKV(), id = "reused-book"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let device = ReadingDevice(id: "ios", name: "iOS")
+        var old = Statistics.empty(title: id, day: "2026-02-02", device: ReadingDevice(id: "peer", name: "peer"))
+        old.readingTime = 600
+        old.lastStatisticModified = 600
+        let month = HttpStatisticsLane.prefix + "peer/2026-02.json"
+        let key = BookSyncStatistics.legacyKey(id, manga: false)
+        let legacy = try JSONEncoder().encode(ReadingStatisticsBlob(syncId: id, entries: [old]))
+        await kv.seed(key, body: legacy)
+        let peer = HttpStatisticsShard(deviceId: "peer", month: "2026-02", books: [
+            id: HttpStatisticsShardBook(contentType: "Epub", reading: [old])
+        ])
+        await kv.seed(month, body: try JSONEncoder().encode(peer))
+        let suite = "full-edition-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let maps = HttpSyncBatchState(booksDirectory: env.books)
+        // First GET fails, then the peer's wrong edition is seen, then the
+        // month disappears. No pass may reopen the unchanged legacy record.
+        await kv.beforeGet(month, number: 1) { throw HttpSyncError("Interrupted") }
+        for pass in 0...2 {
+            if pass == 2 { try await kv.delete(key: month) }
+            let preflight = try await maps.syncMaps(transport: kv)
+            let lane = HttpStatisticsLane(directory: env.books, device: device, defaults: defaults)
+            var access: LegacyStatisticsAccess?
+            _ = await lane.run(transport: kv, listing: preflight.statisticsMetadata, flush: true, retryFailed: true,
+                               onLegacyAccess: { access = $0 })
+            XCTAssertFalse(try XCTUnwrap(access).allows(id))
+            _ = await HttpSyncReconciler(transport: kv, exchangeLegacyBookmarks: preflight.needsBootstrap,
+                cloudBooks: env.cloud, remoteBookmarkIDs: preflight.remoteBookmarkIDs, legacyAccess: access)
+                .syncOnce(sinceCursor: nil)
+            XCTAssertTrue(try ReadingStatisticsStore.strictReading(root: root).isEmpty)
+            let saved = try await kv.get(key: key)
+            XCTAssertEqual(saved?.body, legacy)
+        }
+    }
+
+    @MainActor func testFirstDownloadChecksMonthAgainstRemoteEditionBeforeLegacyMerge() async throws {
+        let env = try prepare(), kv = ReconcileRaceKV(), id = "first-download"
+        let device = ReadingDevice(id: "ios", name: "iOS")
+        var old = Statistics.empty(title: id, day: "2026-02-01", device: ReadingDevice(id: "peer", name: "peer"))
+        old.readingTime = 600
+        old.lastStatisticModified = 600
+        var other = Statistics.empty(title: id, day: "2026-02-02", device: ReadingDevice(id: "peer", name: "peer"))
+        other.readingTime = 400
+        other.lastStatisticModified = 400
+        let month = HttpStatisticsLane.prefix + "peer/2026-02.json"
+        let key = BookSyncStatistics.legacyKey(id, manga: false)
+        let peer = HttpStatisticsShard(deviceId: "peer", month: "2026-02", books: [
+            id: HttpStatisticsShardBook(contentType: "Epub", reading: [old])
+        ])
+        await kv.seed(month, body: try JSONEncoder().encode(peer))
+        await kv.seed(SyncKeys.metadata(id), body: try metadata(id))
+        await kv.seed(key, body: try JSONEncoder().encode(ReadingStatisticsBlob(syncId: id, entries: [other])))
+        let metadata = try await kv.list(prefix: nil, since: nil, cursor: nil, limit: nil)
+        let lane = HttpStatisticsLane(directory: env.books, device: device)
+        var access: LegacyStatisticsAccess?
+        _ = await lane.run(transport: kv, listing: Dictionary(uniqueKeysWithValues: metadata.keys.map { ($0.key, $0) }),
+                           flush: true, onLegacyAccess: { access = $0 })
+        let gate = try XCTUnwrap(access)
+        XCTAssertFalse(gate.allows(id, format: .epub))
+        XCTAssertFalse(gate.allows(id, format: .mokuro, afterMetadata: true))
+        let kept = try XCTUnwrap(StatisticsHistory.roots(directory: env.books).first)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: kept.root).map(\.dateKey), [old.dateKey])
+    }
+
+    @MainActor func testPromotingAnotherEditionDuringLegacyGetDoesNotMixRows() async throws {
+        let env = try prepare(), kv = ReconcileRaceKV(), id = "promoted"
+        let primary = try StatisticsHistory.historyRoot(id, type: .epub, directory: env.books)
+        let sibling = try StatisticsHistory.historyRoot(id, type: .mokuro, directory: env.books)
+        let device = ReadingDevice(id: "ios", name: "iOS")
+        var comic = Statistics.empty(title: id, day: "2026-02-01", device: device)
+        comic.readingTime = 60
+        comic.lastStatisticModified = 60
+        try BookStorage.save([comic], inside: sibling, as: FileNames.statistics)
+        var novel = Statistics.empty(title: id, day: "2026-02-02", device: ReadingDevice(id: "peer", name: "peer"))
+        novel.readingTime = 600
+        novel.lastStatisticModified = 600
+        let key = BookSyncStatistics.legacyKey(id, manga: false)
+        let original = try JSONEncoder().encode(ReadingStatisticsBlob(syncId: id, entries: [novel]))
+        await kv.seed(key, body: original)
+        let metadata = try await kv.list(prefix: nil, since: nil, cursor: nil, limit: nil)
+        let root = env.books.appendingPathComponent(id)
+        await kv.beforeGet(key, number: 1) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let book = BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, contentType: .epub, syncId: id)
+            try BookStorage.save(book, inside: root, as: FileNames.metadata)
+            try StatisticsHistory.absorb(history: primary, into: root)
+        }
+        let lane = HttpStatisticsLane(directory: env.books, device: device)
+        _ = await lane.run(transport: kv, listing: Dictionary(uniqueKeysWithValues: metadata.keys.map { ($0.key, $0) }), flush: true)
+        XCTAssertEqual(StatisticsHistory.info(primary)?.contentType, .mokuro)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: primary), [comic])
+        let saved = try await kv.get(key: key)
+        XCTAssertEqual(saved?.body, original)
     }
 
     @MainActor func testDifferentFormatCannotInheritOldBookmarksOrStatistics() async throws {

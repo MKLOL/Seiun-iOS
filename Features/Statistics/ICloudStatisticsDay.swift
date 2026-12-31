@@ -95,6 +95,7 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
     struct LocalScan: Sendable {
         var books: [String: (stamp: String, days: [ICloudStatisticsDay])] = [:]
         var incomplete = false
+        var waitingForFormat = false
         var days: [ICloudStatisticsDay] { books.values.flatMap(\.days) }
     }
 
@@ -106,9 +107,14 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
             // Reinstalling the primary edition can move the other retained history.
             disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: HttpReadingStatisticsSync.stateFile, includeEditions: true)
         }
-        var scan = LocalScan(incomplete: !disk.errors.isEmpty)
+        return try await localDays(from: disk, previous: previous)
+    }
+
+    @concurrent static func localDays(from disk: HttpStatisticsDisk, previous: LocalScan) async throws -> LocalScan {
+        var scan = LocalScan(incomplete: disk.needsAbsorb || !disk.errors.isEmpty)
         for item in disk.roots {
             try Task.checkCancellation()
+            guard item.isCurrent else { scan.incomplete = true; continue }
             let stamp = disk.stamps[item.statisticsKey] ?? ""
             if !disk.needsAbsorb, let earlier = previous.books[item.statisticsKey], earlier.stamp == stamp {
                 scan.books[item.statisticsKey] = earlier
@@ -120,11 +126,26 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
                 let textURL = item.root.appendingPathComponent(FileNames.mangaStatistics)
                 guard fm.fileExists(atPath: readingURL.path) || fm.fileExists(atPath: textURL.path) else { continue }
                 if !fm.fileExists(atPath: item.root.appendingPathComponent(ReadingStatisticsStore.migration).path) {
-                    try await ReadingStatisticsStore.migrate(root: item.root)
+                    try await MainActor.run {
+                        guard item.isCurrent else { throw ICloudStatisticsError.unreadableLocalHistory }
+                        try ReadingStatisticsStore.migrate(root: item.root)
+                    }
                 }
+                // Absorbing the primary can move its sibling into this path during the scan.
+                let folder = HttpStatisticsPreparedBook.Stamp.read(item.root)
                 let reading = fm.fileExists(atPath: readingURL.path) ? try JSONDecoder().decode([Statistics].self, from: Data(contentsOf: readingURL)) : []
                 let text = fm.fileExists(atPath: textURL.path) ? try JSONDecoder().decode([MangaTextStatistic].self, from: Data(contentsOf: textURL)) : []
-                let days = days(book: bookKey(item.syncId), manga: item.contentType == .mokuro, reading: reading, text: text)
+                guard let folder, folder == HttpStatisticsPreparedBook.Stamp.read(item.root), item.isCurrent else {
+                    scan.incomplete = true
+                    continue
+                }
+                // Legacy reading-only histories have no format. Publishing one as an EPUB
+                // would duplicate those rows if a manga later absorbs it.
+                guard let format = item.contentType else {
+                    if !reading.isEmpty || !text.isEmpty { scan.waitingForFormat = true }
+                    continue
+                }
+                let days = days(book: bookKey(item.syncId), manga: format == .mokuro, reading: reading, text: text)
                 scan.books[item.statisticsKey] = (stamp, days)
             } catch { scan.incomplete = true }
         }

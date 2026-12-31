@@ -282,9 +282,10 @@ final class HttpSyncManager {
         // visible without blocking the independent map comparison and publication below.
         var oversizedStatistics: [String] = []
         func noteOversizedStatistics(_ message: String) { oversizedStatistics.append(message) }
+        var legacyAccess: LegacyStatisticsAccess?
         let statisticsErrors = await HttpStatisticsLane.shared.run(
             transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config), flush: true, retryFailed: true,
-            onOversizedWrite: noteOversizedStatistics,
+            onOversizedWrite: noteOversizedStatistics, onLegacyAccess: { legacyAccess = $0 },
             stillCurrent: { self.settings.currentConfig() == config }
         )
         guard !Task.isCancelled, settings.currentConfig() == config else { return }
@@ -339,7 +340,7 @@ final class HttpSyncManager {
             return
         }
         let reconciler = HttpSyncReconciler(transport: transport, account: config.account, exchangeLegacyBookmarks: mapChanges.needsBootstrap,
-            remoteBookmarkIDs: mapChanges.remoteBookmarkIDs,
+            remoteBookmarkIDs: mapChanges.remoteBookmarkIDs, legacyAccess: legacyAccess,
             onOversizedStatisticsWrite: noteOversizedStatistics,
             stillCurrent: { self.settings.currentConfig() == config })
         var revealedPositions = 0

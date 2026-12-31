@@ -176,7 +176,9 @@ import Foundation
                 }
                 if local.incomplete { throw ICloudStatisticsError.unreadableLocalHistory }
                 retries = 0
-                message = "Last synced " + Date.now.formatted(date: .abbreviated, time: .shortened)
+                message = local.waitingForFormat
+                    ? "Some history stays on this device until the book format is known."
+                    : "Last synced " + Date.now.formatted(date: .abbreviated, time: .shortened)
             } catch {
                 guard current == generation, !Task.isCancelled else { return }
                 if (error as? ICloudStatisticsError) == .signedOut { publish([:]) }

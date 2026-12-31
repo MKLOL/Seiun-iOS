@@ -46,7 +46,8 @@ nonisolated struct HttpSyncLocalLibrary: Sendable {
         for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(FileNames.metadata)),
                   var metadata = try? decoder.decode(BookMetadata.self, from: data) else { continue }
-            if metadata.contentType == nil { metadata.contentType = ContentType.detect(bookDir: folder) }
+            // A restored metadata file can still describe the previous edition.
+            metadata.contentType = ContentType.detect(bookDir: folder)
             let root = metadata.folder.map { booksDirectory.appendingPathComponent($0) }
             let bookmarkFile = root?.appendingPathComponent(FileNames.bookmark)
             switch purpose {
@@ -748,7 +749,8 @@ final class HttpSyncBatchState {
                   let folder = book.folder, let date = parseRfc3339(blob.lastModified) else { continue }
             let root = booksDir.appendingPathComponent(folder)
             // The edition check may have awaited the network after scanning.
-            guard BookStorage.load(BookMetadata.self, from: root.appendingPathComponent(FileNames.metadata))?.id == book.id else { continue }
+            guard BookStorage.load(BookMetadata.self, from: root.appendingPathComponent(FileNames.metadata))?.id == book.id,
+                  ContentType.detect(bookDir: root) == book.resolvedContentType else { continue }
             if let current = BookStorage.loadBookmark(root: root),
                let currentEntry = bookmarkEntry(id: id, bookmark: current, rev: HttpSyncRevisionStore.current(SyncKeys.bookmark(id)).localRev) {
                 guard compareEntries(entry, currentEntry) > 0 else { continue }
