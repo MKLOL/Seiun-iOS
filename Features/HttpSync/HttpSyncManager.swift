@@ -62,6 +62,7 @@ final class HttpSyncManager {
 
     /// Serializes manual reconciles against each other (a second "Sync now" tap while one is in
     /// flight just no-ops). Fire-and-forget pushes are independent.
+    @ObservationIgnored private var inlinePushes: [UUID: Task<Void, Never>] = [:]
     private var reconcileTask: Task<Void, Never>?
     private var reconcileTaskId: UUID?
     /// The reading activity exchange after the last completed reconcile, until it ends.
@@ -123,6 +124,8 @@ final class HttpSyncManager {
         let libraryFinished = usageTask != nil && !isSyncing
         HttpSyncCloudBooks.shared.withdrawRequests()
         cancellationGeneration &+= 1
+        for task in inlinePushes.values { task.cancel() }
+        inlinePushes.removeAll()
         reconcileTask?.cancel()
         usageTask?.cancel()
         mapExchangeTask?.cancel()
@@ -836,9 +839,8 @@ final class HttpSyncManager {
             shelfName: shelfName, shelfUpdatedAt: now, importedAt: book.importedAt,
             deletedAt: nil, localRev: localRev
         )
-        Task {
-            let ok = await Self.pushMetadata(config: config, upload: upload)
-            self.notePushOutcome(success: ok)
+        schedulePush(config) { transport in
+            await Self.pushMetadata(transport: transport, upload: upload, account: config.account)
         }
     }
 
@@ -867,9 +869,8 @@ final class HttpSyncManager {
             shelfName: nil, shelfUpdatedAt: nil, importedAt: book.importedAt,
             deletedAt: nil, localRev: localRev
         )
-        Task {
-            let ok = await Self.pushMetadata(config: config, upload: upload)
-            self.notePushOutcome(success: ok)
+        schedulePush(config) { transport in
+            await Self.pushMetadata(transport: transport, upload: upload, account: config.account)
         }
     }
 
@@ -890,9 +891,8 @@ final class HttpSyncManager {
             shelfName: nil, shelfUpdatedAt: nil, importedAt: nil,
             deletedAt: deletedAt, localRev: localRev
         )
-        Task {
-            let ok = await Self.pushMetadata(config: config, upload: upload)
-            self.notePushOutcome(success: ok)
+        schedulePush(config) { transport in
+            await Self.pushMetadata(transport: transport, upload: upload, account: config.account)
         }
     }
 
@@ -920,9 +920,8 @@ final class HttpSyncManager {
     func onChatEntryPersisted(book: BookMetadata, entry: AiChatEntry) {
         guard let bookSyncId = syncId(for: book), autoPushReady else { return }
         let config = settings.currentConfig()
-        Task {
-            let ok = await Self.pushChatEntry(config: config, syncId: bookSyncId, entry: entry)
-            self.notePushOutcome(success: ok)
+        schedulePush(config) { transport in
+            await Self.pushChatEntry(transport: transport, syncId: bookSyncId, entry: entry)
         }
     }
 
@@ -942,61 +941,33 @@ final class HttpSyncManager {
         let localRev: Int
     }
 
-    /// Returns true on success (incl. "remote out-revisions us, push correctly skipped").
-    private static func pushBookmark(config: HttpSyncConfig, syncId: String, root: URL, localRev: Int) async -> Bool {
-        let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
-        let key = SyncKeys.bookmark(syncId)
-        let decoder = JSONDecoder()
-        let encoder = JSONEncoder()
-        do {
-            guard let local = BookStorage.loadBookmark(root: root) else { return true }
-            // Overwrite protection: fetch the remote bookmark; if its reading event is newer,
-            // pull it locally and
-            // skip the push. Mirrors Android HttpSyncPusher.pushBookmark.
-            if let remote = try await transport.get(key: key),
-               let remoteBlob = try? decoder.decode(HttpSyncBookmarkBlob.self, from: remote.body) {
-                let localStamp = local.lastModified.map { rfc3339(from: $0) }
-                if compareRevisioned(localRev: localRev, remoteRev: remoteBlob.rev,
-                                     localStamp: localStamp, remoteStamp: remoteBlob.lastModified) == .remoteWins {
-                    let bookmark = Bookmark(
-                        chapterIndex: remoteBlob.chapterIndex,
-                        progress: remoteBlob.progress,
-                        characterCount: remoteBlob.characterCount,
-                        lastModified: Date(timeIntervalSinceReferenceDate: rfc3339ToAppleSeconds(remoteBlob.lastModified))
-                    )
-                    try? BookStorage.save(bookmark, inside: root, as: FileNames.bookmark)
-                    HttpSyncRevisionStore.noteRemote(key, rev: remoteBlob.rev, appliedLocally: true)
-                    return true
-                }
+    /// A slow response must neither acknowledge another account's edit nor trip its
+    /// circuit breaker. Check the whole configuration, including a reconnect generation.
+    private func schedulePush(_ config: HttpSyncConfig,
+                              perform: @escaping @MainActor (HttpSyncKvTransport) async -> Bool) {
+        let id = UUID()
+        inlinePushes[id] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { inlinePushes[id] = nil }
+            guard !Task.isCancelled, settings.currentConfig() == config else { return }
+            let transport = HttpSyncCurrentTransport(base: mapTransportFactory(config)) {
+                self.settings.currentConfig() == config
             }
-            // A newer local edit may have superseded this push while the GET was in flight —
-            // let its own push deliver the deeper rev instead of racing it with stale content.
-            guard HttpSyncRevisionStore.current(key).localRev == localRev else { return true }
-            var blob = local.toBlob()
-            blob.rev = localRev
-            _ = try await transport.put(
-                key: key,
-                contentType: "application/json; charset=utf-8",
-                body: try encoder.encode(blob)
-            )
-            HttpSyncRevisionStore.noteRemote(key, rev: localRev, appliedLocally: true)
-            return true
-        } catch {
-            // Fire-and-forget: swallow. The next reconcile or page turn retries.
-            return false
+            let ok = await perform(transport)
+            guard !Task.isCancelled, settings.currentConfig() == config else { return }
+            notePushOutcome(success: ok)
         }
     }
 
-    /// Fire-and-forget metadata PUT with the same merge rules as the reconciler's outbound pass:
-    /// honour a winning remote tombstone, keep a fresher remote shelf placement, advance
-    /// importedAt — then push only if the local edit out-revisions the remote blob.
-    private static func pushMetadata(config: HttpSyncConfig, upload: MetadataUpload) async -> Bool {
-        let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
-        return await pushMetadata(transport: transport, upload: upload)
-    }
-
+    /// Merge the same fields as the outbound pass. A successful skip can also mean
+    /// a newer local edit won, so only clear a staged deletion on an actual acknowledgement.
     static func pushMetadata(transport: HttpSyncKvTransport, upload: MetadataUpload,
-                             retryConflict: Bool = true) async -> Bool {
+                             account: String? = nil, retryConflict: Bool = true) async -> Bool {
+        func acknowledgeDeletion() {
+            guard let account, let deletedAt = upload.deletedAt else { return }
+            let record = HttpSyncDeletedBookRecord(title: upload.title, contentType: upload.contentType, deletedAt: deletedAt)
+            HttpSyncDeletedBookStore.remove(account: account, syncId: upload.syncId, matching: record)
+        }
         let key = SyncKeys.metadata(upload.syncId)
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
@@ -1010,6 +981,7 @@ final class HttpSyncManager {
                 guard remoteBlob.contentType == upload.contentType else { return false }
                 if let deletedAt = upload.deletedAt,
                    remoteBlob.acknowledgeIfNewer(thanDeletion: deletedAt, key: key, serverDate: serverDate) {
+                    acknowledgeDeletion()
                     return true
                 }
                 let dates = ImportDates(serverDates: [serverDate])
@@ -1064,6 +1036,7 @@ final class HttpSyncManager {
             if upload.deletedAt != nil {
                 _ = try await blob.publishDeletion(key: key, replacing: remote?.etag, remoteRev: remoteBlob?.rev,
                                                    transport: transport)
+                acknowledgeDeletion()
                 return true
             }
             let condition = try remote.map { try HttpSyncKvWriteCondition.matching($0.etag) } ?? .absent
@@ -1079,14 +1052,13 @@ final class HttpSyncManager {
         } catch let error as HttpSyncError where error.statusCode == 412 && retryConflict && upload.deletedAt == nil {
             // A concurrent import, move or deletion changed the merge. Retry only this exact edit.
             guard HttpSyncRevisionStore.current(key).localRev == upload.localRev else { return true }
-            return await pushMetadata(transport: transport, upload: upload, retryConflict: false)
+            return await pushMetadata(transport: transport, upload: upload, account: account, retryConflict: false)
         } catch {
             return false
         }
     }
 
-    private static func pushChatEntry(config: HttpSyncConfig, syncId: String, entry: AiChatEntry) async -> Bool {
-        let transport = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
+    private static func pushChatEntry(transport: HttpSyncKvTransport, syncId: String, entry: AiChatEntry) async -> Bool {
         let suffix = chatEntryKeySuffix(timestampAppleSeconds: entry.timestampSeconds, bubbleText: entry.bubbleText, response: entry.response)
         let encoder = JSONEncoder()
         do {

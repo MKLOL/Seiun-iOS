@@ -824,6 +824,97 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(HttpSyncRevisionStore.current(key).baseRev, 1)
     }
 
+    @MainActor func testPublishedAndPendingDeletesAllowNewerOppositeFormatImports() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), account = "a"
+        let published = "was-epub", pending = "was-manga", deleted = "2025-12-31T00:00:00Z"
+        HttpSyncDeletedBookStore.record(account: account, syncId: published, title: published, contentType: .epub, deletedAt: deleted)
+        let upload = HttpSyncManager.MetadataUpload(
+            syncId: published, title: published, contentType: .epub, shelfName: nil, shelfUpdatedAt: nil,
+            importedAt: nil, deletedAt: deleted, localRev: HttpSyncRevisionStore.bumpForLocalEdit(SyncKeys.metadata(published))
+        )
+        let ok = await HttpSyncManager.pushMetadata(transport: transport, upload: upload, account: account)
+        XCTAssertTrue(ok)
+        XCTAssertNil(HttpSyncDeletedBookStore.all(account: account)[published])
+        let tombstone = try await remoteMetadata(published, transport)
+        XCTAssertEqual(tombstone.deletedAt, deleted)
+        _ = try makeBook(published, root: env.books.appendingPathComponent(published))
+        HttpSyncDeletedBookStore.record(account: account, syncId: pending, title: pending, contentType: .mokuro, deletedAt: deleted)
+        try Self.makeNovel(pending, at: env.books.appendingPathComponent(pending))
+        let result = await HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud)
+            .syncOnce(sinceCursor: nil)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertTrue(HttpSyncDeletedBookStore.all(account: account).isEmpty)
+        let manga = try await remoteMetadata(published, transport), novel = try await remoteMetadata(pending, transport)
+        XCTAssertEqual(manga.contentType, .mokuro)
+        XCTAssertEqual(novel.contentType, .epub)
+        XCTAssertNil(manga.deletedAt)
+        XCTAssertNil(novel.deletedAt)
+    }
+
+    @MainActor func testDifferentFormatCannotInheritOldBookmarksOrStatistics() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), account = "a"
+        let old = "2025-12-31T00:00:00Z", marker = "old-bookmark", pending = "old-statistics"
+        let root = env.books.appendingPathComponent(marker)
+        _ = try makeBook(marker, root: root)
+        _ = try makeBook(pending, root: env.books.appendingPathComponent(pending))
+        let deletion = HttpSyncMetadataBlob(title: marker, contentType: .epub, deletedAt: old, rev: 2)
+        await transport.seed(SyncKeys.metadata(marker), body: try JSONEncoder().encode(deletion))
+        let bookmark = HttpSyncBookmarkBlob(chapterIndex: 4, progress: 0.45, characterCount: 98, lastModified: old, rev: 1)
+        await transport.seed(SyncKeys.bookmark(marker), body: try JSONEncoder().encode(bookmark))
+        HttpSyncDeletedBookStore.record(account: account, syncId: pending, title: pending, contentType: .epub, deletedAt: old)
+        await transport.seed("books/\(pending)/statistics", body: Data("{}".utf8))
+        await transport.beforeGet(SyncKeys.metadata(marker), number: 1) { throw HttpSyncError("Interrupted metadata request") }
+        let interrupted = await HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud)
+            .syncOnce(sinceCursor: nil)
+        XCTAssertTrue(interrupted.errors.contains { $0.contains(marker) })
+        XCTAssertNil(BookStorage.loadBookmark(root: root))
+        let reads = await transport.gets(SyncKeys.bookmark(marker))
+        XCTAssertEqual(reads, 0)
+        for _ in 0..<2 {
+            let result = await HttpSyncReconciler(transport: transport, account: account, cloudBooks: env.cloud)
+                .syncOnce(sinceCursor: nil)
+            for id in [marker, pending] {
+                XCTAssertTrue(result.errors.contains { $0.contains("EPUB") && $0.contains(id) }, "\(result.errors)")
+            }
+            XCTAssertNil(BookStorage.loadBookmark(root: root))
+            let remote = try await remoteMetadata(marker, transport)
+            XCTAssertEqual(remote.deletedAt, old)
+            XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account)[pending]?.deletedAt, old)
+        }
+    }
+
+    @MainActor func testInlineDeletionCannotAcknowledgeAnotherSessionOrANewerDeletion() async throws {
+        _ = try prepare()
+        let account = "a", deleted = "2026-01-01T00:00:00Z", newer = "2026-02-01T00:00:00Z"
+        for id in ["switch-get", "switch-put", "newer-delete"] {
+            let transport = ReconcileRaceKV(), session = ReconcileRaceFlight(), key = SyncKeys.metadata(id)
+            let guarded = HttpSyncCurrentTransport(base: transport, stillCurrent: { session.current })
+            HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro, deletedAt: deleted)
+            let upload = HttpSyncManager.MetadataUpload(
+                syncId: id, title: id, contentType: .mokuro, shelfName: nil, shelfUpdatedAt: nil,
+                importedAt: nil, deletedAt: deleted, localRev: HttpSyncRevisionStore.bumpForLocalEdit(key)
+            )
+            if id == "switch-get" {
+                await transport.beforeGet(key, number: 1) { session.current = false }
+            } else if id == "switch-put" {
+                await transport.beforePut(key) { session.current = false }
+            } else {
+                await transport.beforePut(key) {
+                    HttpSyncDeletedBookStore.record(account: account, syncId: id, title: id, contentType: .mokuro, deletedAt: newer)
+                    HttpSyncRevisionStore.bumpForLocalEdit(key)
+                }
+            }
+            let ok = await HttpSyncManager.pushMetadata(transport: guarded, upload: upload, account: account)
+            XCTAssertEqual(ok, id == "newer-delete")
+            XCTAssertEqual(HttpSyncDeletedBookStore.all(account: account)[id]?.deletedAt, id == "newer-delete" ? newer : deleted)
+            if id != "newer-delete" { XCTAssertEqual(HttpSyncRevisionStore.current(key).baseRev, 0) }
+            if id == "switch-get" {
+                let unchanged = try await transport.get(key: key)
+                XCTAssertNil(unchanged)
+            }
+        }
+    }
+
     @MainActor func testImmediateDeletionRespectsRemoteImportEvenWithoutShelfChange() async throws {
         _ = try prepare()
         let transport = ReconcileRaceKV()

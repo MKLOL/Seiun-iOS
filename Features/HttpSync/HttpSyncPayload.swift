@@ -389,7 +389,9 @@ nonisolated struct HttpSyncPayloadCodec {
         guard Self.isPayloadDigest(archiveSHA) else { return }
         let key = "books/\(syncId)/cover/\(hash)"
         do {
-            if try await transport.getBounded(key: key, maxBytes: 8 * 1024 * 1024) != nil { return }
+            // The key already includes the archive digest. Only its existence is needed.
+            let page = try await transport.list(prefix: key, since: nil, cursor: nil, limit: 1)
+            if page.keys.contains(where: { $0.key == key }) { return }
             let data = await Task.detached(priority: .utility) { () -> Data? in
                 let candidates = [bookRoot.appendingPathComponent(FileNames.generatedCover), bookRoot.appendingPathComponent("cover.jpg")]
                 for url in candidates {

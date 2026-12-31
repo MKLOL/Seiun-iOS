@@ -212,6 +212,12 @@ struct HttpSyncReconciler {
         var conflictingArchives = Set<String>()
         var formats: [String: ContentType] = [:]
         var formatConflicts = Set<String>()
+        var unreadableMetadata = Set<String>()
+
+        func mustDefer(_ id: String) -> Bool {
+            formatConflicts.contains(id) || unreadableMetadata.contains(id)
+        }
+        var readingData = Set<String>()
     }
 
     private func formatConflict(_ id: String) -> String {
@@ -457,6 +463,8 @@ struct HttpSyncReconciler {
             try await transport.listAll(prefix: SyncKeys.allBooksPrefix, since: nil) { meta in
                 if meta.key.hasSuffix("/statistics") || meta.key.hasSuffix("/manga_statistics") {
                     statisticsMetas[meta.key] = meta
+                    let parts = meta.key.split(separator: "/")
+                    if parts.count == 3 { cursor.readingData.insert(String(parts[1])) }
                     return
                 }
                 guard let parsed = parseBookKey(meta.key) else {
@@ -469,6 +477,7 @@ struct HttpSyncReconciler {
                 case .payloadManifest: payloadManifests.append(meta)
                 case .epubManifest: epubManifests.append(meta)
                 case .bookmark, .chat, .pretranslations, .sentences:
+                    cursor.readingData.insert(parsed.syncId)
                     if case .bookmark = parsed.kind, !exchangeLegacyBookmarks { markHandled(meta); return }
                     if let root = copies[parsed.syncId]?.root,
                        let applied = appliedKeys[meta.key],
@@ -510,7 +519,11 @@ struct HttpSyncReconciler {
         }
         for book in localBooks { noteFormat(book.syncId, book.contentType) }
         for id in stagedCloudIds { noteFormat(id, .mokuro) }
-        for (id, record) in pendingTombstones { noteFormat(id, record.contentType) }
+        // A local re-import already supersedes our own staged deletion. The remote
+        // archives and any live metadata still participate in conflict detection.
+        for (id, record) in pendingTombstones where cursor.formats[id] == nil {
+            noteFormat(id, record.contentType)
+        }
         // For a remote-only book with two old manifests, metadata still selects the format below.
         // Android 0.11 stored novels under the manga keys, and nothing removes them. Such a manifest
         // names its format, and the novel also has keys of its own: it is no manga with this ID.
@@ -557,14 +570,21 @@ struct HttpSyncReconciler {
                     throw HttpSyncError("Metadata at \(meta.key): missing.")
                 }
                 guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
-                noteFormat(parsed.syncId, remote.blob.contentType)
+                let localImportedAt = importedAtBySyncId[parsed.syncId] ?? nil
+                let revived = remote.blob.deletedAt.map { importDates.importedSince(localImportedAt, deletedAt: $0) } ?? false
+                // The old format's published deletion, by itself, is not a live copy.
+                // Any conflicting archive was already detected in the manifest pass.
+                // Orphaned reading data carries no format of its own. Never attach
+                // an old edition's bookmarks, translations or statistics to another.
+                if !revived || cursor.readingData.contains(parsed.syncId) {
+                    noteFormat(parsed.syncId, remote.blob.contentType)
+                }
                 guard !cursor.formatConflicts.contains(parsed.syncId) else { markUnhandled(meta); continue }
                 remoteFormatBySyncId[parsed.syncId] = remote.blob.contentType
                 remoteShelfBySyncId[parsed.syncId] = remote.blob.shelfName
                 remoteTitleBySyncId[parsed.syncId] = remote.blob.title
-                if let remoteDeletedAt = remote.blob.deletedAt {
-                    let localImportedAt = importedAtBySyncId[parsed.syncId] ?? nil
-                    if importDates.importedSince(localImportedAt, deletedAt: remoteDeletedAt) {
+                if remote.blob.deletedAt != nil {
+                    if revived {
                         // Re-import after tombstone: the live local copy wins. Keep it; leave the
                         // tombstone unhandled so the cursor doesn't advance past it until the
                         // outbound push re-publishes metadata with deletedAt = nil.
@@ -599,8 +619,15 @@ struct HttpSyncReconciler {
                 // Unlike the side files, this read says whether another device deleted the book;
                 // installing without it would publish the copy over that deletion.
                 failedCloudIds[parsed.syncId] = errorText(error)
+                cursor.unreadableMetadata.insert(parsed.syncId)
                 markUnhandled(meta)
             }
+        }
+
+        // A local tombstone can be the only remaining evidence that the listed
+        // reading data belongs to an incompatible edition.
+        for (id, record) in pendingTombstones where remoteFormatBySyncId[id] == nil && cursor.readingData.contains(id) {
+            noteFormat(id, record.contentType)
         }
 
         // A download must retain the original import date. Giving it today's date
@@ -666,7 +693,7 @@ struct HttpSyncReconciler {
         var allManifests: [(HttpSyncKvKeyMeta, ContentType)] = []
         for bookSyncId in manifestsBySyncId.keys.sorted() {
             guard let pair = manifestsBySyncId[bookSyncId] else { continue }
-            if cursor.formatConflicts.contains(bookSyncId) {
+            if cursor.mustDefer(bookSyncId) {
                 if let meta = pair.mokuro { markUnhandled(meta) }
                 if let meta = pair.epub { markUnhandled(meta) }
                 continue
@@ -885,6 +912,8 @@ struct HttpSyncReconciler {
                 total: bookmarksAndChats.count
             ))
             if deletedSyncIds.contains(parsed.syncId) { markHandled(meta); continue }
+            // A failed metadata fetch leaves the format and live/deleted state unknown.
+            if cursor.mustDefer(parsed.syncId) { markUnhandled(meta); continue }
             guard let copy = copies[parsed.syncId] else {
                 if cloudBooks.record(syncId: parsed.syncId) != nil { markHandled(meta) } else { markUnhandled(meta) }
                 continue
@@ -899,7 +928,7 @@ struct HttpSyncReconciler {
             }
         }
 
-        for (id, copy) in copies where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil {
+        for (id, copy) in copies where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil && !cursor.mustDefer(id) {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             do {
                 try await HttpReadingStatisticsSync.shared.exchange(root: copy.root, syncId: id, transport: transport, listing: statisticsMetas,
@@ -1780,7 +1809,7 @@ struct HttpSyncReconciler {
 
         // Another import or deletion can happen while the inbound pass waits on the network.
         func canPublish(_ id: String, _ type: ContentType) -> Bool {
-            guard !inbound.formatConflicts.contains(id) else { return false }
+            guard !inbound.mustDefer(id) else { return false }
             if let expected = inbound.formats[id], expected != type {
                 result.errors.append(formatConflict(id))
                 return false
@@ -1798,9 +1827,12 @@ struct HttpSyncReconciler {
             var liveLocalSyncIds: Set<String> = []
             for b in localBooks { liveLocalSyncIds.insert(b.syncId) }
             for (syncId, record) in pendingDeleted where liveLocalSyncIds.contains(syncId) {
-                guard canPublish(syncId, record.contentType) else { continue }
-                HttpSyncDeletedBookStore.remove(account: account, syncId: syncId, matching: record)
-                shelfState.removeValue(forKey: syncId)
+                // No deletion is being published. A replacement can have a different
+                // format, and a later deletion during a sync still owns its own record.
+                if inbound.mustDefer(syncId), inbound.readingData.contains(syncId) { continue }
+                if HttpSyncDeletedBookStore.remove(account: account, syncId: syncId, matching: record) {
+                    shelfState.removeValue(forKey: syncId)
+                }
             }
             for (syncId, record) in pendingDeleted where !liveLocalSyncIds.contains(syncId) {
                 guard isCurrent else { return }
@@ -1875,13 +1907,14 @@ struct HttpSyncReconciler {
                     // metadata and ETag, including any deletion made on another device.
                     let remoteMetadata = try await fetchRemoteMetadataForUpload(key: metadataKey)
                     try copy.check()
-                    if let remoteMetadata, remoteMetadata.blob.contentType != book.contentType {
-                        result.errors.append(formatConflict(book.syncId))
-                        continue uploadBooks
-                    }
                     let remoteDeletedAt = remoteMetadata?.blob.deletedAt
                     let tombstoneOverridden = remoteDeletedAt != nil &&
                         ImportDates(serverDates: [remoteMetadata?.lastModified]).importedSince(book.importedAt, deletedAt: remoteDeletedAt)
+                    if let remoteMetadata, remoteMetadata.blob.contentType != book.contentType,
+                       !tombstoneOverridden || inbound.readingData.contains(book.syncId) {
+                        result.errors.append(formatConflict(book.syncId))
+                        continue uploadBooks
+                    }
                     if remoteDeletedAt != nil && !tombstoneOverridden {
                         if HttpSyncActiveBooks.contains(book.syncId) {
                             result.errors.append("\(book.title): deletion deferred while this book is open")
@@ -1908,7 +1941,7 @@ struct HttpSyncReconciler {
                     var uploadShelfUpdatedAt = localShelfUpdatedAt(
                         syncId: book.syncId, shelfName: uploadShelfName, snapshot: snapshot, state: shelfState
                     )
-                    if let remoteMetadata, remoteMetadata.hasShelfName,
+                    if let remoteMetadata, remoteMetadata.blob.contentType == book.contentType, remoteMetadata.hasShelfName,
                        shouldApplyRemoteShelfPlacement(remoteShelfUpdatedAt: remoteMetadata.blob.shelfUpdatedAt, localShelvesUpdatedAt: uploadShelfUpdatedAt) {
                         uploadShelfName = normalizeShelfName(remoteMetadata.blob.shelfName)
                         uploadShelfUpdatedAt = remoteShelfPlacementStamp(shelfName: uploadShelfName, shelfUpdatedAt: remoteMetadata.blob.shelfUpdatedAt, metadataModifiedAt: remoteMetadata.lastModified)
@@ -2266,7 +2299,7 @@ struct HttpSyncReconciler {
 
 /// The payload codec also performs follow-up manifest requests. Guarding its transport keeps an
 /// invalidated account from starting another request or acknowledging a response after a wait.
-@MainActor private final class HttpSyncCurrentTransport: HttpSyncKvTransport {
+@MainActor final class HttpSyncCurrentTransport: HttpSyncKvTransport {
     private let base: HttpSyncKvTransport
     private let stillCurrent: @MainActor () -> Bool
     init(base: HttpSyncKvTransport, stillCurrent: @escaping @MainActor () -> Bool) {
@@ -2327,6 +2360,11 @@ struct HttpSyncReconciler {
     @MainActor func delete(key: String) async throws {
         try check()
         try await base.delete(key: key)
+        try check()
+    }
+    @MainActor func delete(key: String, ifMatch etag: String) async throws {
+        try check()
+        try await base.delete(key: key, ifMatch: etag)
         try check()
     }
 }

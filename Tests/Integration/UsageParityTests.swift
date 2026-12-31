@@ -537,6 +537,46 @@ nonisolated final class UsageParityTests: XCTestCase {
         let snapshot = await log.read(now: now)
         XCTAssertEqual(snapshot.events.compactMap(\.term), ["event-0", "event-1", "event-2"])
     }
+    @MainActor func testInterruptedAccountSwitchCannotReusePeerDaysAfterRestartOrDisconnect() async throws {
+        let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
+        let log = UsageLog(directory: directory), lane = HttpUsageLane(log: log), now = Date()
+        let a = UsageMemoryKV(), b = UsageMemoryKV(), session = UsageClock(now)
+        log.append(event(.lookup, date: now, term: "local"))
+        _ = await lane.run(transport: a, listing: [:], deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        for name in ["first", "second"] {
+            var peer = try JSONEncoder().encode(event(.lookup, date: now, term: name)); peer.append(10)
+            let key = BookSyncStatistics.usageKey(device: name, period: MangaStatisticsTracker.dateKey(for: now))
+            _ = try await b.put(key: key, contentType: "application/gzip", body: UsageGzip.compress(peer))
+        }
+        // The first B day is already on disk when the second request is interrupted.
+        await b.onRead(2) { @MainActor in session.now = now.addingTimeInterval(1) }
+        _ = await lane.run(transport: b, listing: await b.metadata(), deviceID: "ios", scope: "b",
+                           flush: true, retryFailed: true, stillCurrent: { session.now == now })
+        let interrupted = await log.read()
+        XCTAssertEqual(interrupted.events.compactMap(\.term).sorted(), ["first", "local"])
+        // A Statistics read may precede cleanup and the next network pass.
+        let cold = UsageLog(directory: directory)
+        for scope in ["", "a", "b", "a"] {
+            let visible = await cold.read(peerScope: scope)
+            XCTAssertEqual(visible.events.compactMap(\.term).sorted(), scope == "b" ? ["first", "local"] : ["local"])
+        }
+        let restarted = HttpUsageLane(log: log)
+        _ = await restarted.run(transport: a, listing: [:], deviceID: "ios", scope: "a", flush: true, retryFailed: true)
+        let restored = await log.read()
+        XCTAssertEqual(restored.events.map(\.term), ["local"])
+        _ = await restarted.run(transport: b, listing: await b.metadata(), deviceID: "ios", scope: "b", flush: true, retryFailed: true)
+        let connected = await log.read(peerScope: "b")
+        XCTAssertEqual(connected.events.compactMap(\.term).sorted(), ["first", "local", "second"])
+        let previous = await log.read(peerScope: "a")
+        XCTAssertEqual(previous.events.compactMap(\.term), ["local"])
+        restarted.disconnect()
+        let disconnected = await log.read()
+        XCTAssertEqual(disconnected.events.map(\.term), ["local"])
+        for path in ["devices", ".http_sync_usage_lane.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(path).path))
+        }
+    }
+
     @MainActor func testUsageAccountSwitchDropsOnlyOtherDevicesAndKeepsLocalReading() async throws {
         let directory = try directory(); defer { try? FileManager.default.removeItem(at: directory) }
         let log = UsageLog(directory: directory), lane = HttpUsageLane(log: log), kv = UsageMemoryKV(), now = Date()

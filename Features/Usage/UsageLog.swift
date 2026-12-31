@@ -206,13 +206,71 @@ nonisolated final class UsageLog: @unchecked Sendable {
             }
         }
     }
+    // Checkpoints, peer writes and disconnects share one queue. A slow checkpoint
+    // from an old session cannot recreate the index after disconnect has cleared it.
+    private var syncIndexURL: URL { directory.appendingPathComponent(".http_sync_usage_lane.json") }
+
+    // The chart can open before the first sync, including after an interrupted
+    // disconnect. Check ownership on the log queue, even if cleanup never ran.
+    private struct IndexHeader: Decodable { let scope: String }
+    private var cachedPeerScope: String?
+    private func canReadPeers(_ scope: String?) -> Bool {
+        // Standalone journals are also used for offline statistics fixtures.
+        guard let scope else { return self !== UsageLog.shared }
+        guard !scope.isEmpty else { return false }
+        if cachedPeerScope == nil {
+            cachedPeerScope = BookStorage.load(IndexHeader.self, from: syncIndexURL)?.scope ?? ""
+        }
+        return cachedPeerScope == scope
+    }
+
+    func loadSyncIndex() async -> HttpUsageLane.Index? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let index = BookStorage.load(HttpUsageLane.Index.self, from: syncIndexURL)
+                cachedPeerScope = index?.scope ?? ""
+                continuation.resume(returning: index)
+            }
+        }
+    }
+
+    func saveSyncIndex(_ index: HttpUsageLane.Index) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                do {
+                    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                    let data = try encoder.encode(index)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    if (try? Data(contentsOf: syncIndexURL)) != data { try data.write(to: syncIndexURL, options: .atomic) }
+                    cachedPeerScope = index.scope
+                    continuation.resume()
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private func removeDeviceDays() throws {
+        let folder = directory.appendingPathComponent("devices")
+        if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+        decodedFiles.removeAll()
+        NotificationCenter.default.post(name: .usageLogChanged, object: nil)
+    }
+
+    /// Enqueue cleanup before returning from the account change, ahead of new reads.
+    /// Only other devices' files are disposable. This device's journal stays intact.
+    func disconnectPeers() {
+        queue.async { [self] in
+            cachedPeerScope = ""
+            try? FileManager.default.removeItem(at: syncIndexURL)
+            try? removeDeviceDays()
+        }
+    }
+
     func clearDeviceDays() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
-                    let folder = directory.appendingPathComponent("devices")
-                    if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
-                    NotificationCenter.default.post(name: .usageLogChanged, object: nil)
+                    try removeDeviceDays()
                     continuation.resume()
                 } catch { continuation.resume(throwing: error) }
             }
@@ -251,16 +309,18 @@ nonisolated final class UsageLog: @unchecked Sendable {
         days.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent("devices").appendingPathComponent(device).appendingPathComponent($0 + ".ndjson").path) }
     }
     func read(historyDays: Int = 92, now: Date = .now, resetHour: Int = 0,
-              historyCalendar: Calendar = StatisticsZone.historyCalendar) async -> (events: [UsageEvent], firstDayKey: String?) {
+              historyCalendar: Calendar = StatisticsZone.historyCalendar, peerScope: String? = nil) async -> (events: [UsageEvent], firstDayKey: String?) {
         let cutover = ReadingDay.travelCutover(resetHour: resetHour, historyCalendar: historyCalendar)
         return await withCheckedContinuation { continuation in
             // Statistics is on screen and waits for this. The log's own priority is for events that
             // nobody waits for: on a busy device today's activity came seconds after the rest.
             queue.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
                 var folders: [(URL, String)] = [(directory, "local")]
-                let devices = directory.appendingPathComponent("devices")
-                for folder in (try? FileManager.default.contentsOfDirectory(at: devices, includingPropertiesForKeys: nil)) ?? [] where Self.validDevice(folder.lastPathComponent) {
-                    folders.append((folder, "device:" + folder.lastPathComponent))
+                if canReadPeers(peerScope) {
+                    let devices = directory.appendingPathComponent("devices")
+                    for folder in (try? FileManager.default.contentsOfDirectory(at: devices, includingPropertiesForKeys: nil)) ?? [] where Self.validDevice(folder.lastPathComponent) {
+                        folders.append((folder, "device:" + folder.lastPathComponent))
+                    }
                 }
                 // Adjacent files can contain overnight spans or pre-update events saved after a zone change.
                 let since = StatisticsZone.calendar.date(byAdding: .day, value: -(historyDays + 4), to: now) ?? now

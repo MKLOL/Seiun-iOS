@@ -14,7 +14,7 @@ nonisolated extension HttpSyncKvClient {
         baseURL: String,
         bearerToken: String,
         session: URLSession? = nil,
-        multipartPartSizeBytes: Int64 = HttpSyncKvClient.maxMultipartPartSizeBytes,
+        multipartPartSizeBytes: Int64 = 16 * 1024 * 1024,
         multipartThresholdBytes: Int64 = HttpSyncKvClient.defaultMultipartThresholdBytes,
         onTransfer: @escaping @Sendable (HttpSyncTransferSample) -> Void = { _ in }
     ) {

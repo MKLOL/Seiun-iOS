@@ -11,7 +11,7 @@ import Observation
     private static let readsPerCheckpoint = 20
     private static let readsDuringFullSync = 5
     nonisolated struct Key: Sendable { let device: String; let day: String?; let month: String }
-    nonisolated private struct Index: Codable, Sendable {
+    nonisolated struct Index: Codable, Sendable {
         var scope = ""
         var applied: [String: String] = [:]
         var hashes: [String: String] = [:]
@@ -115,12 +115,13 @@ import Observation
         if own, result.isEmpty { result[first] = Data() }
         return result
     }
-    @concurrent private static func save(_ index: Index, to url: URL) async throws {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(index)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }
+    private var generation: UInt64 = 0
+    func disconnect() {
+        generation &+= 1
+        failures = [:]; merged = [:]; lastPush = .distantPast; logsWaiting = false
+        log.disconnectPeers()
     }
+
     /// A new phone needs a request per device and day of history, so a full sync puts its books
     /// first and calls `run` itself after `endFullSync`. Until then its statistics exchange skips
     /// usage, and a poll reads only a few logs: it holds the statistics lane that sync waits for.
@@ -128,7 +129,9 @@ import Observation
     func endFullSync(_ transport: HttpSyncWriteTrackingTransport) { if fullSync === transport { fullSync = nil } }
 
     /// Called by the statistics lane and after a full sync. Passes never overlap.
-    func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], deviceID: String, scope: String, flush: Bool, retryFailed: Bool, stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> [String] {
+    func run(transport: any HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], deviceID: String, scope: String, flush: Bool, retryFailed: Bool, stillCurrent connected: @escaping @MainActor () -> Bool = { true }) async -> [String] {
+        let session = generation
+        func stillCurrent() -> Bool { session == generation && connected() }
         if let fullSync, fullSync === (transport as AnyObject) { logsWaiting = true; return [] }
         if busy { await withCheckedContinuation { waiters.append($0) } }
         busy = true
@@ -142,13 +145,25 @@ import Observation
             try Task.checkCancellation()
             guard stillCurrent() else { throw CancellationError() }
         }
-        let indexURL = log.directory.appendingPathComponent(".http_sync_usage_lane.json")
-        var index = BookStorage.load(Index.self, from: indexURL) ?? Index()
+        let stored = await log.loadSyncIndex()
+        var index = stored ?? Index()
         do {
+            try checkCurrent()
             if index.scope != scope {
+                // Invalidate the previous scope *before* deleting its days. A killed or
+                // cancelled pass must never make the old index vouch for a new peer.
+                // On a clean install the missing index already serves as that marker.
+                index = Index()
+                if stored != nil {
+                    try await log.saveSyncIndex(index)
+                    try checkCurrent()
+                }
                 try await log.clearDeviceDays()
                 try checkCurrent()
-                index = Index(scope: scope); failures = [:]; merged = [:]; lastPush = .distantPast
+                index.scope = scope
+                failures = [:]; merged = [:]; lastPush = .distantPast
+                try await log.saveSyncIndex(index)
+                try checkCurrent()
             }
             // Every pass, including one that finds nothing to do, runs on the main actor between
             // frames. Each key is parsed once here and never inside another loop.
@@ -243,7 +258,7 @@ import Observation
                     if cutOff { break }
                 }
                 // iOS can end the app during a long first pass. The next one continues from here.
-                if reads.isMultiple(of: Self.readsPerCheckpoint) { try? await Self.save(index, to: indexURL) }
+                if reads.isMultiple(of: Self.readsPerCheckpoint) { try? await log.saveSyncIndex(index) }
             }
             let ownFiles = try await log.ownFiles()
             try checkCurrent()
@@ -321,12 +336,14 @@ import Observation
                 } catch { try checkCurrent(); fail(unit.key, metas[unit.key]?.etag, error); cutOff = cutOff || httpSyncIsCutOff(error) }
             }
             if pushed { lastPush = now }
-            try await Self.save(index, to: indexURL)
+            try checkCurrent()
+            try await log.saveSyncIndex(index)
+            guard stillCurrent() else { return [] }
             self.failures = failures; self.lastPush = lastPush; logsWaiting = limited
         } catch {
             // Logs read before a stop are already stored. After an account change they are not ours to note.
             guard stillCurrent() else { return [] }
-            try? await Self.save(index, to: indexURL)
+            try? await log.saveSyncIndex(index)
             guard !Task.isCancelled, stillCurrent() else { return [] }
             errors.append(error.localizedDescription)
         }

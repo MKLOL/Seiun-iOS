@@ -556,7 +556,8 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         _ = try await client.put(key: key, contentType: "application/gzip", body: Data(contentsOf: fixture))
         try await clearServerRequests(); await syncNow()
         XCTAssertTrue(HttpSyncManager.shared.lastErrors.isEmpty, "\(HttpSyncManager.shared.lastErrors)")
-        let snapshot = await UsageLog.shared.read(now: Date(timeIntervalSince1970: 1791043200))
+        let snapshot = await UsageLog.shared.read(now: Date(timeIntervalSince1970: 1791043200),
+            peerScope: HttpSyncBatchState.scope(HttpSyncSettingsStore.shared.currentConfig()))
         XCTAssertEqual(snapshot.events.filter { $0.at == 1791043200000 && $0.term == "猫" }.count, 1)
         let requests = try await serverRequests()
         XCTAssertTrue(requests.contains { $0.method == "GET" && $0.path.hasSuffix(key) })
@@ -584,7 +585,8 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
         XCTAssertEqual(usage.count, keys.count, "the same sync still reads every log")
         let lastBook = try XCTUnwrap(gets.lastIndex { $0.contains("/v1/kv/books/") })
         XCTAssertGreaterThan(try XCTUnwrap(usage.first), lastBook)
-        let snapshot = await UsageLog.shared.read(now: Self.activityStart.addingTimeInterval(9 * 86400))
+        let snapshot = await UsageLog.shared.read(now: Self.activityStart.addingTimeInterval(9 * 86400),
+            peerScope: HttpSyncBatchState.scope(HttpSyncSettingsStore.shared.currentConfig()))
         XCTAssertEqual(snapshot.events.filter { $0.term == device }.count, keys.count)
         XCTAssertFalse(HttpSyncManager.shared.isSyncing)
         XCTAssertNil(HttpSyncManager.shared.progress)

@@ -153,8 +153,10 @@ final class HttpSyncSettingsStore {
         try await verify(HttpSyncConfig(baseURL: baseURL, token: candidate))
         try Task.checkCancellation()
         guard generation == connectionGeneration else { throw CancellationError() }
+        let replacing = isConfigured && token != candidate
         token = candidate
         guard token == candidate else { throw HttpSyncError("Could not save the token in the Keychain.") }
+        if replacing, self === Self.shared { HttpUsageLane.shared.disconnect() }
         defaults.set(true, forKey: Keys.legacyRetired)
     }
 
@@ -164,6 +166,7 @@ final class HttpSyncSettingsStore {
         guard token.isEmpty else { throw HttpSyncError("Could not remove the token from the Keychain.") }
         // Also invalidate a still-verifying first connection that has no saved token yet.
         if generation == connectionGeneration { connectionGeneration &+= 1 }
+        if self === Self.shared { HttpUsageLane.shared.disconnect() }
         defaults.set(true, forKey: Keys.legacyRetired)
     }
 

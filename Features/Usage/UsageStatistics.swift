@@ -166,13 +166,16 @@ nonisolated enum ReadingTrends {
                 calendar: Calendar = StatisticsZone.calendar, historyCalendar: Calendar = StatisticsZone.historyCalendar) async {
         reloadGeneration += 1
         let generation = reloadGeneration
-        let snapshot = await log.read(now: now, resetHour: resetHour, historyCalendar: historyCalendar)
+        let config = log === UsageLog.shared ? HttpSyncSettingsStore.shared.currentConfig() : nil
+        let scope = config.map { $0.isConfigured ? HttpSyncBatchState.scope($0) : "" }
+        let snapshot = await log.read(now: now, resetHour: resetHour, historyCalendar: historyCalendar, peerScope: scope)
         let readingToday = ReadingDay.today(at: now, resetHour: resetHour, calendar: calendar, historyCalendar: historyCalendar)
         let summaries = await Task.detached {
             let dates = (0...92).map { ReadingDay.shift(readingToday, by: -$0, calendar: calendar) }
             return UsageDay.summarize(snapshot.events, dates: dates, calendar: calendar, resetHour: resetHour, historyCalendar: historyCalendar)
         }.value
         guard generation == reloadGeneration else { return }
+        if let config, config != HttpSyncSettingsStore.shared.currentConfig() { return }
         events = snapshot.events
         firstDay = snapshot.firstDayKey.flatMap { ReadingDay.parse($0, calendar: calendar) }
         counts = summaries

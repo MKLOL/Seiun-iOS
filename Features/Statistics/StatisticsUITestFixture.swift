@@ -56,7 +56,9 @@ struct StatisticsUITestFixture: View {
         let stamp = Int(now.timeIntervalSince1970 * 1000)
         let devices = [ReadingDevice(id: "android-ui", name: "Pixel Tablet"), ReadingDevice(id: "iphone-ui", name: "Dragos’s iPhone"), ReadingDevice.current]
         var rows: [String: [String: Statistics]] = [:], text: [String: [String: MangaTextStatistic]] = [:]
-        var logs: [String: [String: Data]] = [:]
+        // This offline fixture has no Book Sync account. Keep device-specific
+        // statistics, but seed the local usage journal with unique session IDs.
+        var days: [String: Data] = [:]
         var random = UInt64(7)
         func next(_ range: ClosedRange<Int>) -> Int {
             random = random &* 6364136223846793005 &+ 1442695040888963407
@@ -65,11 +67,10 @@ struct StatisticsUITestFixture: View {
         func event(_ type: UsageEventType, _ at: Date, _ book: Book, _ session: String, device: ReadingDevice, term: String? = nil, startedAt: Date? = nil) {
             let offset = zone.secondsFromGMT(for: at)
             var value = UsageEvent(at: Int64(at.timeIntervalSince1970 * 1000), utcOffset: String(format: "%@%02d:%02d", offset < 0 ? "-" : "+", abs(offset) / 3600, abs(offset) % 3600 / 60), type: type)
-            value.session = session; value.bookTitle = book.title; value.contentType = book.manga ? "manga" : "epub"
+            value.session = device.id + "-" + session; value.bookTitle = book.title; value.contentType = book.manga ? "manga" : "epub"
             value.term = term; value.source = "page"; value.outcome = term == nil ? nil : "found"
             value.startedAt = startedAt.map { Int64($0.timeIntervalSince1970 * 1000) }
-            let folder = device.id == ReadingDevice.current.id ? "" : device.id
-            logs[folder, default: [:]][ReadingDay.key(at, calendar: calendar), default: Data()].append(try! JSONEncoder().encode(value) + Data([10]))
+            days[ReadingDay.key(at, calendar: calendar), default: Data()].append(try! JSONEncoder().encode(value) + Data([10]))
         }
         /// One reading session: statistics by hour, as the reader records them, and its usage events.
         func read(_ book: Book, on device: ReadingDevice, from start: Date, minutes: Int, seconds: Int = 0, lookups: [String] = [], logged: Bool) {
@@ -146,7 +147,7 @@ struct StatisticsUITestFixture: View {
             try ReadingStatisticsStore.save(Array(rows[book.id, default: [:]].values), root: root, scheduleSync: false)
             if book.manga { try ReadingStatisticsStore.saveText(Array(text[book.id, default: [:]].values), root: root, scheduleSync: false) }
         }
-        for (device, days) in logs { try await UsageLog.shared.store(days: days, device: device.isEmpty ? nil : device, mergeOwn: false) }
+        _ = try await UsageLog.shared.store(days: days, device: nil, mergeOwn: false)
     }
 }
 #endif
