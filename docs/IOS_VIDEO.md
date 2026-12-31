@@ -74,11 +74,13 @@ Opening or closing the window leaves playback alone.
   the subtitles hides while the window is open. Otherwise the bubble opens the usual
   paused popup, as does **X** in the player.
 - **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.
-  **Player options → Refresh picture** asks VLC to seek to the current time if the
-  picture freezes while audio continues. Mac playback checks the existing VLC counters
-  and tries this once if audio keeps advancing for two seconds without video progress.
-  Another automatic attempt requires fresh video output. A paused seek or subtitle
-  replay alone does not trigger a second seek.
+
+The Mac build prefers VLC’s GLES video output. The default sample-buffer display
+could freeze after several five-second jumps while paused, even as audio continued.
+VLC still uses hardware decoding when available and can select another output for
+unsupported formats. To check playback on a Mac, pause an H.264 MKV, jump forward
+four times, play briefly, then pause and jump back repeatedly. On each play, check
+for immediate motion with audio, including while the study window has focus.
 
 ### Building the Mac version
 

@@ -174,67 +174,54 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.displayedCues.count, 1)
     }
 
-    func testMacHealthyPausedSeekAndCaptionReplayNeverRestartAudio() {
-        var monitor = MacVideoRecovery()
-        // Healthy playback, a paused rewind with three very short resumes,
-        // then continuous playback. VLC batches updates to the two counters.
-        for tick in 1...170 {
-            if [22, 26, 31, 39, 110].contains(tick) { monitor.interrupt() }
-            XCTAssertFalse(monitor.needsRefresh(decoded: tick * 2, displayed: (tick / 4) * 8,
-                                                lost: tick / 6, audio: tick, at: Double(tick) / 10))
-        }
-    }
+    @MainActor func testPausedFiveSecondJumpsKeepPictureAndSoundMoving() async throws {
+        guard let source = Self.localMovie else { throw XCTSkip("Set SEIUN_REPORT_MOVIE to a movie with audio.") }
+        let playback = try await playing(seconds: 60, source: source).playback
+        try XCTSkipUnless(playback.duration >= 60, "Use a minute or more for the five-second jumps.")
+        let decoder = playback.player
+        let session = playback.playbackSessionID
+        // Start at the reported 11:09 position when the fixture is long enough.
+        let start = playback.duration > 700 ? 669 : playback.duration / 2
+        playback.seek(start)
+        try await Self.wait(8, "initial position") { playback.settledSeekRevision != nil && playback.time > start + 1 }
 
-    func testMacStallImmediatelyAfterPausedRewindNeedsActualEvidence() {
-        enum Stall: CaseIterable { case decoder, renderer, allDropped, both }
-        for stall in Stall.allCases {
-            var monitor = MacVideoRecovery()
-            for tick in 1...10 {
-                XCTAssertFalse(monitor.needsRefresh(decoded: tick, displayed: tick, lost: 0,
-                                                    audio: tick, at: Double(tick) / 10))
+        func jump(_ count: Int) async throws {
+            playback.pause()
+            try await Self.wait(2, "manual pause") { decoder.state == .paused }
+            for _ in 0..<abs(count) {
+                playback.seek(playback.time + (count > 0 ? 5 : -5))
+                try await Task.sleep(for: .milliseconds(175))
             }
-            // A real movie has established regular output. Seek and tap Play
-            // briefly, leaving the renderer repeating the same paused frame.
-            var audio = 10
-            for (start, count) in [(3, 4), (5, 5), (7, 8)] {
-                monitor.interrupt()
-                for tick in 1...count {
-                    audio += 1
-                    XCTAssertFalse(monitor.needsRefresh(decoded: 10, displayed: 10, lost: 0,
-                                                        audio: audio, at: Double(start) + Double(tick) / 10))
-                }
-            }
-            monitor.interrupt()
-            for tick in 0...21 {
-                // Decoder stuck, display stuck, all frames lost, or both stuck.
-                let decoded = stall == .decoder || stall == .both ? 10 : 10 + tick
-                let displayed = stall == .renderer || stall == .both ? 10 : 10 + tick
-                let lost = stall == .allDropped ? tick : 0
-                let retry = monitor.needsRefresh(decoded: decoded, displayed: displayed, lost: lost,
-                                                 audio: audio + tick, at: 10 + Double(tick) / 10)
-                // A temporarily unseekable player must not consume the retry.
-                XCTAssertEqual(retry, tick >= 20)
-            }
-            // When VLC accepts the refresh it must earn a new retry.
-            monitor = MacVideoRecovery()
-            for tick in 1...60 {
-                XCTAssertFalse(monitor.needsRefresh(decoded: 40, displayed: 40, lost: 0,
-                                                    audio: tick + 100, at: 13 + Double(tick) / 10))
-            }
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertFalse(playback.intendsToPlay)
+            playback.play()
         }
-    }
-
-    func testMacRecoveryIgnoresSparseVideoSilentAudioAndInterruptedObservation() {
-        var pause = MacVideoRecovery(), sparse = MacVideoRecovery(), timerGap = MacVideoRecovery()
-        for tick in 1...120 {
-            let time = Double(tick) / 10
-            XCTAssertFalse(pause.needsRefresh(decoded: min(tick, 12), displayed: min(tick, 12),
-                                              lost: 0, audio: min(tick, 12), at: time))
-            XCTAssertFalse(sparse.needsRefresh(decoded: tick / 30, displayed: tick / 30,
-                                               lost: 0, audio: tick, at: time))
-            XCTAssertFalse(timerGap.needsRefresh(decoded: min(tick, 12), displayed: min(tick, 12),
-                                                 lost: 0, audio: tick, at: tick < 12 ? time : time + Double(tick / 9) * 5))
+        func checkMotion() async throws {
+            // Ignore the initial seek preview. Require fresh output twice after it.
+            try await Task.sleep(for: .milliseconds(500))
+            for _ in 0..<2 {
+                let frames = playback.displayedPictures, decoded = playback.decodedPictures
+                let audio = playback.playedAudioBuffers
+                try await Task.sleep(for: .seconds(1))
+                XCTAssertGreaterThan(playback.displayedPictures, frames + 4)
+                XCTAssertGreaterThan(playback.decodedPictures, decoded + 4)
+                XCTAssertGreaterThan(playback.playedAudioBuffers, audio + 4)
+            }
+            XCTAssertTrue(playback.player === decoder)
+            XCTAssertEqual(playback.playbackSessionID, session)
         }
+        try await jump(4)
+        try await checkMotion()
+        try await jump(-3)
+        try await Task.sleep(for: .milliseconds(420))
+        try await jump(-5)
+        for _ in 0..<2 {
+            try await Task.sleep(for: .milliseconds(550))
+            playback.pause()
+            try await Task.sleep(for: .milliseconds(700))
+            playback.play()
+        }
+        try await checkMotion()
     }
     #endif
 

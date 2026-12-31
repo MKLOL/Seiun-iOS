@@ -687,9 +687,6 @@ struct VideoPlayerView: View {
                     case .recent: openTranslation(source: "menu")
                     #if SEIUN_MAC_BUILD
                     case .live: showLiveTranslation()
-                    case .refreshPicture:
-                        prepareForTransportAction()
-                        playback.refreshPicture()
                     #endif
                     case .study(let sheet): openStudySheet(sheet)
                     }
@@ -1107,7 +1104,7 @@ nonisolated private struct PunchedRectangle: Shape {
 private enum VideoPlayerMenuAction {
     case picture, subtitles, audio(Int), recent, study(VideoStudySheet)
     #if SEIUN_MAC_BUILD
-    case live, refreshPicture
+    case live
     #endif
 }
 
@@ -1136,8 +1133,6 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
                 Button("Live Translation Window", systemImage: "rectangle.on.rectangle") { action(.live) }
                     .accessibilityIdentifier("video-live-translation-menu")
             }
-            Button("Refresh picture", systemImage: "arrow.clockwise") { action(.refreshPicture) }
-                .accessibilityIdentifier("video-refresh-picture")
             #endif
             if hasSubtitles {
                 Button("Recent subtitles", systemImage: "text.line.first.and.arrowtriangle.forward") { action(.recent) }

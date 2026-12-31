@@ -195,6 +195,15 @@ nonisolated struct VideoResumeRequest {
 @MainActor @Observable
 final class VideoPlaybackController: NSObject {
     static let shared = VideoPlaybackController()
+    // Raw VLC messages can include file paths. Keep typed Diagnostics only.
+    #if SEIUN_MAC_BUILD
+    // VLC's sample-buffer display can stop presenting after paused seeks on Mac.
+    // Prefer GLES with the same hardware decoder. Allow other outputs for unsupported formats.
+    private static let videoOptions = ["--quiet", "--vout=gles2,any"]
+    #else
+    private static let videoOptions = ["--quiet"]
+    #endif
+    private static let videoLibrary: VLCLibrary = VLCLibrary(options: videoOptions)
     #if DEBUG
     // Only an explicit, isolated device run may use the system audio output in a test.
     private static let testSystemAudio = HoshiAutomation.isDeviceAcceptance
@@ -203,14 +212,9 @@ final class VideoPlaybackController: NSObject {
     private static let silentTestLibrary: VLCLibrary = {
         // Discard decoded audio before it reaches a device. A mute flag alone did not
         // reliably silence test playback. `none` prevents fallback to a real output.
-        VLCLibrary(options: ["--quiet", "--aout=adummy,none", "--codec=videotoolbox,avcodec,any"])
+        VLCLibrary(options: videoOptions + ["--aout=adummy,none", "--codec=videotoolbox,avcodec,any"])
     }()
     #endif
-    private static let videoLibrary: VLCLibrary = {
-        // Raw VLC messages can include source and snapshot paths. Keep the app's
-        // typed Diagnostics active, but disable this unredacted console logger.
-        VLCLibrary(options: ["--quiet"])
-    }()
     /// The library the player itself uses, so auxiliary decoding stays silent in test runs.
     private static var activeLibrary: VLCLibrary {
         #if DEBUG
@@ -875,9 +879,6 @@ final class VideoPlaybackController: NSObject {
     var canResumeFromPopup: Bool {
         !suspendedForBackground && (retainedAudioForResume || !LongFormAudioCoordinator.shared.isActive)
     }
-    #if SEIUN_MAC_BUILD
-    @ObservationIgnored private var macVideo = MacVideoRecovery()
-    #endif
     @ObservationIgnored private var outputProgress = VideoOutputProgress()
     @ObservationIgnored private var outputClock = VideoOutputClock()
     @ObservationIgnored private var retriedStall = false
@@ -1125,18 +1126,6 @@ final class VideoPlaybackController: NSObject {
                 observeClock()
             }
         }
-        #if SEIUN_MAC_BUILD
-        if hasStarted, isPlaying, state == .playing, hasVideo, !outputHeld, !awaitingPlaybackStart,
-           pendingSeek == nil, resumeTime == nil, time < duration - 2 {
-            if macVideo.needsRefresh(decoded: decodedPictures, displayed: displayedPictures,
-                                     lost: lostPictures, audio: playedAudioBuffers,
-                                     at: ProcessInfo.processInfo.systemUptime) {
-                refreshPicture(automatic: true)
-            }
-        } else {
-            macVideo.interrupt()
-        }
-        #endif
         if !audioSelectionApplied, !quiet, !player.audioTracks.isEmpty, let movie, let store {
             let saved = store.state(for: movie).audioTrack.value
             let tracks = player.audioTracks
@@ -1338,9 +1327,6 @@ final class VideoPlaybackController: NSObject {
         logStatus("playback.play_pressed")
         outputClock.interrupt()
         outputProgress = VideoOutputProgress()
-        #if SEIUN_MAC_BUILD
-        macVideo.interrupt()
-        #endif
         guard !suspendedForBackground else { return }
         ankiSwitch = nil
         noteVideoStudyActivity()
@@ -1485,25 +1471,7 @@ final class VideoPlaybackController: NSObject {
             }
         }
     }
-    #if SEIUN_MAC_BUILD
-    /// Reset the monitor only after VLC is ready to accept this seek. Keep
-    /// the movie at its current position instead of skipping ahead.
-    func refreshPicture(automatic: Bool = false) {
-        guard hasStarted, !suspendedForBackground, !externalUnavailable,
-              pendingSeek == nil, resumeTime == nil, player.isSeekable, duration > 0,
-              player.state == .playing || player.state == .paused else { return }
-        if automatic { macVideo.logStall() }
-        macVideo = MacVideoRecovery()
-        logStatus("playback.refresh_picture")
-        seekRevision &+= 1
-        beginSeek(time)
-        startPolling()
-    }
-    #endif
     private func beginSeek(_ seconds: Double) {
-        #if SEIUN_MAC_BUILD
-        macVideo.interrupt()
-        #endif
         outputClock = VideoOutputClock()
         outputProgress = VideoOutputProgress()
         let maxSeekSeconds = Double(Int32.max - 1) / 1000
@@ -1556,9 +1524,6 @@ final class VideoPlaybackController: NSObject {
         store.update(movie.id) { $0.delay = store.stamp(delay) }
     }
     func setSpeed(_ value: Double) {
-        #if SEIUN_MAC_BUILD
-        macVideo.interrupt()
-        #endif
         outputClock.interrupt()
         Diagnostics.record("playback.speed_changed", ["speed": .number(value)])
         speed = value; player.rate = Float(value)
@@ -1843,9 +1808,6 @@ final class VideoPlaybackController: NSObject {
         stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false; decoderStarting = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
         ankiSwitch = nil
-        #if SEIUN_MAC_BUILD
-        macVideo = MacVideoRecovery()
-        #endif
         outputProgress = VideoOutputProgress(); retriedStall = false
         outputClock = VideoOutputClock()
         resumeRequest = nil; firstAudioWithoutPicture = nil
