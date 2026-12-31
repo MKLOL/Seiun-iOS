@@ -3,6 +3,35 @@
 import SwiftUI
 import Textual
 
+#if SEIUN_MAC_BUILD
+// Only the detached video window opts in. Manga and the regular translation
+// popup also use cardFontScale, but their grammar views keep system sizes.
+extension EnvironmentValues {
+    @Entry var studyWindowGrammarScale: Double = 1
+}
+#endif
+
+private struct GrammarFont: ViewModifier {
+    let style: Font.TextStyle
+
+    #if SEIUN_MAC_BUILD
+    @Environment(\.studyWindowGrammarScale) private var scale
+
+    func body(content: Content) -> some View {
+        if scale == 1 {
+            content.font(.system(style))
+        } else if style == .title {
+            // CardFont uses the body size for styles outside the card.
+            content.font(.system(size: UIFont.preferredFont(forTextStyle: .title1).pointSize * scale))
+        } else {
+            content.modifier(CardFont(style: style)).environment(\.cardFontScale, scale)
+        }
+    }
+    #else
+    func body(content: Content) -> some View { content.font(.system(style)) }
+    #endif
+}
+
 /// Keep these separate from the translation so links cannot alter playback, the transcript
 /// or the Markdown a learner exports. Each lesson has an application specific to this cue.
 struct VideoGrammarLinks: View {
@@ -55,7 +84,7 @@ struct VideoGrammarLinks: View {
             VStack(alignment: .leading, spacing: 10) {
                 Divider()
                 Label("Grammar lessons", systemImage: "book")
-                    .font(.headline)
+                    .modifier(GrammarFont(style: .headline))
                     .accessibilityAddTraits(.isHeader)
                 ForEach(matches) { match in
                     Button {
@@ -64,10 +93,10 @@ struct VideoGrammarLinks: View {
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(verbatim: match.title)
-                                    .font(.body.weight(.semibold))
+                                    .modifier(GrammarFont(style: .body)).fontWeight(.semibold)
                                     .foregroundStyle(.tint)
                                 Text(verbatim: match.note)
-                                    .font(.subheadline)
+                                    .modifier(GrammarFont(style: .subheadline))
                                     .foregroundStyle(.primary)
                             }
                             .fixedSize(horizontal: false, vertical: true)
@@ -100,12 +129,12 @@ struct VideoGrammarLesson: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(verbatim: match.title)
-                        .font(.title.bold())
+                        .modifier(GrammarFont(style: .title)).fontWeight(.bold)
                         .accessibilityAddTraits(.isHeader)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("In this line").font(.headline).foregroundStyle(.tint)
-                        Text(verbatim: match.source).font(.body.weight(.medium))
-                        Text(verbatim: match.note).font(.body)
+                        Text("In this line").modifier(GrammarFont(style: .headline)).foregroundStyle(.tint)
+                        Text(verbatim: match.source).modifier(GrammarFont(style: .body)).fontWeight(.medium)
+                        Text(verbatim: match.note).modifier(GrammarFont(style: .body))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
@@ -116,7 +145,7 @@ struct VideoGrammarLesson: View {
                         .textual.structuredTextStyle(HoshiMarkdownStyle(
                             useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize
                         ))
-                        .font(.body)
+                        .modifier(GrammarFont(style: .body))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

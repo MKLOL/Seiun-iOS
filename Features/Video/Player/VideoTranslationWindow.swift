@@ -91,6 +91,23 @@ import ViewerCore
     }
 }
 
+/// Publish only changes that affect the study panel. A jump can cross a
+/// whole sentence while the same long sign stays visible on both sides.
+struct StudyWindowFrame {
+    private(set) var time = 0.0
+    private(set) var delay = 0.0
+    private(set) var cues: [SubtitleCue] = []
+    private(set) var started = 0
+    private(set) var fingerprint: String?
+
+    func updated(track: SubtitleTrack?, time: Double, delay: Double, cues: [SubtitleCue]) -> Self? {
+        let started = track?.startedCueCount(at: time, delay: delay) ?? 0
+        guard self.started != started || self.delay != delay || self.cues != cues ||
+              fingerprint != track?.fingerprint else { return nil }
+        return Self(time: time, delay: delay, cues: cues, started: started, fingerprint: track?.fingerprint)
+    }
+}
+
 extension VideoPlaybackController {
     func liveTranslationPage(movieID: String) -> VideoTranslationPage? {
         guard let track, let subtitleTranslations else { return nil }
@@ -147,9 +164,17 @@ private struct StudyWindowContent: View {
         if let error = playback.subtitleTranslationError {
             ContentUnavailableView("Couldn’t load translations", systemImage: "exclamationmark.triangle",
                                    description: Text(error))
-        } else if playback.subtitleTranslations == nil {
-            ProgressView("Loading translations…")
-        } else if let page = pinned ?? playback.liveTranslationPage(movieID: movie.id) {
+                .onAppear { pinned = nil }
+        } else if let translations = playback.subtitleTranslations {
+            panel(translations)
+        } else {
+            ProgressView("Loading translations…").onAppear { pinned = nil }
+        }
+    }
+
+    @ViewBuilder private func panel(_ translations: [String: String]) -> some View {
+        if let page = pinned?.refreshing(translations: translations, delay: playback.delay)
+            ?? playback.liveTranslationPage(movieID: movie.id) {
             VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
                 captionFrame: .zero,
                 close: { dismissWindow(value: VideoTranslationWindow.Destination.live) },

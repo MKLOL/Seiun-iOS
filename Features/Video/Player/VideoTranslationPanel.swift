@@ -19,10 +19,9 @@ struct VideoTranslationPage: Identifiable {
     let pausedAt: Double
     /// Freeze the tapped offset while browsing, even if the last decoder tick changes the cue.
     private let buttonOffset: CGFloat?
-    private let delay: Double
-    let recent: [Line]
-    let opened: [Line]
-    private let openingLine: Line
+    private var delay: Double
+    private(set) var recent: [Line]
+    private(set) var opened: [Line]
 
     /// When a sign outlasts later dialogue, the paused picture is a separate
     /// navigation stop after the latest spoken line, not a duplicate sidebar row.
@@ -44,12 +43,27 @@ struct VideoTranslationPage: Identifiable {
         func line(_ cue: SubtitleCue) -> Line { Line(cue: cue, markdown: translations[cue.id]) }
         recent = track.cues[max(0, end - 35)...end].map(line)
         opened = visible.map(line)
-        openingLine = line(anchor)
         openingIndex = recent.last?.id == anchor.id ? recent.count - 1 : recent.count
     }
 
+    #if SEIUN_MAC_BUILD
+    /// Hold the chosen cues and history still, but display any changes made
+    /// to their translations or subtitle offset in the movie window.
+    func refreshing(translations: [String: String], delay: Double) -> Self {
+        func refresh(_ line: Line) -> Line {
+            Line(cue: line.cue, markdown: translations[line.id])
+        }
+        var copy = self
+        copy.delay = delay
+        copy.recent = recent.map(refresh)
+        copy.opened = opened.map(refresh)
+        return copy
+    }
+    #endif
+
     func currentLine(at index: Int) -> Line {
-        index == openingIndex ? openingLine : recent[index]
+        // The initializer requires at least one visible line.
+        index == openingIndex ? opened[opened.count - 1] : recent[index]
     }
 
     func videoTime(for cue: SubtitleCue) -> Double {
@@ -163,6 +177,7 @@ struct VideoTranslationPanel: View {
         .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
         .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
         #if SEIUN_MAC_BUILD
+        .environment(\.studyWindowGrammarScale, inWindow ? (style.fontScale ?? 1) : 1)
         .onChange(of: lesson?.id) { _, id in
             if selection == nil { pin?(id == nil ? nil : page) }
         }
@@ -498,9 +513,8 @@ struct VideoTranslationPanel: View {
                                     playback.recordVideoEvent(.translationView, cue: line.cue, source: "generated")
                                 }
                                 #if SEIUN_MAC_BUILD
-                                .simultaneousGesture(TapGesture().onEnded {
-                                    if inWindow, transportEnabled, selection == nil { playback.pauseForStudy() }
-                                })
+                                .environment(\.translatingLiveSubtitle, inWindow && selection == nil)
+                                .disabled(inWindow && selection == nil && !transportEnabled)
                                 #endif
                             }
                         }

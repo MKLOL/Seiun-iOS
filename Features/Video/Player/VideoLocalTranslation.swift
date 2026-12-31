@@ -177,6 +177,12 @@ struct VideoPrepareTranslations: View {
     }
 }
 
+#if SEIUN_MAC_BUILD
+extension EnvironmentValues {
+    @Entry var translatingLiveSubtitle = false
+}
+#endif
+
 struct VideoTranslateLineButton: View {
     let library: VideoLibraryStore
     let movie: LocalMovie
@@ -199,6 +205,9 @@ private struct VideoTranslationAction: View {
     let cue: SubtitleCue?
     let playback: VideoPlaybackController
     let onTranslated: (String) -> Void
+    #if SEIUN_MAC_BUILD
+    @Environment(\.translatingLiveSubtitle) private var translatingLiveSubtitle
+    #endif
     @State private var request: UUID?
     @State private var completed = 0
     @State private var total = 0
@@ -229,6 +238,11 @@ private struct VideoTranslationAction: View {
                 .id(token)
             } else {
                 Button {
+                    #if SEIUN_MAC_BUILD
+                    // Keyboard and accessibility activation must pause on the
+                    // chosen line too. Moving to the next cue cancels this task.
+                    if translatingLiveSubtitle { playback.pauseForStudy() }
+                    #endif
                     message = nil
                     completed = 0
                     total = 0

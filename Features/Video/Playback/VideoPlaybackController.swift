@@ -177,19 +177,52 @@ nonisolated struct VideoResumeRequest {
     enum Action { case waitForOutput, confirmed, retryPlay, recover }
     let started: TimeInterval
     let studyPause: Bool
-    var playSent = false
+    var playSentAt: TimeInterval?
     private(set) var retried = false
 
     mutating func observe(playing: Bool, paused: Bool, at now: TimeInterval) -> Action {
-        let elapsed = now - started
-        // A playing sample in the very same run-loop turn can precede the queued pause.
-        if playing && (!studyPause || elapsed >= 0.1) { return .confirmed }
+        // While the audio session is activating, VLC can still report the
+        // playing state that preceded Pause. It cannot acknowledge this Play.
+        guard let playSentAt else { return now - started >= 3 ? .recover : .waitForOutput }
+        let elapsed = now - playSentAt
+        if playing && elapsed >= 0.1 { return .confirmed }
         if elapsed >= 3 { return .recover }
         if studyPause, paused, elapsed >= 0.15, !retried {
             retried = true
             return .retryPlay
         }
         return .waitForOutput
+    }
+}
+
+/// Only an audio-backed seek while paused needs a fresh playing queue.
+/// Keep the last requested millisecond even after the preview has landed.
+nonisolated struct VideoPausedPreview {
+    private var position: Int32?
+
+    mutating func seek(to milliseconds: Int32, wantsPlayback: Bool, resume: VideoResumeRequest?,
+                       hasAudio: @autoclosure () -> Bool) {
+        let waitingForPlay = resume != nil && resume?.playSentAt == nil
+        position = (!wantsPlayback || waitingForPlay) && hasAudio() ? milliseconds : nil
+    }
+
+    mutating func takeForPlay() -> Int32? {
+        defer { position = nil }
+        return position
+    }
+}
+
+nonisolated enum VideoSubtitleSize {
+    #if SEIUN_MAC_BUILD
+    static let range = 18.0...96.0
+    #else
+    static let range = 18.0...46.0
+    #endif
+
+    // The standard and local Mac builds may open the same movie library.
+    // Limit the display without changing another build's saved preference.
+    static func displayed(_ value: Double) -> Double {
+        value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : 28
     }
 }
 
@@ -436,9 +469,7 @@ final class VideoPlaybackController: NSObject {
     private var store: VideoLibraryStore?
     private var resumeTime: Double?
     private var pendingSeek: PlaybackSeek?
-    // A paused preview can settle long before Play. Preserve its exact requested
-    // time separately from the seek acknowledgement and VLC's interpolated clock.
-    @ObservationIgnored private var pausedPreview: VLCTime?
+    @ObservationIgnored private var pausedPreview = VideoPausedPreview()
     // Subtitle playback keeps its chosen boundary until decoding reaches it, even if a seek lands early.
     @ObservationIgnored private var previousSubtitleTarget: Double?
     @ObservationIgnored private var lastSavedTime = -1.0
@@ -512,18 +543,18 @@ final class VideoPlaybackController: NSObject {
 
     // The study panel retains the most recent dialogue through gaps, even when the
     // movie hides it. Only invalidate the second window when its lines change.
-    private(set) var studyFrame: (time: Double, delay: Double, cues: [SubtitleCue]) = (0, 0, [])
+    private(set) var studyFrame = StudyWindowFrame()
 
     private func syncStudyFrame() {
         guard translationWindowOpen else {
-            studyFrame = (0, 0, [])
+            studyFrame = StudyWindowFrame()
             return
         }
         let recent = displayedCues.isEmpty && !keepLastSubtitle
             ? track?.active(at: time, delay: delay, keepLast: true, limit: Self.maximumDisplayedCues) ?? []
             : displayedCues
-        if studyFrame.cues != recent || studyFrame.delay != delay {
-            studyFrame = (time, delay, recent)
+        if let next = studyFrame.updated(track: track, time: time, delay: delay, cues: recent) {
+            studyFrame = next
         }
     }
     #endif
@@ -572,7 +603,7 @@ final class VideoPlaybackController: NSObject {
         let openingSeekRevision = seekRevision
         duration = state.duration.value
         time = position ?? VideoProgress.resumeTime(state)
-        delay = state.delay.value; speed = state.speed.value; fontSize = state.fontSize.value
+        delay = state.delay.value; speed = state.speed.value; fontSize = VideoSubtitleSize.displayed(state.fontSize.value)
         showFurigana = state.furigana?.value ?? true
         subtitleInset = state.effectiveSubtitleInset
         crop = state.crop?.value ?? .full; pictureStatus = nil; pictureNotice = nil
@@ -908,6 +939,7 @@ final class VideoPlaybackController: NSObject {
     }
 
     private func finishPlayback(failed: Bool) {
+        pausedPreview = VideoPausedPreview()
         // VLC may stop a restored, paused preview on its own. Studying that
         // frame is still part of the original session until Play or Close.
         if failed || !needsFreshPlaybackAfterRecovery {
@@ -1270,7 +1302,7 @@ final class VideoPlaybackController: NSObject {
             case .landed(let position): pendingSeek = nil; acceptPlaybackClock(position); logStatus("playback.seek_landed")
             case .timedOut:
                 logStatus("playback.seek_timeout", level: "warning")
-                pausedPreview = nil
+                pausedPreview = VideoPausedPreview()
                 pendingSeek = nil
                 previousSubtitleTarget = nil
                 if let observedClock { time = observedClock }
@@ -1401,10 +1433,9 @@ final class VideoPlaybackController: NSObject {
         // VLC's VideoToolbox queue can fill while previewing a paused
         // seek. Start the playing timeline at that selection so VLC
         // discards the paused queue before decoding the next frames.
-        resumeRequest?.playSent = true
-        if let target = pausedPreview {
-            pausedPreview = nil
-            if hasStarted, wantsPlayback, resumeTime == nil { player.time = target }
+        resumeRequest?.playSentAt = ProcessInfo.processInfo.systemUptime
+        if let target = pausedPreview.takeForPlay(), hasStarted, wantsPlayback, resumeTime == nil {
+            player.time = VLCTime(int: target)
         }
     }
     func pause() { pause(keepSession: false, source: "system") }
@@ -1490,12 +1521,10 @@ final class VideoPlaybackController: NSObject {
         pendingSeek = PlaybackSeek(target: target, startedAt: ProcessInfo.processInfo.systemUptime,
                                    sourceClock: Double(player.time.intValue) / 1000,
                                    playbackRate: wantsPlayback ? speed : 0)
-        let position = VLCTime(int: PlaybackSeek.milliseconds(target))
-        // During audio activation Play can be requested before VLC has been
-        // told to play. A later seek supersedes the earlier preview until then.
-        let previewing = !wantsPlayback || resumeRequest?.playSent == false
-        pausedPreview = previewing && !player.audioTracks.isEmpty ? position : nil
-        player.time = position
+        let position = PlaybackSeek.milliseconds(target)
+        pausedPreview.seek(to: position, wantsPlayback: wantsPlayback, resume: resumeRequest,
+                           hasAudio: !player.audioTracks.isEmpty)
+        player.time = VLCTime(int: position)
         // Without an audio clock, VLC can leave the old picture displayed
         // after a paused seek. Stepping an audio-backed movie would instead
         // disrupt synchronization when resuming, especially at non-unit rates.
@@ -1527,7 +1556,9 @@ final class VideoPlaybackController: NSObject {
     func playSubtitle(_ cue: SubtitleCue) {
         guard !suspendedForBackground, !externalUnavailable else { return }
         seek(cue.start + delay)
-        play()
+        // Live replay is already playing (or waiting for its original Play).
+        // Starting a second audio activation could replay a newer seek twice.
+        if !wantsPlayback { play() }
         previousSubtitleTarget = time
     }
     func setDelay(_ value: Double) {
@@ -1584,7 +1615,7 @@ final class VideoPlaybackController: NSObject {
     }
 
     func setFontSize(_ value: Double) {
-        fontSize = value
+        fontSize = VideoSubtitleSize.displayed(value)
         sliderChanged(.fontSize)
     }
     func setFurigana(_ value: Bool) {
@@ -1816,7 +1847,7 @@ final class VideoPlaybackController: NSObject {
         externalUnavailable = false; lastExternalCheck = 0; sessionID = UUID()
         geometry = VideoDisplayGeometry(pixels: .zero); measuredVideoPixels = nil
         decodedPictures = 0; displayedPictures = 0; lostPictures = 0; latePictures = 0; decodedAudioBlocks = 0; playedAudioBuffers = 0
-        pausedPreview = nil
+        pausedPreview = VideoPausedPreview()
         resumeTime = nil; pendingSeek = nil; track = nil; movie = nil; time = 0; duration = 0; error = nil
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false

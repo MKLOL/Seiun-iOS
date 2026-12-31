@@ -173,7 +173,7 @@ const int16_t *HMPCMValidatedSamples(HMPCMBuffer *b, double lead, double tail) {
 #if !defined(SEIUN_PCM_TEST)
 // VLCKit excludes these C headers from its module and their nested includes
 // cannot resolve through the framework search path.
-// Public libVLC 4.0 API declarations from the pinned c9628afc4 headers (LGPL-2.1+).
+// Public libVLC 4.0 API declarations from VLCKit a28 base cecd7211e (LGPL-2.1+).
 // Keeping the synchronous C start/release pair together avoids a queued ObjC play
 // running after cancellation freed the callback context or the source's file grant.
 typedef struct libvlc_instance_t libvlc_instance_t;
@@ -186,7 +186,8 @@ extern void libvlc_media_release(libvlc_media_t *);
 extern libvlc_media_player_t *libvlc_media_player_new(libvlc_instance_t *, const struct libvlc_media_player_cbs *, void *);
 extern void libvlc_media_player_set_media(libvlc_media_player_t *, libvlc_media_t *);
 extern int libvlc_media_player_play(libvlc_media_player_t *);
-extern int libvlc_media_player_get_state(libvlc_media_player_t *);
+// libvlc_state_t is an unsigned enum on the supported Apple targets.
+extern unsigned int libvlc_media_player_get_state(libvlc_media_player_t *);
 extern int libvlc_media_player_stop_async(libvlc_media_player_t *);
 extern void libvlc_media_player_release(libvlc_media_player_t *);
 
@@ -226,7 +227,7 @@ HMVLCExport *HMVLCExportCreate(void *library, HMPCMBuffer *b, const char *source
     return s;
 }
 int HMVLCExportStart(HMVLCExport *s) { return libvlc_media_player_play(s->player); }
-int HMVLCExportState(HMVLCExport *s) { return libvlc_media_player_get_state(s->player); }
+int HMVLCExportState(HMVLCExport *s) { return (int)libvlc_media_player_get_state(s->player); }
 void HMVLCExportDestroy(HMVLCExport *s) {
     libvlc_media_player_stop_async(s->player);
     libvlc_media_player_release(s->player);

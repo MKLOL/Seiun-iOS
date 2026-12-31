@@ -17,7 +17,8 @@ import AVFoundation
 /// simulator VLC draws that padding: 1920x1080 is shown as its coded 1920x1088, about 0.8%
 /// narrower than its place, and 320x180 as 320x192.
 nonisolated enum VideoTestClip {
-    static func write(to url: URL, seconds: Int, width: Int = 256, height: Int = 144, framesPerSecond: Int32 = 24) async throws {
+    static func write(to url: URL, seconds: Int, width: Int = 256, height: Int = 144, framesPerSecond: Int32 = 24,
+                      animateBrightness: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
@@ -44,7 +45,12 @@ nonisolated enum VideoTestClip {
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                   let buffer else { throw CocoaError(.fileWriteUnknown) }
             CVPixelBufferLockBaseAddress(buffer, [])
-            memset(CVPixelBufferGetBaseAddress(buffer), Int32(110 + 130 * frame / frames), CVPixelBufferGetDataSize(buffer))
+            // The long seek fixture must visibly change between 100 ms samples.
+            // A single ramp over 65 s can give the same pixel for half a second.
+            let ramp = 2 * Int(framesPerSecond)
+            let phase = animateBrightness ? abs(frame % (2 * ramp) - ramp) : frame
+            let gray = 110 + 130 * phase / (animateBrightness ? ramp : frames)
+            memset(CVPixelBufferGetBaseAddress(buffer), Int32(gray), CVPixelBufferGetDataSize(buffer))
             CVPixelBufferUnlockBaseAddress(buffer, [])
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: framesPerSecond)) else {
                 throw writer.error ?? CocoaError(.fileWriteUnknown)

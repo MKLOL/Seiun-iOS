@@ -917,16 +917,11 @@ struct VideoPlayerView: View {
         }
         VideoTranslationImportSection(movie: movie, library: library, hasTrack: playback.track != nil,
                                       count: translatedLines.count, loadError: translationError)
-        #if SEIUN_MAC_BUILD
-        let subtitleSizeRange: ClosedRange<Double> = 18...96
-        #else
-        let subtitleSizeRange: ClosedRange<Double> = 18...46
-        #endif
         Section("Subtitle appearance") {
             Toggle("Furigana", isOn: Binding(get: { playback.showFurigana }, set: { playback.setFurigana($0) }))
                 .accessibilityIdentifier("video-furigana")
             LabeledContent("Text size", value: "\(Int(playback.fontSize)) pt")
-            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: subtitleSizeRange, step: 1,
+            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: VideoSubtitleSize.range, step: 1,
                    onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Text size").accessibilityValue("\(Int(playback.fontSize)) points")
             LabeledContent("Height above bottom", value: "\(Int(playback.subtitleInset)) pt")
