@@ -150,9 +150,9 @@ struct AboutView: View {
                     text: "Dictionary import and lookup by Manhhao."
                 )
                 LicenseRow(
-                    name: "VLCKit 4.0.0-a22",
+                    name: "VLCKit 4.0.0-a28",
                     license: "LGPLv2.1",
-                    url: "https://github.com/videolan/vlckit/tree/5d3535a664e7815765a5cee40d9b22527d7299cc",
+                    url: "https://github.com/videolan/vlckit/tree/84c293abe04ffdbeba8a2de9cab5f199be2cbebd",
                     text: """
                     Seiun includes VLCKit unchanged as a separate framework.
                     Copyright (C) 2007-2010 Pierre d'Herbemont

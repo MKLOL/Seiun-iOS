@@ -1110,7 +1110,7 @@
 			requirement = {
 				// The 4.0 alpha Hoshi Video plays with; VideoLAN has not published a stable 4.0.
 				kind = exactVersion;
-				version = "4.0.0-a22";
+				version = "4.0.0-a28";
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

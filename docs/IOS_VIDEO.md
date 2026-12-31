@@ -81,12 +81,24 @@ Opening or closing the window leaves playback alone.
   translations. Opening a lesson can refresh its linked grammar notes.
 - **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.
 
-The Mac build prefers VLC’s GLES video output. The default sample-buffer display
-could freeze after several five-second jumps while paused, even as audio continued.
-VLC still uses hardware decoding when available and can select another output for
-unsupported formats. To check playback on a Mac, pause an H.264 MKV, jump forward
+### Playback and seeking
+
+Mac, iPhone and iPad use the same VLC framework and default video output.
+The player keeps late frames because dropping the single paused preview can
+leave the old picture in place. If rendering falls behind on a slow device,
+this can delay the display. When updating VLC, test the default again.
+A paused seek with audio can fill the VideoToolbox picture queue and leave the
+picture stuck when playback continues. After a paused preview, pressing Play
+starts a fresh playing queue at the last selected timestamp. VLC may have to
+decode from the preceding keyframe again. Ordinary pause and play, jumps while
+playing and opening a movie from saved progress do not need this extra seek.
+
+To check playback, pause an H.264 MKV, jump forward
 four times, play briefly, then pause and jump back repeatedly. On each play, check
-for immediate motion with audio, including while the study window has focus.
+for motion with audio, including with the Mac study window in focus. Repeat at
+0.75× and 1.5×. Check the paused picture against the selected line before
+pressing Play. The [upstream rate fix](https://github.com/videolan/vlc/commit/77a5cc11b4328329d2b9fd96172387cdd4d97b35)
+corrects seek timing on files with widely spaced keyframes.
 
 ### Building the Mac version
 
@@ -310,10 +322,8 @@ Use both trees when checking for missing changes.
 
 ## Dependencies
 
-- **VLCKit** `4.0.0-a22` (LGPL-2.1), from VideoLAN's Swift package. VideoLAN has not published a
-  stable 4.0; this is the version Hoshi Video ships, pinned exactly. It is a dynamic framework:
-  47 MiB of the 110 MiB unsigned Release build for a device, before the App Store compresses it. It
-  carries no privacy manifest of its own.
+- **VLCKit** `4.0.0-a28` (LGPL-2.1) is a prerelease pinned to VideoLAN’s
+  Swift package. The iPhone, iPad and Mac builds use the same dynamic framework.
 - **Seiun Core** (`Dependencies/SuiStudyCore`) reads and writes subtitle files, matches translated files to
   them, reads the show and episode from a file name, and decides which subtitles belong to which video.
   Android runs the same code, and `Tests` in both apps run the case files in its `fixtures/subtitles` and
@@ -447,6 +457,11 @@ fail both checks. The fixture supplies its own Japanese lines and translations. 
 to 8 seconds and browsing backward leaves the player paused there until the selected
 3-second cue is explicitly replayed. The keyboard test sends the hardware Enter event.
 The hosted key command test dispatches Return and keypad Enter separately.
+
+Use a clip of at least a minute for `testPausedFiveSecondJumpsKeepPictureAndSoundMoving`.
+The test exercises both study and system pauses, rapid jumps, brief plays, and
+two backward seeks at different speeds. A long-GOP H.264 MKV with a real audio
+stream exercises the VideoToolbox and preroll paths. Digital silence is fine.
 
 Set `TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY=1` together with
 `TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY` for a playback run using only the specified

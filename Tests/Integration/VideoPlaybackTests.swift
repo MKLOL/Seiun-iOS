@@ -204,6 +204,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.liveTranslationPage(movieID: "movie"))
         XCTAssertEqual(playback.displayedCues.count, 1)
     }
+    #endif
 
     @MainActor func testPausedFiveSecondJumpsKeepPictureAndSoundMoving() async throws {
         guard let source = Self.localMovie else { throw XCTSkip("Set SEIUN_REPORT_MOVIE to a movie with audio.") }
@@ -216,8 +217,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         playback.seek(start)
         try await Self.wait(8, "initial position") { playback.settledSeekRevision != nil && playback.time > start + 1 }
 
-        func jump(_ count: Int) async throws {
-            playback.pause()
+        @discardableResult func jump(_ count: Int, study: Bool = false) async throws -> Double {
+            if study { playback.pauseForStudy() } else { playback.pause() }
             try await Self.wait(2, "manual pause") { decoder.state == .paused }
             for _ in 0..<abs(count) {
                 playback.seek(playback.time + (count > 0 ? 5 : -5))
@@ -225,7 +226,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(250))
             XCTAssertFalse(playback.intendsToPlay)
+            let requested = playback.time
             playback.play()
+            return requested
         }
         func checkMotion() async throws {
             // Ignore the initial seek preview. Require fresh output twice after it.
@@ -241,8 +244,10 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             XCTAssertTrue(playback.player === decoder)
             XCTAssertEqual(playback.playbackSessionID, session)
         }
-        try await jump(4)
+        let target = try await jump(4, study: true)
         try await checkMotion()
+        XCTAssertEqual(playback.time, target + 2.5, accuracy: 1, "Resume from the last preview")
+        // A system pause also exercises the asynchronous audio activation path.
         try await jump(-3)
         try await Task.sleep(for: .milliseconds(420))
         try await jump(-5)
@@ -253,8 +258,18 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             playback.play()
         }
         try await checkMotion()
+
+        // Long keyframe intervals exposed a separate preroll timing bug on
+        // ordinary playing seeks above and below 1×. Check both output queues.
+        for speed in [0.75, 1.5] {
+            playback.setSpeed(speed)
+            let earlier = playback.duration > 700 ? 657.580 : start - 11.420
+            playback.seek(earlier + 1.8)
+            try await checkMotion()
+            playback.seek(earlier)
+            try await checkMotion()
+        }
     }
-    #endif
 
     /// A subtitle cannot hold a blank line, so the grammar note stands right below the word table.
     @MainActor func testANoteBelowTheWordTableIsNotItsLastRow() throws {

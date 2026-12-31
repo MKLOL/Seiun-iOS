@@ -177,6 +177,7 @@ nonisolated struct VideoResumeRequest {
     enum Action { case waitForOutput, confirmed, retryPlay, recover }
     let started: TimeInterval
     let studyPause: Bool
+    var playSent = false
     private(set) var retried = false
 
     mutating func observe(playing: Bool, paused: Bool, at now: TimeInterval) -> Action {
@@ -196,13 +197,9 @@ nonisolated struct VideoResumeRequest {
 final class VideoPlaybackController: NSObject {
     static let shared = VideoPlaybackController()
     // Raw VLC messages can include file paths. Keep typed Diagnostics only.
-    #if SEIUN_MAC_BUILD
-    // VLC's sample-buffer display can stop presenting after paused seeks on Mac.
-    // Prefer GLES with the same hardware decoder. Allow other outputs for unsupported formats.
-    private static let videoOptions = ["--quiet", "--vout=gles2,any"]
-    #else
-    private static let videoOptions = ["--quiet"]
-    #endif
+    // A paused seek has just one picture to show. VLC a28 can discard it
+    // as late against the old pause clock, leaving the previous image visible.
+    private static let videoOptions = ["--quiet", "--no-drop-late-frames"]
     private static let videoLibrary: VLCLibrary = VLCLibrary(options: videoOptions)
     #if DEBUG
     // Only an explicit, isolated device run may use the system audio output in a test.
@@ -439,6 +436,9 @@ final class VideoPlaybackController: NSObject {
     private var store: VideoLibraryStore?
     private var resumeTime: Double?
     private var pendingSeek: PlaybackSeek?
+    // A paused preview can settle long before Play. Preserve its exact requested
+    // time separately from the seek acknowledgement and VLC's interpolated clock.
+    @ObservationIgnored private var pausedPreview: VLCTime?
     // Subtitle playback keeps its chosen boundary until decoding reaches it, even if a seek lands early.
     @ObservationIgnored private var previousSubtitleTarget: Double?
     @ObservationIgnored private var lastSavedTime = -1.0
@@ -1270,6 +1270,7 @@ final class VideoPlaybackController: NSObject {
             case .landed(let position): pendingSeek = nil; acceptPlaybackClock(position); logStatus("playback.seek_landed")
             case .timedOut:
                 logStatus("playback.seek_timeout", level: "warning")
+                pausedPreview = nil
                 pendingSeek = nil
                 previousSubtitleTarget = nil
                 if let observedClock { time = observedClock }
@@ -1375,7 +1376,7 @@ final class VideoPlaybackController: NSObject {
             // route loss, background, or closing the movie clears this fast path.
             wantsPlayback = true; awaitingPlaybackStart = true
             VideoPlayerChrome.idleDisabled(true)
-            player.play()
+            startDecoder()
             return
         }
         retainedAudioForResume = false
@@ -1397,6 +1398,14 @@ final class VideoPlaybackController: NSObject {
     private func startDecoder() {
         if !hasStarted { decoderStarting = true }
         player.play()
+        // VLC's VideoToolbox queue can fill while previewing a paused
+        // seek. Start the playing timeline at that selection so VLC
+        // discards the paused queue before decoding the next frames.
+        resumeRequest?.playSent = true
+        if let target = pausedPreview {
+            pausedPreview = nil
+            if hasStarted, wantsPlayback, resumeTime == nil { player.time = target }
+        }
     }
     func pause() { pause(keepSession: false, source: "system") }
     private func pause(keepSession: Bool, source: String) {
@@ -1481,7 +1490,12 @@ final class VideoPlaybackController: NSObject {
         pendingSeek = PlaybackSeek(target: target, startedAt: ProcessInfo.processInfo.systemUptime,
                                    sourceClock: Double(player.time.intValue) / 1000,
                                    playbackRate: wantsPlayback ? speed : 0)
-        player.time = VLCTime(int: PlaybackSeek.milliseconds(target))
+        let position = VLCTime(int: PlaybackSeek.milliseconds(target))
+        // During audio activation Play can be requested before VLC has been
+        // told to play. A later seek supersedes the earlier preview until then.
+        let previewing = !wantsPlayback || resumeRequest?.playSent == false
+        pausedPreview = previewing && !player.audioTracks.isEmpty ? position : nil
+        player.time = position
         // Without an audio clock, VLC can leave the old picture displayed
         // after a paused seek. Stepping an audio-backed movie would instead
         // disrupt synchronization when resuming, especially at non-unit rates.
@@ -1802,6 +1816,7 @@ final class VideoPlaybackController: NSObject {
         externalUnavailable = false; lastExternalCheck = 0; sessionID = UUID()
         geometry = VideoDisplayGeometry(pixels: .zero); measuredVideoPixels = nil
         decodedPictures = 0; displayedPictures = 0; lostPictures = 0; latePictures = 0; decodedAudioBlocks = 0; playedAudioBuffers = 0
+        pausedPreview = nil
         resumeTime = nil; pendingSeek = nil; track = nil; movie = nil; time = 0; duration = 0; error = nil
         crop = .full; zoom = 1; pictureStatus = nil; pictureNotice = nil; subtitleOpacity = 0.58
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
