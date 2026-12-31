@@ -458,10 +458,30 @@ to 8 seconds and browsing backward leaves the player paused there until the sele
 3-second cue is explicitly replayed. The keyboard test sends the hardware Enter event.
 The hosted key command test dispatches Return and keypad Enter separately.
 
-Use a clip of at least a minute for `testPausedFiveSecondJumpsKeepPictureAndSoundMoving`.
-The test exercises both study and system pauses, rapid jumps, brief plays, and
-two backward seeks at different speeds. A long-GOP H.264 MKV with a real audio
-stream exercises the VideoToolbox and preroll paths. Digital silence is fine.
+`testPausedFiveSecondJumpsKeepPictureAndSoundMoving` runs on the simulator and in
+the iPhone QA suite with a generated 65-second H.264 movie and silent AAC.
+It checks study and system pauses, rapid jumps, brief plays and seeks at 0.75×
+and 1.5×. Each sustained play must reach the selected scene at the requested
+rate and supply fresh frames and audio buffers. VLC can publish a second of
+source frames at once, so each of two windows spans at least a full source
+second with two polling ticks for jitter. On the physical iPhone the test
+also samples the rendered gray ramp every 100 ms. At least half the samples
+in each window must change, even when VLC reports healthy counters.
+The readback runs only for the generated fixture in the device QA suite.
+
+For the original long-keyframe
+case, set `TEST_RUNNER_SEIUN_REPORT_MOVIE` to a seekable H.264 MKV with audio
+at least a minute long on the simulator. This test opens that file in place.
+Use a clip of that length for the full suite. Physical device checks ignore
+host paths and always generate the silent fixture for this test.
+
+For an isolated run on a paired iPhone, invoke
+`python3 tools/test_iphone.py --device "$UDID" --video-regressions ios`.
+Repeat with `--video-regressions mac-study` to exercise the additional study window
+logic in a disposable QA build. Only this explicit QA mode passes the Mac flag
+to the test target and its host. Both modes generate their own fixtures, check
+that every selected test ran, and leave the installed Seiun app alone.
+Window placement and native full screen still need a Mac.
 
 Set `TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY=1` together with
 `TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY` for a playback run using only the specified

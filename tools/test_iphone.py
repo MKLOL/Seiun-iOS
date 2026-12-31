@@ -59,6 +59,10 @@ VideoPlaybackTests/testEpisodeJournalStorageAndLosslessExport
 VideoPlaybackTests/testEpisodeTimeCountsLongPausesExcludesInactiveAndFreezesFirstFinish
 VideoPlaybackTests/testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo
 VideoPlaybackTests/testMediaTimelineSplitsMidnightAndKeepsPodcastAndVideoHistoriesIndependent
+VideoPlaybackTests/testPausedFiveSecondJumpsKeepPictureAndSoundMoving
+VideoPlaybackTests/testPausedPreviewOnlyRepositionsTheNextExplicitPlay
+VideoPlaybackTests/testResumeWaitsForPlayDispatchDuringAudioActivation
+VideoPlaybackTests/testSubtitleSizeStaysWithinCurrentBuildRange
 VideoPlaybackTests/testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall
 VideoPlaybackTests/testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself
 VideoPlaybackTests/testSnapshotWithMissingVideoOutputFailsWithoutCrashing
@@ -80,6 +84,44 @@ VideoPlaybackTests/testVideoAnkiJPEGCropsDisplayedPixelsForAllOrientations
 VideoPlaybackTests/testVideoAnkiJPEGKeepsOnlyTheSelectedPicture
 VideoPlaybackTests/testVideoAnkiReturnDoesNotResumeOverAnotherAudioOwnerOrHeadphoneRemoval
 WelcomeMangaInteractionTests/testSyntheticRapidMangaTapsRejectDelayedHighlightsAfterProcessLoss
+""".split()
+
+
+# Self-contained hosted tests for either compilation of the player. The second
+# group checks the detached panel's model, without requesting a window on iOS.
+VIDEO_TESTS = """
+VideoPlaybackTests/testPausedFiveSecondJumpsKeepPictureAndSoundMoving
+VideoPlaybackTests/testResumeWaitsForPlayDispatchDuringAudioActivation
+VideoPlaybackTests/testPausedPreviewOnlyRepositionsTheNextExplicitPlay
+VideoPlaybackTests/testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused
+VideoPlaybackTests/testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall
+LocalVideoInteractionTests/testResumeKeepsThePresentedTimeThroughShortDecoderCorrections
+LocalVideoInteractionTests/testTimestampGapFollowsLiveOutputButCannotAdvanceAcrossPausesOrStalls
+VideoPlaybackTests/testPausedSubtitleStepsKeepCloselySpacedBoundariesWithDelay
+VideoPlaybackTests/testSubtitleSizeStaysWithinCurrentBuildRange
+VideoPlaybackTests/testTranslationButtonTracksWidestCueWithoutShrinkingShortLinesTwice
+VideoPlaybackTests/testTranslationCardUsesTabletWidthAndStaysInsidePhone
+VideoPlaybackTests/testTranslationCardFitsBesideRaisedSubtitleInShortWindow
+VideoPlaybackTests/testModalCommandsRouteReturnAndKeypadEnterButNeverTransportSeek
+VideoPlaybackTests/testTranslationHistoryOpensOnExactDelayedCueTransition
+VideoPlaybackTests/testTranslationBrowserLimitsHistoryTo36AndKeepsActiveOverlaps
+VideoPlaybackTests/testTranslationBrowserKeepsCompletedDialogueUnderALingeringSign
+VideoPlaybackTests/testTranslationBrowserReplaysVisibleLineOlderThanHistoryWindow
+VideoPlaybackTests/testStudyNotesPreserveVocabularyLinesAndRemoveRemoteLinks
+VideoPlaybackTests/testANoteBelowTheWordTableIsNotItsLastRow
+VideoPlaybackTests/testSavedVideoTranslationsRespectIdentityImportPriorityAndHistory
+VideoPlaybackTests/testLocalSubtitleTranslationCancelsResumesAndProtectsImportedLines
+VideoGrammarTests/testMatchesFullRawSubtitleIncludingTableAndPreservesLineContext
+VideoGrammarTests/testRejectsBrokenReferencesWrongEpisodeAndUntrustedLibraryContent
+VideoGrammarTests/testUnavailableOptionalNotesDoNotRetryEachTimeALineIsOpened
+""".split()
+MAC_STUDY_TESTS = """
+VideoPlaybackTests/testMacStudyPreviewsKeepDialogueWithoutWordTablesOrLinks
+VideoPlaybackTests/testMacStudyHistorySkipsActiveLinesAndFollowsPinnedSelection
+VideoPlaybackTests/testMacStudyWindowFollowsOverlapsAndKeepsTheWholeStudyCard
+VideoPlaybackTests/testMacStudyHistoryTracksForwardAndBackwardJumpsUnderASign
+VideoPlaybackTests/testMacStudyPinnedHistoryRefreshesTextAndDelay
+VideoPlaybackTests/testMacStudyTrackSwitchWithUnchangedSignAndCount
 """.split()
 
 
@@ -108,7 +150,10 @@ def stage(files, folder, *, transcription=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True, help="Paired physical iPhone UDID")
-    parser.add_argument("--clips", nargs="+", type=Path, required=True, help="Local test videos, MP4 first")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--clips", nargs="+", type=Path, help="Local test videos, MP4 first")
+    mode.add_argument("--video-regressions", choices=["ios", "mac-study"],
+                      help="Run only the silent player regressions using generated media")
     parser.add_argument("--derived-data", type=Path, default=ROOT / "build/DD-phone-checks")
     parser.add_argument("--packages", type=Path, help="Existing Xcode SourcePackages directory")
     parser.add_argument("--speech-results", type=Path,
@@ -116,6 +161,10 @@ def main():
     args = parser.parse_args()
     tests = TESTS
     results = args.speech_results.resolve() if args.speech_results else None
+    if args.video_regressions:
+        if results:
+            parser.error("Speech results require explicit clips")
+        tests = VIDEO_TESTS + (MAC_STUDY_TESTS if args.video_regressions == "mac-study" else [])
     if results:
         if results.is_relative_to(ROOT) or results.exists() or not results.parent.is_dir():
             parser.error("Use a new speech results folder outside the repo under an existing directory")
@@ -131,7 +180,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         clips = folder / "clips"
-        stage(args.clips, clips, transcription=bool(results))
+        if args.clips:
+            stage(args.clips, clips, transcription=bool(results))
         entitlements = folder / "LocalQA.entitlements"
         entitlements.write_bytes(plistlib.dumps({}))
         config = folder / "DeviceTests.xcconfig"
@@ -140,9 +190,11 @@ def main():
                           "CODE_SIGN_STYLE = Automatic\nINFOPLIST_KEY_CFBundleDisplayName = Seiun QA\n")
         common = ["-project", "Hoshi Reader.xcodeproj", "-scheme", "Hoshi Reader",
                   "-configuration", "Debug", "-destination", f"platform=iOS,id={args.device}",
-                  "-derivedDataPath", derived, "-xcconfig", config, "-jobs", "5",
+                  "-derivedDataPath", derived, "-xcconfig", config, "-jobs", "1" if args.video_regressions else "5",
                   "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",
                   "-IDEPackageEnablePrebuilts=NO", "-onlyUsePackageVersionsFromResolvedFile"]
+        if args.video_regressions == "mac-study":
+            common.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEBUG SEIUN_MAC_BUILD")
         if args.packages:
             common += ["-clonedSourcePackagesDirPath", args.packages.resolve()]
         run("xcodebuild", "build-for-testing", *common)
@@ -156,10 +208,14 @@ def main():
         run("codesign", "--verify", "--deep", "--strict", app)
         device("install", "app", app)
         try:
-            device("copy", "to", "--domain-type", "appDataContainer", "--domain-identifier", BUNDLE,
-                   "--source", clips, "--destination", "Library/Caches/SeiunTestClips")
-            env = dict(os.environ, TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE="1", TEST_RUNNER_HOSHI_TEST_VIDEO_AUDIO="0",
-                       TEST_RUNNER_SEIUN_EXPECTED_CLIPS=str(len(args.clips)), TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY="1")
+            env = dict(os.environ, TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE="1", TEST_RUNNER_HOSHI_TEST_VIDEO_AUDIO="0")
+            if args.clips:
+                device("copy", "to", "--domain-type", "appDataContainer", "--domain-identifier", BUNDLE,
+                       "--source", clips, "--destination", "Library/Caches/SeiunTestClips")
+                env.update(TEST_RUNNER_SEIUN_EXPECTED_CLIPS=str(len(args.clips)), TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY="1")
+            # Host paths exported for a simulator must not affect the physical phone.
+            for key in ("SEIUN_REPORT_MOVIE", "HOSHI_VIDEO_PLAYBACK_DIRECTORY"):
+                env.pop("TEST_RUNNER_" + key, None)
             if results:
                 env["TEST_RUNNER_SEIUN_MEASURE_TRANSCRIPTION"] = "1"
             log = derived / ("speech-checks.log" if results else "device-checks.log")
@@ -180,7 +236,7 @@ def main():
                 for index in range(1, len(args.clips) + 1):
                     if not json.loads((results / f"{index:03}.json").read_text()):
                         raise RuntimeError(f"Missing generated subtitles for clip {index}")
-            print(f"Passed {len(tests)} device checks with {len(args.clips)} video fixtures.")
+            print(f"Passed {len(tests)} device checks with {len(args.clips or [])} external video fixtures.")
         finally:
             device("uninstall", "app", BUNDLE)
 

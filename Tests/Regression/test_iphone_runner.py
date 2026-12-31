@@ -36,11 +36,15 @@ class SelectionTests(unittest.TestCase):
             "VideoPlaybackTests/testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall",
             "PodcastTranscriptPlaybackTests/testPaused48kHzSampleBoundaryKeepsExactCueUntilPlaybackResumes",
             "PodcastTranscriptPlaybackTests/testPausedFractionalTimestampKeepsItsHighlightThroughRapidSeeksAndReopening",
+            "VideoPlaybackTests/testPausedFiveSecondJumpsKeepPictureAndSoundMoving",
+            "VideoPlaybackTests/testPausedPreviewOnlyRepositionsTheNextExplicitPlay",
+            "VideoPlaybackTests/testResumeWaitsForPlayDispatchDuringAudioActivation",
+            "VideoPlaybackTests/testSubtitleSizeStaysWithinCurrentBuildRange",
             "WelcomeMangaInteractionTests/testSyntheticRapidMangaTapsRejectDelayedHighlightsAfterProcessLoss",
         }, set(runner.TESTS))
         self.assertNotIn("DeviceAcceptanceTests/testARecordingGoesToICloudAndComesBack", runner.TESTS)
         sources = [path.read_text() for path in (ROOT / "Tests/Integration").glob("*.swift")]
-        for name in runner.TESTS:
+        for name in set(runner.TESTS + runner.VIDEO_TESTS + runner.MAC_STUDY_TESTS):
             with self.subTest(selector=name):
                 self.assertRegex(name, r"^\w+Tests/test\w+$")
                 suite, method = name.split("/")
@@ -85,9 +89,16 @@ class IPhoneRunnerTests(unittest.TestCase):
             with self.subTest(files=files), self.assertRaises(ValueError):
                 runner.stage(files, self.root / str(i))
 
-    def invoke(self, device=PHONE):
-        args = ["test_iphone.py", "--device", device, "--derived-data", str(self.derived),
-                "--clips", *map(str, self.clips)]
+    def invoke(self, device=PHONE, mode=None):
+        args = ["test_iphone.py", "--device", device, "--derived-data", str(self.derived)]
+        self.mode = mode
+        self.tests = runner.TESTS
+        if mode:
+            args += ["--video-regressions", mode]
+            self.tests = runner.VIDEO_TESTS + (runner.MAC_STUDY_TESTS if mode == "mac-study" else [])
+            self.log = "".join(map(result, self.tests)) + "** TEST SUCCEEDED **\n"
+        else:
+            args += ["--clips", *map(str, self.clips)]
         with patch.object(sys, "argv", args), patch.object(runner, "run", side_effect=self.command), \
                 patch.object(subprocess, "Popen", side_effect=AssertionError("Unexpected external process")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -109,6 +120,10 @@ class IPhoneRunnerTests(unittest.TestCase):
                 kwargs["stdout"].write(self.log)
             raise subprocess.CalledProcessError(65, args)
         app = self.derived / "Build/Products/Debug-iphoneos/Seiun.app"
+        if action in ("build-for-testing", "test-without-building"):
+            self.assertEqual(any("SEIUN_MAC_BUILD" in str(a) for a in args), self.mode == "mac-study")
+            if self.mode:
+                self.assertEqual(value("-jobs"), "1")
         if action == "build-for-testing":
             self.assertEqual(value("-configuration"), "Debug")
             self.assertEqual(value("-destination"), f"platform=iOS,id={PHONE}")
@@ -135,18 +150,36 @@ class IPhoneRunnerTests(unittest.TestCase):
         elif action == "test-without-building":
             self.assertEqual(value("-destination"), f"platform=iOS,id={PHONE}")
             self.assertCountEqual([a for a in args if str(a).startswith("-only-testing")],
-                                  [f"-only-testing:HoshiReaderTests/{name}" for name in runner.TESTS])
+                                  [f"-only-testing:HoshiReaderTests/{name}" for name in self.tests])
             env = kwargs["env"]
             self.assertEqual(env["TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE"], "1")
-            self.assertEqual(env["TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY"], "1")
             self.assertEqual(env["TEST_RUNNER_HOSHI_TEST_VIDEO_AUDIO"], "0")
-            self.assertEqual(env["TEST_RUNNER_SEIUN_EXPECTED_CLIPS"], "2")
+            if self.mode:
+                self.assertNotIn("TEST_RUNNER_SEIUN_REPORT_MOVIE", env)
+                self.assertNotIn("TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY", env)
+            else:
+                self.assertEqual(env["TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY"], "1")
+                self.assertEqual(env["TEST_RUNNER_SEIUN_EXPECTED_CLIPS"], "2")
             kwargs["stdout"].write(self.log)
         elif action == "uninstall":
             self.assertEqual(args[4:6], ("app", QA))
         else:
             self.fail(f"Unexpected tool call {action}")
         return subprocess.CompletedProcess(args, 0)
+
+    def test_generated_video_suite_has_no_clip_transfer_or_mac_flag(self):
+        self.invoke(mode="ios")
+        self.assertNotIn("copy", self.actions)
+        self.assertEqual(self.actions[-1], "uninstall")
+        self.assertIn("VideoPlaybackTests/testPausedFiveSecondJumpsKeepPictureAndSoundMoving", self.tests)
+        self.assertTrue(set(runner.MAC_STUDY_TESTS).isdisjoint(self.tests))
+
+    def test_only_explicit_study_mode_adds_mac_cases(self):
+        self.invoke(mode="mac-study")
+        self.assertNotIn("copy", self.actions)
+        self.assertEqual(self.actions[-1], "uninstall")
+        self.assertEqual(len(set(self.tests)), len(self.tests))
+        self.assertIn("VideoPlaybackTests/testMacStudyHistoryTracksForwardAndBackwardJumpsUnderASign", self.tests)
 
     def test_success_uses_and_removes_only_disposable_bundle(self):
         self.invoke()
