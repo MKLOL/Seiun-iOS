@@ -117,6 +117,38 @@ extension VideoPlaybackController {
     }
 }
 
+extension SubtitleCue {
+    /// A saved or pinned subtitle can move completely off the timeline when
+    /// the viewer changes the offset. Never offer a replay of unrelated frames.
+    nonisolated func studyReplayTime(delay: Double, duration: Double) -> Double? {
+        let target = start + delay
+        guard target.isFinite, end + delay > 0, duration <= 0 || target < duration else { return nil }
+        return duration > 0 ? PlaybackSeek.clamp(target, duration: duration) : max(0, target)
+    }
+}
+
+/// A chosen row belongs to its fixed history snapshot. A decoder replacement
+/// temporarily unloads the track, but must not move the reader to a newer line.
+struct StudyWindowPin {
+    let page: VideoTranslationPage
+    private let index: Int
+
+    init?(page: VideoTranslationPage, index: Int) {
+        guard (0...page.openingIndex).contains(index) else { return nil }
+        self.page = page
+        self.index = index
+    }
+
+    func keep(movieID: String?, fingerprint: String?, isOpening: Bool) -> Bool {
+        guard movieID == page.movieID else { return false }
+        return fingerprint == page.fingerprint || (fingerprint == nil && isOpening)
+    }
+
+    func selection(on displayed: VideoTranslationPage) -> Int? {
+        displayed.id == page.id ? index : nil
+    }
+}
+
 /// The Mac window hosts the same study panel as the paused player. Only the main
 /// window owns the video surface, subtitle loader and playback clock.
 struct VideoTranslationWindow: View {
@@ -126,11 +158,18 @@ struct VideoTranslationWindow: View {
     let library: VideoLibraryStore
     let config: UserConfig
     @State private var showingSaved = false
+    @State private var pinned: StudyWindowPin?
+
+    private var keepPin: Bool {
+        pinned?.keep(movieID: playback.movie?.id, fingerprint: playback.track?.fingerprint,
+                     isOpening: playback.isOpening) ?? true
+    }
 
     var body: some View {
         ZStack {
             if let movie = playback.movie, let track = playback.track {
-                StudyWindowContent(playback: playback, library: library, movie: movie, track: track, config: config)
+                StudyWindowContent(playback: playback, library: library, movie: movie, track: track, config: config,
+                                   pinned: $pinned)
                     .modifier(StudyWordReviewPresenter(playback: playback, marks: library.studyMarks, blocked: showingSaved))
                     .id(track.fingerprint)
                     .id(playback.playbackSessionID)
@@ -169,7 +208,13 @@ struct VideoTranslationWindow: View {
             SavedStudyView(library: library, playback: playback, config: config)
         }
         .onAppear { playback.translationWindowOpen = true }
-        .onDisappear { playback.translationWindowOpen = false }
+        .onChange(of: keepPin) { _, keep in
+            if !keep { pinned = nil }
+        }
+        .onDisappear {
+            pinned = nil
+            playback.translationWindowOpen = false
+        }
     }
 }
 
@@ -182,9 +227,10 @@ private struct StudyWindowContent: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.studySavedSheet) private var saved
     @Environment(\.studyWordReview) private var review
-    // The panel indexes a fixed 36-line history. Never slide that history out
-    // from under a selection or an open lesson while the movie continues.
-    @State private var pinned: VideoTranslationPage?
+    @Binding var pinned: StudyWindowPin?
+    // Only an explicit selection outlives this session. The grammar sheet
+    // freezes its own page until dismissal and never changes the chosen row.
+    @State private var lessonPage: VideoTranslationPage?
     var readingOptions = StudyWindowReadingOptions()
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
 
@@ -192,28 +238,31 @@ private struct StudyWindowContent: View {
         if let error = playback.subtitleTranslationError {
             ContentUnavailableView("Couldn’t load translations", systemImage: "exclamationmark.triangle",
                                    description: Text(error))
-                .onAppear { pinned = nil }
+                .onAppear { lessonPage = nil }
         } else if let translations = playback.subtitleTranslations {
             panel(translations)
         } else {
-            ProgressView("Loading translations…").onAppear { pinned = nil }
+            ProgressView("Loading translations…").onAppear { lessonPage = nil }
         }
     }
 
     @ViewBuilder private func panel(_ translations: [String: String]) -> some View {
-        if let page = pinned?.refreshing(translations: translations, delay: playback.delay)
+        // Check identity on this render too, before the window's onChange runs.
+        let chosen = pinned.flatMap { $0.keep(movieID: movie.id, fingerprint: track.fingerprint, isOpening: false) ? $0.page : nil }
+        if let page = (chosen ?? lessonPage)?.refreshing(translations: translations, delay: playback.delay)
             ?? playback.liveTranslationPage(movieID: movie.id) {
             VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
                 captionFrame: .zero,
                 close: { dismissWindow(value: VideoTranslationWindow.Destination.live) },
                 play: { cue in
-                    guard playback.allowsTranslationWindowControls, playback.movie?.id == movie.id,
-                          playback.track?.fingerprint == page.fingerprint else { return }
+                    guard playback.canReplayStudySubtitle, playback.movie?.id == movie.id,
+                          playback.track?.fingerprint == page.fingerprint,
+                          cue.studyReplayTime(delay: playback.delay, duration: playback.duration) != nil else { return }
                     pinned = nil
                     playback.recordVideoEvent(.translationReplay, cue: cue)
                     playback.playSubtitle(cue)
                 },
-                pin: { pinned = $0 }, config: config)
+                pin: $pinned, holdLesson: { lessonPage = $0 }, config: config)
         } else {
             ContentUnavailableView {
                 Label("Waiting for subtitles", systemImage: "captions.bubble")

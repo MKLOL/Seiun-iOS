@@ -129,7 +129,8 @@ struct VideoTranslationPanel: View {
     #if SEIUN_MAC_BUILD
     /// The window can hold this exact snapshot while playback continues.
     /// The in-player popup is already paused and needs no such callback.
-    var pin: ((VideoTranslationPage?) -> Void)? = nil
+    var pin: Binding<StudyWindowPin?>? = nil
+    var holdLesson: ((VideoTranslationPage?) -> Void)? = nil
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
     var readingOptions = StudyWindowReadingOptions()
     @State private var previews = StudyWindowPreviews()
@@ -138,12 +139,24 @@ struct VideoTranslationPanel: View {
     private var windowModal: Bool { saved.wrappedValue || review?.isPresenting == true || lesson != nil }
     #endif
     let config: UserConfig
+    #if SEIUN_MAC_BUILD
+    @State private var popupSelection: Int?
+    private var selection: Int? {
+        guard let pin else { return popupSelection }
+        return pin.wrappedValue?.selection(on: page)
+    }
+    #else
     @State private var selection: Int?
+    #endif
     @State private var lesson: VideoGrammarNotes.Match?
     @State private var newTranslations: [String: String] = [:]
     #if SEIUN_MAC_BUILD
     private var inWindow: Bool { pin != nil }
     private var transportEnabled: Bool { !inWindow || playback.allowsTranslationWindowControls }
+    private var replayEnabled: Bool {
+        !inWindow || (playback.canReplayStudySubtitle && !windowModal &&
+            current.cue.studyReplayTime(delay: playback.delay, duration: playback.duration) != nil)
+    }
     #endif
     private var index: Int { selection ?? page.openingIndex }
     private var current: VideoTranslationPage.Line { page.currentLine(at: index) }
@@ -183,7 +196,7 @@ struct VideoTranslationPanel: View {
         .environment(\.studyWindowGrammarScale, inWindow ? (style.fontScale ?? 1) : 1)
         .onChange(of: lesson?.id) { _, id in
             if id != nil { review?.cancel() }
-            if selection == nil { pin?(id == nil ? nil : page) }
+            if selection == nil { holdLesson?(id == nil ? nil : page) }
         }
         #endif
     }
@@ -230,8 +243,9 @@ struct VideoTranslationPanel: View {
         if inWindow {
             // Keep history navigation and Escape available when the movie is hidden.
             return VideoPlayerKeyCommands(enabled: enabled && !windowModal && playback.translationWindowCommandsEnabled,
-                seek: seek, previousSubtitle: playback.playPreviousSubtitle,
-                translationClose: escape, translationPlay: replay, windowStep: step)
+                seek: seek, previousSubtitle: { if transportEnabled { playback.playPreviousSubtitle() } },
+                translationClose: escape, translationPlay: replay, windowStep: step,
+                windowTransport: transportEnabled)
         }
         #endif
         return VideoPlayerKeyCommands(enabled: enabled, seek: step, previousSubtitle: {},
@@ -274,8 +288,7 @@ struct VideoTranslationPanel: View {
 
     #if SEIUN_MAC_BUILD
     private func returnToLive() {
-        selection = nil
-        pin?(nil)
+        pin?.wrappedValue = nil
     }
 
     private func escape() {
@@ -284,14 +297,13 @@ struct VideoTranslationPanel: View {
     }
 
     private func seek(_ direction: Int) {
+        guard transportEnabled else { return }
         playback.seek(playback.time + Double(direction * min(60, max(1, seekSeconds))))
     }
 
     private func replay() {
-        guard transportEnabled else { return }
-        let cue = current.cue
-        if inWindow { selection = nil }
-        play(cue)
+        guard replayEnabled else { return }
+        play(current.cue)
     }
 
     @ViewBuilder private var previousTranslations: some View {
@@ -578,7 +590,7 @@ struct VideoTranslationPanel: View {
             }
             .seiunProminentButton()
             #if SEIUN_MAC_BUILD
-            .disabled(!transportEnabled)
+            .disabled(!replayEnabled)
             #endif
             .accessibilityIdentifier("play-translation-subtitle")
             .help("Play the selected subtitle (Return)")
@@ -599,11 +611,10 @@ struct VideoTranslationPanel: View {
             // Each row, including the newest, can be studied. Only the explicit
             // Back to live action releases a selection as the clock moves on.
             guard selection != target else { return }
-            selection = target
-            pin(page)
+            pin.wrappedValue = StudyWindowPin(page: page, index: target)
         } else {
             guard target != index else { return }
-            selection = target == page.openingIndex ? nil : target
+            popupSelection = target == page.openingIndex ? nil : target
         }
         #else
         guard target != index else { return }

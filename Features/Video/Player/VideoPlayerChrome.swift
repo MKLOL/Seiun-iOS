@@ -143,6 +143,7 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
     var translationPlay: (() -> Void)? = nil
     #if SEIUN_MAC_BUILD
     var windowStep: ((Int) -> Void)? = nil
+    var windowTransport = true
     #endif
     func makeUIView(context: Context) -> KeyView { KeyView() }
     func updateUIView(_ view: KeyView, context: Context) {
@@ -152,6 +153,7 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         view.translationPlay = translationPlay
         #if SEIUN_MAC_BUILD
         view.windowStep = windowStep
+        view.windowTransport = windowTransport
         #endif
         view.enabled = enabled
         view.updateFocus()
@@ -171,12 +173,38 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         var translationPlay: (() -> Void)?
         #if SEIUN_MAC_BUILD
         var windowStep: ((Int) -> Void)?
+        var windowTransport = true
+        @objc private func didBecomeKey(_ note: Notification) { updateFocus() }
         #endif
         override var canBecomeFirstResponder: Bool { enabled }
-        override func didMoveToWindow() { super.didMoveToWindow(); updateFocus() }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            #if SEIUN_MAC_BUILD
+            // A paused or pinned window need not re-render when it gets focus.
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: UIWindow.didBecomeKeyNotification, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(didBecomeKey(_:)),
+                                   name: UIWindow.didBecomeKeyNotification, object: window)
+            }
+            #endif
+            updateFocus()
+        }
         func updateFocus() {
             if enabled {
-                if !isFirstResponder, window?.isKeyWindow == true, !menuIsActive { becomeFirstResponder() }
+                guard !isFirstResponder, let window, window.isKeyWindow, !menuIsActive else { return }
+                #if SEIUN_MAC_BUILD
+                // Saved Study search and editable sheets own their key presses.
+                func editing(_ view: UIView) -> Bool {
+                    if view.isFirstResponder, let text = view as? UITextView {
+                        return text.isEditable || text.selectedRange.length > 0
+                    }
+                    if view.isFirstResponder, view is UITextInput { return true }
+                    return view.subviews.contains(where: editing)
+                }
+                guard !editing(window) else { return }
+                #endif
+                becomeFirstResponder()
             } else if isFirstResponder {
                 resignFirstResponder()
             }
@@ -198,7 +226,11 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
             if windowStep != nil {
                 // Space belongs to the window's native play/pause button.
                 inputs.removeAll { $0 == " " }
-                inputs += [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
+                if windowTransport {
+                    inputs += [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
+                } else {
+                    inputs.removeAll { ["\r", "\n", "\u{3}"].contains($0) }
+                }
             }
             #endif
             return inputs.map { input in
@@ -211,6 +243,12 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         // UIKit can route Return to the focused view as a hardware press instead
         // of resolving a key command, especially inside a scrollable card.
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            #if SEIUN_MAC_BUILD
+            if windowStep != nil && !windowTransport {
+                super.pressesBegan(presses, with: event)
+                return
+            }
+            #endif
             if enabled, let translationPlay, window?.isKeyWindow == true, !menuIsActive,
                presses.contains(where: { press in
                    guard let key = press.key,
@@ -229,9 +267,10 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
                 switch command.input {
                 case UIKeyCommand.inputUpArrow: windowStep(-1); return
                 case UIKeyCommand.inputDownArrow: windowStep(1); return
-                case UIKeyCommand.inputLeftArrow: seek?(-1); return
-                case UIKeyCommand.inputRightArrow: seek?(1); return
-                case "b": previousSubtitle?(); return
+                case UIKeyCommand.inputLeftArrow: if windowTransport { seek?(-1) }; return
+                case UIKeyCommand.inputRightArrow: if windowTransport { seek?(1) }; return
+                case "b": if windowTransport { previousSubtitle?() }; return
+                case "\r", "\n", "\u{3}": if windowTransport { translationPlay?() }; return
                 default: break
                 }
             }

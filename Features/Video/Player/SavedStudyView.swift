@@ -3,6 +3,55 @@
 import SwiftUI
 import ViewerCore
 
+/// The list, bulk checkbox and export confirmation must agree about the result set.
+/// Search only stored text. Rendering dictionary definitions stays lazy.
+nonisolated struct SavedStudyResults {
+    let query: String
+    let rows: [StudyMark]
+    let lessonCount: Int
+    let wordCount: Int
+    let eligible: Set<UUID>
+    let selected: Set<UUID>
+    let hiddenChecks: Int
+
+    init(items: [StudyMark], search: String, showWords: Bool, eligible: Set<UUID>, checked: Set<UUID>) {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = term.isEmpty ? items : items.filter { item in
+            let line = item.subtitle
+            func contains(_ field: String) -> Bool { field.localizedCaseInsensitiveContains(term) }
+            if let word = item.word, contains(word.expression) || contains(word.reading) || contains(word.matched) {
+                return true
+            }
+            return contains(line.title) || contains(line.cue.text)
+                || line.cue.readings?.contains(where: { contains($0.reading) }) == true
+                || line.markdown.map(contains) == true
+                || ((line.cue.text.contains("(") || line.cue.text.contains("（")) && contains(Furigana.stripInlineReadings(line.cue.text)))
+        }
+        query = term
+        rows = matches.filter { ($0.word != nil) == showWords }
+        wordCount = showWords ? rows.count : matches.count - rows.count
+        lessonCount = matches.count - wordCount
+        self.eligible = showWords ? eligible.intersection(rows.map(\.id)) : []
+        selected = checked.intersection(self.eligible)
+        hiddenChecks = checked.intersection(eligible).count - selected.count
+    }
+
+    func togglingAll(in checked: Set<UUID>) -> Set<UUID> {
+        eligible.isSubset(of: checked) ? checked.subtracting(eligible) : checked.union(eligible)
+    }
+}
+
+extension StudySubtitle {
+    /// Use the loaded cue and the player's current subtitle delay, even when
+    /// the bookmark was made with a different offset.
+    nonisolated func replayCue(movie: String?, track: SubtitleTrack?, delay: Double, duration: Double) -> SubtitleCue? {
+        guard movie == movieID, let track, track.fingerprint == fingerprint,
+              let current = track.cues.first(where: { $0.id == cue.id }),
+              current.studyReplayTime(delay: delay, duration: duration) != nil else { return nil }
+        return current
+    }
+}
+
 /// Available with the movie closed as well as in Live Translation.
 struct SavedStudyView: View {
     let library: VideoLibraryStore
@@ -10,6 +59,7 @@ struct SavedStudyView: View {
     @Environment(\.dismiss) private var dismiss
     let config: UserConfig
     @State private var showWords = false
+    @State private var search = ""
     @State private var retry: StudyMark?
     @State private var removing: StudyMark?
     @State private var batch: Batch?
@@ -22,8 +72,13 @@ struct SavedStudyView: View {
         let lookup: StudyWordLookup.Settings
     }
 
+    private func results(eligible: Set<UUID>) -> SavedStudyResults {
+        SavedStudyResults(items: marks.items, search: search, showWords: showWords,
+                          eligible: eligible, checked: checked)
+    }
+
     private var currentBatch: Batch {
-        Batch(ids: checked.intersection(marks.readyIDs),
+        Batch(ids: results(eligible: marks.readyIDs).selected,
               destination: anki.popupSettings, tags: anki.tags, lookup: StudyWordLookup.Settings(config))
     }
     private var marks: StudyMarks { library.studyMarks }
@@ -33,7 +88,9 @@ struct SavedStudyView: View {
         let count = marks.items.filter { $0.word != nil }.count
         let eligible = marks.selectionIDs
         NavigationStack {
-            list(count: count, eligible: eligible)
+            list(results(eligible: eligible))
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Video, subtitle, translation or word")
             .navigationTitle("Saved study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -107,13 +164,13 @@ struct SavedStudyView: View {
         }
     }
 
-    private func list(count: Int, eligible: Set<UUID>) -> some View {
-        let selected = checked.intersection(eligible)
-        let rows = marks.items.filter { ($0.word != nil) == showWords }
+    private func list(_ results: SavedStudyResults) -> some View {
+        let rows = results.rows, eligible = results.eligible, selected = results.selected
+        let filtering = !results.query.isEmpty
         return VStack(spacing: 0) {
             Picker("Saved items", selection: $showWords) {
-                Text("Lessons (\(marks.items.count - count))").tag(false)
-                Text("Anki (\(count))").tag(true)
+                Text("Lessons (\(results.lessonCount))").tag(false)
+                Text("Anki (\(results.wordCount))").tag(true)
             }
             .pickerStyle(.segmented)
             .disabled(marks.running)
@@ -125,8 +182,10 @@ struct SavedStudyView: View {
                 HStack {
                     Text("\(selected.count) of \(eligible.count) selected").monospacedDigit()
                     Spacer()
-                    Button(selected == eligible ? "Deselect all" : "Select all") {
-                        checked = selected == eligible ? [] : eligible
+                    let select = filtering ? "Select matches" : "Select all"
+                    let deselect = filtering ? "Deselect matches" : "Deselect all"
+                    Button(selected == eligible ? deselect : select) {
+                        checked = results.togglingAll(in: checked)
                         MacStudyLog.action("anki.selection.all")
                     }
                     .accessibilityIdentifier("study-select-all")
@@ -134,8 +193,16 @@ struct SavedStudyView: View {
                 .padding(.horizontal)
                 .padding(.bottom, 6)
             }
+            if showWords, results.hiddenChecks > 0, !marks.running {
+                Text("\(results.hiddenChecks) checked outside this search. Only matching words will be sent.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal).padding(.bottom, 6)
+                    .accessibilityIdentifier("study-excluded-checks")
+            }
             if rows.isEmpty {
-                if showWords {
+                if filtering {
+                    ContentUnavailableView.search(text: results.query)
+                } else if showWords {
                     ContentUnavailableView("No queued words", systemImage: "rectangle.stack",
                         description: Text("Click a word in the Japanese subtitle in Live Translation or a saved lesson."))
                 } else {
@@ -318,6 +385,14 @@ private struct SavedStudyLesson: View {
     @State private var lesson: VideoGrammarNotes.Match?
     private var options = StudyWindowReadingOptions()
 
+    private var replayCue: SubtitleCue? {
+        item.subtitle.replayCue(movie: playback.movie?.id, track: playback.track,
+                                delay: playback.delay, duration: playback.duration)
+    }
+    private var canReplay: Bool {
+        playback.canReplayStudySubtitle && !library.studyMarks.running && lesson == nil
+    }
+
     var body: some View {
         let line = item.subtitle
         let scale = options.windowTextPercent == 0 ? (config.translationCard.normalized.fontScale ?? 1)
@@ -326,6 +401,30 @@ private struct SavedStudyLesson: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text(verbatim: line.title).foregroundStyle(.secondary)
+                if let cue = replayCue,
+                   let target = cue.studyReplayTime(delay: playback.delay, duration: playback.duration) {
+                    HStack {
+                        Button {
+                            guard canReplay, let target = replayCue else { return }
+                            MacStudyLog.action("saved.lesson.replay")
+                            playback.recordVideoEvent(.translationReplay, cue: target)
+                            playback.playSubtitle(target)
+                        } label: {
+                            Label("Play from \(TimeLabel.format(target))", systemImage: "play.fill")
+                                .monospacedDigit()
+                        }
+                        .accessibilityIdentifier("study-replay-saved")
+                        if playback.intendsToPlay {
+                            Button("Pause") {
+                                guard canReplay, replayCue != nil else { return }
+                                playback.pauseForStudy(source: "savedLesson")
+                            }
+                            .accessibilityIdentifier("study-pause-saved")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!canReplay)
+                }
                 StudyWordLine(config: config, tokens: line.tokens, fontSize: 22 * scale,
                               showFurigana: library.states[line.movieID]?.furigana?.value ?? true,
                               marks: library.studyMarks, saved: saved) {

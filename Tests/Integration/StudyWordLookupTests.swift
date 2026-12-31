@@ -7,6 +7,84 @@ import ViewerCore
 @testable import Sui_Manga
 
 nonisolated final class StudyWordLookupTests: XCTestCase {
+    @MainActor func testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus() throws {
+        let movie = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let study = UIWindow(windowScene: try XCTUnwrap(movie.windowScene))
+        study.rootViewController = UIViewController()
+        study.isHidden = false
+        defer { study.isHidden = true; movie.makeKey() }
+        movie.makeKey()
+        let keys = VideoPlayerKeyCommands.KeyView()
+        keys.enabled = true
+        study.addSubview(keys)
+        XCTAssertNil(keys.keyCommands)
+        study.makeKey()
+        XCTAssertTrue(keys.isFirstResponder)
+        XCTAssertNotNil(keys.keyCommands)
+        let caption = UITextView()
+        caption.text = "学校"
+        caption.isEditable = false
+        caption.isSelectable = true
+        study.addSubview(caption)
+        XCTAssertTrue(caption.becomeFirstResponder())
+        caption.selectedRange = NSRange(location: 0, length: 1)
+        keys.updateFocus()
+        XCTAssertTrue(caption.isFirstResponder)
+        caption.selectedRange = NSRange(location: 0, length: 0)
+        keys.updateFocus()
+        XCTAssertTrue(keys.isFirstResponder)
+        let search = UITextField()
+        study.addSubview(search)
+        XCTAssertTrue(search.becomeFirstResponder())
+        defer { search.resignFirstResponder() }
+        keys.updateFocus()
+        XCTAssertTrue(search.isFirstResponder)
+        XCTAssertFalse(keys.isFirstResponder)
+        movie.makeKey()
+        XCTAssertNil(keys.keyCommands)
+        keys.removeFromSuperview()
+        study.makeKey()
+        XCTAssertFalse(keys.isFirstResponder)
+    }
+
+    @MainActor func testHiddenMovieDisablesTransportButKeepsStudyNavigation() throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let keys = VideoPlayerKeyCommands.KeyView()
+        var steps: [Int] = [], transport: [Int] = [], escapes = 0
+        keys.enabled = true
+        keys.translationClose = { escapes += 1 }
+        keys.translationPlay = { transport.append(0) }
+        keys.seek = { transport.append($0) }
+        keys.previousSubtitle = { transport.append(-2) }
+        keys.windowStep = { steps.append($0) }
+        window.addSubview(keys)
+        defer { keys.removeFromSuperview() }
+        let commands = try XCTUnwrap(keys.keyCommands)
+        XCTAssertFalse(commands.contains { $0.input == " " })
+        let inputs = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b", "\r", "\n", "\u{3}"]
+        func send(_ key: String) throws {
+            let command = try XCTUnwrap(commands.first { $0.input == key })
+            let action = try XCTUnwrap(command.action)
+            XCTAssertTrue(UIApplication.shared.sendAction(action, to: keys, from: command, for: nil))
+        }
+        keys.windowTransport = false
+        let reading = try XCTUnwrap(keys.keyCommands)
+        XCTAssertEqual(Set(reading.compactMap(\.input)),
+                       Set([UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "x", UIKeyCommand.inputEscape]))
+        for input in inputs { try send(input) } // Previously advertised commands can still arrive.
+        XCTAssertTrue(transport.isEmpty)
+        for input in [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, UIKeyCommand.inputEscape] {
+            try send(input)
+        }
+        XCTAssertEqual(steps, [-1, 1])
+        XCTAssertEqual(escapes, 1)
+        keys.windowTransport = true
+        for input in inputs { try send(input) }
+        XCTAssertEqual(transport, [-1, 1, -2, 0, 0, 0])
+    }
+
     /// A detached scene does not inherit the main library's SwiftUI environment.
     /// An environment-only UserConfig here used to terminate the entire player.
     @MainActor func testSavedStudyMountsWithoutMainWindowEnvironment() async throws {

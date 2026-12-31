@@ -72,7 +72,10 @@ controls, then press Play when ready.
   matching grammar lessons, and on-device translation for missing lines.
 - Choose a line in **Recent subtitles** or use Up and Down to study it while the movie
   continues. **Back to live** follows the movie again without seeking. **Play from here**
-  or Return replays the selected line with the current subtitle delay.
+  or Return replays the selected line with the current subtitle delay. Your selection
+  survives restoring the same movie and subtitle track. Switching movies or tracks
+  clears it. When the movie window is hidden, Up, Down and Escape still work while
+  playback shortcuts stay disabled.
 - Space, Left, Right and **B** control the movie from either window. The bubble beside
   the subtitles hides while the window is open. Otherwise the bubble opens the usual
   paused popup, as does **X** in the player.
@@ -95,6 +98,9 @@ controls, then press Play when ready.
   beside the word under **Saved study → Anki** and confirm.
 - Open **Saved study** (books icon) from Live Translation or the Video library.
   Open **Lessons** to read saved subtitles and their grammar links after the movie.
+  Search by movie title, Japanese text, translation, word or reading. If the same
+  movie and subtitle track are open, choose **Play from** in the saved lesson
+  to replay that line using the current subtitle delay. You can pause there too.
   Bookmarks and queued words are independent and stay local to this Mac.
 - With the private library installed, choose **Saved study → Migaku** to search the
   full course, even without a movie open. Under **Grammar lessons**, choose a
@@ -103,6 +109,9 @@ controls, then press Play when ready.
   exact study translation. Edited lines can lose their links. Book Sync is optional.
 - In **Saved study → Anki**, each word shows its dictionary meaning for the saved
   reading and the original subtitle. Check individual words or choose **Select all**.
+  During a search, **Select matches** and **Deselect matches** act only on
+  matching words. Checks outside the search stay checked but are excluded from
+  the export until you clear the search or they match again.
   Each newly opened list starts with nothing checked. Pause or close the movie
   and open desktop Anki with the intended profile. Choose **Add selected to Anki**,
   check the card count, deck and note type, then confirm. Unchecked words stay

@@ -27,6 +27,92 @@ nonisolated final class StudyMarksTests: XCTestCase {
     private var today: StudyWordMatch { .init(expression: "今日", reading: "きょう", matched: "今日", offset: 0) }
     private var school: StudyWordMatch { .init(expression: "学校", reading: "がっこう", matched: "学校", offset: 3) }
 
+    func testSavedStudySearchMatchesLocalFieldsAndPreservesTheTabAndOrder() {
+        let lesson = StudyMark(id: UUID(), subtitle: subtitle(), word: nil)
+        let word = StudyMark(id: UUID(), subtitle: subtitle(ordinal: 1), word: school)
+        let other = StudyMark(id: UUID(), subtitle: subtitle(ordinal: 2), word: today)
+        let items = [word, lesson, other]
+        func results(_ query: String, words: Bool = true) -> SavedStudyResults {
+            SavedStudyResults(items: items, search: query, showWords: words, eligible: [word.id, other.id], checked: [])
+        }
+        for query in ["  ", "\n fILm ", "も学校", "AGAIN.", "きょう"] {
+            let found = results(query)
+            XCTAssertEqual(found.rows.map(\.id), [word.id, other.id])
+            XCTAssertEqual(found.wordCount, 2)
+            XCTAssertEqual(found.lessonCount, 1)
+            XCTAssertEqual(results(query, words: false).rows.map(\.id), [lesson.id])
+        }
+        XCTAssertEqual(results("がっこう").rows.map(\.id), [word.id])
+        XCTAssertTrue(results("がっこう", words: false).rows.isEmpty)
+        XCTAssertTrue(results("missing").rows.isEmpty)
+    }
+
+    @MainActor func testSavedStudySearchExcludesHiddenAndUncertainWordsFromExport() async throws {
+        let store = StudyMarks(root: try makeRoot())
+        store.enqueue(today, for: subtitle(movie: "a"))
+        let hidden = try XCTUnwrap(store.items.first)
+        store.enqueue(school, for: subtitle(movie: "b"))
+        let chosen = try XCTUnwrap(store.items.first)
+        store.enqueue(school, for: subtitle(movie: "c"))
+        let uncertain = try XCTUnwrap(store.items.first)
+        await store.runBatch(only: [uncertain.id], while: { true }) { _, _ in
+            { MinedCard(studySubmissionUncertain: true) }
+        }
+        store.toggleLesson(subtitle())
+        var checked: Set<UUID> = [hidden.id]
+        func results(_ search: String) -> SavedStudyResults {
+            SavedStudyResults(items: store.items, search: search, showWords: true,
+                              eligible: store.readyIDs, checked: checked)
+        }
+        let filtered = results("がっこう")
+        XCTAssertEqual(filtered.wordCount, 2)
+        XCTAssertEqual(filtered.eligible, [chosen.id])
+        XCTAssertTrue(filtered.selected.isEmpty)
+        XCTAssertEqual(filtered.hiddenChecks, 1)
+        checked = filtered.togglingAll(in: checked)
+        XCTAssertEqual(checked, [chosen.id, hidden.id])
+        XCTAssertEqual(results("がっこう").togglingAll(in: checked), [hidden.id])
+        XCTAssertEqual(results("no results").togglingAll(in: checked), checked)
+        XCTAssertTrue(results("no results").selected.isEmpty)
+        XCTAssertEqual(results("").selected, checked)
+        let selected = results("がっこう").selected
+        XCTAssertEqual(selected, [chosen.id])
+        var sent = [UUID]()
+        await store.runBatch(only: selected, while: { true }) { item, _ in
+            { sent.append(item.id); return MinedCard(status: .added) }
+        }
+        XCTAssertEqual(sent, [chosen.id])
+        XCTAssertEqual(store.readyIDs, [hidden.id])
+        XCTAssertTrue(store.items.contains { $0.id == uncertain.id && $0.needsReview })
+        XCTAssertTrue(results("がっこう").selected.isEmpty)
+    }
+
+    func testSavedStudyReplayRequiresTheOpenMovieExactTrackAndCue() throws {
+        let track = try SubtitleTrack(data: Data("1\n00:00:02,000 --> 00:00:04,000\n学校\n".utf8), filename: "ja.srt")
+        let cue = try XCTUnwrap(track.cues.first)
+        let source = subtitle()
+        let line = StudySubtitle(movieID: source.movieID, title: source.title, fingerprint: track.fingerprint,
+            cue: cue, markdown: nil, delay: -0.5, duration: 100, audioTrack: nil, geometry: source.geometry, crop: source.crop)
+        XCTAssertEqual(line.start, 1.5)
+        XCTAssertEqual(cue.studyReplayTime(delay: -3, duration: 100), 0)
+        XCTAssertEqual(cue.studyReplayTime(delay: 5, duration: 0), 7)
+        XCTAssertEqual(cue.studyReplayTime(delay: 97.99, duration: 100), 99.9)
+        XCTAssertNil(cue.studyReplayTime(delay: .nan, duration: 100))
+        XCTAssertNil(line.replayCue(movie: "film", track: track, delay: -4, duration: 100))
+        XCTAssertNil(line.replayCue(movie: "film", track: track, delay: 98, duration: 100))
+        XCTAssertEqual(line.replayCue(movie: "film", track: track, delay: -3, duration: 100), cue)
+        XCTAssertEqual(line.replayCue(movie: "film", track: track, delay: 97, duration: 100), cue)
+        XCTAssertEqual(line.replayCue(movie: "film", track: track, delay: 0, duration: 100)?.start, 2, "The player will add the current delay")
+        XCTAssertNil(line.replayCue(movie: nil, track: track, delay: 0, duration: 100))
+        XCTAssertNil(line.replayCue(movie: "other", track: track, delay: 0, duration: 100))
+        XCTAssertNil(line.replayCue(movie: "film", track: nil, delay: 0, duration: 100))
+        let replacement = try SubtitleTrack(data: Data("1\n00:00:02,000 --> 00:00:04,000\n学校\n\n2\n00:00:06,000 --> 00:00:07,000\n今日\n".utf8),
+                                            filename: "ja.srt")
+        XCTAssertEqual(replacement.cues.first?.id, cue.id)
+        XCTAssertNil(line.replayCue(movie: "film", track: replacement, delay: 0, duration: 100))
+        XCTAssertNil(subtitle(track: track.fingerprint).replayCue(movie: "film", track: track, delay: 0, duration: 100))
+    }
+
     @MainActor func testRewritesKeepOrderAndLaterSuccessfulWriteClearsTransientError() throws {
         let root = try makeRoot()
         let store = StudyMarks(root: root)
@@ -403,6 +489,49 @@ nonisolated final class StudyMarksTests: XCTestCase {
         }
         XCTAssertEqual(resent, [first, second])
         XCTAssertTrue(StudyMarks(root: root).items.isEmpty)
+    }
+
+    @MainActor func testPinnedStudyLineSurvivesReopeningAndRefreshesTranslationsAndDelay() throws {
+        let srt = """
+        1
+        00:00:02,000 --> 00:00:04,000
+        昨日
+
+        2
+        00:00:05,000 --> 00:00:08,000
+        今日
+        """
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "ja.srt")
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "film", track: track, visible: track.active(at: 6),
+            translations: [:], pausedAt: 6))
+        let pin = try XCTUnwrap(StudyWindowPin(page: page, index: 0))
+        XCTAssertTrue(pin.keep(movieID: "film", fingerprint: nil, isOpening: true))
+        let reloaded = try SubtitleTrack(data: Data(srt.utf8), filename: "ja.srt")
+        XCTAssertTrue(pin.keep(movieID: "film", fingerprint: reloaded.fingerprint, isOpening: false))
+        let restored = pin.page.refreshing(translations: [track.cues[0].id: "Yesterday"], delay: 0.5)
+        let current = restored.currentLine(at: try XCTUnwrap(pin.selection(on: restored)))
+        XCTAssertEqual(current.cue, track.cues[0])
+        XCTAssertEqual(current.markdown, "Yesterday")
+        XCTAssertEqual(restored.videoTime(for: current.cue), 2.5)
+        XCTAssertEqual(restored.currentLine(at: restored.openingIndex).cue, track.cues[1])
+    }
+
+    @MainActor func testPinnedStudyLineCannotMoveToAnotherMovieTrackOrSnapshot() throws {
+        let track = try SubtitleTrack(data: Data("1\n00:00:01,000 --> 00:00:04,000\n学校\n".utf8), filename: "ja.srt")
+        func snapshot() throws -> VideoTranslationPage {
+            try XCTUnwrap(VideoTranslationPage(movieID: "film", track: track, visible: track.active(at: 2),
+                translations: [:], pausedAt: 2))
+        }
+        let page = try snapshot()
+        let pin = try XCTUnwrap(StudyWindowPin(page: page, index: page.openingIndex))
+        XCTAssertEqual(pin.selection(on: page), page.openingIndex)
+        XCTAssertNil(pin.selection(on: try snapshot()))
+        XCTAssertFalse(pin.keep(movieID: nil, fingerprint: nil, isOpening: true))
+        XCTAssertFalse(pin.keep(movieID: "film", fingerprint: nil, isOpening: false))
+        XCTAssertFalse(pin.keep(movieID: "other", fingerprint: track.fingerprint, isOpening: false))
+        XCTAssertFalse(pin.keep(movieID: "film", fingerprint: "other", isOpening: true))
+        XCTAssertNil(StudyWindowPin(page: page, index: -1))
+        XCTAssertNil(StudyWindowPin(page: page, index: page.openingIndex + 1))
     }
 
     @MainActor func testUnconfirmedCardIsHeldAcrossRelaunchUntilExplicitRetry() async throws {

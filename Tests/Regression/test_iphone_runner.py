@@ -63,6 +63,11 @@ class SelectionTests(unittest.TestCase):
             "VideoPlaybackTests/testRetiringMovieCannotStealOrDetachNewDrawable",
             "VideoPlaybackTests/testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek",
         }.issubset(shared))
+        self.assertTrue({
+            "StudyWordLookupTests/testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus",
+            "StudyMarksTests/testSavedStudySearchExcludesHiddenAndUncertainWordsFromExport",
+            "StudyMarksTests/testPinnedStudyLineCannotMoveToAnotherMovieTrackOrSnapshot",
+        }.issubset(private))
         self.assertFalse(any("/testMacStudy" in name or name.startswith("StudyMarksTests/") for name in shared))
 
     def test_retry_cannot_hide_a_failed_or_skipped_playback_case(self):
