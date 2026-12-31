@@ -116,7 +116,7 @@ import Foundation
     private func publish(_ days: [String: ICloudStatisticsDay]) {
         guard visibleDays != days else { return }
         visibleDays = days
-        books = Dictionary(grouping: days.values, by: \.book).mapValues { $0.sorted { $0.date < $1.date } }
+        books = Dictionary(grouping: days.values, by: \.group).mapValues { $0.sorted { $0.date == $1.date ? $0.book < $1.book : $0.date < $1.date } }
         NotificationCenter.default.post(name: .readingStatisticsChanged, object: nil)
     }
 

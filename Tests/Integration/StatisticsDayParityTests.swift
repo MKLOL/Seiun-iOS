@@ -390,6 +390,115 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertTrue(result.exchanged, "new reading, without a listing")
         uploaded = try await seconds(); XCTAssertEqual(uploaded, 1_050)
     }
+    @MainActor func testFailedRefetchAfterChangingFormatKeepsCachedEditionOutOfLegacySync() async throws {
+        let root = try directory(), suite = "CachedEdition." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let kv = FailingGetKV(), device = ReadingDevice(id: "ios", name: "iOS")
+        let month = HttpStatisticsLane.prefix + "android/2026-10.json"
+        let old = row("2026-10-02", seconds: 600, device: "android")
+        let local = row("2026-10-01", seconds: 30, device: "ios")
+        let dir = root.appendingPathComponent("novel")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let book = BookMetadata(title: "Novel", cover: nil, folder: "novel", lastAccess: .now, contentType: .epub, syncId: "novel")
+        try BookStorage.save(book, inside: dir, as: FileNames.metadata)
+        let encoder = JSONEncoder(), key = "books/novel/statistics"
+        let shard = HttpStatisticsShard(deviceId: "android", month: "2026-10", books: [
+            "novel": HttpStatisticsShardBook(title: nil, contentType: "epub", reading: [old])
+        ])
+        _ = try await kv.put(key: month, contentType: "application/json", body: encoder.encode(shard))
+        let lane = HttpStatisticsLane(directory: root, device: device, defaults: defaults)
+        let errors = await lane.run(transport: kv, listing: try await kv.listing(), flush: true)
+        XCTAssertEqual(errors, [])
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: dir).map(\.dateKey), [old.dateKey])
+        // The same folder now holds manga, but the last verified shard belongs to the novel.
+        try Data("{}".utf8).write(to: dir.appendingPathComponent(FileNames.mokuro))
+        // A replacement supplies a fresh sidecar. Normal reading saves merge into the old one.
+        try BookStorage.save([local], inside: dir, as: FileNames.statistics)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: dir).map(\.dateKey), [local.dateKey])
+        let blob = ReadingStatisticsBlob(syncId: "novel", entries: [old])
+        _ = try await kv.put(key: key, contentType: "application/json", body: encoder.encode(blob))
+        await kv.failNextGet(month)
+        let restarted = HttpStatisticsLane(directory: root, device: device, defaults: defaults)
+        let failed = await restarted.run(transport: kv, listing: try await kv.listing(), flush: true)
+        XCTAssertFalse(failed.isEmpty)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: dir).map(\.dateKey), [local.dateKey])
+        let remote = try await kv.base.get(key: key)
+        XCTAssertEqual(try JSONDecoder().decode(ReadingStatisticsBlob.self, from: XCTUnwrap(remote).body).entries.map(\.dateKey), [old.dateKey])
+    }
+
+    @MainActor func testWrongEditionShardCannotReenterThroughLegacyStatistics() async throws {
+        let root = try directory(), suite = "EditionRetry." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let kv = FailingGetKV(), device = ReadingDevice(id: "ios", name: "iOS")
+        let month = HttpStatisticsLane.prefix + "android/2026-10.json"
+        let conflicts = ["novel", "comic", "untyped"]
+        let local = row("2026-10-01", seconds: 30, device: "ios")
+        let old = row("2026-10-02", seconds: 600, device: "android")
+        let corrected = row("2026-10-03", seconds: 60, device: "android")
+        func folder(_ id: String) -> URL { root.appendingPathComponent(id) }
+        func legacy(_ id: String) -> String { "books/\(id)/statistics" }
+        func format(_ id: String) -> ContentType { id == "comic" ? .mokuro : .epub }
+        for id in conflicts + ["healthy"] {
+            let dir = folder(id)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let book = BookMetadata(title: id, cover: nil, folder: id, lastAccess: .now, contentType: format(id), syncId: id)
+            try BookStorage.save(book, inside: dir, as: FileNames.metadata)
+            if format(id) == .mokuro { try Data("{}".utf8).write(to: dir.appendingPathComponent(FileNames.mokuro)) }
+            try ReadingStatisticsStore.save([local], root: dir, scheduleSync: false)
+        }
+        let encoder = JSONEncoder()
+        var books = [
+            "novel": HttpStatisticsShardBook(title: nil, contentType: "Mokuro", reading: [old]),
+            "comic": HttpStatisticsShardBook(title: nil, contentType: "Epub", reading: [old]),
+            "untyped": HttpStatisticsShardBook(title: nil, contentType: nil, reading: [old], mangaText: [
+                MangaTextStatistic(dateKey: old.dateKey, charactersRead: 10, deviceId: "android")
+            ]),
+            "healthy": HttpStatisticsShardBook(title: nil, contentType: "Epub", reading: [old])
+        ]
+        for id in conflicts {
+            let blob = ReadingStatisticsBlob(syncId: id, entries: [old])
+            _ = try await kv.put(key: legacy(id), contentType: "application/json", body: encoder.encode(blob))
+        }
+        let shard = HttpStatisticsShard(deviceId: "android", month: "2026-10", books: books)
+        _ = try await kv.put(key: month, contentType: "application/json", body: encoder.encode(shard))
+        var lane = HttpStatisticsLane(directory: root, device: device, defaults: defaults)
+        for pass in 0...2 {
+            if pass == 2 {
+                lane = HttpStatisticsLane(directory: root, device: device, defaults: defaults)
+                await kv.failNextGet(month)
+            }
+            let errors = await lane.run(transport: kv, listing: try await kv.listing(), flush: true)
+            if pass == 0 { XCTAssertFalse(errors.isEmpty) }
+            for id in conflicts {
+                XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: folder(id)).map(\.dateKey), [local.dateKey], id)
+                XCTAssertTrue(try ReadingStatisticsStore.strictText(root: folder(id)).isEmpty)
+                let remote = try await kv.base.get(key: legacy(id))
+                let blob = try JSONDecoder().decode(ReadingStatisticsBlob.self, from: XCTUnwrap(remote).body)
+                XCTAssertEqual(blob.entries.map(\.dateKey), [old.dateKey], id)
+            }
+            let healthy = try await kv.base.get(key: legacy("healthy"))
+            let rows = try JSONDecoder().decode(ReadingStatisticsBlob.self, from: XCTUnwrap(healthy).body).entries
+            XCTAssertEqual(Set(rows.map(\.dateKey)), [local.dateKey, old.dateKey])
+        }
+        // A corrected shard and legacy copy unblock just these books even during backoff.
+        for id in conflicts {
+            books[id] = HttpStatisticsShardBook(title: nil, contentType: format(id).rawValue, reading: [corrected])
+            let blob = ReadingStatisticsBlob(syncId: id, entries: [corrected])
+            _ = try await kv.put(key: legacy(id), contentType: "application/json", body: encoder.encode(blob))
+        }
+        let repaired = HttpStatisticsShard(deviceId: "android", month: "2026-10", books: books)
+        _ = try await kv.put(key: month, contentType: "application/json", body: encoder.encode(repaired))
+        let errors = await lane.run(transport: kv, listing: try await kv.listing(), flush: true)
+        XCTAssertEqual(errors, [])
+        for id in conflicts {
+            let remote = try await kv.base.get(key: legacy(id))
+            let rows = try JSONDecoder().decode(ReadingStatisticsBlob.self, from: XCTUnwrap(remote).body).entries
+            XCTAssertEqual(Set(rows.map(\.dateKey)), [local.dateKey, corrected.dateKey], id)
+        }
+    }
+
     @MainActor func testAndroidMonthlyShardsCountRemoteOnlyAndDeletedBooks() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let suite = "Lane." + UUID().uuidString, defaults = UserDefaults(suiteName: suite)!

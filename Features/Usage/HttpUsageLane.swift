@@ -147,6 +147,7 @@ import Observation
         }
         let stored = await log.loadSyncIndex()
         var index = stored ?? Index()
+        var needsPeerScope = false
         do {
             try checkCurrent()
             if index.scope != scope {
@@ -162,8 +163,9 @@ import Observation
                 try checkCurrent()
                 index.scope = scope
                 failures = [:]; merged = [:]; lastPush = .distantPast
-                try await log.saveSyncIndex(index)
-                try checkCurrent()
+                // A cancelled first download must leave no account marker. Set
+                // ownership before the first write so a restart can still read it.
+                needsPeerScope = true
             }
             // Every pass, including one that finds nothing to do, runs on the main actor between
             // frames. Each key is parsed once here and never inside another loop.
@@ -226,6 +228,11 @@ import Observation
                 let decoded = try await withTaskCancellationHandler { try await decode.value } onCancel: { decode.cancel() }
                 try checkCurrent()
                 let grouped = decoded.0
+                if needsPeerScope {
+                    try await log.saveSyncIndex(index)
+                    try checkCurrent()
+                    needsPeerScope = false
+                }
                 let stored = try await log.store(days: grouped, device: own ? nil : parsed.device, mergeOwn: own || daysOfListedMonths[month] != nil)
                 try checkCurrent()
                 index.applied[key] = fetched.etag; index.hashes[key] = decoded.1; index.days[key] = grouped.keys.sorted()

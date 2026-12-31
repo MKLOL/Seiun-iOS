@@ -5,13 +5,46 @@ import CryptoKit
 /// and device names never enter the private CloudKit record.
 nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
     var version = 1
-    let book: String
+    private(set) var book: String
     let date: String
     let manga: Bool
     var reading: [Statistics]
     var text: [MangaTextStatistic]
 
+    // Keep existing record names. Only a same-day collision needs another
+    // record. Its link to the original is also a digest, never a title or ID.
+    private(set) var primaryBook: String?
+    var group: String { primaryBook ?? book }
     var key: String { book + "." + date }
+
+    private static func alternateKey(_ digest: String, manga: Bool) -> String {
+        bookKey(digest + (manga ? ":mokuro" : ":epub"))
+    }
+
+    func alternateEdition() throws -> Self {
+        guard primaryBook == nil else { throw ICloudStatisticsError.invalidData }
+        var other = self
+        other.primaryBook = book
+        other.book = Self.alternateKey(book, manga: manga)
+        return other
+    }
+
+    /// Preserve whichever format already owns the original record, including
+    /// when two formerly separate libraries are synced for the first time.
+    static func uploads(_ local: [Self], matching cache: [String: Self]) throws -> [Self] {
+        var rows: [String: Self] = [:]
+        for day in local {
+            let existing = rows[day.key] ?? cache[day.key]
+            let value: Self
+            if let existing, existing.manga != day.manga { value = try day.alternateEdition() }
+            else { value = day }
+            if let stored = cache[value.key], stored.manga != value.manga || stored.group != value.group {
+                throw ICloudStatisticsError.invalidData
+            }
+            rows[value.key] = rows[value.key]?.merging(value) ?? value
+        }
+        return Array(rows.values)
+    }
 
     static func bookKey(_ syncID: String) -> String {
         SHA256.hash(data: Data(syncID.utf8)).lowercaseHex
@@ -31,9 +64,11 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
     }
 
     func merging(_ other: Self) -> Self {
-        Self(book: book, date: date, manga: manga || other.manga,
-             reading: Statistics.merged(reading + other.reading),
-             text: MangaTextStatistic.merged(text + other.text))
+        guard key == other.key, manga == other.manga, group == other.group else { return self }
+        var result = self
+        result.reading = Statistics.merged(reading + other.reading)
+        result.text = MangaTextStatistic.merged(text + other.text)
+        return result
     }
 
     static func decode(_ data: Data, key: String) throws -> Self {
@@ -44,6 +79,13 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
               day.reading.allSatisfy({ $0.dateKey == day.date && $0.title.isEmpty && $0.deviceName == nil }),
               day.text.allSatisfy({ $0.dateKey == day.date && $0.deviceName == nil }) else {
             throw ICloudStatisticsError.invalidData
+        }
+        if let primary = day.primaryBook {
+            guard primary.utf8.count == 64,
+                  primary.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  day.book == alternateKey(primary, manga: day.manga) else {
+                throw ICloudStatisticsError.invalidData
+            }
         }
         return day
     }
@@ -58,16 +100,18 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
 
     @concurrent static func localDays(directory: URL, previous: LocalScan) async throws -> LocalScan {
         guard FileManager.default.fileExists(atPath: directory.path) else { return LocalScan() }
-        let disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: HttpReadingStatisticsSync.stateFile)
-        var scan = LocalScan(incomplete: !disk.errors.isEmpty)
+        var disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: HttpReadingStatisticsSync.stateFile, includeEditions: true)
         if disk.needsAbsorb {
             _ = try await StatisticsHistory.roots(directory: directory)
+            // Reinstalling the primary edition can move the other retained history.
+            disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: HttpReadingStatisticsSync.stateFile, includeEditions: true)
         }
+        var scan = LocalScan(incomplete: !disk.errors.isEmpty)
         for item in disk.roots {
             try Task.checkCancellation()
-            let stamp = disk.stamps[item.syncId] ?? ""
-            if !disk.needsAbsorb, let earlier = previous.books[item.syncId], earlier.stamp == stamp {
-                scan.books[item.syncId] = earlier
+            let stamp = disk.stamps[item.statisticsKey] ?? ""
+            if !disk.needsAbsorb, let earlier = previous.books[item.statisticsKey], earlier.stamp == stamp {
+                scan.books[item.statisticsKey] = earlier
                 continue
             }
             do {
@@ -81,7 +125,7 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
                 let reading = fm.fileExists(atPath: readingURL.path) ? try JSONDecoder().decode([Statistics].self, from: Data(contentsOf: readingURL)) : []
                 let text = fm.fileExists(atPath: textURL.path) ? try JSONDecoder().decode([MangaTextStatistic].self, from: Data(contentsOf: textURL)) : []
                 let days = days(book: bookKey(item.syncId), manga: item.contentType == .mokuro, reading: reading, text: text)
-                scan.books[item.syncId] = (stamp, days)
+                scan.books[item.statisticsKey] = (stamp, days)
             } catch { scan.incomplete = true }
         }
         return scan

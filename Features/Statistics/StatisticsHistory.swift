@@ -13,6 +13,13 @@ nonisolated struct StatisticsRoot: Sendable {
     var title: String?
     var contentType: ContentType?
     var book: BookMetadata?
+
+    // The transport uses one title ID. The stats UI can show two deleted
+    // editions with that ID, each with its own stable identity and totals.
+    var statisticsKey: String {
+        guard book == nil, let contentType else { return syncId }
+        return "@\(contentType.rawValue):\(syncId)"
+    }
 }
 
 /// History belongs to the reader. Hidden folders travel with Books backups but stay off the shelf.
@@ -33,10 +40,25 @@ nonisolated struct StatisticsRoot: Sendable {
             .appendingPathComponent(type.rawValue).appendingPathComponent(history.lastPathComponent)
     }
 
+    // A termination after merging the primary and before promoting its
+    // sibling can leave only the alternate directory on disk.
+    private static func recoverPrimary(_ primary: URL) throws {
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: primary.path) else { return }
+        for type in [ContentType.epub, .mokuro] {
+            let sibling = alternate(primary, type)
+            if let value = info(sibling), value.syncId == primary.lastPathComponent, value.contentType == type {
+                try manager.moveItem(at: sibling, to: primary)
+                return
+            }
+        }
+    }
+
     static func historyRoot(_ id: String, title: String? = nil, type: ContentType? = nil, directory: URL? = nil) throws -> URL {
         guard validID(id) else { throw HttpSyncError("Invalid statistics book ID") }
         let books = try directory ?? BookStorage.getBooksDirectory()
         var root = books.appendingPathComponent(directoryName).appendingPathComponent(id)
+        try recoverPrimary(root)
         if let type, let previous = info(root)?.contentType, previous != type {
             root = alternate(root, type)
         }
@@ -57,7 +79,7 @@ nonisolated struct StatisticsRoot: Sendable {
         var library: [BookMetadata] = []
         for folder in foldersOnShelf {
             if var book = BookStorage.loadMetadata(root: folder) {
-                if book.contentType == nil { book.contentType = ContentType.detect(bookDir: folder) }
+                book.contentType = ContentType.detect(bookDir: folder)
                 library.append(book)
             }
             else if FileManager.default.fileExists(atPath: folder.appendingPathComponent(FileNames.metadata).path) || FileManager.default.fileExists(atPath: folder.appendingPathComponent(FileNames.statistics).path) {
@@ -73,7 +95,19 @@ nonisolated struct StatisticsRoot: Sendable {
         let parent = books.appendingPathComponent(directoryName)
         let folders: [URL]
         if FileManager.default.fileExists(atPath: parent.path) {
-            do { folders = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey]) }
+            do {
+                let alternates = parent.appendingPathComponent("@editions")
+                if FileManager.default.fileExists(atPath: alternates.path) {
+                    for format in [ContentType.epub, .mokuro] {
+                        let subdir = alternates.appendingPathComponent(format.rawValue)
+                        guard FileManager.default.fileExists(atPath: subdir.path) else { continue }
+                        for id in try FileManager.default.contentsOfDirectory(atPath: subdir.path) where validID(id) {
+                            try recoverPrimary(parent.appendingPathComponent(id))
+                        }
+                    }
+                }
+                folders = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey])
+            }
             catch { if let onError { onError(directoryName, error); folders = [] } else { throw error } }
         } else { folders = [] }
         for folder in folders {
@@ -95,7 +129,7 @@ nonisolated struct StatisticsRoot: Sendable {
     static func absorb(history: URL, into root: URL) throws {
         guard let book = BookStorage.loadMetadata(root: root), let id = syncId(for: book),
               let retained = info(history), retained.syncId == id else { return }
-        let edition = book.contentType ?? ContentType.detect(bookDir: root)
+        let edition = ContentType.detect(bookDir: root)
         if let previous = retained.contentType, previous != edition {
             let matching = alternate(history, edition)
             guard let other = info(matching), other.syncId == id, other.contentType == edition else { return }
@@ -120,7 +154,12 @@ nonisolated struct StatisticsRoot: Sendable {
     static func absorbIfPresent(root: URL) throws {
         guard let book = BookStorage.loadMetadata(root: root), let id = syncId(for: book) else { return }
         let history = try BookStorage.getBooksDirectory().appendingPathComponent(directoryName).appendingPathComponent(id)
-        if FileManager.default.fileExists(atPath: history.path) { try absorb(history: history, into: root) }
+        if !FileManager.default.fileExists(atPath: history.path) {
+            // Normal reads with no saved history should not decode missing files.
+            guard FileManager.default.fileExists(atPath: alternate(history, ContentType.detect(bookDir: root)).path) else { return }
+            try recoverPrimary(history)
+        }
+        try absorb(history: history, into: root)
     }
     static func retain(root: URL) throws {
         guard let book = BookStorage.loadMetadata(root: root), let id = syncId(for: book) else { return }
@@ -136,20 +175,21 @@ nonisolated struct StatisticsRoot: Sendable {
             try ReadingStatisticsStore.strictText(root: root)
         }
         guard !reading.isEmpty || !text.isEmpty else { return }
-        let kept = try historyRoot(id, title: book.title, type: book.contentType ?? ContentType.detect(bookDir: root))
+        let type = ContentType.detect(bookDir: root)
+        let kept = try historyRoot(id, title: book.title, type: type)
         try BookStorage.save(Statistics.merged(reading + (try ReadingStatisticsStore.strictReading(root: kept))), inside: kept, as: FileNames.statistics)
         try BookStorage.save(MangaTextStatistic.merged(text + (try ReadingStatisticsStore.strictText(root: kept))), inside: kept, as: FileNames.mangaStatistics)
         var value = info(kept)!
         let bookmark = BookStorage.loadBookmark(root: root)
         if let total = BookStorage.loadBookInfo(root: root)?.characterCount, total > 0, let bookmark {
             value.progress = Double(bookmark.characterCount) / Double(total)
-        } else if book.resolvedContentType == .mokuro { value.progress = bookmark?.progress }
+        } else if type == .mokuro { value.progress = bookmark?.progress }
         try BookStorage.save(value, inside: kept, as: "history.json")
     }
     nonisolated static func metadata(for root: StatisticsRoot) -> BookMetadata {
         if let book = root.book { return book }
         // Deterministic detail-page identity survives reloads and app restarts.
-        let bytes = Array(SHA256.hash(data: Data(root.syncId.utf8)).prefix(16))
+        let bytes = Array(SHA256.hash(data: Data(root.statisticsKey.utf8)).prefix(16))
         let id = UUID(uuid: (bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],bytes[8],bytes[9],bytes[10],bytes[11],bytes[12],bytes[13],bytes[14],bytes[15]))
         return BookMetadata(id: id, title: root.title ?? root.syncId, cover: nil, folder: nil, lastAccess: .distantPast, contentType: root.contentType, syncId: root.syncId)
     }

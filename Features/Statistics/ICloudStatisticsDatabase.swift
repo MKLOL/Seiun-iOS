@@ -112,7 +112,7 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
 
     func push(_ local: [ICloudStatisticsDay], cached: ICloudStatisticsCache, account expectedAccount: String) async throws -> Bool {
         var savedChanges = false
-        let pending = local.filter { day in
+        let pending = try ICloudStatisticsDay.uploads(local, matching: cached.days).filter { day in
             guard let remote = cached.days[day.key] else { return true }
             return remote.merging(day) != remote
         }
@@ -142,6 +142,7 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
             return left || right
         }
 
+        var savedChanges = false
         var updates: [(row: ICloudStatisticsDay, record: CKRecord)] = []
         for (row, id) in zip(rows, ids) {
             guard let result = fetched[id] else { throw ICloudStatisticsError.invalidData }
@@ -151,6 +152,14 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
             case .success(let fetchedRecord):
                 record = fetchedRecord
                 let remote = try day(record)
+                if remote.manga != row.manga {
+                    // Another device claimed the primary key after our last pull.
+                    if try await pushBatch([row.alternateEdition()], account: expectedAccount, attempt: attempt) {
+                        savedChanges = true
+                    }
+                    continue
+                }
+                guard remote.group == row.group else { throw ICloudStatisticsError.invalidData }
                 merged = remote.merging(row)
                 if merged == remote { continue }
             case .failure(let error):
@@ -160,7 +169,7 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
             record["payload"] = try JSONEncoder().encode(merged) as NSData
             updates.append((row, record))
         }
-        guard !updates.isEmpty else { return false }
+        guard !updates.isEmpty else { return savedChanges }
         guard try await account() == expectedAccount else { throw ICloudStatisticsError.accountChanged }
         try Task.checkCancellation()
 
@@ -175,10 +184,9 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
             let mid = subset.count / 2
             let left = try await pushBatch(Array(subset[..<mid]), account: expectedAccount, attempt: attempt)
             let right = try await pushBatch(Array(subset[mid...]), account: expectedAccount, attempt: attempt)
-            return left || right
+            return savedChanges || left || right
         }
 
-        var savedChanges = false
         var conflictedRows: [ICloudStatisticsDay] = []
         var firstConflictError: Error?
         for (row, record) in updates {

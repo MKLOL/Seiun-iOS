@@ -118,7 +118,7 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
                                 historyCalendar: Calendar = StatisticsZone.historyCalendar,
                                 reusing previous: Self? = nil, now: Date = .now,
                                 cloudBooks: [String: [ICloudStatisticsDay]] = [:]) async -> Self {
-        let disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: HttpReadingStatisticsSync.stateFile)
+        let disk = await HttpStatisticsDisk.read(booksDirectory: directory, stateFile: HttpReadingStatisticsSync.stateFile, includeEditions: true)
         let decoder = JSONDecoder(), manager = FileManager.default
         func load<T: Decodable>(_ type: T.Type, root: URL, name: String) -> T? {
             (try? Data(contentsOf: root.appendingPathComponent(name))).flatMap { try? decoder.decode(type, from: $0) }
@@ -136,20 +136,30 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
         if !cloudBooks.isEmpty {
             var remoteOnly = cloudBooks
             for item in items {
-                cloudForLocal[item.syncId] = remoteOnly.removeValue(forKey: ICloudStatisticsDay.bookKey(item.syncId))
+                let id = ICloudStatisticsDay.bookKey(item.syncId)
+                guard let days = remoteOnly[id] else { continue }
+                let manga = item.contentType == .mokuro
+                if days.allSatisfy({ $0.manga == manga }) {
+                    cloudForLocal[item.statisticsKey] = remoteOnly.removeValue(forKey: id)
+                } else {
+                    cloudForLocal[item.statisticsKey] = days.filter { $0.manga == manga }
+                    remoteOnly[id] = days.filter { $0.manga != manga }
+                }
             }
+            // A title may have been used by both a manga and an EPUB on a different device.
             for (id, days) in remoteOnly {
-                let key = "icloud:" + id
-                cloudForLocal[key] = days
-                // A statistics-only entry is visible before this device imports the matching book.
-                items.append(StatisticsRoot(syncId: key, root: directory.appendingPathComponent(".icloud-statistics/" + id),
-                    title: "iCloud book · " + String(id.prefix(6)), contentType: days.contains(where: \.manga) ? .mokuro : .epub, book: nil))
+                for (manga, editionDays) in Dictionary(grouping: days, by: \.manga) {
+                    let item = StatisticsRoot(syncId: "icloud:" + id, root: directory.appendingPathComponent(".icloud-statistics/" + id),
+                        title: "iCloud book · " + String(id.prefix(6)), contentType: manga ? .mokuro : .epub, book: nil)
+                    cloudForLocal[item.statisticsKey] = editionDays
+                    items.append(item)
+                }
             }
         }
         for item in items {
             guard !Task.isCancelled else { return snapshot }
             var book = StatisticsHistory.metadata(for: item)
-            let isManga = item.book == nil ? item.contentType == .mokuro : ContentType.detect(bookDir: item.root) == .mokuro
+            let isManga = item.contentType == .mokuro
             book.contentType = isManga ? .mokuro : .epub
             let finished: Bool
             if item.book == nil { finished = (load(StatisticsHistoryInfo.self, root: item.root, name: "history.json")?.progress ?? 0) >= 0.999 }
@@ -159,16 +169,16 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
                 else { finished = isManga && bookmark.progress >= 0.999 }
             } else { finished = false }
 
-            let prior = snapshot.cachedBooks[item.syncId]
+            let prior = snapshot.cachedBooks[item.statisticsKey]
             let readingStamp = HttpStatisticsPreparedBook.Stamp.read(item.root.appendingPathComponent(FileNames.statistics))
             let textStamp = isManga ? HttpStatisticsPreparedBook.Stamp.read(item.root.appendingPathComponent(FileNames.mangaStatistics)) : nil
-            let cloud = cloudForLocal[item.syncId] ?? []
+            let cloud = cloudForLocal[item.statisticsKey] ?? []
             let sameRoot = prior?.root == item.root && prior?.summary.isManga == isManga
             let sameInputs = sameRoot && prior?.cloud == cloud
             if var unchanged = prior, sameInputs, unchanged.readingStamp == readingStamp, unchanged.textStamp == textStamp {
                 unchanged.summary.book = book
                 unchanged.summary.finished = finished
-                nextBooks[item.syncId] = unchanged
+                nextBooks[item.statisticsKey] = unchanged
                 continue
             }
 
@@ -205,7 +215,7 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
             for index in devices.indices { devices[index].books = 1 }
             let summary = BookReadingSummary(book: book, reading: reading, mangaText: text, finished: finished,
                 resetHour: resetHour, calendar: calendar, historyCalendar: historyCalendar, days: bookAggregate.days, devices: devices)
-            nextBooks[item.syncId] = CachedBook(cloud: cloud, root: item.root, readingStamp: readingStamp, textStamp: textStamp,
+            nextBooks[item.statisticsKey] = CachedBook(cloud: cloud, root: item.root, readingStamp: readingStamp, textStamp: textStamp,
                 aggregate: bookAggregate, sourceDates: nextDates, summary: summary)
 
             // Only replace this book's contributions where its reduced reading days changed.
@@ -218,7 +228,7 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
                 let index = summary.streakDays.lowerBound(for: date)
                 return index < summary.streakDays.count && summary.streakDays[index].date == date ? summary.streakDays[index] : nil
             }
-            snapshot.aggregate.replace(source: item.syncId, old: before, new: after, dirty: &dirty)
+            snapshot.aggregate.replace(source: item.statisticsKey, old: before, new: after, dirty: &dirty)
         }
         for (id, old) in snapshot.cachedBooks where nextBooks[id] == nil {
             snapshot.aggregate.replace(source: id, old: old.summary.streakDays, new: [], dirty: &dirty)

@@ -13,6 +13,13 @@ nonisolated struct HttpStatisticsShardBook: Codable, Sendable {
     var contentType: String?
     var reading: [Statistics] = []
     var mangaText: [MangaTextStatistic] = []
+
+    func conflicts(with local: ContentType?) -> Bool {
+        guard let local else { return false }
+        let remote = contentType.flatMap { ContentType(rawValue: $0.lowercased()) }
+            ?? (mangaText.isEmpty ? nil : .mokuro)
+        return remote != nil && remote != local
+    }
 }
 nonisolated struct HttpStatisticsPreferences: Codable, Equatable {
     var version = 1
@@ -201,15 +208,16 @@ nonisolated struct HttpStatisticsDisk: Sendable {
     /// An ETag is only applied while its rows are still present locally. A backup restore may
     /// replace or remove sidecars without changing the server's ETag.
     var invalidShards: Set<String> = []
+    var cachedEditionConflicts: [String: Set<String>] = [:]
 
-    @concurrent static func read(booksDirectory: URL, stateFile: String, applied: [String: String] = [:], hashes: [String: String] = [:], scope: String = "", validatedDisk: String? = nil) async -> HttpStatisticsDisk {
+    @concurrent static func read(booksDirectory: URL, stateFile: String, applied: [String: String] = [:], hashes: [String: String] = [:], scope: String = "", validatedDisk: String? = nil, includeEditions: Bool = false) async -> HttpStatisticsDisk {
         var disk = HttpStatisticsDisk(), installed: [String: StatisticsRoot] = [:]
         let manager = FileManager.default, decoder = JSONDecoder()
         do {
             for folder in try manager.contentsOfDirectory(at: booksDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                 let metadata = folder.appendingPathComponent(FileNames.metadata)
                 if var book = (try? Data(contentsOf: metadata)).flatMap({ try? decoder.decode(BookMetadata.self, from: $0) }) {
-                    if book.contentType == nil { book.contentType = ContentType.detect(bookDir: folder) }
+                    book.contentType = ContentType.detect(bookDir: folder)
                     guard let id = syncId(for: book), let name = book.folder else { continue }
                     installed[id] = StatisticsRoot(syncId: id, root: booksDirectory.appendingPathComponent(name), title: book.title, contentType: book.resolvedContentType, book: book)
                 } else if manager.fileExists(atPath: metadata.path) || manager.fileExists(atPath: folder.appendingPathComponent(FileNames.statistics).path) {
@@ -225,26 +233,55 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     guard StatisticsHistory.validID(id) else { continue }
                     guard let info = (try? Data(contentsOf: folder.appendingPathComponent("history.json"))).flatMap({ try? decoder.decode(StatisticsHistoryInfo.self, from: $0) }),
                           info.syncId == id else { disk.errors.append("\(id): Unreadable retained history at \(id)"); continue }
+                    let retained = StatisticsRoot(syncId: id, root: folder, title: info.title, contentType: info.contentType, book: nil)
                     if let edition = installed[id]?.contentType {
-                        if info.contentType == nil || info.contentType == edition ||
-                            manager.fileExists(atPath: StatisticsHistory.alternate(folder, edition).path) {
+                        if info.contentType == nil || info.contentType == edition {
                             disk.needsAbsorb = true
+                        } else {
+                            if includeEditions { disk.roots.append(retained) }
+                            if manager.fileExists(atPath: StatisticsHistory.alternate(folder, edition).path) {
+                                disk.needsAbsorb = true
+                            }
+                        }
+                    } else { installed[id] = retained }
+                }
+                // Keep the HTTP transport at one entry per title ID. Statistics
+                // and iCloud must also count the second edition after deletion.
+                let other = parent.appendingPathComponent("@editions")
+                if manager.fileExists(atPath: other.path) {
+                    for type in [ContentType.epub, .mokuro] {
+                        let subdir = other.appendingPathComponent(type.rawValue)
+                        guard manager.fileExists(atPath: subdir.path) else { continue }
+                        for folder in try manager.contentsOfDirectory(at: subdir, includingPropertiesForKeys: nil) {
+                            let id = folder.lastPathComponent
+                            guard StatisticsHistory.validID(id) else { continue }
+                            if !manager.fileExists(atPath: parent.appendingPathComponent(id).path) {
+                                disk.needsAbsorb = true
+                            }
+                            guard includeEditions, installed[id]?.contentType != type else { continue }
+                            guard let info = StatisticsHistory.info(folder), info.syncId == id, info.contentType == type else {
+                                disk.errors.append("\(id): Unreadable retained \(type.rawValue) history")
+                                continue
+                            }
+                            disk.roots.append(StatisticsRoot(syncId: id, root: folder, title: info.title, contentType: type, book: nil))
                         }
                     }
-                    else { installed[id] = StatisticsRoot(syncId: id, root: folder, title: info.title, contentType: info.contentType, book: nil) }
                 }
             } catch { disk.errors.append("\(StatisticsHistory.directoryName): \(error.localizedDescription)") }
         }
-        disk.roots = installed.values.sorted { $0.syncId < $1.syncId }
+        disk.roots.append(contentsOf: installed.values)
+        disk.roots.sort { $0.syncId == $1.syncId ? $0.statisticsKey < $1.statisticsKey : $0.syncId < $1.syncId }
+        func stampKey(_ item: StatisticsRoot) -> String { includeEditions ? item.statisticsKey : item.syncId }
         let files = [FileNames.metadata, FileNames.statistics, FileNames.mangaStatistics, stateFile, "history.json", ReadingStatisticsStore.migration]
         for root in disk.roots {
-            disk.stamps[root.syncId] = root.root.path + files.map { name in
+            let identity = root.root.path + ":" + (root.contentType?.rawValue ?? "-") + ":"
+            disk.stamps[stampKey(root)] = identity + files.map { name in
                 let attributes = try? manager.attributesOfItem(atPath: root.root.appendingPathComponent(name).path)
                 return (attributes?[.modificationDate] as? Date)
                     .map { String($0.timeIntervalSinceReferenceDate.bitPattern, radix: 36) + ":\(attributes?[.size] as? UInt64 ?? 0)" } ?? "-"
             }.joined(separator: ",")
         }
-        disk.digest = SHA256.hash(data: Data(disk.roots.map { disk.stamps[$0.syncId] ?? "" }.joined(separator: "\n").utf8)).lowercaseHex
+        disk.digest = SHA256.hash(data: Data(disk.roots.map { disk.stamps[stampKey($0)] ?? "" }.joined(separator: "\n").utf8)).lowercaseHex
         guard disk.digest != validatedDisk else { return disk }
         var reading: [String: [Statistics]] = [:], text: [String: [MangaTextStatistic]] = [:]
         func rows<T: Decodable>(_ root: URL, _ name: String) throws -> [T] {
@@ -259,11 +296,27 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 guard body.count <= BookSyncStatistics.rowsLimit, SHA256.hash(data: body).lowercaseHex == hashes[key] else { disk.invalidShards.insert(key); continue }
                 let shard = try decoder.decode(HttpStatisticsShard.self, from: body)
                 guard shard.deviceId == parsed.device, shard.month == parsed.month else { disk.invalidShards.insert(key); continue }
+                // Record every conflict before validating rows. A different book can
+                // invalidate this month first, and a fresh download may then fail.
+                let conflicts = Set(shard.books.compactMap { id, book -> String? in
+                    guard StatisticsHistory.validID(id), !book.reading.isEmpty || !book.mangaText.isEmpty,
+                          book.conflicts(with: installed[id]?.contentType) else { return nil }
+                    return id
+                })
+                if !conflicts.isEmpty {
+                    disk.cachedEditionConflicts[key] = conflicts
+                    disk.invalidShards.insert(key)
+                    continue
+                }
                 for (id, book) in shard.books where StatisticsHistory.validID(id) {
                     let expected = book.reading.filter { $0.deviceId == parsed.device && $0.dateKey.hasPrefix(parsed.month + "-") && ReadingDay.parse($0.dateKey) != nil }
                     let expectedText = book.mangaText.filter { $0.deviceId == parsed.device && $0.dateKey.hasPrefix(parsed.month + "-") && ReadingDay.parse($0.dateKey) != nil }
                     guard !expected.isEmpty || !expectedText.isEmpty else { continue }
-                    guard let root = installed[id]?.root else { disk.invalidShards.insert(key); break }
+                    guard let item = installed[id] else {
+                        disk.invalidShards.insert(key)
+                        break
+                    }
+                    let root = item.root
                     if reading[id] == nil { reading[id] = Statistics.merged(try rows(root, FileNames.statistics)) }
                     if text[id] == nil { text[id] = MangaTextStatistic.merged(try rows(root, FileNames.mangaStatistics)) }
                     if Statistics.merged(expected + reading[id]!) != reading[id]! || MangaTextStatistic.merged(expectedText + text[id]!) != text[id]! {
@@ -353,6 +406,9 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         var settled: String?
         /// Per book, its files and server copies when its exchange last found nothing to do.
         var legacy: [String: String]?
+        /// Conflicting monthly records identify an incompatible edition even when no
+        /// manifest remains. Legacy rows have no format, so remember these across retries.
+        var editionConflicts: [String: Set<String>]?
         /// The local file signature last checked against the cached, accepted shard evidence.
         var validatedDisk: String?
     }
@@ -541,6 +597,12 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 transport: transport, stillCurrent: stillCurrent
             )
             try checkCurrent()
+            var editionConflicts = index.editionConflicts ?? [:]
+            editionConflicts.merge(disk.cachedEditionConflicts) { $0.union($1) }
+            for key in editionConflicts.keys where listing[key] == nil {
+                editionConflicts[key] = nil
+                failures[key] = nil
+            }
             var readThisPass = Set<String>(), touched = Set<String>()
             // Apply each key only after all its rows are safely saved, including own keys after restore.
             try checkCurrent()
@@ -560,12 +622,17 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     } else {
                         let shard = try await HttpStatisticsDecode.shard(fetched.body, device: parsed.device, month: parsed.month)
                         try checkCurrent()
+                        // Only a successful decode can clear a previous conflict. A backed-off
+                        // or interrupted fetch must not reopen the untyped legacy path.
+                        let conflicts = Set(shard.books.compactMap { id, value -> String? in
+                            guard !value.reading.isEmpty || !value.mangaText.isEmpty else { return nil }
+                            return value.conflicts(with: roots[id]?.contentType) ? id : nil
+                        })
+                        editionConflicts[meta.key] = conflicts.isEmpty ? nil : conflicts
                         func save(_ id: String, _ value: HttpStatisticsShardBook) async throws {
                             let reading = value.reading, text = value.mangaText
                             guard !reading.isEmpty || !text.isEmpty else { return }
-                            if let edition = roots[id]?.contentType,
-                               let format = value.contentType.flatMap({ ContentType(rawValue: $0.lowercased()) }),
-                               edition != format {
+                            if conflicts.contains(id) {
                                 unsaved.insert(id)
                                 unsavedError = HttpSyncError("Reading history for \(id) belongs to another edition.")
                                 return
@@ -602,8 +669,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                         try checkCurrent()
                     }
                     readThisPass.insert(meta.key)
-                    // Applied only when every row was saved. Which ones were not is not kept across
-                    // launches, so the month is read again before anything replaces it.
+                    // A partially applied month must be read again before anything replaces it.
                     index.applied[meta.key] = unsaved.isEmpty ? fetched.etag : nil
                     index.hashes[meta.key] = sha(fetched.body)
                     if let unsavedError {
@@ -612,6 +678,8 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     } else { failures.removeValue(forKey: meta.key) }
                 } catch { try checkCurrent(); fail(meta.key, meta.etag, error, quiet: (error as? HttpSyncError)?.skip == true) }
             }
+            index.editionConflicts = editionConflicts.isEmpty ? nil : editionConflicts
+            let blockedLegacy = editionConflicts.values.reduce(into: held) { $0.formUnion($1) }
             // Legacy keys for every book on the server, regardless of payload availability or tombstones.
             for key in listed.keys.filter({ $0.hasPrefix("books/") }).sorted() {
                 let parts = key.split(separator: "/").map(String.init)
@@ -624,7 +692,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 stamps.map { $0 + "|" + (listed["books/\(id)/statistics"] ?? "") + "|" + (listed["books/\(id)/manga_statistics"] ?? "") }
             }
             for item in roots.values.sorted(by: { $0.syncId < $1.syncId }) {
-                if held.contains(item.syncId) {
+                if blockedLegacy.contains(item.syncId) {
                     legacy[item.syncId] = nil
                     legacySettled = false
                     continue

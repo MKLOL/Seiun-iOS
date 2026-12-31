@@ -18,6 +18,12 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         for term in ("Dragos Ristache", "United States", "withdraw", "data protection authority"):
             self.assertIn(term, policy)
 
+    def test_removing_a_book_keeps_personal_statistics(self):
+        for path in ("PRIVACY.md", "Features/Settings/FirstLaunchSetupView.swift"):
+            notice = (ROOT / path).read_text()
+            self.assertIn("Removing a book from your library keeps its reading history in Statistics.", notice)
+            self.assertIn("Optional usage reporting is separate.", notice)
+
     def test_library_and_installation_records_are_declared(self):
         manifest = ROOT / "PrivacyInfo.xcprivacy"
         with manifest.open("rb") as stream:
@@ -124,6 +130,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         connection = (ROOT / "Features/Settings/AnkiConnectView.swift").read_text()
         self.assertNotIn("not sent anywhere unless you back", privacy)
         self.assertIn("export a line of text and its audio to Anki", privacy)
+        self.assertIn("a video frame", privacy)
         for text in (privacy, connection):
             self.assertIn("check for duplicates before you add a card", text)
 
