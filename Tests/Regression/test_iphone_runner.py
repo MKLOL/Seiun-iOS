@@ -64,6 +64,7 @@ class SelectionTests(unittest.TestCase):
             "VideoPlaybackTests/testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek",
         }.issubset(shared))
         self.assertTrue({
+            "StudyWordLookupTests/testShortStudyHistoryStaysVisibleWhenWindowExpands",
             "StudyWordLookupTests/testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus",
             "StudyMarksTests/testSavedStudySearchExcludesHiddenAndUncertainWordsFromExport",
             "StudyMarksTests/testPinnedStudyLineCannotMoveToAnotherMovieTrackOrSnapshot",

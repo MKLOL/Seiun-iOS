@@ -553,6 +553,12 @@ Repeat with `--video-regressions mac-study` to exercise the additional study win
 logic in a disposable QA build. Only this explicit QA mode passes the Mac flag
 to the test target and its host. Both modes generate their own fixtures, check
 that every selected test ran, and leave the installed Seiun app alone.
+The Mac study suite checks that short subtitle histories remain inside the visible
+area when the panel grows. On a Mac, pause on the fourth subtitle and pin the third.
+Replay the fourth from Saved study, pause, and dismiss the sheet. Without pressing
+another key, check that all four rows are visible in a tall window, the third is
+still highlighted and clicking the second changes the lesson. Then return to live
+with a full history and confirm the latest row scrolls into view.
 Window placement and native full screen still need a Mac.
 
 Set `TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY=1` together with

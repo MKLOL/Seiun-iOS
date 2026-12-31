@@ -7,6 +7,70 @@ import ViewerCore
 @testable import Sui_Manga
 
 nonisolated final class StudyWordLookupTests: XCTestCase {
+    @MainActor func testShortStudyHistoryStaysVisibleWhenWindowExpands() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let movie = LocalMovie(id: "movie", title: "Test", bookmark: Data(), addedAt: Date())
+        let srt = (1...4).map { i in
+            "\(i)\n00:00:0\(i),000 --> 00:00:0\(i+1),000\n字幕\(i)"
+        }.joined(separator: "\n\n")
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "ja.srt")
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: movie.id, track: track, visible: track.active(at: 4.5),
+                                                     translations: [:], pausedAt: 4.5))
+        let pin = try XCTUnwrap(StudyWindowPin(page: page, index: 2))
+        let panel = VideoTranslationPanel(page: page, playback: VideoPlaybackController(),
+            library: VideoLibraryStore(directory: root), movie: movie, captionFrame: .zero,
+            close: {}, play: { _ in }, pin: .constant(pin), config: UserConfig())
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let parent = UIViewController()
+        window.rootViewController = parent
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let host = UIHostingController(rootView: panel.dynamicTypeSize(.large))
+        parent.addChild(host)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        // Only the left column has a narrow vertical scroll view. The lesson
+        // and its text views are in the wider right column.
+        func history(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.bounds.width > 100, scroll.bounds.width < 400,
+               scroll.convert(scroll.bounds, to: host.view).midX < 400,
+               scroll.contentSize.height >= 4 * 44 { return scroll }
+            return view.subviews.lazy.compactMap { history($0) }.first
+        }
+        // Preserve the pin while restoring the window, as when Saved Study closes.
+        // A new cue here would trigger scrollTo and hide an invalid content offset.
+        for height: CGFloat in [340, 900, 340, 900] {
+            host.view.frame = CGRect(x: 0, y: 0, width: 960, height: height)
+            host.view.layoutIfNeeded()
+            var previous: CGRect?
+            var stable = 0
+            for _ in 0..<40 {
+                try await Task.sleep(for: .milliseconds(25))
+                guard let scroll = history(host.view) else { continue }
+                let visible = scroll.bounds
+                if (visible.height > scroll.contentSize.height) == (height == 900), visible == previous {
+                    stable += 1
+                    if stable == 3 { break }
+                } else {
+                    stable = 0
+                }
+                previous = visible
+            }
+            XCTAssertEqual(stable, 3, "Scroll offset or window size did not settle")
+            let scroll = try XCTUnwrap(history(host.view))
+            if height == 340 {
+                XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+            } else {
+                XCTAssertGreaterThan(scroll.bounds.height, scroll.contentSize.height)
+                XCTAssertLessThanOrEqual(scroll.bounds.minY, 1, "First subtitle is clipped")
+                XCTAssertGreaterThanOrEqual(scroll.bounds.maxY + 1, scroll.contentSize.height, "Last subtitle is clipped")
+            }
+        }
+    }
+
     @MainActor func testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus() throws {
         let movie = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))

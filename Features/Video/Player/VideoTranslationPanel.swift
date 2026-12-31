@@ -476,10 +476,21 @@ struct VideoTranslationPanel: View {
                         }
                     }.padding(.horizontal, 6)
                 }
+                #if SEIUN_MAC_BUILD
+                // A bottom origin can move a short history below the visible area when
+                // the Mac window regains its full height after Saved Study dismisses.
+                .defaultScrollAnchor(inWindow ? nil : .bottom)
+                #else
                 .defaultScrollAnchor(.bottom)
+                #endif
                 .accessibilityIdentifier("recent-subtitles")
                 .onChange(of: page.recent[min(index, page.recent.count - 1)].id, initial: true) { _, target in
+                    #if SEIUN_MAC_BUILD
+                    // Reveal the selected row with the smallest necessary scroll.
+                    proxy.scrollTo(target, anchor: inWindow ? nil : .center)
+                    #else
                     proxy.scrollTo(target, anchor: .center)
+                    #endif
                 }
             }
         }
