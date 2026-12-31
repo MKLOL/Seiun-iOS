@@ -67,7 +67,7 @@ VideoPlaybackTests/testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsSta
 VideoPlaybackTests/testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself
 VideoPlaybackTests/testSnapshotWithMissingVideoOutputFailsWithoutCrashing
 VideoPlaybackTests/testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying
-VideoPlaybackTests/testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused
+VideoPlaybackTests/testStudyResumeRetriesOneMissedPlayOnlyWhileStillPaused
 VideoPlaybackTests/testVideoPausesWhenHeadphonesAreRemovedAndResumesOnlyAfterAnInterruptionThatStoppedIt
 VideoPlaybackTests/testVideoPopupDismissalRespectsHeadphoneRemovalAndInterruptions
 VideoPlaybackTests/testSubtitleLookupSurvivesReloadAndRejectsStaleAnswers
@@ -90,6 +90,41 @@ WelcomeMangaInteractionTests/testSyntheticRapidMangaTapsRejectDelayedHighlightsA
 # Self-contained hosted tests for either compilation of the player. The second
 # group checks the detached panel's model, without requesting a window on iOS.
 VIDEO_TESTS = """
+VideoPlaybackTests/testSeekingToTheEndWhilePlayingCanReplayFromZero
+VideoPlaybackTests/testUnexpectedLocalStopKeepsPositionUntilExplicitPlay
+VideoPlaybackTests/testUnexpectedStopDuringStudyKeepsPositionAcrossBackground
+VideoPlaybackTests/testPlayDuringEarlyTeardownPreservesThePausedPosition
+VideoPlaybackTests/testRetiringMovieCannotStealOrDetachNewDrawable
+VideoPlaybackTests/testPausedFrameTranslationExpiresEvenIfASeekReturnsToTheSameTime
+VideoPlaybackTests/testOldSurfaceIsRejectedWhenTheSameMovieReopens
+VideoPlaybackTests/testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek
+VideoPlaybackTests/testSeekAfterEarlyStopStartsOnlyOnePausedReplacement
+VideoPlaybackTests/testRapidSeekBurstsKeepLastTargetAndMotion
+VideoPlaybackTests/testPlayStartsWhenTheOldPlayerNeverReportsThatItStopped
+VideoPlaybackTests/testStuckTeardownRestartsAtTheRequestedPausedFrame
+VideoPlaybackTests/testPauseRightAfterReplayingFromTheEndStopsTheDecoder
+VideoPlaybackTests/testFinishedVideoStartsOverOnTheFirstPlayAfterLeavingTheApp
+VideoPlaybackTests/testUnreadableVideoReleasesAudioAndAllowsAnotherMovieToPlay
+VideoPlaybackTests/testPlayTriesAgainAfterACopiedVideoCouldNotBeOpened
+VideoPlaybackTests/testFrameTranslationWithoutSubtitlesUsesOnlyTheOriginalPausedVideo
+VideoPlaybackTests/testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying
+VideoPlaybackTests/testVideoPausesWhenHeadphonesAreRemovedAndResumesOnlyAfterAnInterruptionThatStoppedIt
+VideoPlaybackTests/testVideoPopupDismissalRespectsHeadphoneRemovalAndInterruptions
+VideoPlaybackTests/testVideoAnkiHandoffIsOneShotAndPreservesOnlyHealthyPausedFrames
+VideoPlaybackTests/testSubtitleLookupSurvivesReloadAndRejectsStaleAnswers
+VideoPlaybackTests/testVideoCoordinatesAudioOwnershipWithOtherPlayers
+VideoPlaybackTests/testAddedVideoPlaysWithItsSubtitlesAndKeepsItsPlace
+VideoPlaybackTests/testEditedMovieKeepsItsClockThroughCutsAndBackwardSeek
+VideoPlaybackTests/testPodcastAndVideoHandoffRejectsStaleLookupAndInterruptionResumes
+VideoPlaybackTests/testVideoAnkiReturnDoesNotResumeOverAnotherAudioOwnerOrHeadphoneRemoval
+VideoPlaybackTests/testPendingBlackBarScanCannotOverrideANewerPresetOrSession
+VideoPlaybackTests/testVideoFrameSelectionClampsReverseDragsAndIgnoresAccidentalTaps
+VideoPlaybackTests/testVideoFrameRecognitionUsesOnlyTheSelectedPixelsAndKeepsLineBreaks
+VideoPlaybackTests/testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself
+VideoPlaybackTests/testStudyPauseSlowsPollingAndResumesAtFullSpeedOnSeekAndPlay
+VideoPlaybackTests/testVideoIdleTimerSharesOwnershipWithScreenAwake
+VideoPlaybackTests/testVideoCardsLeaveTheWholeCaptionViewportClear
+VideoPlaybackTests/testADriveIsGivenBackWhenThePlayerNeverReportsThatItStopped
 VideoPlaybackTests/testInterruptedPlayRetainsOnlyAnUnstartedPreview
 VideoPlaybackTests/testSeekTimeoutAndReplacementClearPreviewRetry
 VideoPlaybackTests/testStaleLinkRemovalCannotDeleteAReimportedCopy
@@ -107,7 +142,7 @@ VideoPlaybackTests/testVideoAnkiJPEGKeepsOnlyTheSelectedPicture
 VideoPlaybackTests/testPausedFiveSecondJumpsKeepPictureAndSoundMoving
 VideoPlaybackTests/testResumeWaitsForPlayDispatchDuringAudioActivation
 VideoPlaybackTests/testPausedPreviewOnlyRepositionsTheNextExplicitPlay
-VideoPlaybackTests/testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused
+VideoPlaybackTests/testStudyResumeRetriesOneMissedPlayOnlyWhileStillPaused
 VideoPlaybackTests/testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall
 LocalVideoInteractionTests/testResumeKeepsThePresentedTimeThroughShortDecoderCorrections
 LocalVideoInteractionTests/testTimestampGapFollowsLiveOutputButCannotAdvanceAcrossPausesOrStalls
@@ -166,7 +201,6 @@ StudyWordLookupTests/testStartsUseVisibleUTF16AndSkipNonWords
 StudyFrameTests/testDeferredSentenceAudioFromLinkedSampleAfterLookupClosed
 StudyFrameTests/testDeferredJPEGRejectsReplacedMovieAndInvalidTimes
 StudyFrameTests/testDeferredJPEGUsesExactCueTimeAndSavedDisplayCrop
-VideoPlaybackTests/testStudyPauseSlowsPollingAndResumesAtFullSpeedOnSeekAndPlay
 VideoPlaybackTests/testMacStudyPreviewsKeepDialogueWithoutWordTablesOrLinks
 VideoPlaybackTests/testMacStudyHistorySkipsActiveLinesAndFollowsPinnedSelection
 VideoPlaybackTests/testMacStudyWindowFollowsOverlapsAndKeepsTheWholeStudyCard
@@ -181,8 +215,11 @@ def run(*args, **kwargs):
 
 
 def verify(log, tests=TESTS):
-    passed = set(re.findall(r"^Test Case '-\[HoshiReaderTests\.(\w+) (\w+)\]' passed\b", log, re.M))
-    missing = sorted(set(tests) - {f"{suite}/{method}" for suite, method in passed})
+    # A later passing retry must not mask a crash, timeout or skip in the same run.
+    results = re.findall(r"^Test Case '-\[HoshiReaderTests\.(\w+) (\w+)\]' (passed|failed|skipped)\b", log, re.M)
+    passed = {f"{suite}/{method}" for suite, method, outcome in results if outcome == "passed"}
+    failed = {f"{suite}/{method}" for suite, method, outcome in results if outcome != "passed"}
+    missing = sorted(set(tests) - (passed - failed))
     if missing:
         raise RuntimeError(f"Device tests did not pass or were skipped: {missing}")
 
@@ -260,6 +297,9 @@ def main():
         device("install", "app", app)
         try:
             env = dict(os.environ, TEST_RUNNER_HOSHI_DEVICE_ACCEPTANCE="1", TEST_RUNNER_HOSHI_TEST_VIDEO_AUDIO="0")
+            # A previous real-clip run must never leak into a synthetic run.
+            for key in ("SEIUN_EXTERNAL_CLIPS_ONLY", "SEIUN_EXPECTED_CLIPS"):
+                env.pop("TEST_RUNNER_" + key, None)
             if args.clips:
                 device("copy", "to", "--domain-type", "appDataContainer", "--domain-identifier", BUNDLE,
                        "--source", clips, "--destination", "Library/Caches/SeiunTestClips")

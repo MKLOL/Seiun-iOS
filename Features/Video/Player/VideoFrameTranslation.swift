@@ -11,15 +11,22 @@ import Translation
 @MainActor struct VideoFrameSource {
     let session: UUID
     let surface: UUID
+    private let revision: Int?
+    let time: Double
 
     init(_ playback: VideoPlaybackController) {
         session = playback.playbackSessionID
         surface = playback.videoSurfaceID
+        revision = playback.settledSeekRevision
+        time = playback.time
     }
 
     func current(_ playback: VideoPlaybackController) -> Bool {
-        playback.playbackSessionID == session && playback.videoSurfaceID == surface &&
-            playback.movie != nil && !playback.intendsToPlay && !playback.isBackgroundSuspended
+        guard let revision, playback.settledSeekRevision == revision else { return false }
+        return playback.playbackSessionID == session && playback.videoSurfaceID == surface &&
+            playback.movie != nil && playback.hasVideo && !playback.intendsToPlay && !playback.isPlaying &&
+            !playback.isBackgroundSuspended &&
+            abs(playback.time - time) <= 0.05
     }
 
     func capture(_ playback: VideoPlaybackController) async -> Data? {
@@ -90,7 +97,7 @@ struct VideoFrameTranslation: View {
                                 .frame(maxWidth: .infinity, maxHeight: 380)
                                 .accessibilityLabel("Captured video frame")
                                 .accessibilityIdentifier("captured-frame-preview")
-                            Label("Paused at \(TimeLabel.format(playback.time))", systemImage: "pause.circle")
+                            Label("Paused at \(TimeLabel.format(source.time))", systemImage: "pause.circle")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             areaControls
                         }

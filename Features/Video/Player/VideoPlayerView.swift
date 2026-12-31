@@ -192,10 +192,12 @@ struct VideoPlayerView: View {
                 ZStack(alignment: .topTrailing) {
                     Color.black
                     PictureViewport(layout: layout) {
-                        VideoSurface(playback: playback, surfaceID: playback.videoSurfaceID)
-                            .id(playback.videoSurfaceID)
-                            .accessibilityIdentifier("video-surface")
-                            .accessibilityValue(Text(verbatim: playback.hasVideo ? "Video rendered, picture \(Int(fitted.width.rounded()))x\(Int(fitted.height.rounded()))\(playback.videoTestStatus)" : "Waiting for video"))
+                        if playback.movie == nil || playback.movie?.id == movie.id {
+                            VideoSurface(playback: playback, surfaceID: playback.videoSurfaceID, movieID: movie.id)
+                                .id(playback.videoSurfaceID)
+                                .accessibilityIdentifier("video-surface")
+                                .accessibilityValue(Text(verbatim: playback.hasVideo ? "Video rendered, picture \(Int(fitted.width.rounded()))x\(Int(fitted.height.rounded()))\(playback.videoTestStatus)" : "Waiting for video"))
+                        }
                     }
                     .allowsHitTesting(false)
                     if lookupActive {

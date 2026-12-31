@@ -11,12 +11,15 @@ import VLCKit
 
 nonisolated final class VideoPlaybackTests: XCTestCase {
     private static var localMovie: URL? {
-        #if !targetEnvironment(simulator)
-        if HoshiAutomation.isDeviceAcceptance, Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader" {
-            return URL.cachesDirectory.appending(path: "SeiunTestClips/001.mp4")
-        }
-        #endif
+        #if targetEnvironment(simulator)
         return ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"].map { URL(fileURLWithPath: $0) }
+        #else
+        // Only --clips transfers a file. In both generated suites the QA
+        // identity is the same, and a nil source asks playing() to synthesize it.
+        guard HoshiAutomation.isDeviceAcceptance, Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader",
+              ProcessInfo.processInfo.environment["SEIUN_EXTERNAL_CLIPS_ONLY"] == "1" else { return nil }
+        return URL.cachesDirectory.appending(path: "SeiunTestClips/001.mp4")
+        #endif
     }
 
     private static let subtitles = """
@@ -278,6 +281,142 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
     #endif
 
+    /// Read one pixel of our generated gray ramp from the active renderer.
+    /// A decoder can submit new pictures while the screen still shows the old one.
+    @MainActor private struct SyntheticMotionProbe {
+        private func displayLayer(in layer: CALayer) -> AVSampleBufferDisplayLayer? {
+            if let display = layer as? AVSampleBufferDisplayLayer { return display }
+            for child in layer.sublayers ?? [] {
+                if let display = displayLayer(in: child) { return display }
+            }
+            return nil
+        }
+        private let context = CIContext(options: [.cacheIntermediates: false])
+        func gray(in decoder: VLCMediaPlayer) -> UInt8? {
+            guard let view = decoder.drawable as? UIView, let layer = displayLayer(in: view.layer),
+                  let buffer = layer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
+            let image = CIImage(cvPixelBuffer: buffer)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 32, y: 32, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return pixel[0]
+        }
+    }
+
+    @MainActor func testRapidSeekBurstsKeepLastTargetAndMotion() async throws {
+        let folder = try Self.folder()
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        // Always synthesize both tracks, even when SEIUN_REPORT_MOVIE is set.
+        // Longer groups of pictures exercise preroll far from a keyframe.
+        let fixture = try await Self.handoffMedia(in: folder, seconds: 48, animateBrightness: true,
+                                                  keyframeIntervalSeconds: 5)
+        let imported = await library.importURLs([fixture.movie])
+        let movie = try XCTUnwrap(imported)
+        let playback = try await play(movie, in: library)
+        let decoder = playback.player
+        let session = playback.playbackSessionID
+        let surface = playback.videoSurfaceID
+        try await Self.wait(10, "seekable video with picture and audio output") {
+            decoder.isSeekable && playback.duration > 45 && playback.hasVideo &&
+                playback.displayedPictures > 4 && playback.playedAudioBuffers > 4
+        }
+        // Some simulator outputs don't expose a display layer. Decide once
+        // before any seeks so a missing picture after a jump cannot opt out.
+        let probe = SyntheticMotionProbe()
+        let readPixels = probe.gray(in: decoder) != nil
+        if Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader" {
+            guard readPixels else { return XCTFail("Expected rendered video in the QA bundle.") }
+        } else if !readPixels {
+            print("Synthetic seek bursts: renderer readback unavailable, checking VLC clocks and A/V output.")
+        }
+
+        func burst(_ positions: [Double], waitForPreview: Bool = false) async throws {
+            let revision = try XCTUnwrap(playback.settledSeekRevision)
+            let target = try XCTUnwrap(positions.last)
+            let wasPlaying = playback.intendsToPlay
+            let originalClass: AnyClass = try XCTUnwrap(object_getClass(decoder))
+            ReplayCommandsPlayer.targets = []
+            object_setClass(decoder, ReplayCommandsPlayer.self)
+            defer { object_setClass(decoder, originalClass) }
+            // Deliberately do not yield to the poll timer between requests.
+            for position in positions { playback.seek(position) }
+            XCTAssertEqual(playback.time, target, accuracy: 0.01)
+            XCTAssertNil(playback.settledSeekRevision)
+            XCTAssertEqual(playback.intendsToPlay, wasPlaying)
+            let expected = revision + positions.count
+            if waitForPreview {
+                try await Self.wait(6, "paused preview at \(target)") {
+                    playback.settledSeekRevision == expected && decoder.state == .paused
+                }
+                XCTAssertFalse(playback.intendsToPlay)
+                XCTAssertEqual(ReplayCommandsPlayer.targets, [PlaybackSeek.milliseconds(target)])
+                XCTAssertEqual(playback.time, target, accuracy: 0.5)
+                XCTAssertNil(playback.error)
+            }
+            let started = ProcessInfo.processInfo.systemUptime
+            if !wasPlaying { playback.play() }
+            func clock() -> Double { Double(decoder.time.intValue) / 1000 }
+            try await Self.wait(8, "last seek to \(target) to reach the decoder") {
+                playback.settledSeekRevision == expected && playback.isPlaying && playback.hasVideo &&
+                    clock() >= target - 0.5
+            }
+            if !wasPlaying {
+                XCTAssertEqual(ReplayCommandsPlayer.targets.last, PlaybackSeek.milliseconds(target))
+                XCTAssertTrue(ReplayCommandsPlayer.targets.allSatisfy { $0 == PlaybackSeek.milliseconds(target) },
+                              "Superseded previews must not reach a paused decoder")
+            }
+            // Ignore the preview and check two independent output batches.
+            // Measure progress from landing so preroll does not count as playback.
+            let landed = ProcessInfo.processInfo.systemUptime
+            for interval in 1...2 {
+                let frames = playback.displayedPictures, decoded = playback.decodedPictures
+                let audio = playback.playedAudioBuffers, position = clock()
+                var nextSample = 0.0
+                var lastGray: UInt8?
+                var changes = 0
+                let stage = "target \(target), interval \(interval)"
+                try await Self.wait(5, "fresh picture, sound and clock at " + stage) {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if readPixels, now >= nextSample {
+                        nextSample = now + 0.2
+                        guard let gray = probe.gray(in: decoder) else {
+                            // If the layer disappears after the preview, earlier
+                            // samples must not count as evidence of new motion.
+                            lastGray = nil
+                            changes = 0
+                            return false
+                        }
+                        if let lastGray, gray != lastGray { changes += 1 }
+                        lastGray = gray
+                    }
+                    return playback.displayedPictures > frames + 4 && playback.decodedPictures > decoded + 4 &&
+                        playback.playedAudioBuffers > audio + 4 && clock() > position + 0.75 &&
+                        (!readPixels || changes >= 2)
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                if readPixels { print("Synthetic seek burst \(stage), \(changes) rendered changes") }
+                XCTAssertGreaterThanOrEqual(clock(), target + (now - landed) - 1.5, stage)
+                XCTAssertLessThanOrEqual(clock(), target + (now - started) + 1.5, stage)
+                XCTAssertEqual(playback.time, clock(), accuracy: 1, stage)
+                XCTAssertEqual(playback.settledSeekRevision, expected, stage)
+                XCTAssertEqual(playback.playbackSessionID, session, stage)
+                XCTAssertEqual(playback.videoSurfaceID, surface, stage)
+                XCTAssertTrue(playback.player === decoder, stage)
+                XCTAssertNil(playback.error, stage)
+            }
+        }
+        // Each final target differs from every superseded request by at least 5 s.
+        playback.pauseForStudy()
+        try await Self.wait(5, "study pause") { decoder.state == .paused }
+        try await burst([8.2, 13.2, 18.2, 23.2, 18.2, 23.2, 28.2])
+        try await burst([39.6, 34.6, 29.6, 34.6, 29.6, 24.6, 19.6])
+        playback.pause()
+        try await Self.wait(5, "system pause") { decoder.state == .paused }
+        try await burst([34.4, 29.4, 24.4, 19.4, 14.4, 9.4], waitForPreview: true)
+    }
+
     @MainActor func testPausedFiveSecondJumpsKeepPictureAndSoundMoving() async throws {
         let folder = try Self.folder()
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
@@ -333,27 +472,10 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             playback.play()
             return requested
         }
-        // On the physical phone verify the actual rendered gray ramp independently
-        // from VLC statistics. Never read pixels from a user-supplied movie.
-        func displayLayer(in layer: CALayer) -> AVSampleBufferDisplayLayer? {
-            if let display = layer as? AVSampleBufferDisplayLayer { return display }
-            for child in layer.sublayers ?? [] {
-                if let display = displayLayer(in: child) { return display }
-            }
-            return nil
-        }
-        let context = CIContext(options: [.cacheIntermediates: false])
-        func renderedGray() throws -> UInt8 {
-            let view = try XCTUnwrap(decoder.drawable as? UIView)
-            let layer = try XCTUnwrap(displayLayer(in: view.layer))
-            let buffer = try XCTUnwrap(layer.sampleBufferRenderer.displayedPixelBuffer())
-            let image = CIImage(cvPixelBuffer: buffer)
-            var pixel = [UInt8](repeating: 0, count: 4)
-            context.render(image, toBitmap: &pixel, rowBytes: 4,
-                           bounds: CGRect(x: 32, y: 32, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-            return pixel[0]
-        }
+        // Never read pixels from a user-supplied movie. Require the rendered
+        // ramp on the phone and exercise it on simulators exposing the layer.
+        let probe = SyntheticMotionProbe()
+        let rendered = deviceQA || ((hostMovie ?? "").isEmpty && probe.gray(in: decoder) != nil)
         func checkMotion(from target: Double, rate: Double = 1) async throws {
             let started = ProcessInfo.processInfo.systemUptime
             try await Self.wait(3, "seek to \(target) at \(rate)×") {
@@ -373,13 +495,14 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
                 var changes = 0
                 for _ in 0..<samples {
                     try await Task.sleep(for: .milliseconds(100))
-                    if deviceQA {
-                        let next = try renderedGray()
+                    if rendered {
+                        let next = try XCTUnwrap(probe.gray(in: decoder))
                         if let gray, gray != next { changes += 1 }
                         gray = next
                     }
                 }
-                if deviceQA {
+                if rendered {
+                    print("Synthetic jumps \(stage), \(changes) rendered changes in \(samples) samples")
                     XCTAssertGreaterThanOrEqual(changes, samples / 2, "Rendered motion at " + stage)
                 }
                 XCTAssertGreaterThan(playback.displayedPictures, frames + 4, stage)
@@ -594,7 +717,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(output.sample(frames: 80, buffers: 50, at: 12), .advance)
         XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 14), .advance)
         XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 16.4), .hold)
-        XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 16.6), .recover)
+        XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 16.6), .stalled)
         output = VideoOutputProgress()
         XCTAssertEqual(output.sample(frames: 95, buffers: 50, at: 90), .advance)
     }
@@ -1148,7 +1271,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     /// Both players consume real local tracks. The AAC samples are zeroes even if a test
     /// host uses the system audio output. A silent video alone cannot exercise VLC audio.
     private static func handoffMedia(in folder: URL, seconds: Int = 30,
-                                     animateBrightness: Bool = false) async throws -> (recording: URL, movie: URL) {
+                                     animateBrightness: Bool = false,
+                                     keyframeIntervalSeconds: Int = 1) async throws -> (recording: URL, movie: URL) {
         let recording = folder.appendingPathComponent("Recording.m4a")
         let output = try AVAudioFile(forWriting: recording, settings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
@@ -1165,7 +1289,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
         let source = folder.appendingPathComponent("Picture.mp4")
         let movie = folder.appendingPathComponent("Movie.mp4")
-        try await VideoTestClip.write(to: source, seconds: seconds, animateBrightness: animateBrightness)
+        try await VideoTestClip.write(to: source, seconds: seconds, animateBrightness: animateBrightness,
+                                      keyframeIntervalSeconds: keyframeIntervalSeconds)
         let composition = AVMutableComposition()
         let range = CMTimeRange(start: .zero, duration: CMTime(seconds: Double(seconds), preferredTimescale: 600))
         for (url, kind) in [(source, AVMediaType.video), (recording, .audio)] {
@@ -1370,7 +1495,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             XCTAssertEqual(request.observe(playing: true, paused: false, at: 1.2), .confirmed)
         }
         var expired = VideoResumeRequest(started: 0, studyPause: false)
-        XCTAssertEqual(expired.observe(playing: true, paused: false, at: 3), .recover)
+        XCTAssertEqual(expired.observe(playing: true, paused: false, at: 3), .stalled)
     }
 
     func testPausedPreviewOnlyRepositionsTheNextExplicitPlay() {
@@ -1397,10 +1522,13 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         for study in [true, false] {
             for paused in [true, false] {
                 var preview = VideoPausedPreview()
-                preview.seek(to: 31_020, wantsPlayback: false, resume: nil, hasAudio: true)
+                preview.seek(to: 31_020, wantsPlayback: false, resume: nil, hasAudio: true, paused: true)
+                XCTAssertTrue(preview.awaitingDispatch)
                 var request: VideoResumeRequest? = VideoResumeRequest(started: 0, studyPause: study, playSentAt: 0)
                 request?.previewTarget = preview.takeForPlay()
                 preview.interruptPlay(&request, stillPaused: paused)
+                XCTAssertFalse(preview.awaitingDispatch)
+                XCTAssertNil(preview.takeForPreview(), "A queued preview cannot fire again after Play then Pause")
                 XCTAssertNil(request)
                 XCTAssertEqual(preview.takeForPlay(), paused ? 31_020 : nil)
                 XCTAssertNil(preview.takeForPlay())
@@ -1416,6 +1544,15 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         preview.seek(to: 9000, wantsPlayback: false, resume: nil, hasAudio: true)
         preview.interruptPlay(&request, stillPaused: true)
         XCTAssertEqual(preview.takeForPlay(), 9000)
+        preview.seek(to: 200, wantsPlayback: false, resume: nil, hasAudio: true, paused: true)
+        preview.seek(to: 400, wantsPlayback: false, resume: nil, hasAudio: true, paused: true)
+        XCTAssertEqual(preview.takeForPreview(), 400)
+        XCTAssertNil(preview.takeForPreview())
+        XCTAssertEqual(preview.takeForPlay(), 400)
+        preview.seek(to: 600, wantsPlayback: false, resume: nil, hasAudio: true, paused: true)
+        preview.discardSeek(&request)
+        XCTAssertFalse(preview.awaitingDispatch)
+        XCTAssertNil(preview.takeForPreview())
     }
 
     func testSeekTimeoutAndReplacementClearPreviewRetry() {
@@ -1460,7 +1597,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(VideoSubtitleSize.displayed(.nan), 28)
     }
 
-    func testStudyResumeRetriesOneMissedPlayBeforeReopeningAndOnlyWhenStillPaused() {
+    func testStudyResumeRetriesOneMissedPlayOnlyWhileStillPaused() {
         var study = VideoResumeRequest(started: 0, studyPause: true, playSentAt: 0)
         XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.02), .waitForOutput)
         XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.08), .waitForOutput)
@@ -1470,7 +1607,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.4), .confirmed)
         var handoff = VideoResumeRequest(started: 0, studyPause: false, playSentAt: 0)
         XCTAssertEqual(handoff.observe(playing: false, paused: true, at: 0.5), .waitForOutput)
-        XCTAssertEqual(handoff.observe(playing: false, paused: true, at: 3), .recover)
+        XCTAssertEqual(handoff.observe(playing: false, paused: true, at: 3), .stalled)
     }
 
     @MainActor func testStudyDuringCallCancelsAutomaticResumeAndFastTogglesKeepPlaying() async throws {
@@ -1631,13 +1768,38 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     /// or it plays on, unseen by the player.
     @MainActor func testPauseRightAfterReplayingFromTheEndStopsTheDecoder() async throws {
         let (playback, _, _) = try await playing(seconds: 3)
-        for round in 1...3 {
+        for round in 1...6 {
             try await Self.wait(20, "round \(round) to reach the end") { !playback.intendsToPlay && playback.player.state == .stopped }
+            XCTAssertNil(playback.error, "round \(round)")
+            XCTAssertEqual(playback.time, playback.duration, accuracy: 0.05, "round \(round) should finish naturally")
+            let surface = playback.videoSurfaceID
+            let decoder = playback.player
+            // No main-actor yield between these inputs. Inspect the commands
+            // before the first poll, then let the actual decoder render.
+            ReplayCommandsPlayer.commands = []
+            let previousClass: AnyClass = try XCTUnwrap(object_getClass(decoder))
+            object_setClass(decoder, ReplayCommandsPlayer.self)
             playback.seek(0.5)
             playback.play()
             playback.pause()
+            object_setClass(decoder, previousClass)
+            XCTAssertEqual(ReplayCommandsPlayer.commands, ["play"], "Hold Pause until the decoder starts")
+            XCTAssertEqual(surface, playback.videoSurfaceID, "ordinary replay should keep the drawable")
             XCTAssertFalse(playback.intendsToPlay)
-            try await Self.wait(15, "round \(round) to show the paused picture") { playback.player.state == .paused && playback.hasVideo }
+            // Report whether the next restart failed to begin, ran through
+            // a pause, or reached Pause without a picture.
+            var states: [String] = []
+            do {
+                try await Self.wait(15, "round \(round) to show the paused picture") {
+                    let decoder = playback.player
+                    let state = "\(decoder.state.rawValue) playing=\(decoder.isPlaying) picture=\(decoder.hasVideoOut) attached=\(decoder.drawable != nil) polling=\(playback.pollingInterval != nil) settled=\(playback.settledSeekRevision != nil)"
+                    if states.last != state && states.count < 24 { states.append(state) }
+                    return decoder.state == .paused && playback.hasVideo
+                }
+            } catch {
+                print("Replay round \(round) states \(states), clock \(playback.player.time.intValue), error \(playback.error ?? "none")")
+                throw error
+            }
             let place = playback.player.time.intValue
             try await Task.sleep(for: .milliseconds(600))
             XCTAssertFalse(playback.player.isPlaying, "round \(round)")
@@ -1647,6 +1809,231 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             playback.play()
             try await Self.wait(15, "round \(round) to play on") { playback.isPlaying }
         }
+    }
+
+    /// At 2×, the last tenth of a second is shorter than a single poll interval.
+    @MainActor func testSeekingToTheEndWhilePlayingCanReplayFromZero() async throws {
+        let (playback, movie, library) = try await playing(seconds: 10)
+        try await Self.wait(5, "duration and seekable picture") {
+            playback.duration > 9 && playback.player.isSeekable && playback.hasVideo
+        }
+        playback.setSpeed(2)
+        playback.seek(playback.duration)
+        try await Self.wait(6, "end after a last-frame seek") {
+            !playback.intendsToPlay && playback.player.state == .stopped
+        }
+        XCTAssertNil(playback.error)
+        XCTAssertEqual(playback.time, playback.duration, accuracy: 0.05)
+        XCTAssertEqual(library.state(for: movie).position.value, playback.duration, accuracy: 0.05)
+        playback.play()
+        XCTAssertEqual(playback.time, 0, accuracy: 0.05)
+        try await Self.wait(5, "fresh picture from the start") { playback.isPlaying && playback.hasVideo }
+        XCTAssertLessThan(playback.time, 3)
+    }
+
+    @MainActor func testUnexpectedLocalStopKeepsPositionUntilExplicitPlay() async throws {
+        try await checkLocalInterruption(paused: false)
+    }
+
+    @MainActor func testUnexpectedStopDuringStudyKeepsPositionAcrossBackground() async throws {
+        try await checkLocalInterruption(paused: true)
+    }
+
+    @MainActor private func checkLocalInterruption(paused: Bool) async throws {
+        let (playback, movie, library) = try await playing(seconds: 30)
+        var surface = try XCTUnwrap(playback.player.drawable as? UIView)
+        playback.seek(12)
+        try await Self.wait(8, "the middle of the movie") {
+            playback.isPlaying && playback.settledSeekRevision != nil && playback.time > 12.3
+        }
+        let popup = paused ? try XCTUnwrap(VideoPopupResume(pausing: playback)) : nil
+        if paused {
+            try await Self.wait(5, "study pause") { playback.player.state == .paused }
+        }
+        let position = playback.time
+        let session = playback.playbackSessionID
+        playback.player.stop()
+        try await Self.wait(7, "unexpected stop to settle") { playback.pollingInterval == nil }
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+        XCTAssertEqual(playback.playbackSessionID, session, "No automatic restart")
+        XCTAssertEqual(playback.time, position, accuracy: 0.5)
+        XCTAssertEqual(library.state(for: movie).position.value, position, accuracy: 0.5)
+        popup?.resume(playback)
+        XCTAssertFalse(playback.intendsToPlay, "Dismissing an old popup must not restart the decoder")
+        if paused {
+            playback.suspendForBackground()
+            playback.restoreAfterBackground()
+            surface = try replaceSurface(surface, for: playback)
+            XCTAssertFalse(playback.intendsToPlay)
+        }
+        playback.error = nil
+        let previous = playback.videoSurfaceID
+        playback.play()
+        if previous != playback.videoSurfaceID { _ = try replaceSurface(surface, for: playback) }
+        XCTAssertEqual(playback.time, position, accuracy: 0.5)
+        try await Self.wait(8, "moving picture after explicit Play") {
+            playback.isPlaying && playback.settledSeekRevision != nil && playback.displayedPictures > 4
+        }
+        XCTAssertEqual(playback.time, position, accuracy: 2)
+        let frames = playback.displayedPictures
+        try await Self.wait(4, "new frames after explicit Play") {
+            playback.displayedPictures > frames + 3 && playback.time > position + 0.3
+        }
+        XCTAssertNil(playback.error)
+    }
+
+    @MainActor func testSeekAfterEarlyStopStartsOnlyOnePausedReplacement() async throws {
+        let (playback, movie, library) = try await playing(seconds: 30)
+        let oldPlayer = playback.player
+        let oldSurface = try XCTUnwrap(oldPlayer.drawable as? UIView)
+        oldPlayer.stop()
+        try await Self.wait(7, "interrupted decoder to stop") { playback.pollingInterval == nil }
+        XCTAssertNotNil(playback.error)
+        playback.seek(14)
+        let replacement = playback.player
+        let session = playback.playbackSessionID
+        XCTAssertFalse(replacement === oldPlayer)
+        XCTAssertFalse(playback.intendsToPlay)
+        playback.play()
+        playback.pause()
+        XCTAssertTrue(replacement === playback.player)
+        XCTAssertEqual(session, playback.playbackSessionID)
+        _ = try replaceSurface(oldSurface, for: playback)
+        try await Self.wait(8, "paused frame at the new position") {
+            playback.player.state == .paused && playback.hasVideo && playback.settledSeekRevision != nil
+        }
+        XCTAssertEqual(playback.time, 14, accuracy: 0.5)
+        XCTAssertEqual(library.state(for: movie).position.value, 14, accuracy: 0.5)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertNil(playback.error)
+        playback.play()
+        try await Self.wait(6, "continued playback on the same decoder") {
+            playback.isPlaying && playback.time > 14.5 && playback.displayedPictures > 4
+        }
+        XCTAssertTrue(replacement === playback.player)
+        XCTAssertEqual(session, playback.playbackSessionID)
+    }
+
+    @MainActor func testPlayDuringEarlyTeardownPreservesThePausedPosition() async throws {
+        let (playback, _, _) = try await playing(seconds: 30)
+        playback.seek(12)
+        try await Self.wait(8, "settled position") { playback.settledSeekRevision != nil && playback.time > 12.2 }
+        let popup = try XCTUnwrap(VideoPopupResume(pausing: playback))
+        try await Self.wait(5, "pause") { playback.player.state == .paused }
+        let old = playback.player
+        let initial = try XCTUnwrap(old.drawable as? UIView)
+        let time = playback.time
+        object_setClass(old, StuckPlayer.self)
+        popup.resume(playback)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertTrue(playback.player === old)
+        playback.play()
+        object_setClass(old, VLCMediaPlayer.self)
+        XCTAssertEqual(playback.time, time, accuracy: 0.05)
+        XCTAssertFalse(playback.player === old)
+        _ = try replaceSurface(initial, for: playback)
+        try await Self.wait(8, "moving picture at the interrupted position") {
+            playback.isPlaying && playback.settledSeekRevision != nil && playback.time > time + 0.2
+                && playback.displayedPictures > 3
+        }
+        XCTAssertLessThan(playback.time, time + 3)
+    }
+
+    @MainActor func testRetiringMovieCannotStealOrDetachNewDrawable() async throws {
+        let (playback, movie, library) = try await playing(seconds: 10)
+        let first = try XCTUnwrap(playback.player.drawable as? UIView)
+        let oldID = playback.videoSurfaceID
+        playback.draw(in: first, surfaceID: oldID, movieID: movie.id)
+        let url = library.root.appendingPathComponent("Second.mp4")
+        try await VideoTestClip.write(to: url, seconds: 18, animateBrightness: true)
+        let imported = await library.importURLs([url])
+        let second = try XCTUnwrap(imported)
+        XCTAssertNotEqual(movie.id, second.id)
+        let next = VLCVideoContainer(frame: first.frame)
+        let window = try XCTUnwrap(first.window)
+        window.addSubview(next)
+        defer { next.removeFromSuperview() }
+        playback.draw(in: next, surfaceID: oldID, movieID: second.id)
+        XCTAssertTrue(playback.player.drawable as? UIView === first)
+        playback.open(second, store: library)
+        let nextID = playback.videoSurfaceID
+        XCTAssertNotEqual(nextID, oldID)
+        XCTAssertNil(playback.player.drawable)
+        playback.draw(in: next, surfaceID: nextID, movieID: second.id)
+        // Both late callbacks from the old cover and an update that has read
+        // the *new* surface revision must leave the second cover alone.
+        playback.draw(in: first, surfaceID: oldID, movieID: movie.id)
+        playback.draw(in: first, surfaceID: nextID, movieID: movie.id)
+        VideoSurface.dismantleUIView(first, coordinator: playback)
+        XCTAssertTrue(playback.player.drawable as? UIView === next)
+        try await Self.wait(10, "second picture to move") { playback.isPlaying && playback.displayedPictures > 4 }
+        XCTAssertTrue(playback.player.drawable as? UIView === next)
+        playback.pause()
+        VideoSurface.dismantleUIView(next, coordinator: playback)
+        XCTAssertNil(playback.player.drawable)
+    }
+
+    @MainActor func testOldSurfaceIsRejectedWhenTheSameMovieReopens() async throws {
+        let (playback, movie, library) = try await playing(seconds: 12)
+        let original = try XCTUnwrap(playback.player.drawable as? UIView)
+        let firstID = playback.videoSurfaceID
+        playback.close()
+        let nextID = playback.videoSurfaceID
+        XCTAssertNotEqual(firstID, nextID)
+        let next = VLCVideoContainer(frame: original.frame)
+        try XCTUnwrap(original.window).addSubview(next)
+        defer { next.removeFromSuperview() }
+        playback.draw(in: next, surfaceID: nextID, movieID: movie.id)
+        playback.open(movie, store: library)
+        playback.draw(in: original, surfaceID: firstID, movieID: movie.id)
+        VideoSurface.dismantleUIView(original, coordinator: playback)
+        XCTAssertTrue(playback.player.drawable as? UIView === next)
+        try await Self.wait(8, "new presentation to render") { playback.hasVideo && playback.displayedPictures > 4 }
+        XCTAssertTrue(playback.player.drawable as? UIView === next)
+    }
+
+    @MainActor func testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek() async throws {
+        let (playback, movie, library) = try await playing(seconds: 30)
+        playback.pauseForStudy()
+        try await Self.wait(6, "settled study pause") { playback.player.state == .paused }
+        let decoder = playback.player, session = playback.playbackSessionID
+        object_setClass(decoder, IgnoredCommandsPlayer.self)
+        defer { object_setClass(decoder, VLCMediaPlayer.self) }
+        playback.seek(18)
+        playback.play()
+        try await Self.wait(6, "user-controlled retry after lost Play") {
+            playback.error != nil || playback.playbackSessionID != session
+        }
+        XCTAssertEqual(playback.playbackSessionID, session)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertFalse(playback.hasVideo)
+        XCTAssertNil(playback.pollingInterval)
+        XCTAssertNotNil(playback.error)
+        XCTAssertEqual(playback.time, 18, accuracy: 0.05)
+        XCTAssertEqual(library.state(for: movie).position.value, 18, accuracy: 0.05)
+        XCTAssertFalse(VideoFrameSource(playback).current(playback))
+        XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
+    }
+
+    @MainActor func testPausedFrameTranslationExpiresEvenIfASeekReturnsToTheSameTime() async throws {
+        let (playback, _, _) = try await playing(seconds: 15)
+        playback.pauseForStudy()
+        try await Self.wait(5, "pause") { playback.player.state == .paused }
+        let first = VideoFrameSource(playback)
+        XCTAssertTrue(first.current(playback))
+        playback.seek(8)
+        XCTAssertFalse(first.current(playback))
+        let pending = VideoFrameSource(playback)
+        XCTAssertFalse(pending.current(playback))
+        try await Self.wait(5, "landed seek") { playback.settledSeekRevision != nil }
+        XCTAssertFalse(pending.current(playback))
+        playback.seek(first.time)
+        try await Self.wait(5, "seek back") { playback.settledSeekRevision != nil }
+        XCTAssertFalse(first.current(playback))
+        XCTAssertTrue(VideoFrameSource(playback).current(playback))
+        let stale = await first.capture(playback)
+        XCTAssertNil(stale)
     }
 
     /// VLC can stop the paused preview by itself before reaching the end of the movie.
@@ -1763,6 +2150,10 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
         XCTAssertEqual(library.state(for: movie).position.value, 3, "The place is not lost.")
         playback.error = nil
+        #if SEIUN_MAC_BUILD
+        playback.translationWindowCommandsEnabled = true
+        XCTAssertFalse(playback.canReplayStudySubtitle)
+        #endif
         playback.play()
         try await Self.wait(10, "the file to be reported missing again") { playback.error != nil }
         XCTAssertFalse(playback.intendsToPlay)
@@ -1773,6 +2164,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         try await Self.wait(20, "playback to continue from its place") { playback.isPlaying && playback.time > 3.2 }
         XCTAssertLessThan(playback.time, 5)
         XCTAssertNil(playback.error)
+        #if SEIUN_MAC_BUILD
+        XCTAssertTrue(playback.canReplayStudySubtitle)
+        #endif
     }
 
     /// Consumed files that arrived through Documents/Inbox are removed after import; files elsewhere stay untouched.
@@ -3739,6 +4133,43 @@ extension VideoPlaybackTests {
                 }
             }
         }
+    }
+}
+
+/// Same instance layout as VLCMediaPlayer. Observe calls, then run the real
+/// commands, so the test still exercises decoding and the visible surface.
+private nonisolated final class ReplayCommandsPlayer: VLCMediaPlayer, @unchecked Sendable {
+    @MainActor static var commands: [String] = []
+    @MainActor static var targets: [Int32] = []
+
+    override var time: VLCTime {
+        get { super.time }
+        set {
+            if Thread.isMainThread {
+                let target = newValue.intValue
+                MainActor.assumeIsolated { Self.targets.append(target) }
+            }
+            super.time = newValue
+        }
+    }
+
+    override func play() {
+        if Thread.isMainThread { MainActor.assumeIsolated { Self.commands.append("play") } }
+        super.play()
+    }
+
+    override func pause() {
+        if Thread.isMainThread { MainActor.assumeIsolated { Self.commands.append("pause") } }
+        super.pause()
+    }
+}
+
+/// Keep the actual paused decoder and its old clock while ignoring a play request.
+private nonisolated final class IgnoredCommandsPlayer: VLCMediaPlayer, @unchecked Sendable {
+    override func play() {}
+    override var time: VLCTime {
+        get { super.time }
+        set {}
     }
 }
 

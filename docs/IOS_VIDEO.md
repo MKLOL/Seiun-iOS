@@ -128,6 +128,11 @@ starts a fresh playing queue at the last selected timestamp. VLC may have to
 decode from the preceding keyframe again. Ordinary pause and play, jumps while
 playing and opening a movie from saved progress do not need this extra seek.
 
+An unexpected stop in the middle of a local movie keeps your position. Press
+Play to continue or seek to a different frame. A stalled decoder with no
+output stops and waits for your input. Closing an old study popup cannot
+restart it. After normal completion, Play still starts at the beginning.
+
 To check playback, pause an H.264 MKV, jump forward
 four times, play briefly, then pause and jump back repeatedly. On each play, check
 for motion with audio, including with the Mac study window in focus. Repeat at
@@ -515,7 +520,8 @@ source frames at once, so each of two windows spans at least a full source
 second with two polling ticks for jitter. On the physical iPhone the test
 also samples the rendered gray ramp every 100 ms. At least half the samples
 in each window must change, even when VLC reports healthy counters.
-The readback runs only for the generated fixture in the device QA suite.
+The same checks run on a simulator if it exposes the display layer. Only the
+generated fixture permits pixel readback.
 
 For the original long-keyframe
 case, set `TEST_RUNNER_SEIUN_REPORT_MOVIE` to a seekable H.264 MKV with audio
@@ -525,6 +531,15 @@ host paths and always generate the silent fixture for this test.
 
 For an isolated run on a paired iPhone, invoke
 `python3 tools/test_iphone.py --device "$UDID" --video-regressions ios`.
+The generated tests also issue 20 rapid seeks in three bursts on a silent AAC
+and H.264 movie with a five-second maximum keyframe interval. Each burst checks
+its last target, clock, two consecutive intervals of video and audio output,
+and the identity of the decoder, session and surface. The device QA build
+requires a changing rendered pixel. A simulator without display readback logs
+the limitation and still checks both output streams. Separate cases cover
+early stops, replay at the end, delayed callbacks, switching movies and
+discarding a frame translation after a seek.
+
 Repeat with `--video-regressions mac-study` to exercise the additional study window
 logic in a disposable QA build. Only this explicit QA mode passes the Mac flag
 to the test target and its host. Both modes generate their own fixtures, check

@@ -18,12 +18,12 @@ import AVFoundation
 /// narrower than its place, and 320x180 as 320x192.
 nonisolated enum VideoTestClip {
     static func write(to url: URL, seconds: Int, width: Int = 256, height: Int = 144, framesPerSecond: Int32 = 24,
-                      animateBrightness: Bool = false) async throws {
+                      animateBrightness: Bool = false, keyframeIntervalSeconds: Int = 1) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false,
-                                              AVVideoMaxKeyFrameIntervalKey: Int(framesPerSecond)]])
+                                              AVVideoMaxKeyFrameIntervalKey: Int(framesPerSecond) * keyframeIntervalSeconds]])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height])

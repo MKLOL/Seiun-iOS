@@ -50,6 +50,28 @@ class SelectionTests(unittest.TestCase):
                 suite, method = name.split("/")
                 self.assertTrue(any(f"class {suite}:" in s and f"func {method}(" in s for s in sources))
 
+    def test_synthetic_suites_keep_player_checks_shared_and_window_checks_separate(self):
+        shared, private = set(runner.VIDEO_TESTS), set(runner.MAC_STUDY_TESTS)
+        self.assertEqual(len(shared), len(runner.VIDEO_TESTS))
+        self.assertEqual(len(private), len(runner.MAC_STUDY_TESTS))
+        self.assertTrue(shared.isdisjoint(private))
+        self.assertTrue({
+            "VideoPlaybackTests/testRapidSeekBurstsKeepLastTargetAndMotion",
+            "VideoPlaybackTests/testPauseRightAfterReplayingFromTheEndStopsTheDecoder",
+            "VideoPlaybackTests/testUnexpectedLocalStopKeepsPositionUntilExplicitPlay",
+            "VideoPlaybackTests/testUnexpectedStopDuringStudyKeepsPositionAcrossBackground",
+            "VideoPlaybackTests/testRetiringMovieCannotStealOrDetachNewDrawable",
+            "VideoPlaybackTests/testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek",
+        }.issubset(shared))
+        self.assertFalse(any("/testMacStudy" in name or name.startswith("StudyMarksTests/") for name in shared))
+
+    def test_retry_cannot_hide_a_failed_or_skipped_playback_case(self):
+        case = "VideoPlaybackTests/testPauseRightAfterReplayingFromTheEndStopsTheDecoder"
+        for outcome in ("failed", "skipped"):
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(RuntimeError, re.escape(case)):
+                runner.verify(result(case, outcome) + result(case), [case])
+        runner.verify(result("OtherTests/testUnselected", "failed") + result(case), [case])
+
     def test_only_exact_passing_xctest_results_count(self):
         first, *rest = runner.TESTS
         other = "".join(map(result, rest))
@@ -157,6 +179,8 @@ class IPhoneRunnerTests(unittest.TestCase):
             if self.mode:
                 self.assertNotIn("TEST_RUNNER_SEIUN_REPORT_MOVIE", env)
                 self.assertNotIn("TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY", env)
+                self.assertNotIn("TEST_RUNNER_SEIUN_EXPECTED_CLIPS", env)
+                self.assertNotIn("TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY", env)
             else:
                 self.assertEqual(env["TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY"], "1")
                 self.assertEqual(env["TEST_RUNNER_SEIUN_EXPECTED_CLIPS"], "2")
@@ -166,6 +190,16 @@ class IPhoneRunnerTests(unittest.TestCase):
         else:
             self.fail(f"Unexpected tool call {action}")
         return subprocess.CompletedProcess(args, 0)
+
+    def test_synthetic_run_ignores_real_movie_environment(self):
+        with patch.dict(runner.os.environ, {
+            "TEST_RUNNER_SEIUN_REPORT_MOVIE": "/unrelated.mov",
+            "TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY": "/elsewhere",
+            "TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY": "1",
+            "TEST_RUNNER_SEIUN_EXPECTED_CLIPS": "4",
+        }):
+            self.invoke(mode="mac-study")
+        self.assertNotIn("copy", self.actions)
 
     def test_generated_video_suite_has_no_clip_transfer_or_mac_flag(self):
         self.invoke(mode="ios")
