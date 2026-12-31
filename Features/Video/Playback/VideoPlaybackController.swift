@@ -216,6 +216,12 @@ nonisolated struct VideoPausedPreview {
         awaitingDispatch = paused && !wantsPlayback && position != nil
     }
 
+    #if SEIUN_MAC_BUILD
+    mutating func holdForPlayback(at milliseconds: Int32) {
+        if position == nil { position = milliseconds }
+    }
+    #endif
+
     mutating func takeForPreview() -> Int32? {
         guard awaitingDispatch else { return nil }
         awaitingDispatch = false
@@ -1465,6 +1471,21 @@ final class VideoPlaybackController: NSObject {
         Diagnostics.record(event, fields, level: level)
     }
     func toggle() { if wantsPlayback { pauseForStudy(source: "transport") } else { play() } }
+    #if SEIUN_MAC_BUILD
+    /// Saved Study can keep a replay paused while the movie window is inactive.
+    /// Reusing that VLC queue on return can stop both audio and video after one
+    /// frame. Prime the next explicit Play at the held time, like a paused seek.
+    /// Do not touch the displayed frame or replace a pending user seek.
+    func pauseSavedLesson() {
+        guard wantsPlayback else { return }
+        pauseForStudy(source: "savedLesson")
+        guard retainedAudioForResume, hasVideo, settledSeekRevision != nil,
+              player.isSeekable, !player.audioTracks.isEmpty else { return }
+        pausedPreview.holdForPlayback(at: PlaybackSeek.milliseconds(time))
+        MacStudyLog.action("saved.lesson.pause")
+    }
+    #endif
+
     func pauseForStudy(source: String = "study") {
         // Opening a panel during an interruption cancels automatic resumption
         // without queuing another VLC pause on an already paused movie.

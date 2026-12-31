@@ -65,6 +65,8 @@ class SelectionTests(unittest.TestCase):
         }.issubset(shared))
         self.assertTrue({
             "StudyWordLookupTests/testShortStudyHistoryStaysVisibleWhenWindowExpands",
+            "VideoPlaybackTests/testSavedLessonHoldNeverDisplacesAUserSeekOrSendsAPausedPreview",
+            "VideoPlaybackTests/testPlayAfterLongSavedLessonPauseKeepsMovieAndSoundMoving",
             "StudyWordLookupTests/testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus",
             "StudyMarksTests/testSavedStudySearchExcludesHiddenAndUncertainWordsFromExport",
             "StudyMarksTests/testPinnedStudyLineCannotMoveToAnotherMovieTrackOrSnapshot",

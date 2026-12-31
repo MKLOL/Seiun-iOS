@@ -1507,6 +1507,94 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(expired.observe(playing: true, paused: false, at: 3), .stalled)
     }
 
+    #if SEIUN_MAC_BUILD
+    func testSavedLessonHoldNeverDisplacesAUserSeekOrSendsAPausedPreview() {
+        var preview = VideoPausedPreview()
+        preview.holdForPlayback(at: 21_000)
+        XCTAssertFalse(preview.awaitingDispatch)
+        XCTAssertNil(preview.takeForPreview())
+        XCTAssertEqual(preview.takeForPlay(), 21_000)
+        XCTAssertNil(preview.takeForPlay())
+
+        preview.seek(to: 12_000, wantsPlayback: false, resume: nil, hasAudio: true, paused: true)
+        preview.holdForPlayback(at: 21_000)
+        XCTAssertEqual(preview.takeForPreview(), 12_000)
+        XCTAssertEqual(preview.takeForPlay(), 12_000)
+        preview.holdForPlayback(at: 21_000)
+        preview.seek(to: 28_000, wantsPlayback: false, resume: nil, hasAudio: true, paused: true)
+        var request: VideoResumeRequest? = VideoResumeRequest(started: 0, studyPause: true, playSentAt: 0)
+        request?.previewTarget = preview.takeForPlay()
+        preview.interruptPlay(&request, stillPaused: true)
+        XCTAssertNil(preview.takeForPreview())
+        XCTAssertEqual(preview.takeForPlay(), 28_000)
+        XCTAssertNil(preview.takeForPlay())
+    }
+
+    @MainActor func testPlayAfterLongSavedLessonPauseKeepsMovieAndSoundMoving() async throws {
+        let folder = try Self.folder()
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let fixture = try await Self.handoffMedia(in: folder, seconds: 40, animateBrightness: true,
+                                                  keyframeIntervalSeconds: 2)
+        let imported = await library.importURLs([fixture.movie])
+        let playback = try await play(XCTUnwrap(imported), in: library)
+        let decoder = playback.player, session = playback.playbackSessionID, surface = playback.videoSurfaceID
+        try await Self.wait(8, "seekable movie with both outputs") {
+            decoder.isSeekable && playback.duration > 35 && playback.hasVideo &&
+                playback.playedAudioBuffers > 4 && playback.displayedPictures > 4
+        }
+        playback.translationWindowCommandsEnabled = true
+        playback.pauseForStudy()
+        try await Self.wait(5, "first study pause") { decoder.state == .paused }
+        playback.playSubtitle(SubtitleCue(start: 20, end: 24, text: "橋", ordinal: 0))
+        try await Self.wait(8, "moving saved replay") {
+            playback.settledSeekRevision != nil && playback.isPlaying && playback.time >= 22
+        }
+        let revision = try XCTUnwrap(playback.settledSeekRevision)
+        let originalClass: AnyClass = try XCTUnwrap(object_getClass(decoder))
+        ReplayCommandsPlayer.targets = []
+        object_setClass(decoder, ReplayCommandsPlayer.self)
+        defer { object_setClass(decoder, originalClass) }
+        playback.pauseSavedLesson()
+        let held = playback.time
+        playback.translationWindowCommandsEnabled = false
+        try await Task.sleep(for: .seconds(12))
+        XCTAssertEqual(playback.time, held)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertEqual(decoder.state, .paused)
+        XCTAssertTrue(ReplayCommandsPlayer.targets.isEmpty, "Pausing must leave the current frame alone")
+        let probe = SyntheticMotionProbe()
+        let readPixels = probe.gray(in: decoder) != nil
+        playback.toggle()
+        XCTAssertEqual(ReplayCommandsPlayer.targets, [PlaybackSeek.milliseconds(held)])
+        // The broken path advanced a single frame and then stalled after 2.5 s.
+        for interval in 1...2 {
+            let frames = playback.displayedPictures, buffers = playback.playedAudioBuffers
+            var last = probe.gray(in: decoder)
+            var changes = 0
+            try await Self.wait(6, "sustained output after saved replay, interval \(interval)") {
+                if readPixels, let gray = probe.gray(in: decoder), gray != last {
+                    changes += 1
+                    last = gray
+                }
+                return playback.time > held + Double(interval) * 1.7 && playback.isPlaying &&
+                    playback.displayedPictures > frames + 4 && playback.playedAudioBuffers > buffers + 4 &&
+                    (!readPixels || changes >= 2)
+            }
+            XCTAssertNil(playback.error)
+            XCTAssertEqual(playback.time, Double(decoder.time.intValue) / 1000, accuracy: 1)
+            XCTAssertEqual(playback.playbackSessionID, session)
+            XCTAssertEqual(playback.videoSurfaceID, surface)
+            XCTAssertTrue(playback.player === decoder)
+            XCTAssertEqual(playback.settledSeekRevision, revision)
+        }
+        // VLC can take longer than 150 ms to acknowledge Play. Its bounded
+        // command retry may only repeat that same held position.
+        XCTAssertLessThanOrEqual(ReplayCommandsPlayer.targets.count, 2)
+        XCTAssertTrue(ReplayCommandsPlayer.targets.allSatisfy { $0 == PlaybackSeek.milliseconds(held) })
+    }
+    #endif
+
     func testPausedPreviewOnlyRepositionsTheNextExplicitPlay() {
         var preview = VideoPausedPreview()
         XCTAssertNil(preview.takeForPlay())

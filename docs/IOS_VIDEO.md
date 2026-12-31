@@ -134,8 +134,12 @@ this can delay the display. When updating VLC, test the default again.
 A paused seek with audio can fill the VideoToolbox picture queue and leave the
 picture stuck when playback continues. After a paused preview, pressing Play
 starts a fresh playing queue at the last selected timestamp. VLC may have to
-decode from the preceding keyframe again. Ordinary pause and play, jumps while
-playing and opening a movie from saved progress do not need this extra seek.
+decode from the preceding keyframe again. On Mac, the Pause button inside a
+saved lesson also holds the current position for the next explicit Play on a
+seekable movie with audio and video. This keeps a long pause in Saved study
+from leaving both outputs stuck on return. A new seek takes precedence.
+Ordinary movie pauses, jumps while playing and opening a movie from saved
+progress do not need this extra seek.
 
 An unexpected stop in the middle of a local movie keeps your position. Press
 Play to continue or seek to a different frame. A stalled decoder with no

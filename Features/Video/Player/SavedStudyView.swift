@@ -417,7 +417,7 @@ private struct SavedStudyLesson: View {
                         if playback.intendsToPlay {
                             Button("Pause") {
                                 guard canReplay, replayCue != nil else { return }
-                                playback.pauseForStudy(source: "savedLesson")
+                                playback.pauseSavedLesson()
                             }
                             .accessibilityIdentifier("study-pause-saved")
                         }
