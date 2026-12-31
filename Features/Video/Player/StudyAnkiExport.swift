@@ -33,14 +33,14 @@ import ViewerCore
     }
 
     static func run(library: VideoLibraryStore, playback: VideoPlaybackController, config: UserConfig,
-                    selected: Set<UUID>) async {
+                    selected: Set<UUID>, lookup: StudyWordLookup.Settings) async {
         let store = library.studyMarks
         let anki = AnkiManager.shared
         guard setupMessage(anki) == nil else { return }
         let destination = anki.popupSettings, tags = anki.tags
         func allowed() -> Bool {
             !Task.isCancelled && !store.stopping && canExport(playback) && anki.popupSettings == destination
-                && anki.tags == tags && setupMessage(anki) == nil
+                && anki.tags == tags && setupMessage(anki) == nil && lookup == StudyWordLookup.Settings(config)
         }
         await store.runBatch(only: selected, while: allowed) { item, word in
             let subtitle = item.subtitle

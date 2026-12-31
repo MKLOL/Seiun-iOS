@@ -17,8 +17,10 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         defer { server.stop() }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // Initialize the manager before installing the temporary lookup query.
+        let dictionaries = DictionaryManager.shared
         defer {
-            DictionaryManager.shared.rebuildLookupQuery()
+            dictionaries.rebuildLookupQuery()
             try? FileManager.default.removeItem(at: root)
         }
         let terms = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Terms", withExtension: "zip",
@@ -56,8 +58,19 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         try await withAnki(mappings, server: server) {
             AnkiManager.shared.allowDupes = true
             let playback = VideoPlaybackController()
+            let reviewed = StudyWordLookup.Settings(config)
+            dictionaries.rebuildLookupQuery()
+            // The same words still resolve, but the old review cannot authorize this dictionary revision.
+            LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(name)], freqPaths: [], pitchPaths: [])
             await StudyAnkiExport.run(library: library, playback: playback, config: config,
-                                      selected: selected)
+                                      selected: selected, lookup: reviewed)
+            XCTAssertNil(library.studyMarks.summary, "A stale confirmation must stop before preparation")
+            XCTAssertEqual(library.studyMarks.readyIDs, selected.union(unchecked))
+            XCTAssertTrue(server.requests("storeMediaFile").isEmpty)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
+
+            await StudyAnkiExport.run(library: library, playback: playback, config: config,
+                                      selected: selected, lookup: StudyWordLookup.Settings(config))
             XCTAssertNil(playback.movie)
             XCTAssertEqual(Set(library.studyMarks.items.map(\.id)), unchecked, "\(library.studyMarks.problems)")
             let notes = server.requests("addNote")

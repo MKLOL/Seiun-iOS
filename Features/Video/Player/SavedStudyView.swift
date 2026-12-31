@@ -19,11 +19,12 @@ struct SavedStudyView: View {
         let ids: Set<UUID>
         let destination: AnkiManager.PopupSettings
         let tags: String
+        let lookup: StudyWordLookup.Settings
     }
 
     private var currentBatch: Batch {
         Batch(ids: checked.intersection(marks.readyIDs),
-              destination: anki.popupSettings, tags: anki.tags)
+              destination: anki.popupSettings, tags: anki.tags, lookup: StudyWordLookup.Settings(config))
     }
     private var marks: StudyMarks { library.studyMarks }
     private var anki: AnkiManager { .shared }
@@ -58,6 +59,13 @@ struct SavedStudyView: View {
         }
         .interactiveDismissDisabled(marks.running)
         .onChange(of: eligible) { _, ids in checked.formIntersection(ids) }
+        .onChange(of: StudyWordLookup.Settings(config)) { _, _ in
+            if ownsExport { marks.stop() }
+            guard !checked.isEmpty || batch != nil else { return }
+            checked.removeAll()
+            batch = nil
+            marks.notify("Dictionary settings changed. Review the words again.")
+        }
         .onDisappear { if ownsExport { marks.stop() } }
         .studyRemoval($removing, marks: marks)
         .alert("Add cards to Anki?", isPresented: Binding(
@@ -75,7 +83,7 @@ struct SavedStudyView: View {
                     defer { ownsExport = false }
                     MacStudyLog.action("anki.batch.confirm")
                     await StudyAnkiExport.run(library: library, playback: playback, config: config,
-                                              selected: confirmed.ids)
+                                              selected: confirmed.ids, lookup: confirmed.lookup)
                 }
             }
         } message: { confirmed in
@@ -266,17 +274,19 @@ private struct SavedWordMeaning: View {
     let word: StudyWordMatch
     let subtitle: StudySubtitle
     let config: UserConfig
-    @State private var meaning: String?
+    @State private var preview: (lookup: StudyWordLookup.Settings, meaning: String)?
 
     var body: some View {
+        let lookup = StudyWordLookup.Settings(config)
+        let meaning = preview?.lookup == lookup ? preview?.meaning : nil
         Text(verbatim: meaning ?? "Looking up meaning…")
             .font(.body).lineLimit(3)
             .foregroundStyle(meaning == nil ? Color.secondary : Color.primary)
-            .task {
+            .task(id: lookup) {
                 guard meaning == nil else { return }
                 let result = await StudyWordLookup.meaning(for: word, in: subtitle.text, config: config)
-                guard !Task.isCancelled else { return }
-                meaning = result ?? "Definition unavailable. Check your dictionaries."
+                guard !Task.isCancelled, lookup == StudyWordLookup.Settings(config) else { return }
+                preview = (lookup, result ?? "Definition unavailable. Check your dictionaries.")
             }
     }
 }

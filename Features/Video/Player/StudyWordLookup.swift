@@ -29,6 +29,20 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
 }
 
 @MainActor enum StudyWordLookup {
+    /// Reordering or replacing dictionaries can change a definition without
+    /// changing the spelling or reading of a saved word.
+    struct Settings: Equatable {
+        let revision: Int
+        let scanLength: Int
+        let maxResults: Int
+
+        init(_ config: UserConfig) {
+            revision = DictionaryManager.shared.lookupRevision
+            scanLength = config.scanLength
+            maxResults = max(16, config.maxResults)
+        }
+    }
+
     /// Re-tokenize only on click. Authored ruby can end part-way through a verb, and
     /// offsets of subsequent tokens in the original cue can include hidden readings.
     static func starts(in text: String, at offset: Int) -> [Int] {
