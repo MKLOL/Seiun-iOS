@@ -921,8 +921,7 @@ final class VideoPlayerUITests: XCTestCase {
         let seeks: [(direction: Int, seek: () -> Void)] = [
             (1, { forward.tap() }),
             (-1, { app.buttons["Back 10 seconds"].tap() }),
-            (0, { app.sliders["Video position"].adjust(toNormalizedSliderPosition: 0.4) }),
-            (-1, { app.buttons["Previous subtitle"].tap() })
+            (0, { app.sliders["Video position"].adjust(toNormalizedSliderPosition: 0.4) })
         ]
         for (direction, seek) in seeks {
             var priorLevel: Int?
@@ -949,6 +948,34 @@ final class VideoPlayerUITests: XCTestCase {
             }
             XCTAssertTrue(moved, "A seek to \(clock) must display \(expected). Before \(before), after \(levels)")
         }
+
+        // There is no earlier line while the first cue is active. Previous still
+        // dismisses the lookup, but must not restart the cue or resume playback.
+        let previous = app.buttons["Previous subtitle"]
+        let clock = app.staticTexts["video-time"]
+        let firstTime = clock.label
+        let firstLevel = try XCTUnwrap(clipBrightness(surface))
+        let baseline = openClipDictionary(in: app)
+        previous.tap()
+        assertDictionaryClosed(in: app, baseline: baseline, playing: false,
+                               "Previous on the first cue must dismiss the lookup")
+        XCTAssertEqual(clock.label, firstTime)
+        XCTAssertEqual(try XCTUnwrap(clipBrightness(surface)), firstLevel, accuracy: 2)
+        XCTAssertTrue(translate.isHittable)
+
+        // Exercise actual jumps in both directions. The frame, time and
+        // translation control must all agree on the destination while paused.
+        app.buttons["Next subtitle"].tap()
+        XCTAssertTrue(wait(8) {
+            guard let level = clipBrightness(surface), level >= firstLevel + 8,
+                  abs(level - 223) <= 6 else { return false }
+            return clock.label == "0:52" && play.label == "Play" && app.buttons["video-translate-unsaved"].isHittable
+        }, "Next must show the untranslated second line and its paused picture")
+        previous.tap()
+        XCTAssertTrue(wait(8) {
+            guard let level = clipBrightness(surface), abs(level - 111) <= 6 else { return false }
+            return clock.label == "0:00" && play.label == "Play" && translate.isHittable
+        }, "Previous from the second line must show the first line and its paused picture")
         play.tap()
         XCTAssertTrue(wait { play.label == "Pause" })
         assertClipAdvances(surface, in: app, frame: original, "after repeated paused dictionary seeks")
