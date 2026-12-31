@@ -117,6 +117,8 @@ struct VideoTranslationPanel: View {
     /// The in-player popup is already paused and needs no such callback.
     var pin: ((VideoTranslationPage?) -> Void)? = nil
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
+    var readingOptions = StudyWindowReadingOptions()
+    @State private var previews = StudyWindowPreviews()
     #endif
     @Environment(UserConfig.self) private var config
     @State private var selection: Int?
@@ -128,7 +130,16 @@ struct VideoTranslationPanel: View {
     #endif
     private var index: Int { selection ?? page.openingIndex }
     private var current: VideoTranslationPage.Line { page.currentLine(at: index) }
-    private var style: PopupCardStyle { config.translationCard.normalized }
+    private var style: PopupCardStyle {
+        #if SEIUN_MAC_BUILD
+        if inWindow, readingOptions.windowTextPercent > 0 {
+            var adjusted = config.translationCard
+            adjusted.fontScale = Double(readingOptions.windowTextPercent) / 100
+            return adjusted.normalized
+        }
+        #endif
+        return config.translationCard.normalized
+    }
     private var lines: [VideoTranslationPage.Line] { selection == nil ? page.opened : [current] }
 
     @ViewBuilder private var presentation: some View {
@@ -166,7 +177,7 @@ struct VideoTranslationPanel: View {
                 GeometryReader { area in
                     if area.size.width >= 520 {
                         HStack(spacing: 0) {
-                            sidebar.frame(width: min(270, max(142, area.size.width * 0.26)))
+                            sidebar.frame(width: sidebarWidth(in: area.size.width))
                             Divider()
                             detail()
                         }
@@ -262,6 +273,38 @@ struct VideoTranslationPanel: View {
         if inWindow { selection = nil }
         play(cue)
     }
+
+    @ViewBuilder private var previousTranslations: some View {
+        let rows = previews.previous(in: page, selection: selection, saved: newTranslations)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                Label("Previous translations", systemImage: "clock.arrow.circlepath")
+                    .modifier(CardFont(style: .headline))
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(rows) { row in
+                    Button { select(row.index) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(TimeLabel.format(page.videoTime(for: row.line.cue)))
+                                .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(verbatim: row.text)
+                                .modifier(CardFont(style: .body))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(12)
+                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("previous-translation-\(row.id)")
+                    .help("Open this lesson without seeking")
+                }
+            }
+            .accessibilityIdentifier("study-window-previous")
+        }
+    }
     #endif
 
     private var header: some View {
@@ -284,9 +327,13 @@ struct VideoTranslationPanel: View {
             #if SEIUN_MAC_BUILD
             if inWindow, selection != nil {
                 Button { returnToLive() } label: {
-                    Label("Back to live", systemImage: "arrow.uturn.backward")
-                        .font(.subheadline).frame(minHeight: target).contentShape(Rectangle())
+                    ViewThatFits(in: .horizontal) {
+                        Label("Back to live", systemImage: "arrow.uturn.backward").fixedSize()
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .font(.subheadline).frame(minWidth: target, minHeight: target).contentShape(Rectangle())
                 }
+                .accessibilityLabel("Back to live")
                 .accessibilityIdentifier("translation-return-to-live")
                 .help("Follow the current subtitle without seeking")
             } else if inWindow {
@@ -299,6 +346,9 @@ struct VideoTranslationPanel: View {
             pausedStatus(time: time, target: target)
             #endif
             Spacer()
+            #if SEIUN_MAC_BUILD
+            if inWindow { readingOptions.menu }
+            #endif
             Button(action: close) {
                 Text("Done").fontWeight(.semibold)
                     .frame(minWidth: target, minHeight: target).contentShape(Rectangle())
@@ -334,6 +384,13 @@ struct VideoTranslationPanel: View {
         }
     }
 
+    private func sidebarWidth(in width: CGFloat) -> CGFloat {
+        #if SEIUN_MAC_BUILD
+        if inWindow, readingOptions.showSidebarTranslations { return min(460, max(184, width * 0.34)) }
+        #endif
+        return min(270, max(142, width * 0.26))
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent subtitles").modifier(CardFont(style: .caption)).fontWeight(.semibold)
@@ -349,6 +406,15 @@ struct VideoTranslationPanel: View {
                                     Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
                                         .modifier(CardFont(style: .callout)).lineLimit(4)
                                         .fixedSize(horizontal: false, vertical: true)
+                                    #if SEIUN_MAC_BUILD
+                                    if inWindow, readingOptions.showSidebarTranslations,
+                                       let translation = previews.text(for: line, saved: newTranslations) {
+                                        Text(verbatim: translation)
+                                            .modifier(CardFont(style: .subheadline)).foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    #endif
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(9)
                                 .background(index == i ? Color.seiunAccent.opacity(0.24) : .clear,
@@ -379,6 +445,12 @@ struct VideoTranslationPanel: View {
                 Button { select(i) } label: {
                     let title = "\(TimeLabel.format(page.videoTime(for: cue))) · \(Furigana.stripInlineReadings(cue.text))"
                     if i == index { Label(title, systemImage: "checkmark") } else { Text(verbatim: title) }
+                    #if SEIUN_MAC_BUILD
+                    if inWindow, readingOptions.showSidebarTranslations,
+                       let translation = previews.text(for: page.recent[i], saved: newTranslations) {
+                        Text(verbatim: translation)
+                    }
+                    #endif
                 }
             }
         } label: {
@@ -425,6 +497,9 @@ struct VideoTranslationPanel: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
+                #if SEIUN_MAC_BUILD
+                if inWindow, readingOptions.showPreviousTranslations { previousTranslations }
+                #endif
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
         .id(lines.map(\.id))

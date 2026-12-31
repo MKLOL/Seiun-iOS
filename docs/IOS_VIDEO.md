@@ -73,6 +73,12 @@ Opening or closing the window leaves playback alone.
 - Space, Left, Right and **B** control the movie from either window. The bubble beside
   the subtitles hides while the window is open. Otherwise the bubble opens the usual
   paused popup, as does **X** in the player.
+- Open **Aa** beside **Done** to change the window's reading size from 100% to 300%
+  or match the translation popup. **Translations in recent subtitles** puts saved
+  translations under the Japanese lines. **Previous translations below lesson**
+  shows up to six earlier translations, newest first. Select one to open its lesson.
+  Both options start off and can be used independently. Previews use saved
+  translations. Opening a lesson can refresh its linked grammar notes.
 - **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.
 
 The Mac build prefers VLC’s GLES video output. The default sample-buffer display

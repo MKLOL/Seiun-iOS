@@ -140,6 +140,37 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 
     #if SEIUN_MAC_BUILD
+    @MainActor func testMacStudyPreviewsKeepDialogueWithoutWordTablesOrLinks() throws {
+        let track = try SubtitleTrack(data: Data(Self.subtitles.utf8), filename: "study.srt")
+        let cue = try XCTUnwrap(track.cues.first)
+        let previews = StudyWindowPreviews()
+        let notes = "I **like** [cats](https://example.com).\n| Word | Meaning |\n|---|---|\n| 猫 | cat |\nGrammar: が"
+        let imported = VideoTranslationPage.Line(cue: cue, markdown: notes)
+        XCTAssertEqual(previews.text(for: imported, saved: [cue.id: "Older version"]), "I like cats.")
+        let missing = VideoTranslationPage.Line(cue: cue, markdown: nil)
+        XCTAssertNil(previews.text(for: missing, saved: [:]))
+        XCTAssertNil(previews.text(for: missing, saved: [cue.id: "| Word | Meaning |\n|---|---|\n| 猫 | cat |"]))
+        XCTAssertEqual(previews.text(for: missing, saved: [cue.id: "Hello!\nGoodbye!"]), "Hello!\nGoodbye!")
+        XCTAssertEqual(previews.text(for: missing, saved: [cue.id: "New text"]), "New text")
+    }
+
+    @MainActor func testMacStudyHistorySkipsActiveLinesAndFollowsPinnedSelection() throws {
+        let srt = (0..<12).map { i in
+            String(format: "%d\n00:00:%02d,000 --> 00:00:%02d,000\n日本語%d\n", i + 1, i, i + 2, i)
+        }.joined(separator: "\n")
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "overlap.srt")
+        var translations = [String: String]()
+        for (i, cue) in track.cues.enumerated() where i != 8 && i != 9 { translations[cue.id] = "Line \(i)" }
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "movie", track: track,
+            visible: track.active(at: 11.5), translations: translations, pausedAt: 11.5))
+        let previews = StudyWindowPreviews()
+        let rows = previews.previous(in: page, selection: nil, saved: [track.cues[9].id: "New translation"])
+        XCTAssertEqual(rows.map(\.index), [9, 7, 6, 5, 4, 3])
+        XCTAssertEqual(rows.first?.text, "New translation")
+        XCTAssertEqual(previews.previous(in: page, selection: 2, saved: [:]).map(\.text), ["Line 1", "Line 0"])
+        XCTAssertTrue(previews.previous(in: page, selection: 0, saved: [:]).isEmpty)
+    }
+
     @MainActor func testMacStudyWindowFollowsOverlapsAndKeepsTheWholeStudyCard() throws {
         let overlap = Self.subtitles.replacingOccurrences(of: "00:00:02,800", with: "00:00:04,800")
         let track = try SubtitleTrack(data: Data(overlap.utf8), filename: "overlap.srt")
