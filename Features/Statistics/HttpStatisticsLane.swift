@@ -15,10 +15,13 @@ nonisolated struct HttpStatisticsShardBook: Codable, Sendable {
     var mangaText: [MangaTextStatistic] = []
 
     func conflicts(with local: ContentType?) -> Bool {
-        guard let local else { return false }
-        let remote = contentType.flatMap { ContentType(rawValue: $0.lowercased()) }
-            ?? (mangaText.isEmpty ? nil : .mokuro)
-        return remote != nil && remote != local
+        // An absent type is supported on older records. An explicit future type
+        // cannot safely be treated as either an EPUB or a manga.
+        if let contentType {
+            guard let remote = ContentType(rawValue: contentType.lowercased()) else { return true }
+            return local.map { $0 != remote } ?? false
+        }
+        return !mangaText.isEmpty && local == .epub
     }
 }
 nonisolated struct HttpStatisticsPreferences: Codable, Equatable {

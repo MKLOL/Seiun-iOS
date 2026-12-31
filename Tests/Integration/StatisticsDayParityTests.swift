@@ -390,6 +390,16 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertTrue(result.exchanged, "new reading, without a listing")
         uploaded = try await seconds(); XCTAssertEqual(uploaded, 1_050)
     }
+    func testFutureEditionCannotBeMistakenForUntypedLegacyHistory() {
+        let future = HttpStatisticsShardBook(title: nil, contentType: "FutureEdition")
+        for edition: ContentType? in [nil, .epub, .mokuro] {
+            XCTAssertTrue(future.conflicts(with: edition))
+            XCTAssertFalse(HttpStatisticsShardBook(title: nil, contentType: nil).conflicts(with: edition))
+        }
+        XCTAssertFalse(HttpStatisticsShardBook(title: nil, contentType: "Mokuro").conflicts(with: .mokuro))
+        XCTAssertFalse(HttpStatisticsShardBook(title: nil, contentType: "Epub").conflicts(with: .epub))
+    }
+
     @MainActor func testFailedRefetchAfterChangingFormatKeepsCachedEditionOutOfLegacySync() async throws {
         let root = try directory(), suite = "CachedEdition." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
