@@ -60,19 +60,30 @@ reader already has one.
 
 ## Live Translation on Mac
 
-1. Open a video with Japanese subtitles. Use **Prepare translations** or import a matching
-   translated SRT if you haven't saved any translations yet.
-2. Press **X** in the player, click **Live Translation**, or click the bubble beside a translated
-   line. Drag the new window to your other display, then put the movie in full screen. Use the
-   expand button on the picture to hide the player controls.
-3. Choose **Translation** for large captions or **Study notes** for Japanese, translations and
-   vocabulary tables. Use the text size buttons to adjust the window independently of the movie.
+Click **Live Translation** at the top of the player or choose **Player options → Live
+Translation Window**. Move the window to another display and put the movie in full screen.
+Opening or closing the window leaves playback alone.
 
-The window follows the player's position, subtitle delay and **Keep last subtitle** setting.
-It can stay open across episodes. Space, Left, Right and **B** work from either window while
-the player is available. Closing the translation window leaves playback alone.
-For the paused browser, choose **Player options → Recent subtitles**. The bubble on an
-untranslated line still offers on-device translation.
+- The window follows the movie and keeps the last study line available between subtitles.
+  It uses the same translation panel, including Japanese readings, saved notes, vocabulary,
+  matching grammar lessons, and on-device translation for missing lines.
+- Choose a line in **Recent subtitles** or use Up and Down to study it while the movie
+  continues. **Back to live** follows the movie again without seeking. **Play from here**
+  or Return replays the selected line with the current subtitle delay.
+- Space, Left, Right and **B** control the movie from either window. The bubble beside
+  the subtitles hides while the window is open. Otherwise the bubble opens the usual
+  paused popup, as does **X** in the player.
+- **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.
+  **Player options → Refresh picture** asks VLC to seek to the current time if the
+  picture freezes while audio continues.
+
+### Building the Mac version
+
+On a fresh checkout, follow the README setup, including `bash tools/prepare-hoshi-core.sh`.
+Run `bash tools/build-seiun-mac.sh` on a registered Apple silicon Mac with development
+signing set up. The script builds the iPad target for this Mac and packages a
+local app. It passes `SEIUN_MAC_BUILD` only to this invocation. Keep that condition out of
+the normal iPhone and iPad configurations, simulator runs and App Store archives.
 
 ## Episode statistics
 

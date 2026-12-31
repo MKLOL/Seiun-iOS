@@ -1,145 +1,100 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#if SEIUN_MAC_BUILD
 import SwiftUI
 import ViewerCore
 
 extension VideoPlaybackController {
-    /// Use VLC's existing visible cue set, including delays, simultaneous speakers
-    /// and the viewer's preference for keeping the last line between captions.
-    var liveTranslationLines: [VideoTranslationPage.Line] {
-        displayedCues.map { .init(cue: $0, markdown: subtitleTranslations?[$0.id]) }
+    func liveTranslationPage(movieID: String) -> VideoTranslationPage? {
+        guard let track, let subtitleTranslations else { return nil }
+        let frame = studyFrame
+        return VideoTranslationPage(movieID: movieID, track: track, visible: frame.cues,
+                                    translations: subtitleTranslations, pausedAt: frame.time, delay: frame.delay)
     }
 }
 
-/// A second scene has no decoder, clock or file access of its own. Closing or moving
-/// it leaves the player's session and the library's progress tracking untouched.
+/// The Mac window hosts the same study panel as the paused player. Only the main
+/// window owns the video surface, subtitle loader and playback clock.
 struct VideoTranslationWindow: View {
     nonisolated enum Destination: String, Codable, Hashable { case live }
 
     let playback: VideoPlaybackController
-    @AppStorage("videoLiveTranslationStudyNotes") private var showNotes = false
-    @AppStorage("videoLiveTranslationTextScale") private var scale = 1.0
-    @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
-
-    private var controlsEnabled: Bool { playback.movie != nil && playback.allowsTranslationWindowControls }
+    let library: VideoLibraryStore
 
     var body: some View {
-        VStack(spacing: 0) {
-            controls
-            Divider()
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            if let movie = playback.movie, let track = playback.track {
+                StudyWindowContent(playback: playback, library: library, movie: movie, track: track)
+                    .id(track.fingerprint)
+                    .id(playback.playbackSessionID)
+            } else if playback.movie != nil {
+                ContentUnavailableView("No subtitles", systemImage: "captions.bubble",
+                    description: Text("Add Japanese subtitles in the video’s Subtitle Settings."))
+            } else {
+                ContentUnavailableView("Waiting for a video", systemImage: "play.rectangle",
+                    description: Text("Open a video in Seiun to follow its translations here."))
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .tint(Color.seiunAccent)
-        .background {
-            VideoPlayerKeyCommands(enabled: controlsEnabled, seek: { direction in
-                playback.seek(playback.time + Double(direction * min(60, max(1, seekSeconds))))
-            }, previousSubtitle: playback.playPreviousSubtitle)
-                .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
-        }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 8) {
-            Button(action: playback.toggle) {
-                Image(systemName: playback.intendsToPlay ? "pause.fill" : "play.fill").videoTouchTarget()
-            }
-            .keyboardShortcut(.space, modifiers: [])
-            .accessibilityLabel(playback.intendsToPlay ? "Pause video" : "Play video")
-            .disabled(!controlsEnabled)
-            ViewThatFits(in: .horizontal) {
-                Text(verbatim: playback.movie?.title ?? "Live Translation")
-                    .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                EmptyView()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Picker("Display", selection: $showNotes) {
-                Text("Translation").tag(false)
-                Text("Study notes").tag(true)
-            }
-            .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 242)
-            Button { scale = max(0.6, scale - 0.1) } label: {
-                Image(systemName: "textformat.size.smaller").videoTouchTarget()
-            }
-            .accessibilityLabel("Smaller text").disabled(scale <= 0.6)
-            Button { scale = min(2, scale + 0.1) } label: {
-                Image(systemName: "textformat.size.larger").videoTouchTarget()
-            }
-            .accessibilityLabel("Larger text").disabled(scale >= 2)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 5)
-        .background(.white.opacity(0.055))
-    }
-
-    @ViewBuilder private var content: some View {
-        if playback.movie == nil {
-            ContentUnavailableView("Waiting for a video", systemImage: "play.rectangle",
-                                   description: Text("Open a video in Seiun to follow its translations here."))
-        } else if playback.track == nil {
-            ContentUnavailableView("No subtitles", systemImage: "captions.bubble",
-                                   description: Text("Add Japanese subtitles in the video’s Subtitle Settings."))
-        } else if let error = playback.subtitleTranslationError {
-            ContentUnavailableView("Couldn’t load translations", systemImage: "exclamationmark.triangle",
-                                   description: Text(error))
-        } else if let translations = playback.subtitleTranslations {
-            if translations.isEmpty {
-                ContentUnavailableView("No saved translations", systemImage: "character.bubble",
-                    description: Text("In the player, choose Prepare translations or import a translated SRT in Subtitle Settings."))
-            } else {
-                subtitles(playback.liveTranslationLines)
-            }
-        } else {
-            ProgressView("Loading translations…")
-        }
-    }
-
-    private func subtitles(_ lines: [VideoTranslationPage.Line]) -> some View {
-        ScrollView {
-            VStack(spacing: 32) {
-                ForEach(lines) { line in
-                    VStack(alignment: showNotes ? .leading : .center, spacing: 14) {
-                        if showNotes || line.markdown == nil {
-                            VideoFuriganaText(tokens: playback.subtitleTokens(for: line.cue),
-                                              fontSize: 26 * scale, showFurigana: playback.showFurigana)
-                                .accessibilityLabel(Furigana.stripInlineReadings(line.cue.text))
-                        }
-                        if let markdown = line.markdown {
-                            if !showNotes, let text = Self.caption(from: markdown) {
-                                Text(text).font(.system(size: 44 * scale, weight: .medium))
-                                    .multilineTextAlignment(.center).lineSpacing(6)
-                                    .accessibilityIdentifier("video-live-caption")
-                            } else {
-                                VideoStudyNotes(markdown: markdown).font(.system(size: 21 * scale))
-                            }
-                        } else {
-                            Text("No translation for this line").foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: showNotes ? .leading : .center)
-                }
-            }
-            .textSelection(.enabled)
-            .padding(28).frame(maxWidth: showNotes ? 1080 : .infinity)
-            .frame(maxWidth: .infinity)
-        }
-        .defaultScrollAnchor(showNotes ? .top : .center, for: .alignment)
-        .id(lines.map(\.id))
-    }
-
-    /// Use the same sanitized, parsed Markdown as the study card. The opening
-    /// paragraph may have multiple speakers. Tables and grammar stay in Study notes.
-    static func caption(from markdown: String) -> AttributedString? {
-        guard let parsed = try? VideoStudyNotesParser().attributedString(for: markdown) else { return nil }
-        for (intent, range) in parsed.runs[\.presentationIntent] {
-            guard let block = intent?.components.last else { continue }
-            switch block.kind {
-            case .paragraph, .header:
-                return AttributedString(parsed[range])
-            default:
-                return nil
-            }
-        }
-        return nil
+        .onAppear { playback.translationWindowOpen = true }
+        .onDisappear { playback.translationWindowOpen = false }
     }
 }
+
+private struct StudyWindowContent: View {
+    let playback: VideoPlaybackController
+    let library: VideoLibraryStore
+    let movie: LocalMovie
+    let track: SubtitleTrack
+    @Environment(\.dismissWindow) private var dismissWindow
+    // The panel indexes a fixed 36-line history. Never slide that history out
+    // from under a selection or an open lesson while the movie continues.
+    @State private var pinned: VideoTranslationPage?
+    @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
+
+    var body: some View {
+        if let error = playback.subtitleTranslationError {
+            ContentUnavailableView("Couldn’t load translations", systemImage: "exclamationmark.triangle",
+                                   description: Text(error))
+        } else if playback.subtitleTranslations == nil {
+            ProgressView("Loading translations…")
+        } else if let page = pinned ?? playback.liveTranslationPage(movieID: movie.id) {
+            VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
+                captionFrame: .zero,
+                close: { dismissWindow(value: VideoTranslationWindow.Destination.live) },
+                play: { cue in
+                    guard playback.allowsTranslationWindowControls, playback.movie?.id == movie.id,
+                          playback.track?.fingerprint == page.fingerprint else { return }
+                    pinned = nil
+                    playback.recordVideoEvent(.translationReplay, cue: cue)
+                    playback.playSubtitle(cue)
+                },
+                pin: { pinned = $0 })
+        } else {
+            ContentUnavailableView {
+                Label("Waiting for subtitles", systemImage: "captions.bubble")
+            } description: {
+                if let first = track.cues.first {
+                    Text("First subtitle at \(TimeLabel.format(max(0, first.start + playback.delay)))")
+                }
+            } actions: {
+                Button(action: playback.toggle) {
+                    Label(playback.intendsToPlay ? "Pause" : "Play",
+                          systemImage: playback.intendsToPlay ? "pause.fill" : "play.fill")
+                }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(!playback.allowsTranslationWindowControls)
+            }
+            .background {
+                VideoPlayerKeyCommands(enabled: playback.allowsTranslationWindowControls, seek: { direction in
+                    playback.seek(playback.time + Double(direction * min(60, max(1, seekSeconds))))
+                }, previousSubtitle: playback.playPreviousSubtitle)
+                    .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
+#endif

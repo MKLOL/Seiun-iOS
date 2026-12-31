@@ -139,43 +139,86 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(content.link)
     }
 
-    @MainActor func testLiveTranslationFollowsOverlapsDelayAndTrackReplacement() throws {
+    #if SEIUN_MAC_BUILD
+    @MainActor func testMacStudyWindowFollowsOverlapsAndKeepsTheWholeStudyCard() throws {
         let overlap = Self.subtitles.replacingOccurrences(of: "00:00:02,800", with: "00:00:04,800")
         let track = try SubtitleTrack(data: Data(overlap.utf8), filename: "overlap.srt")
         let playback = VideoPlaybackController()
-        XCTAssertNil(playback.subtitleTranslations)
         playback.track = track
+        let notes = "I'm going to school.\n\n| Word | Meaning |\n|---|---|\n| 学校 | school |\n\nGrammar: に"
         let second = try XCTUnwrap(track.cues.last)
-        playback.subtitleTranslations = [second.id: "I'm going to school."]
-        // Move the subtitle clock while the video stays paused at zero.
-        playback.delay = -4
-        XCTAssertEqual(playback.liveTranslationLines.map(\.cue), track.cues)
-        XCTAssertEqual(playback.liveTranslationLines.map(\.markdown), [nil, "I'm going to school."])
-        playback.delay = -6
+        playback.subtitleTranslations = [second.id: notes]
         playback.keepLastSubtitle = false
-        XCTAssertTrue(playback.liveTranslationLines.isEmpty)
-        playback.keepLastSubtitle = true
-        XCTAssertEqual(playback.liveTranslationLines.map(\.markdown), ["I'm going to school."])
+        playback.delay = -4
+        XCTAssertNil(playback.liveTranslationPage(movieID: "movie"))
+        playback.translationWindowOpen = true
+        let page = try XCTUnwrap(playback.liveTranslationPage(movieID: "movie"))
+        XCTAssertEqual(page.opened.map(\.cue), track.cues)
+        XCTAssertEqual(page.opened.map(\.markdown), [nil, notes])
+        XCTAssertEqual(page.recent.map(\.cue), track.cues)
+        XCTAssertEqual(page.currentLine(at: page.openingIndex).cue, second)
 
-        playback.delay = -5
+        // Let the subtitles on the picture disappear without losing the last study row.
+        playback.delay = -6
+        XCTAssertTrue(playback.displayedCues.isEmpty)
+        XCTAssertEqual(playback.liveTranslationPage(movieID: "movie")?.opened.map(\.cue), [second])
+        playback.delay = -1
+        XCTAssertEqual(playback.liveTranslationPage(movieID: "movie")?.recent.count, 1)
+        XCTAssertEqual(page.currentLine(at: page.openingIndex).markdown, notes, "An older selection must not slide")
         playback.track = try SubtitleTrack(data: Data(Self.subtitles.utf8), filename: "original.srt")
-        XCTAssertNil(playback.subtitleTranslations)
-        XCTAssertEqual(playback.liveTranslationLines.map(\.markdown), [nil])
+        XCTAssertNil(playback.liveTranslationPage(movieID: "movie"))
+        playback.subtitleTranslations = [:]
+        XCTAssertEqual(playback.liveTranslationPage(movieID: "movie")?.opened.map(\.markdown), [nil])
+        playback.translationWindowOpen = false
+        XCTAssertNil(playback.liveTranslationPage(movieID: "movie"))
+        XCTAssertEqual(playback.displayedCues.count, 1)
     }
 
-    @MainActor func testLiveCaptionKeepsDialogueWithoutLinksOrStudyNotes() throws {
-        let notes = """
-        Are you [ready](https://example.com)?
-        **Yes!**
-        | Word | Reading |
-        |---|---|
-        | 準備 | じゅんび |
-        Grammar: A question.
-        """
-        let caption = try XCTUnwrap(VideoTranslationWindow.caption(from: notes))
-        XCTAssertEqual(String(caption.characters), "Are you ready?\nYes!")
-        XCTAssertTrue(caption.runs.allSatisfy { $0.link == nil })
+    func testMacPausedRewindsRefreshOnceOnlyAfterContinuousPlayback() {
+        var resume = MacPausedSeek()
+        XCTAssertFalse(resume.needsRefresh(audio: 1, at: 0))
+        XCTAssertFalse(resume.needsRefresh(audio: 60, at: 5), "Starting a movie does not trigger a seek")
+        // Repeated backward keys while paused, with three brief Play/Pause taps.
+        for (count, start, duration) in [(3, 6.0, 0.418), (5, 8.0, 0.509), (0, 10.0, 0.769)] {
+            for _ in 0..<count { resume.didSeek(paused: true) }
+            XCTAssertFalse(resume.needsRefresh(audio: 61, at: start))
+            XCTAssertFalse(resume.needsRefresh(audio: 70, at: start + duration))
+            resume.interrupt()
+        }
+        XCTAssertFalse(resume.needsRefresh(audio: 71, at: 12))
+        XCTAssertFalse(resume.needsRefresh(audio: 71, at: 13), "Wait for playback to progress")
+        XCTAssertTrue(resume.needsRefresh(audio: 120, at: 13.1))
+        XCTAssertFalse(resume.needsRefresh(audio: 160, at: 14))
+        resume.interrupt()
+        XCTAssertFalse(resume.needsRefresh(audio: 600, at: 45))
+        resume.didSeek(paused: true)
+        XCTAssertFalse(resume.needsRefresh(audio: 620, at: 46))
+        resume.didSeek(paused: false)
+        XCTAssertFalse(resume.needsRefresh(audio: 700, at: 48), "A newer playing seek supersedes the retry")
     }
+
+    func testMacPictureStallNeedsRegularFramesAndContinuingAudio() {
+        for frozenDecoder in [true, false] {
+            var progress = VideoPictureProgress()
+            var retries: [Int] = []
+            for i in 1...100 {
+                let frozen = min(i, 10)
+                if progress.stalled(decoded: frozenDecoder ? frozen : i, displayed: frozenDecoder ? i : frozen,
+                                    audio: i, at: Double(i) / 10) {
+                    retries.append(i)
+                }
+            }
+            XCTAssertEqual(retries, [35], "Retry once after 2.5s, then wait for fresh video")
+        }
+        var pause = VideoPictureProgress(), sparse = VideoPictureProgress(), batched = VideoPictureProgress()
+        for i in 1...120 {
+            let time = Double(i) / 10
+            XCTAssertFalse(pause.stalled(decoded: min(i, 12), displayed: min(i, 12), audio: min(i, 12), at: time))
+            XCTAssertFalse(sparse.stalled(decoded: 1, displayed: 1, audio: i, at: time))
+            XCTAssertFalse(batched.stalled(decoded: i, displayed: i / 4, audio: i, at: time))
+        }
+    }
+    #endif
 
     /// A subtitle cannot hold a blank line, so the grammar note stands right below the word table.
     @MainActor func testANoteBelowTheWordTableIsNotItsLastRow() throws {

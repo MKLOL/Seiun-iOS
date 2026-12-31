@@ -117,6 +117,9 @@ nonisolated struct VideoOutputProgress {
     private var frames = 0
     private var buffers = 0
     private var lastOutput: TimeInterval?
+    #if SEIUN_MAC_BUILD
+    var picture = VideoPictureProgress()
+    #endif
 
     mutating func sample(frames: Int, buffers: Int, at now: TimeInterval) -> Action {
         guard frames > 0, buffers > 0 else {
@@ -381,8 +384,10 @@ final class VideoPlaybackController: NSObject {
     var track: SubtitleTrack? {
         didSet {
             if oldValue?.fingerprint != track?.fingerprint {
+                #if SEIUN_MAC_BUILD
                 subtitleTranslations = nil
                 subtitleTranslationError = nil
+                #endif
                 videoStudy.resetPass()
                 videoStudy.episodes.resetCues()
                 recordVideoEvent(.trackChanged)
@@ -494,15 +499,40 @@ final class VideoPlaybackController: NSObject {
     static let maximumDisplayedCues = 8
     /// Stored so SwiftUI only re-renders when the active cue set actually changes, not at 10 Hz.
     private(set) var displayedCues: [SubtitleCue] = []
+    #if SEIUN_MAC_BUILD
     /// Both windows read the same merged track. Nil means it hasn't loaded yet.
     var subtitleTranslations: [String: String]?
     var subtitleTranslationError: String?
     var allowsTranslationWindowControls = false
+    // The window can stay open across movies. Its own scene owns this lifetime.
+    var translationWindowOpen = false {
+        didSet { syncStudyFrame() }
+    }
 
+    // The study panel retains the most recent dialogue through gaps, even when the
+    // movie hides it. Only invalidate the second window when its lines change.
+    private(set) var studyFrame: (time: Double, delay: Double, cues: [SubtitleCue]) = (0, 0, [])
+
+    private func syncStudyFrame() {
+        guard translationWindowOpen else {
+            studyFrame = (0, 0, [])
+            return
+        }
+        let recent = displayedCues.isEmpty && !keepLastSubtitle
+            ? track?.active(at: time, delay: delay, keepLast: true, limit: Self.maximumDisplayedCues) ?? []
+            : displayedCues
+        if studyFrame.cues != recent || studyFrame.delay != delay {
+            studyFrame = (time, delay, recent)
+        }
+    }
+    #endif
     private func syncDisplayedCues() {
         let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle,
                                  limit: Self.maximumDisplayedCues) ?? []
         if displayedCues != next { displayedCues = next }
+        #if SEIUN_MAC_BUILD
+        if translationWindowOpen { syncStudyFrame() }
+        #endif
     }
     /// A foreground preview can supply a paused frame. A position received
     /// meanwhile from another device takes priority over that stale frame.
@@ -848,6 +878,9 @@ final class VideoPlaybackController: NSObject {
     var canResumeFromPopup: Bool {
         !suspendedForBackground && (retainedAudioForResume || !LongFormAudioCoordinator.shared.isActive)
     }
+    #if SEIUN_MAC_BUILD
+    @ObservationIgnored private var macPausedSeek = MacPausedSeek()
+    #endif
     @ObservationIgnored private var outputProgress = VideoOutputProgress()
     @ObservationIgnored private var outputClock = VideoOutputClock()
     @ObservationIgnored private var retriedStall = false
@@ -1090,6 +1123,15 @@ final class VideoPlaybackController: NSObject {
                     recoverStalledOutput()
                     return
                 }
+                #if SEIUN_MAC_BUILD
+                if !outputHeld, !awaitingPlaybackStart, time < duration - 2 {
+                    if macPausedSeek.needsRefresh(audio: playedAudioBuffers, at: now)
+                        || outputProgress.picture.stalled(decoded: decodedPictures, displayed: displayedPictures,
+                                                          audio: playedAudioBuffers, at: now) {
+                        refreshPicture()
+                    }
+                }
+                #endif
             } else {
                 outputProgress = VideoOutputProgress()
                 observeClock()
@@ -1369,6 +1411,9 @@ final class VideoPlaybackController: NSObject {
     }
     func pause() { pause(keepSession: false, source: "system") }
     private func pause(keepSession: Bool, source: String) {
+        #if SEIUN_MAC_BUILD
+        macPausedSeek.interrupt()
+        #endif
         outputClock.interrupt()
         resumeRequest = nil
         firstAudioWithoutPicture = nil
@@ -1406,6 +1451,9 @@ final class VideoPlaybackController: NSObject {
         guard movie != nil, !suspendedForBackground else { return }
         ankiSwitch = nil
         seekRevision &+= 1
+        #if SEIUN_MAC_BUILD
+        macPausedSeek.didSeek(paused: hasStarted && (!wantsPlayback || player.state == .paused))
+        #endif
         defer { if !wantsPlayback { saveProgress(force: true) } }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
@@ -1440,6 +1488,20 @@ final class VideoPlaybackController: NSObject {
             }
         }
     }
+    #if SEIUN_MAC_BUILD
+    /// Re-prime VLC at the current audio position without a user seek, a skipped
+    /// line or a second decoder. beginSeek resets the output monitor.
+    func refreshPicture() {
+        guard hasStarted, !suspendedForBackground, !externalUnavailable,
+              pendingSeek == nil, resumeTime == nil, player.isSeekable, duration > 0,
+              player.state == .playing || player.state == .paused else { return }
+        macPausedSeek = MacPausedSeek()
+        logStatus("playback.refresh_picture")
+        seekRevision &+= 1
+        beginSeek(time)
+        startPolling()
+    }
+    #endif
     private func beginSeek(_ seconds: Double) {
         outputClock = VideoOutputClock()
         outputProgress = VideoOutputProgress()
@@ -1493,6 +1555,9 @@ final class VideoPlaybackController: NSObject {
         store.update(movie.id) { $0.delay = store.stamp(delay) }
     }
     func setSpeed(_ value: Double) {
+        #if SEIUN_MAC_BUILD
+        outputProgress.picture = VideoPictureProgress()
+        #endif
         outputClock.interrupt()
         Diagnostics.record("playback.speed_changed", ["speed": .number(value)])
         speed = value; player.rate = Float(value)
@@ -1777,6 +1842,9 @@ final class VideoPlaybackController: NSObject {
         stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false; decoderStarting = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
         ankiSwitch = nil
+        #if SEIUN_MAC_BUILD
+        macPausedSeek = MacPausedSeek()
+        #endif
         outputProgress = VideoOutputProgress(); retriedStall = false
         outputClock = VideoOutputClock()
         resumeRequest = nil; firstAudioWithoutPicture = nil

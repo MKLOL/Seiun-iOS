@@ -108,7 +108,7 @@ Seiun helps people study Japanese with their own files. No account is required. 
 
 3. In Podcasts, play Welcome to Seiun. If prompted, choose Not now to listen immediately or Transcribe to create a transcript. Lock the screen to test background audio. Use + to import audio together with a matching SRT, VTT or Book Sync JSON transcript. Choose Read along and tap a line or word.
 
-4. In Video, open Welcome to Seiun. While a subtitle is visible, tap the translation button to see the included explanation. Tap a Japanese subtitle word to pause and look it up. Japanese audio transcription and subtitle generation require a supported device running iOS 26 or later and may need an initial model download. On an Apple silicon Mac, press X during a subtitled video with saved translations to open Live Translation in a separate window.
+4. In Video, open Welcome to Seiun. While a subtitle is visible, tap the translation button to see the included explanation. Tap a Japanese subtitle word to pause and look it up. Japanese audio transcription and subtitle generation require a supported device running iOS 26 or later and may need an initial model download.
 
 5. The chart button in Books opens Statistics, including optional iCloud sync. A recording’s Back up action uses iCloud when Book Sync is disconnected and the connected library otherwise.
 

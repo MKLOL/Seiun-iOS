@@ -141,17 +141,26 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
     let previousSubtitle: () -> Void
     var translationClose: (() -> Void)? = nil
     var translationPlay: (() -> Void)? = nil
+    #if SEIUN_MAC_BUILD
+    var windowStep: ((Int) -> Void)? = nil
+    #endif
     func makeUIView(context: Context) -> KeyView { KeyView() }
     func updateUIView(_ view: KeyView, context: Context) {
         view.seek = seek
         view.previousSubtitle = previousSubtitle
         view.translationClose = translationClose
         view.translationPlay = translationPlay
+        #if SEIUN_MAC_BUILD
+        view.windowStep = windowStep
+        #endif
         view.enabled = enabled
         view.updateFocus()
     }
     static func dismantleUIView(_ view: KeyView, coordinator: ()) {
         view.enabled = false; view.seek = nil; view.previousSubtitle = nil; view.resignFirstResponder()
+        #if SEIUN_MAC_BUILD
+        view.windowStep = nil
+        #endif
         view.translationClose = nil; view.translationPlay = nil
     }
     final class KeyView: UIView {
@@ -160,6 +169,9 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         var previousSubtitle: (() -> Void)?
         var translationClose: (() -> Void)?
         var translationPlay: (() -> Void)?
+        #if SEIUN_MAC_BUILD
+        var windowStep: ((Int) -> Void)?
+        #endif
         override var canBecomeFirstResponder: Bool { enabled }
         override func didMoveToWindow() { super.didMoveToWindow(); updateFocus() }
         func updateFocus() {
@@ -179,9 +191,16 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         }
         override var keyCommands: [UIKeyCommand]? {
             guard enabled, window?.isKeyWindow == true, !menuIsActive else { return nil }
-            let inputs = translationClose == nil
+            var inputs = translationClose == nil
                 ? [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
                 : [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "x", "\r", "\n", "\u{3}", " ", UIKeyCommand.inputEscape]
+            #if SEIUN_MAC_BUILD
+            if windowStep != nil {
+                // Space belongs to the window's native play/pause button.
+                inputs.removeAll { $0 == " " }
+                inputs += [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
+            }
+            #endif
             return inputs.map { input in
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(playerKey(_:)))
                 command.wantsPriorityOverSystemBehavior = true
@@ -205,6 +224,18 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         }
         @objc private func playerKey(_ command: UIKeyCommand) {
             guard enabled, window?.isKeyWindow == true, !menuIsActive else { return }
+            #if SEIUN_MAC_BUILD
+            if let windowStep {
+                switch command.input {
+                case UIKeyCommand.inputUpArrow: windowStep(-1); return
+                case UIKeyCommand.inputDownArrow: windowStep(1); return
+                case UIKeyCommand.inputLeftArrow: seek?(-1); return
+                case UIKeyCommand.inputRightArrow: seek?(1); return
+                case "b": previousSubtitle?(); return
+                default: break
+                }
+            }
+            #endif
             if let translationClose {
                 switch command.input {
                 case UIKeyCommand.inputUpArrow: seek?(-1)

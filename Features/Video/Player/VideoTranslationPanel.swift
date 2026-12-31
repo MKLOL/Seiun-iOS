@@ -4,7 +4,7 @@
 import SwiftUI
 import ViewerCore
 
-/// A bounded snapshot of the paused track. Navigation never moves the playback clock
+/// A bounded snapshot of the subtitle track. Navigation never moves the playback clock
 /// or advances the end of the list, even if the decoder completes another frame.
 struct VideoTranslationPage: Identifiable {
     struct Line: Identifiable {
@@ -112,63 +112,115 @@ struct VideoTranslationPanel: View {
     let captionFrame: CGRect
     let close: () -> Void
     let play: (SubtitleCue) -> Void
+    #if SEIUN_MAC_BUILD
+    /// The window can hold this exact snapshot while playback continues.
+    /// The in-player popup is already paused and needs no such callback.
+    var pin: ((VideoTranslationPage?) -> Void)? = nil
+    @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
+    #endif
     @Environment(UserConfig.self) private var config
     @State private var selection: Int?
     @State private var lesson: VideoGrammarNotes.Match?
     @State private var newTranslations: [String: String] = [:]
+    #if SEIUN_MAC_BUILD
+    private var inWindow: Bool { pin != nil }
+    private var transportEnabled: Bool { !inWindow || playback.allowsTranslationWindowControls }
+    #endif
     private var index: Int { selection ?? page.openingIndex }
     private var current: VideoTranslationPage.Line { page.currentLine(at: index) }
     private var style: PopupCardStyle { config.translationCard.normalized }
     private var lines: [VideoTranslationPage.Line] { selection == nil ? page.opened : [current] }
 
+    @ViewBuilder private var presentation: some View {
+        #if SEIUN_MAC_BUILD
+        if inWindow {
+            content
+                .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
+                .accessibilityAction(.escape, escape)
+        } else {
+            popup
+        }
+        #else
+        popup
+        #endif
+    }
+
     var body: some View {
+        presentation
+        .tint(Color.seiunAccent)
+        .preferredColorScheme(.dark)
+        .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
+        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
+        #if SEIUN_MAC_BUILD
+        .onChange(of: lesson?.id) { _, id in
+            if selection == nil { pin?(id == nil ? nil : page) }
+        }
+        #endif
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScaledCardContent(scale: style.scale ?? 1) {
+                GeometryReader { area in
+                    if area.size.width >= 520 {
+                        HStack(spacing: 0) {
+                            sidebar.frame(width: min(270, max(142, area.size.width * 0.26)))
+                            Divider()
+                            detail()
+                        }
+                    } else if area.size.height < 132 {
+                        // In a very short floating window keep the history menu
+                        // scrollable with the text instead of covering it.
+                        detail(includingHistory: true)
+                    } else {
+                        VStack(spacing: 0) {
+                            compactHistory
+                            Divider()
+                            detail()
+                        }
+                    }
+                }
+            }
+            .environment(\.cardFontScale, style.fontScale ?? 1)
+            Divider()
+            footer
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("video-translation-card")
+        .background {
+            keys.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
+    private var keys: VideoPlayerKeyCommands {
+        let enabled = lesson == nil && !BugReportPresenter.shared.presented
+        #if SEIUN_MAC_BUILD
+        if inWindow {
+            return VideoPlayerKeyCommands(enabled: enabled && transportEnabled,
+                seek: seek, previousSubtitle: playback.playPreviousSubtitle,
+                translationClose: escape, translationPlay: replay, windowStep: step)
+        }
+        #endif
+        return VideoPlayerKeyCommands(enabled: enabled, seek: step, previousSubtitle: {},
+                                      translationClose: close, translationPlay: { play(current.cue) })
+    }
+
+    private var popup: some View {
         GeometryReader { geometry in
             let button = page.closeButton(in: captionFrame)
             let card = VideoTranslationPage.cardFrame(available: geometry.size, style: style, avoiding: button)
             ZStack {
                 Color.black.opacity(0.53).ignoresSafeArea()
                     .contentShape(Rectangle()).onTapGesture(perform: close).accessibilityHidden(true)
-                VStack(spacing: 0) {
-                    header
-                    Divider()
-                    ScaledCardContent(scale: style.scale ?? 1) {
-                        GeometryReader { area in
-                            if area.size.width >= 520 {
-                                HStack(spacing: 0) {
-                                    sidebar.frame(width: min(270, max(142, area.size.width * 0.26)))
-                                    Divider()
-                                    detail()
-                                }
-                            } else if area.size.height < 132 {
-                                // In a very short floating window keep the history menu
-                                // scrollable with the text instead of covering it.
-                                detail(includingHistory: true)
-                            } else {
-                                VStack(spacing: 0) {
-                                    compactHistory
-                                    Divider()
-                                    detail()
-                                }
-                            }
-                        }
-                    }
-                    .environment(\.cardFontScale, style.fontScale ?? 1)
-                    Divider()
-                    footer
-                }
-                .frame(width: card.width, height: card.height)
-                .background(Color(uiColor: .secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.12)))
-                .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("video-translation-card")
-                .background {
-                    VideoPlayerKeyCommands(enabled: lesson == nil && !BugReportPresenter.shared.presented, seek: step,
-                        previousSubtitle: {}, translationClose: close, translationPlay: { play(current.cue) })
-                        .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
-                }
-                .position(x: card.midX, y: card.midY)
+                content
+                    .frame(width: card.width, height: card.height)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.12)))
+                    .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
+                    .position(x: card.midX, y: card.midY)
                 if let button {
                     Button(action: close) {
                         Image(systemName: "xmark").font(.title3)
@@ -187,42 +239,65 @@ struct VideoTranslationPanel: View {
             .accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape, close)
         }
-        .tint(Color.seiunAccent)
-        .preferredColorScheme(.dark)
-        .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
-        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }
     }
+
+    #if SEIUN_MAC_BUILD
+    private func returnToLive() {
+        selection = nil
+        pin?(nil)
+    }
+
+    private func escape() {
+        if inWindow, selection != nil { returnToLive() }
+        else { close() }
+    }
+
+    private func seek(_ direction: Int) {
+        playback.seek(playback.time + Double(direction * min(60, max(1, seekSeconds))))
+    }
+
+    private func replay() {
+        guard transportEnabled else { return }
+        let cue = current.cue
+        if inWindow { selection = nil }
+        play(cue)
+    }
+    #endif
 
     private var header: some View {
         let time = TimeLabel.format(page.pausedAt)
         // Keep at least 44 points after the centered panel is pixel-aligned.
         let target: CGFloat = 46
         return HStack {
+            #if SEIUN_MAC_BUILD
+            if inWindow {
+                Button(action: playback.toggle) {
+                    Image(systemName: playback.intendsToPlay ? "pause.fill" : "play.fill").videoTouchTarget()
+                }
+                .accessibilityLabel(playback.intendsToPlay ? "Pause video" : "Play video")
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(!transportEnabled)
+            }
+            #endif
             Text("Translation").font(.headline).lineLimit(1)
             Spacer()
-            if selection != nil {
-                Button { select(page.openingIndex) } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Label("Back to \(time)", systemImage: "arrow.uturn.backward").fixedSize()
-                        Label(time, systemImage: "arrow.uturn.backward").fixedSize()
-                        Image(systemName: "arrow.uturn.backward")
-                    }
-                    .font(.subheadline.monospacedDigit())
-                    .frame(minWidth: target, minHeight: target).contentShape(Rectangle())
+            #if SEIUN_MAC_BUILD
+            if inWindow, selection != nil {
+                Button { returnToLive() } label: {
+                    Label("Back to live", systemImage: "arrow.uturn.backward")
+                        .font(.subheadline).frame(minHeight: target).contentShape(Rectangle())
                 }
-                .accessibilityIdentifier("translation-return-to-pause")
-                .accessibilityLabel("Return to subtitles at \(time)")
-                .accessibilityHint("Keeps the video paused")
-                .help("Return to the paused subtitles without seeking")
+                .accessibilityIdentifier("translation-return-to-live")
+                .help("Follow the current subtitle without seeking")
+            } else if inWindow {
+                Text(movie.title).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(.secondary)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    Label("Paused at \(time)", systemImage: "pause.circle").fixedSize()
-                    Text(time).fixedSize()
-                    EmptyView()
-                }
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .accessibilityIdentifier("popup-playback-time")
+                pausedStatus(time: time, target: target)
             }
+            #else
+            pausedStatus(time: time, target: target)
+            #endif
             Spacer()
             Button(action: close) {
                 Text("Done").fontWeight(.semibold)
@@ -233,6 +308,32 @@ struct VideoTranslationPanel: View {
         .padding(.horizontal, 18).padding(.vertical, 4)
     }
 
+    @ViewBuilder private func pausedStatus(time: String, target: CGFloat) -> some View {
+        if selection != nil {
+            Button { select(page.openingIndex) } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label("Back to \(time)", systemImage: "arrow.uturn.backward").fixedSize()
+                    Label(time, systemImage: "arrow.uturn.backward").fixedSize()
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .font(.subheadline.monospacedDigit())
+                .frame(minWidth: target, minHeight: target).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("translation-return-to-pause")
+            .accessibilityLabel("Return to subtitles at \(time)")
+            .accessibilityHint("Keeps the video paused")
+            .help("Return to the paused subtitles without seeking")
+        } else {
+            ViewThatFits(in: .horizontal) {
+                Label("Paused at \(time)", systemImage: "pause.circle").fixedSize()
+                Text(time).fixedSize()
+                EmptyView()
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .accessibilityIdentifier("popup-playback-time")
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent subtitles").modifier(CardFont(style: .caption)).fontWeight(.semibold)
@@ -240,8 +341,7 @@ struct VideoTranslationPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 4) {
-                        ForEach(page.recent.indices, id: \.self) { i in
-                            let line = page.recent[i]
+                        ForEach(Array(page.recent.enumerated()), id: \.element.id) { i, line in
                             Button { select(i) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(TimeLabel.format(page.videoTime(for: line.cue))).modifier(CardFont(style: .caption))
@@ -255,7 +355,7 @@ struct VideoTranslationPanel: View {
                                             in: RoundedRectangle(cornerRadius: 10))
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain).id(i)
+                            .buttonStyle(.plain).id(line.id)
                             .accessibilityIdentifier("recent-subtitle-\(line.id)")
                             .accessibilityAddTraits(index == i ? .isSelected : [])
                         }
@@ -263,8 +363,9 @@ struct VideoTranslationPanel: View {
                 }
                 .defaultScrollAnchor(.bottom)
                 .accessibilityIdentifier("recent-subtitles")
-                .onAppear { proxy.scrollTo(min(index, page.recent.count - 1), anchor: .center) }
-                .onChange(of: index) { _, target in proxy.scrollTo(min(target, page.recent.count - 1), anchor: .center) }
+                .onChange(of: page.recent[min(index, page.recent.count - 1)].id, initial: true) { _, target in
+                    proxy.scrollTo(target, anchor: .center)
+                }
             }
         }
         .padding(.top, 12)
@@ -315,13 +416,18 @@ struct VideoTranslationPanel: View {
                                     newTranslations[line.id] = text
                                     playback.recordVideoEvent(.translationView, cue: line.cue, source: "generated")
                                 }
+                                #if SEIUN_MAC_BUILD
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    if inWindow, transportEnabled, selection == nil { playback.pauseForStudy() }
+                                })
+                                #endif
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .id(index)
+        .id(lines.map(\.id))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("translation-detail")
     }
@@ -335,11 +441,20 @@ struct VideoTranslationPanel: View {
                 .accessibilityLabel("Later subtitle").accessibilityIdentifier("translation-next")
                 .disabled(index == page.openingIndex)
             Spacer(minLength: 0)
-            Button { play(current.cue) } label: {
+            Button {
+                #if SEIUN_MAC_BUILD
+                replay()
+                #else
+                play(current.cue)
+                #endif
+            } label: {
                 Label("Play from here", systemImage: "play.fill")
                     .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 30)
             }
             .seiunProminentButton()
+            #if SEIUN_MAC_BUILD
+            .disabled(!transportEnabled)
+            #endif
             .accessibilityIdentifier("play-translation-subtitle")
             .help("Play the selected subtitle (Return)")
         }
@@ -347,19 +462,34 @@ struct VideoTranslationPanel: View {
     }
 
     private func step(_ direction: Int) {
-        select(page.stepped(from: index, by: direction))
+        let target = page.stepped(from: index, by: direction)
+        if target != index { select(target) }
     }
 
     private func select(_ target: Int) {
-        guard (0...page.openingIndex).contains(target), target != index else { return }
+        guard (0...page.openingIndex).contains(target) else { return }
         let delta = target - index
+        #if SEIUN_MAC_BUILD
+        if let pin {
+            // Each row, including the newest, can be studied. Only the explicit
+            // Back to live action releases a selection as the clock moves on.
+            guard selection != target else { return }
+            selection = target
+            pin(page)
+        } else {
+            guard target != index else { return }
+            selection = target == page.openingIndex ? nil : target
+        }
+        #else
+        guard target != index else { return }
         selection = target == page.openingIndex ? nil : target
+        #endif
         let line = page.currentLine(at: target)
-        let source = target == page.openingIndex ? "return" : "history"
+        let source = selection == nil ? "return" : "history"
         playback.recordVideoEvent(.translationHistory, cue: line.cue, source: source, value: Double(delta))
         // Returning to the paused picture restores every overlapping subtitle.
         // Count readable translations once per selection, never on SwiftUI redraws.
-        let visible = target == page.openingIndex ? page.opened : [line]
+        let visible = selection == nil ? page.opened : [line]
         let readable = visible.filter { $0.markdown != nil || newTranslations[$0.id] != nil }
         if readable.isEmpty { playback.noteVideoStudyActivity() }
         for item in readable {

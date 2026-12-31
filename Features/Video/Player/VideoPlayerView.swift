@@ -52,8 +52,10 @@ struct VideoPlayerView: View {
     @Environment(UserConfig.self) private var config
     @Environment(\.closeVideoPlayer) private var closePlayer
     @Environment(\.scenePhase) private var scenePhase
+    #if SEIUN_MAC_BUILD
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    #endif
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var lookup: PodcastTranscriptLookup
@@ -67,10 +69,14 @@ struct VideoPlayerView: View {
     @State private var showingOptions: VideoPlayerOptions?
     @State private var showingTranscript = false
     @State private var studySheet: VideoStudySheet?
-    private var translatedLines: [String: String] { playback.subtitleTranslations ?? [:] }
+    #if SEIUN_MAC_BUILD
     private var canOpenTranslationWindow: Bool {
         ProcessInfo.processInfo.isiOSAppOnMac && supportsMultipleWindows
     }
+    #endif
+    @State private var translatedLines: [String: String] = [:]
+    @State private var loadedTranslationTrack: String?
+    @State private var translationError: String?
     @State private var translationPage: VideoTranslationPage?
     @State private var controlsVisible = true
     @State private var subtitleHeight: CGFloat = 90
@@ -99,8 +105,7 @@ struct VideoPlayerView: View {
             .onChange(of: library.movies.first(where: { $0.id == movie.id })?.subtitleFile) { _, _ in
                 if playback.movie?.id == movie.id { playback.reloadSubtitles() }
             }
-            .task(id: VideoTranslationKey(session: playback.playbackSessionID, track: playback.track?.fingerprint,
-                                          revision: studySheet == .prepare ? -1 : library.translationRevision)) {
+            .task(id: translationKey) {
                 guard studySheet != .prepare else { return }
                 await loadTranslations()
             }
@@ -158,9 +163,11 @@ struct VideoPlayerView: View {
             .onChange(of: showingTranscript) { _, visible in
                 playback.recordVideoEvent(.subtitleList, source: visible ? "open" : "close")
             }
+            #if SEIUN_MAC_BUILD
             .onChange(of: canOpenTranslationWindow && keyboardControlsEnabled && !lookupActive, initial: true) { _, enabled in
                 if canOpenTranslationWindow { playback.allowsTranslationWindowControls = enabled }
             }
+            #endif
     }
 
     private var player: some View {
@@ -173,7 +180,12 @@ struct VideoPlayerView: View {
                 let layout = PictureLayout.fit(frame: playback.videoSize, crop: playback.crop, zoom: playback.zoom, in: geometry.size)
                 let fitted = layout.visible.size
                 // Use the whole lower letterbox, including the side margins of narrow footage.
-                let canBrowse = !playback.displayedCues.isEmpty && playback.subtitleTranslations != nil
+                let hasTranslation = !playback.displayedCues.isEmpty && loadedTranslationTrack == playback.track?.fingerprint
+                #if SEIUN_MAC_BUILD
+                let canBrowse = hasTranslation && !playback.translationWindowOpen
+                #else
+                let canBrowse = hasTranslation
+                #endif
                 let subtitleBounds = layout.subtitleBounds(in: geometry.size, includeBottomMargin: true,
                     minimumWidth: geometry.size.width)
                 let inset = min(playback.subtitleInset, max(0, subtitleBounds.height - 160))
@@ -370,30 +382,46 @@ struct VideoPlayerView: View {
 
     // MARK: Translations
 
-    private func loadTranslations() async {
-        guard !Task.isCancelled, let track = playback.track, playback.movie?.id == movie.id else { return }
-        let session = playback.playbackSessionID
-        playback.subtitleTranslationError = nil
-        do {
-            let lines = try await library.displayTranslations(for: movie, track: track)
-            guard !Task.isCancelled, playback.playbackSessionID == session, playback.track?.fingerprint == track.fingerprint else { return }
-            playback.subtitleTranslations = lines
-        } catch {
-            guard !Task.isCancelled, playback.playbackSessionID == session, playback.track?.fingerprint == track.fingerprint else { return }
-            playback.subtitleTranslations = nil
-            playback.subtitleTranslationError = error.localizedDescription
-        }
+    private var translationKey: VideoTranslationKey {
+        var key = VideoTranslationKey(track: playback.track?.fingerprint,
+                                      revision: studySheet == .prepare ? -1 : library.translationRevision)
+        #if SEIUN_MAC_BUILD
+        key.session = playback.playbackSessionID
+        #endif
+        return key
     }
 
+    private func loadTranslations() async {
+        loadedTranslationTrack = nil
+        translatedLines = [:]
+        translationError = nil
+        guard let track = playback.track, playback.movie?.id == movie.id else { return }
+        do {
+            let lines = try await library.displayTranslations(for: movie, track: track)
+            guard !Task.isCancelled, playback.track?.fingerprint == track.fingerprint else { return }
+            translatedLines = lines
+            loadedTranslationTrack = track.fingerprint
+        } catch {
+            if !Task.isCancelled { translationError = error.localizedDescription }
+        }
+        #if SEIUN_MAC_BUILD
+        guard !Task.isCancelled, playback.movie?.id == movie.id, playback.track?.fingerprint == track.fingerprint else { return }
+        playback.subtitleTranslations = translationError == nil ? translatedLines : nil
+        playback.subtitleTranslationError = translationError
+        #endif
+    }
+
+    #if SEIUN_MAC_BUILD
     private func showLiveTranslation() {
         guard canOpenTranslationWindow, playback.movie?.id == movie.id else { return }
         openWindow(value: VideoTranslationWindow.Destination.live)
     }
+    #endif
 
     private func openTranslation(source: String, buttonOffset: CGFloat? = nil) {
         // Snapshot before pausing. The decoder may finish a frame on the cue boundary.
         guard keyboardControlsEnabled, playback.movie?.id == movie.id, let track = playback.track,
-              playback.subtitleTranslations != nil else { return }
+              track.fingerprint == loadedTranslationTrack else { return }
         let active = playback.displayedCues
         let visible = active.isEmpty
             ? track.active(at: playback.time, delay: playback.delay, keepLast: true,
@@ -427,18 +455,14 @@ struct VideoPlayerView: View {
 
     private func translationButton(offset: CGFloat) -> some View {
         let saved = playback.displayedCues.contains { translatedLines[$0.id] != nil }
-        let live = canOpenTranslationWindow && saved
-        return Button {
-            if live { showLiveTranslation() }
-            else { openTranslation(source: "button", buttonOffset: offset) }
-        } label: {
+        return Button { openTranslation(source: "button", buttonOffset: offset) } label: {
             Image(systemName: "character.bubble").font(.title3)
                 .frame(width: VideoCaptionLayout.buttonSize, height: VideoCaptionLayout.buttonSize)
                 .background(.black.opacity(0.65), in: Circle())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(live ? "Open live translation window" : saved ? "Show translation" : "Translate subtitle")
+        .accessibilityLabel(saved ? "Show translation" : "Translate subtitle")
         .accessibilityIdentifier(saved ? "video-translation" : "video-translate-unsaved")
     }
 
@@ -632,14 +656,16 @@ struct VideoPlayerView: View {
             }
             .accessibilityLabel("Subtitle list").accessibilityIdentifier("video-subtitle-list").disabled(playback.track == nil)
             if sizeClass == .regular {
+                #if SEIUN_MAC_BUILD
                 if canOpenTranslationWindow {
                     Button(action: showLiveTranslation) {
                         Label("Live Translation", systemImage: "rectangle.on.rectangle")
                             .labelStyle(.titleAndIcon).font(.subheadline.weight(.medium)).fixedSize().videoTouchTarget()
                     }
                     .accessibilityIdentifier("video-live-translation")
-                    .help("Open live translations in a separate window (X)")
+                    .help("Open live translations in a separate window")
                 }
+                #endif
                 Button { openStudySheet(.history) } label: {
                     Image(systemName: "clock.arrow.circlepath").videoTouchTarget()
                 }
@@ -650,7 +676,7 @@ struct VideoPlayerView: View {
                 .accessibilityLabel("Prepare translations").accessibilityIdentifier("prepare-translations")
                 .disabled(playback.track == nil)
             }
-            VideoPlayerOptionsMenu(hasSubtitles: playback.track != nil, showsLiveTranslation: canOpenTranslationWindow,
+            VideoPlayerOptionsMenu(hasSubtitles: playback.track != nil,
                 audio: playback.audioChoices) { action in
                     switch action {
                     case .picture: showingOptions = .picture
@@ -659,7 +685,12 @@ struct VideoPlayerView: View {
                         prepareForTransportAction()
                         playback.setAudioTrack(index)
                     case .recent: openTranslation(source: "menu")
+                    #if SEIUN_MAC_BUILD
                     case .live: showLiveTranslation()
+                    case .refreshPicture:
+                        prepareForTransportAction()
+                        playback.refreshPicture()
+                    #endif
                     case .study(let sheet): openStudySheet(sheet)
                     }
                 }.equatable()
@@ -813,10 +844,7 @@ struct VideoPlayerView: View {
                     .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
                     .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
             }
-            Button(canOpenTranslationWindow ? "Live Translation" : "Recent subtitles") {
-                if canOpenTranslationWindow { showLiveTranslation() }
-                else { openTranslation(source: "keyboard") }
-            }
+            Button("Recent subtitles") { openTranslation(source: "keyboard") }
                 .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut("x", modifiers: []) : nil)
                 .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -891,12 +919,17 @@ struct VideoPlayerView: View {
             Text("Keep the last subtitle visible and tappable during gaps, until the next subtitle starts. Applies to every video.")
         }
         VideoTranslationImportSection(movie: movie, library: library, hasTrack: playback.track != nil,
-                                      count: translatedLines.count, loadError: playback.subtitleTranslationError)
+                                      count: translatedLines.count, loadError: translationError)
+        #if SEIUN_MAC_BUILD
+        let subtitleSizeRange: ClosedRange<Double> = 18...96
+        #else
+        let subtitleSizeRange: ClosedRange<Double> = 18...46
+        #endif
         Section("Subtitle appearance") {
             Toggle("Furigana", isOn: Binding(get: { playback.showFurigana }, set: { playback.setFurigana($0) }))
                 .accessibilityIdentifier("video-furigana")
             LabeledContent("Text size", value: "\(Int(playback.fontSize)) pt")
-            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: 18...46, step: 1,
+            Slider(value: Binding(get: { playback.fontSize }, set: { playback.setFontSize($0) }), in: subtitleSizeRange, step: 1,
                    onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Text size").accessibilityValue("\(Int(playback.fontSize)) points")
             LabeledContent("Height above bottom", value: "\(Int(playback.subtitleInset)) pt")
@@ -983,7 +1016,9 @@ struct VideoPlayerView: View {
 }
 
 private struct VideoTranslationKey: Equatable {
-    let session: UUID
+    #if SEIUN_MAC_BUILD
+    var session: UUID?
+    #endif
     let track: String?
     let revision: Int
 }
@@ -1070,20 +1105,25 @@ nonisolated private struct PunchedRectangle: Shape {
 }
 
 private enum VideoPlayerMenuAction {
-    case picture, subtitles, audio(Int), recent, live, study(VideoStudySheet)
+    case picture, subtitles, audio(Int), recent, study(VideoStudySheet)
+    #if SEIUN_MAC_BUILD
+    case live, refreshPicture
+    #endif
 }
 
 /// A running VLC clock invalidates the player view frequently. Rebuilding an open UIKit menu
 /// can restart its animation and move its hit targets. Only actual menu data should update it.
 private struct VideoPlayerOptionsMenu: View, Equatable {
+    #if SEIUN_MAC_BUILD
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    #endif
     let hasSubtitles: Bool
-    let showsLiveTranslation: Bool
     let audio: [VideoAudioChoice]
     let action: (VideoPlayerMenuAction) -> Void
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         // The player subtree is replaced per video; its captured State bindings stay current.
         // Closure identity must not invalidate an open menu.
-        lhs.hasSubtitles == rhs.hasSubtitles && lhs.audio == rhs.audio && lhs.showsLiveTranslation == rhs.showsLiveTranslation
+        lhs.hasSubtitles == rhs.hasSubtitles && lhs.audio == rhs.audio
     }
     var body: some View {
         Menu {
@@ -1091,10 +1131,14 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
                 .accessibilityIdentifier("video-picture-options")
             Button("Subtitle Settings…", systemImage: "captions.bubble") { action(.subtitles) }
                 .accessibilityIdentifier("video-subtitle-options")
-            if showsLiveTranslation {
+            #if SEIUN_MAC_BUILD
+            if supportsMultipleWindows {
                 Button("Live Translation Window", systemImage: "rectangle.on.rectangle") { action(.live) }
                     .accessibilityIdentifier("video-live-translation-menu")
             }
+            Button("Refresh picture", systemImage: "arrow.clockwise") { action(.refreshPicture) }
+                .accessibilityIdentifier("video-refresh-picture")
+            #endif
             if hasSubtitles {
                 Button("Recent subtitles", systemImage: "text.line.first.and.arrowtriangle.forward") { action(.recent) }
                     .accessibilityIdentifier("video-recent")
