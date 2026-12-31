@@ -78,7 +78,7 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
     }
 
     @MainActor func testMacStudyClickUsesRubyGlyphAndSkipsTrailingSpace() throws {
-        let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る"), fontSize: 26)
+        let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る\n𠮷 田"), fontSize: 26)
             .environment(\.studyWordAction, StudyWordAction(highlights: [NSRange(location: 4, length: 1)], select: { _ in }))
         let host = UIHostingController(rootView: content)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -96,13 +96,18 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         }
         let text = try XCTUnwrap(textView(in: host.view))
         XCTAssertNotNil(text.textLayoutManager)
-        XCTAssertEqual(text.text, "学校へ\n橋を渡る")
+        XCTAssertEqual(text.text, "学校へ\n橋を渡る\n𠮷 田")
         XCTAssertNotNil(text.attributedText.attribute(.backgroundColor, at: 4, effectiveRange: nil))
-        for index in [0, 1, 2, 4, 7] {
+        // 𠮷 occupies UTF-16 offsets 9 and 10. Neither a click on its right
+        // half nor a click on the following space may select the next word.
+        for index in [0, 1, 2, 4, 5, 6, 7, 9, 11, 12] {
             let start = try XCTUnwrap(text.position(from: text.beginningOfDocument, offset: index))
-            let end = try XCTUnwrap(text.position(from: start, offset: 1))
+            let end = try XCTUnwrap(text.position(from: start, offset: index == 9 ? 2 : 1))
             let rect = text.firstRect(for: try XCTUnwrap(text.textRange(from: start, to: end)))
-            XCTAssertEqual(StudyWordAction.offset(in: text, at: CGPoint(x: rect.midX, y: rect.midY)), index)
+            for fraction: CGFloat in [0.2, 0.5, 0.8] {
+                let point = CGPoint(x: rect.minX + rect.width * fraction, y: rect.midY)
+                XCTAssertEqual(StudyWordAction.offset(in: text, at: point), index == 11 ? nil : index, "Hit \(point) within \(rect)")
+            }
             XCTAssertNil(StudyWordAction.offset(in: text, at: CGPoint(x: text.bounds.maxX - 2, y: rect.midY)))
         }
     }

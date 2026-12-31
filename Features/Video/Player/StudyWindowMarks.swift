@@ -15,11 +15,23 @@ struct StudyWordAction {
     let select: @MainActor (Int) -> Void
 
     /// TextKit 2 reports UTF-16 offsets into the displayed string, excluding ruby.
-    /// characterRange(at:) can return the nearest glyph outside the actual line.
+    /// A click can map to the insertion point on either side of a character,
+    /// especially at ruby and line boundaries. Only accept a visible glyph.
     static func offset(in view: UITextView, at point: CGPoint) -> Int? {
-        guard let range = view.characterRange(at: point), !range.isEmpty,
-              view.firstRect(for: range).contains(point) else { return nil }
-        return view.offset(from: view.beginningOfDocument, to: range.start)
+        guard view.bounds.contains(point), let caret = view.closestPosition(to: point) else { return nil }
+        let origin = view.beginningOfDocument
+        let index = view.offset(from: origin, to: caret)
+        let text = view.attributedText.string as NSString
+        for candidate in [index, index - 1] where candidate >= 0 && candidate < text.length {
+            let glyph = text.rangeOfComposedCharacterSequence(at: candidate)
+            guard !text.substring(with: glyph).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let start = view.position(from: origin, offset: glyph.location),
+                  let end = view.position(from: start, offset: glyph.length),
+                  let range = view.textRange(from: start, to: end),
+                  view.firstRect(for: range).contains(point) else { continue }
+            return glyph.location
+        }
+        return nil
     }
 }
 
