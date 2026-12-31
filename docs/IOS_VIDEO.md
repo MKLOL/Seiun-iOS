@@ -75,7 +75,10 @@ Opening or closing the window leaves playback alone.
   paused popup, as does **X** in the player.
 - **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.
   **Player options → Refresh picture** asks VLC to seek to the current time if the
-  picture freezes while audio continues.
+  picture freezes while audio continues. Mac playback checks the existing VLC counters
+  and tries this once if audio keeps advancing for two seconds without video progress.
+  Another automatic attempt requires fresh video output. A paused seek or subtitle
+  replay alone does not trigger a second seek.
 
 ### Building the Mac version
 

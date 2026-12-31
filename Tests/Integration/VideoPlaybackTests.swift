@@ -174,48 +174,66 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.displayedCues.count, 1)
     }
 
-    func testMacPausedRewindsRefreshOnceOnlyAfterContinuousPlayback() {
-        var resume = MacPausedSeek()
-        XCTAssertFalse(resume.needsRefresh(audio: 1, at: 0))
-        XCTAssertFalse(resume.needsRefresh(audio: 60, at: 5), "Starting a movie does not trigger a seek")
-        // Repeated backward keys while paused, with three brief Play/Pause taps.
-        for (count, start, duration) in [(3, 6.0, 0.418), (5, 8.0, 0.509), (0, 10.0, 0.769)] {
-            for _ in 0..<count { resume.didSeek(paused: true) }
-            XCTAssertFalse(resume.needsRefresh(audio: 61, at: start))
-            XCTAssertFalse(resume.needsRefresh(audio: 70, at: start + duration))
-            resume.interrupt()
+    func testMacHealthyPausedSeekAndCaptionReplayNeverRestartAudio() {
+        var monitor = MacVideoRecovery()
+        // Healthy playback, a paused rewind with three very short resumes,
+        // then continuous playback. VLC batches updates to the two counters.
+        for tick in 1...170 {
+            if [22, 26, 31, 39, 110].contains(tick) { monitor.interrupt() }
+            XCTAssertFalse(monitor.needsRefresh(decoded: tick * 2, displayed: (tick / 4) * 8,
+                                                lost: tick / 6, audio: tick, at: Double(tick) / 10))
         }
-        XCTAssertFalse(resume.needsRefresh(audio: 71, at: 12))
-        XCTAssertFalse(resume.needsRefresh(audio: 71, at: 13), "Wait for playback to progress")
-        XCTAssertTrue(resume.needsRefresh(audio: 120, at: 13.1))
-        XCTAssertFalse(resume.needsRefresh(audio: 160, at: 14))
-        resume.interrupt()
-        XCTAssertFalse(resume.needsRefresh(audio: 600, at: 45))
-        resume.didSeek(paused: true)
-        XCTAssertFalse(resume.needsRefresh(audio: 620, at: 46))
-        resume.didSeek(paused: false)
-        XCTAssertFalse(resume.needsRefresh(audio: 700, at: 48), "A newer playing seek supersedes the retry")
     }
 
-    func testMacPictureStallNeedsRegularFramesAndContinuingAudio() {
-        for frozenDecoder in [true, false] {
-            var progress = VideoPictureProgress()
-            var retries: [Int] = []
-            for i in 1...100 {
-                let frozen = min(i, 10)
-                if progress.stalled(decoded: frozenDecoder ? frozen : i, displayed: frozenDecoder ? i : frozen,
-                                    audio: i, at: Double(i) / 10) {
-                    retries.append(i)
+    func testMacStallImmediatelyAfterPausedRewindNeedsActualEvidence() {
+        enum Stall: CaseIterable { case decoder, renderer, allDropped, both }
+        for stall in Stall.allCases {
+            var monitor = MacVideoRecovery()
+            for tick in 1...10 {
+                XCTAssertFalse(monitor.needsRefresh(decoded: tick, displayed: tick, lost: 0,
+                                                    audio: tick, at: Double(tick) / 10))
+            }
+            // A real movie has established regular output. Seek and tap Play
+            // briefly, leaving the renderer repeating the same paused frame.
+            var audio = 10
+            for (start, count) in [(3, 4), (5, 5), (7, 8)] {
+                monitor.interrupt()
+                for tick in 1...count {
+                    audio += 1
+                    XCTAssertFalse(monitor.needsRefresh(decoded: 10, displayed: 10, lost: 0,
+                                                        audio: audio, at: Double(start) + Double(tick) / 10))
                 }
             }
-            XCTAssertEqual(retries, [35], "Retry once after 2.5s, then wait for fresh video")
+            monitor.interrupt()
+            for tick in 0...21 {
+                // Decoder stuck, display stuck, all frames lost, or both stuck.
+                let decoded = stall == .decoder || stall == .both ? 10 : 10 + tick
+                let displayed = stall == .renderer || stall == .both ? 10 : 10 + tick
+                let lost = stall == .allDropped ? tick : 0
+                let retry = monitor.needsRefresh(decoded: decoded, displayed: displayed, lost: lost,
+                                                 audio: audio + tick, at: 10 + Double(tick) / 10)
+                // A temporarily unseekable player must not consume the retry.
+                XCTAssertEqual(retry, tick >= 20)
+            }
+            // When VLC accepts the refresh it must earn a new retry.
+            monitor = MacVideoRecovery()
+            for tick in 1...60 {
+                XCTAssertFalse(monitor.needsRefresh(decoded: 40, displayed: 40, lost: 0,
+                                                    audio: tick + 100, at: 13 + Double(tick) / 10))
+            }
         }
-        var pause = VideoPictureProgress(), sparse = VideoPictureProgress(), batched = VideoPictureProgress()
-        for i in 1...120 {
-            let time = Double(i) / 10
-            XCTAssertFalse(pause.stalled(decoded: min(i, 12), displayed: min(i, 12), audio: min(i, 12), at: time))
-            XCTAssertFalse(sparse.stalled(decoded: 1, displayed: 1, audio: i, at: time))
-            XCTAssertFalse(batched.stalled(decoded: i, displayed: i / 4, audio: i, at: time))
+    }
+
+    func testMacRecoveryIgnoresSparseVideoSilentAudioAndInterruptedObservation() {
+        var pause = MacVideoRecovery(), sparse = MacVideoRecovery(), timerGap = MacVideoRecovery()
+        for tick in 1...120 {
+            let time = Double(tick) / 10
+            XCTAssertFalse(pause.needsRefresh(decoded: min(tick, 12), displayed: min(tick, 12),
+                                              lost: 0, audio: min(tick, 12), at: time))
+            XCTAssertFalse(sparse.needsRefresh(decoded: tick / 30, displayed: tick / 30,
+                                               lost: 0, audio: tick, at: time))
+            XCTAssertFalse(timerGap.needsRefresh(decoded: min(tick, 12), displayed: min(tick, 12),
+                                                 lost: 0, audio: tick, at: tick < 12 ? time : time + Double(tick / 9) * 5))
         }
     }
     #endif
