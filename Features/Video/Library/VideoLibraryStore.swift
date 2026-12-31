@@ -165,6 +165,9 @@ final class VideoLibraryStore {
     let writer: String
     let videoTransfers = VideoTransfers()
     let artwork: VideoShowArtwork
+    #if SEIUN_MAC_BUILD
+    let studyMarks: StudyMarks
+    #endif
     let grammar: VideoGrammarCache
     let progressSync: VideoProgressSync
     let progressWriter: String
@@ -202,6 +205,9 @@ final class VideoLibraryStore {
         defer { Diagnostics.record("library.load_finished", ["movies": .count(movies.count), "translations": .count(translations.count), "writes_blocked": .flag(writesBlocked)]) }
         root = directory ?? (try? VideoFiles.directory()) ?? FileManager.default.temporaryDirectory.appendingPathComponent("HoshiVideo")
         artwork = VideoShowArtwork(root: root)
+        #if SEIUN_MAC_BUILD
+        studyMarks = StudyMarks(root: root)
+        #endif
         grammar = directory == nil ? .shared : VideoGrammarCache(root: root)
         writer = defaults.string(forKey: VideoDefaults.writerKey) ?? UUID().uuidString
         // A restored backup can contain another device's writer. Keep each device's key distinct.

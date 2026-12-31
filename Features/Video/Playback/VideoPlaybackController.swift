@@ -482,7 +482,18 @@ final class VideoPlaybackController: NSObject {
     var pollingInterval: TimeInterval? { timer?.timeInterval }
     private var audioSelectionApplied = false
     private(set) var audioTrackRevision = 0
+    #if SEIUN_MAC_BUILD
+    // A hidden movie can release VLC's tracks while its study window stays open.
+    @ObservationIgnored private var lastStudyTrack: VideoSentenceTrack?
+    var studyAudioTrack: VideoSentenceTrack? {
+        VideoSentenceTrack(player: player) ?? lastStudyTrack
+    }
+    private var wantsPlayback = false {
+        didSet { if wantsPlayback && !oldValue { store?.studyMarks.stop() } }
+    }
+    #else
     private var wantsPlayback = false
+    #endif
     private var awaitingPlaybackStart = false
     private var hasStarted = false
     @ObservationIgnored private var stoppedWhileStartingAt: TimeInterval?
@@ -593,6 +604,9 @@ final class VideoPlaybackController: NSObject {
         hadAttachedSurface = hadSurface
         if !reuseDrawable { attachedSurfaceID = nil }
         self.movie = movie; self.store = store
+        #if SEIUN_MAC_BUILD
+        lastStudyTrack = nil
+        #endif
         prepareVideoStatistics(in: store)
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0
@@ -815,6 +829,9 @@ final class VideoPlaybackController: NSObject {
         guard let movie, !suspendedForBackground else { return }
         videoStudy.episodes.suspend("background")
         videoStudy.finish(reset: false)
+        #if SEIUN_MAC_BUILD
+        lastStudyTrack = studyAudioTrack
+        #endif
         suspendedForBackground = true
         sliderEditingChanged(false)
         timer?.invalidate(); timer = nil
@@ -1166,8 +1183,11 @@ final class VideoPlaybackController: NSObject {
         if !audioSelectionApplied, !quiet, !player.audioTracks.isEmpty, let movie, let store {
             let saved = store.state(for: movie).audioTrack.value
             let tracks = player.audioTracks
-            if let index = VideoAudioChoice.preferredIndex(saved: saved, languages: tracks.map(\.language)),
-               !tracks[index].isSelected {
+            let preferred = VideoAudioChoice.preferredIndex(saved: saved, languages: tracks.map(\.language))
+            #if SEIUN_MAC_BUILD
+            lastStudyTrack = VideoSentenceTrack(tracks: tracks, index: preferred ?? tracks.firstIndex { $0.isSelected })
+            #endif
+            if let index = preferred, !tracks[index].isSelected {
                 player.selectTrack(at: index, type: .audio)
             }
             audioSelectionApplied = true
@@ -1792,6 +1812,9 @@ final class VideoPlaybackController: NSObject {
     func setAudioTrack(_ index: Int) {
         recordVideoEvent(.audioTrack, value: Double(index))
         Diagnostics.record("playback.audio_track_selected", ["index": .count(index)])
+        #if SEIUN_MAC_BUILD
+        lastStudyTrack = VideoSentenceTrack(tracks: player.audioTracks, index: index)
+        #endif
         player.selectTrack(at: index, type: .audio)
         audioTrackRevision &+= 1
         guard let movie, let store else { return }

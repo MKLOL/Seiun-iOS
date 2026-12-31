@@ -90,6 +90,9 @@ struct MiningContext {
     let coverURL: URL?
     var sasayakiAudioData: Data? = nil
     var video: VideoAnkiFields? = nil
+    #if SEIUN_MAC_BUILD
+    var requiresStudyMedia = false
+    #endif
 
     /// Anki fields are HTML. In a book, on a page or in a subtitle, `<` and `&` are only characters.
     static func highlighted(_ matched: String?, in sentence: String) -> String {
@@ -109,6 +112,9 @@ struct MinedCard {
     var lacksAudio = false
     /// A requested video frame failed before the note was sent. The user can retry.
     var pictureFailed = false
+    #if SEIUN_MAC_BUILD
+    var studySubmissionUncertain = false
+    #endif
 }
 
 struct DictionaryMedia: Decodable {

@@ -124,6 +124,7 @@ struct VideoTranslationWindow: View {
 
     let playback: VideoPlaybackController
     let library: VideoLibraryStore
+    @State private var showingSaved = false
 
     var body: some View {
         ZStack {
@@ -141,6 +142,11 @@ struct VideoTranslationWindow: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
+            if playback.movie == nil || playback.track == nil || playback.subtitleTranslations == nil {
+                StudySavedButton(marks: library.studyMarks, presented: $showingSaved)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 18)
+            }
             if playback.movie != nil && playback.isBackgroundSuspended {
                 Label("Show the movie window to play. For full screen, move Live Translation to the other display first.",
                       systemImage: "rectangle.on.rectangle")
@@ -155,6 +161,11 @@ struct VideoTranslationWindow: View {
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .tint(Color.seiunAccent)
+        .environment(\.studySavedSheet, $showingSaved)
+        .overlay(alignment: .bottom) { StudyMarkNotice(marks: library.studyMarks) }
+        .sheet(isPresented: $showingSaved) {
+            SavedStudyView(library: library, playback: playback)
+        }
         .onAppear { playback.translationWindowOpen = true }
         .onDisappear { playback.translationWindowOpen = false }
     }
@@ -166,6 +177,7 @@ private struct StudyWindowContent: View {
     let movie: LocalMovie
     let track: SubtitleTrack
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.studySavedSheet) private var saved
     // The panel indexes a fixed 36-line history. Never slide that history out
     // from under a selection or an open lesson while the movie continues.
     @State private var pinned: VideoTranslationPage?
@@ -214,12 +226,15 @@ private struct StudyWindowContent: View {
                 .disabled(!playback.allowsTranslationWindowControls)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                readingOptions.menu
+                HStack {
+                    StudySavedButton(marks: library.studyMarks, presented: saved)
+                    readingOptions.menu
+                }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 18).padding(.vertical, 4)
             }
             .background {
-                VideoPlayerKeyCommands(enabled: playback.allowsTranslationWindowControls, seek: { direction in
+                VideoPlayerKeyCommands(enabled: !saved.wrappedValue && playback.allowsTranslationWindowControls, seek: { direction in
                     playback.seek(playback.time + Double(direction * min(60, max(1, seekSeconds))))
                 }, previousSubtitle: playback.playPreviousSubtitle)
                     .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)

@@ -84,6 +84,28 @@ controls, then press Play when ready.
   translations. Opening a lesson can refresh its linked grammar notes.
 - **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.
 
+### Saved study on Mac
+
+- Click the bookmark beside a lesson’s timestamp to keep that subtitle, translation
+  and study notes. Click the filled bookmark to remove it. In **Recent subtitles**,
+  select a past line first. Neither action pauses or seeks the movie.
+- Click a word in the Japanese line at the top of a lesson to queue the dictionary
+  entry. Yellow marks show queued words. Check the expression and reading under
+  **Saved study → Anki**. Remove an unwanted word with the × beside it.
+- Open **Saved study** (books icon) from Live Translation or the Video library.
+  Open **Lessons** to read saved subtitles and their grammar links after the movie.
+  Bookmarks and queued words are independent and stay local to this Mac.
+- Pause or close the movie, open desktop Anki with the intended profile, and choose
+  **Add all to Anki**. Set up AnkiConnect, the deck and the note type under
+  **Settings → Anki**. Custom mappings need both `{sasayaki-audio}` and
+  `{video-screenshot}` (or the video-compatible cover field).
+- Keep the original video and dictionaries available. Each card uses the saved
+  audio track and subtitle delay, the existing half-second audio margins, and
+  the frame halfway through the subtitle. Extraction never moves the movie.
+  Playback stops the batch. A request already sent can still finish.
+- Confirmed cards leave the queue. Failed items remain for review. If a reply was
+  lost, check your Anki deck before explicitly queueing that word again.
+
 ### Playback and seeking
 
 Mac, iPhone and iPad use the same VLC framework and default video output.

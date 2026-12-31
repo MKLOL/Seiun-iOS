@@ -133,6 +133,7 @@ struct VideoTranslationPanel: View {
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
     var readingOptions = StudyWindowReadingOptions()
     @State private var previews = StudyWindowPreviews()
+    @Environment(\.studySavedSheet) private var saved
     #endif
     @Environment(UserConfig.self) private var config
     @State private var selection: Int?
@@ -225,7 +226,7 @@ struct VideoTranslationPanel: View {
         #if SEIUN_MAC_BUILD
         if inWindow {
             // Keep history navigation and Escape available when the movie is hidden.
-            return VideoPlayerKeyCommands(enabled: enabled && playback.translationWindowCommandsEnabled,
+            return VideoPlayerKeyCommands(enabled: enabled && !saved.wrappedValue && playback.translationWindowCommandsEnabled,
                 seek: seek, previousSubtitle: playback.playPreviousSubtitle,
                 translationClose: escape, translationPlay: replay, windowStep: step)
         }
@@ -363,7 +364,10 @@ struct VideoTranslationPanel: View {
             #endif
             Spacer()
             #if SEIUN_MAC_BUILD
-            if inWindow { readingOptions.menu }
+            if inWindow {
+                StudySavedButton(marks: library.studyMarks, presented: saved)
+                readingOptions.menu
+            }
             #endif
             Button(action: close) {
                 Text("Done").fontWeight(.semibold)
@@ -485,18 +489,32 @@ struct VideoTranslationPanel: View {
         .accessibilityIdentifier("recent-subtitles-menu")
     }
 
+    @ViewBuilder private func subtitleHeader(_ line: VideoTranslationPage.Line) -> some View {
+        Label(TimeLabel.format(page.videoTime(for: line.cue)), systemImage: "captions.bubble")
+            .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
+        VideoFuriganaText(tokens: playback.subtitleTokens(for: line.cue),
+                          fontSize: 22 * (style.fontScale ?? 1), showFurigana: playback.showFurigana)
+            .accessibilityLabel(Furigana.stripInlineReadings(line.cue.text))
+            .accessibilityIdentifier("translation-japanese")
+    }
+
     private func detail(includingHistory: Bool = false) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if includingHistory { compactHistory }
                 ForEach(lines) { line in
                     VStack(alignment: .leading, spacing: 10) {
-                        Label(TimeLabel.format(page.videoTime(for: line.cue)), systemImage: "captions.bubble")
-                            .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
-                        VideoFuriganaText(tokens: playback.subtitleTokens(for: line.cue),
-                                          fontSize: 22 * (style.fontScale ?? 1), showFurigana: playback.showFurigana)
-                            .accessibilityLabel(Furigana.stripInlineReadings(line.cue.text))
-                            .accessibilityIdentifier("translation-japanese")
+                        #if SEIUN_MAC_BUILD
+                        if inWindow {
+                            StudyLineHeader(movie: movie, fingerprint: page.fingerprint, line: line,
+                                markdown: line.markdown ?? newTranslations[line.id], playback: playback,
+                                marks: library.studyMarks, fontSize: 22 * (style.fontScale ?? 1))
+                        } else {
+                            subtitleHeader(line)
+                        }
+                        #else
+                        subtitleHeader(line)
+                        #endif
                         Divider()
                         if let markdown = line.markdown ?? newTranslations[line.id] {
                             VideoStudyNotes(markdown: markdown)
@@ -639,10 +657,33 @@ private struct SubtitleRubyContent: Equatable {
 
 // CTRubyAnnotation has identity-based equality, so rebuilding/comparing attributed strings
 // would replace text storage on unrelated updates and discard the user's selection.
-private final class SubtitleRubyCoordinator { var source: SubtitleRubyContent? }
+@MainActor private final class SubtitleRubyCoordinator: NSObject {
+    var source: SubtitleRubyContent?
+    #if SEIUN_MAC_BUILD
+    var action: StudyWordAction?
+
+    @objc func clicked(_ gesture: UITapGestureRecognizer) {
+        guard let view = gesture.view as? UITextView,
+              let offset = StudyWordAction.offset(in: view, at: gesture.location(in: view)) else { return }
+        action?.select(offset)
+    }
+    #endif
+}
+
+#if SEIUN_MAC_BUILD
+extension SubtitleRubyCoordinator: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        otherGestureRecognizer is UITapGestureRecognizer
+    }
+}
+#endif
 
 private struct SubtitleRubyView: UIViewRepresentable {
     let source: SubtitleRubyContent
+    #if SEIUN_MAC_BUILD
+    @Environment(\.studyWordAction) private var action
+    #endif
     func makeCoordinator() -> SubtitleRubyCoordinator { SubtitleRubyCoordinator() }
     func makeUIView(context: Context) -> UITextView {
         // TextKit 1 silently ignores ruby on iOS. Keep TextKit 2 and never access layoutManager,
@@ -651,12 +692,30 @@ private struct SubtitleRubyView: UIViewRepresentable {
         view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
         view.backgroundColor = .clear; view.dataDetectorTypes = []
         view.textContainer.lineFragmentPadding = 0
+        #if SEIUN_MAC_BUILD
+        if action != nil {
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(SubtitleRubyCoordinator.clicked))
+            tap.delegate = context.coordinator
+            tap.cancelsTouchesInView = false
+            view.addGestureRecognizer(tap)
+        }
+        #endif
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
-        if context.coordinator.source != source {
+        var changed = context.coordinator.source != source
+        #if SEIUN_MAC_BUILD
+        changed = changed || context.coordinator.action?.highlights != action?.highlights
+        context.coordinator.action = action
+        #endif
+        if changed {
             context.coordinator.source = source
             view.attributedText = source.attributedString()
+            #if SEIUN_MAC_BUILD
+            for range in action?.highlights ?? [] {
+                view.textStorage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.26), range: range)
+            }
+            #endif
         }
         view.textContainerInset = UIEdgeInsets(top: source.rubyInset, left: 0, bottom: 2, right: 0)
     }

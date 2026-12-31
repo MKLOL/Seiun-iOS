@@ -408,6 +408,9 @@ struct VideoPlayerView: View {
         guard !Task.isCancelled, playback.movie?.id == movie.id, playback.track?.fingerprint == track.fingerprint else { return }
         playback.subtitleTranslations = translationError == nil ? translatedLines : nil
         playback.subtitleTranslationError = translationError
+        if translationError == nil {
+            library.studyMarks.fillTranslations(movieID: movie.id, fingerprint: track.fingerprint, lines: translatedLines)
+        }
         #endif
     }
 

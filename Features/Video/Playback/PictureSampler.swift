@@ -8,6 +8,9 @@
 
 import Foundation
 import CoreGraphics
+#if SEIUN_MAC_BUILD
+import ImageIO
+#endif
 import VLCKit
 import ViewerCore
 
@@ -24,16 +27,35 @@ actor PictureSampler {
     /// The lit region of the frame at `position`, a fraction of the whole file, or nil when VLC
     /// delivered no frame in time. The thumbnail keeps the frame's aspect so no padding is added.
     func scan(at position: Double, timeout: Duration = .seconds(15)) async -> PictureScan? {
+        let image = await thumbnail(timeout: timeout) { thumbnailer in
+            thumbnailer.snapshotPosition = Float(min(0.98, max(0.02, position)))
+            // Bound both dimensions, including portrait and extreme pixel-aspect metadata.
+            let size = frame.width > 0 && frame.height > 0 ? frame : CGSize(width: 16, height: 9)
+            let scale = 480 / max(size.width, size.height)
+            thumbnailer.thumbnailWidth = max(1, (scale * size.width).rounded())
+            thumbnailer.thumbnailHeight = max(1, (scale * size.height).rounded())
+        }
+        return image.flatMap { PictureBounds.scan(image: $0) }
+    }
+
+    #if SEIUN_MAC_BUILD
+    fileprivate func frame(at milliseconds: Int64) async -> CGImage? {
+        await thumbnail(timeout: .seconds(15)) { thumbnailer in
+            thumbnailer.snapshotTime = VLCTime(number: NSNumber(value: milliseconds))
+            thumbnailer.preciseSeek = true
+            thumbnailer.cropsToFit = false
+            thumbnailer.thumbnailWidth = 1280
+            thumbnailer.thumbnailHeight = 1280
+        }
+    }
+    #endif
+
+    private func thumbnail(timeout: Duration, configure: (VLCMediaThumbnailer) -> Void) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
         guard let media = VLCMedia(url: url) else { return nil }
         let request = ThumbnailRequest()
         let thumbnailer = VLCMediaThumbnailer(media: media, delegate: request, andVLCLibrary: library.library)
-        thumbnailer.snapshotPosition = Float(min(0.98, max(0.02, position)))
-        // Bound both dimensions, including portrait and extreme pixel-aspect metadata.
-        let size = frame.width > 0 && frame.height > 0 ? frame : CGSize(width: 16, height: 9)
-        let scale = 480 / max(size.width, size.height)
-        thumbnailer.thumbnailWidth = max(1, (scale * size.width).rounded())
-        thumbnailer.thumbnailHeight = max(1, (scale * size.height).rounded())
+        configure(thumbnailer)
         let cancellation = ThumbnailCancellation(thumbnailer: thumbnailer)
         let watchdog = Task {
             try? await Task.sleep(for: timeout)
@@ -71,33 +93,79 @@ nonisolated private struct ThumbnailCancellation: @unchecked Sendable {
 /// cancellation arrives first; VLC may call back from its own thread.
 nonisolated private final class ThumbnailRequest: NSObject, VLCMediaThumbnailerDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var pending: ((PictureScan?) -> Void)?
+    private var pending: ((CGImage?) -> Void)?
     private var completed = false
-    private var result: PictureScan?
+    private var result: CGImage?
     /// Installs the continuation callback; returns false if cancellation or completion already happened.
-    func install(finish: @escaping (PictureScan?) -> Void) -> Bool {
-        let immediate: (done: Bool, scan: PictureScan?) = lock.withLock {
+    func install(finish: @escaping (CGImage?) -> Void) -> Bool {
+        let immediate: (done: Bool, image: CGImage?) = lock.withLock {
             if completed { return (true, result) }
             pending = finish
             return (false, nil)
         }
-        if immediate.done { finish(immediate.scan); return false }
+        if immediate.done { finish(immediate.image); return false }
         return true
     }
-    func complete(_ scan: PictureScan?) {
-        let finish: ((PictureScan?) -> Void)? = lock.withLock {
+    func complete(_ image: CGImage?) {
+        let finish: ((CGImage?) -> Void)? = lock.withLock {
             guard !completed else { return nil }
             completed = true
-            result = scan
+            result = image
             let callback = pending
             pending = nil
             return callback
         }
-        finish?(scan)
+        finish?(image)
     }
     func mediaThumbnailerDidTimeOut(_ thumbnailer: VLCMediaThumbnailer) { complete(nil) }
     func mediaThumbnailer(_ thumbnailer: VLCMediaThumbnailer, didFinishThumbnail thumbnail: CGImage) {
-        // The image belongs to the thumbnailer; read it before returning.
-        complete(PictureBounds.scan(image: thumbnail))
+        // In VLC a28 the immutable CGImage's provider retains the decoded picture.
+        // Keep the image alive while the sampler processes it off the callback thread.
+        complete(thumbnail)
     }
 }
+
+#if SEIUN_MAC_BUILD
+/// VLC thumbnails are encoded pixels. Keep the display size (including pixel aspect)
+/// and the encoded-to-display transform even after the original movie is closed.
+nonisolated struct StudyFrameGeometry: Codable, Sendable {
+    fileprivate let size: CGSize
+    private let transform: UInt32
+    fileprivate var orientation: CGImagePropertyOrientation {
+        CGImagePropertyOrientation(rawValue: transform) ?? .up
+    }
+
+    init(_ geometry: VideoDisplayGeometry) {
+        size = geometry.size
+        // No swapped axes to compensate for here. The thumbnailer returns source pixels.
+        transform = geometry.snapshotOrientation(for: .zero).rawValue
+    }
+}
+
+nonisolated enum StudyFrameCapture {
+    private static let library = SharedVLCLibrary(VLCLibrary(options: [
+        "--quiet", "--no-audio", "--no-metadata-network-access"
+    ]))
+
+    /// The export loop awaits each frame. No player, drawable, or playback seek is involved.
+    @concurrent static func jpeg(movie: LocalMovie, root: URL, time: Double, crop: PictureCrop,
+                                 geometry: StudyFrameGeometry) async -> Data? {
+        guard !Task.isCancelled, time.isFinite, (0..<36_000_000).contains(time) else { return nil }
+        let source: URL
+        if let name = movie.localVideoFile {
+            source = root.appendingPathComponent("Media").appendingPathComponent(name)
+        } else {
+            guard let linked = try? MediaImporter.resolveBookmark(movie.bookmark) else { return nil }
+            source = linked.url
+        }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard source.isFileURL, (try? ContentHash.movie(at: source)) == movie.id else { return nil }
+        let sampler = PictureSampler(url: source, library: library, frame: geometry.size)
+        guard let image = await sampler.frame(at: Int64((time * 1000).rounded())),
+              !Task.isCancelled, (try? ContentHash.movie(at: source)) == movie.id else { return nil }
+        return VideoMiningContext.picture(image: image, crop: crop, size: geometry.size,
+                                          orientation: geometry.orientation)
+    }
+}
+#endif

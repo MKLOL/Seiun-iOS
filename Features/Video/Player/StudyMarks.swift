@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#if SEIUN_MAC_BUILD
+import Foundation
+import Observation
+import ViewerCore
+
+/// One exact subtitle, including the context that was in use when the user clicked.
+/// A past line can be hours away from the playback clock. Never sample the clock here.
+nonisolated struct StudySubtitle: Codable, Sendable {
+    let movieID: String
+    let title: String
+    let fingerprint: String
+    let cue: SubtitleCue
+    var markdown: String?
+    let delay: Double
+    let duration: Double?
+    var audioTrack: VideoSentenceTrack?
+    let geometry: StudyFrameGeometry
+    let crop: PictureCrop
+
+    var tokens: [RubyToken] { Furigana.tokens(cue.text, readings: cue.readings ?? []) }
+    var text: String { tokens.map(\.surface).joined() }
+    var start: Double { max(0, cue.start + delay) }
+    var frameTime: Double? {
+        let end = min(cue.end + delay, duration ?? .infinity)
+        guard start.isFinite, end.isFinite, end > start, end < 36_000_000 else { return nil }
+        return (start + end) / 2
+    }
+}
+
+nonisolated struct StudyMark: Identifiable, Codable, Sendable {
+    let id: UUID
+    var subtitle: StudySubtitle
+    let word: StudyWordMatch?
+    // Persist before sending. A lost connection or a crash after addNote must
+    // not leave a possibly committed note in the next one-click batch.
+    var needsReview = false
+}
+
+/// One local file per mark. An atomic write never rewrites a film's worth of
+/// lessons during playback, and a damaged file cannot erase any other marks.
+@MainActor @Observable final class StudyMarks {
+    private let directory: URL
+    private(set) var items: [StudyMark] = []
+    private(set) var storageError: String?
+    private(set) var notice: String?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+
+    private(set) var progress: String?
+    private(set) var summary: String?
+    private(set) var problems: [UUID: String] = [:]
+    private(set) var stopping = false
+    var running: Bool { progress != nil }
+
+    init(root: URL) {
+        directory = root.appendingPathComponent("StudyMarks", isDirectory: true)
+        do {
+            if !FileManager.default.fileExists(atPath: directory.path) { return }
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey])
+            var records: [(Date, StudyMark)] = []
+            for file in files where file.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: file),
+                      let item = try? JSONDecoder().decode(StudyMark.self, from: data),
+                      file.lastPathComponent == filename(item.id) else {
+                    storageError = "Some saved study items couldn’t be read."
+                    continue
+                }
+                let date = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
+                records.append((date ?? .distantPast, item))
+            }
+            items = records.sorted { $0.0 > $1.0 }.map(\.1)
+        } catch { storageError = "Couldn’t open saved study items." }
+    }
+
+    func marks(movieID: String, fingerprint: String, cueID: String) -> [StudyMark] {
+        items.filter {
+            $0.subtitle.movieID == movieID && $0.subtitle.fingerprint == fingerprint && $0.subtitle.cue.id == cueID
+        }
+    }
+
+    func fillTranslations(movieID: String, fingerprint: String, lines: [String: String]) {
+        for var mark in items where mark.subtitle.movieID == movieID && mark.subtitle.fingerprint == fingerprint
+            && mark.subtitle.markdown == nil && !mark.needsReview {
+            guard let text = lines[mark.subtitle.cue.id] else { continue }
+            mark.subtitle.markdown = text
+            save(mark)
+        }
+    }
+
+    func notify(_ message: String) {
+        noticeTask?.cancel()
+        notice = message
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    func toggleLesson(_ subtitle: StudySubtitle) {
+        let matches = marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
+        if let lesson = matches.first(where: { $0.word == nil }) {
+            if remove(lesson) { notify("Bookmark removed") }
+        } else if save(StudyMark(id: UUID(), subtitle: subtitle, word: nil)) {
+            notify("Lesson bookmarked")
+        }
+    }
+
+    func enqueue(_ word: StudyWordMatch, for subtitle: StudySubtitle) {
+        let matches = marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
+        if matches.contains(where: { $0.word?.expression == word.expression && $0.word?.reading == word.reading }) {
+            notify("\(word.expression) is already queued")
+        } else if save(StudyMark(id: UUID(), subtitle: subtitle, word: word)) {
+            summary = nil
+            notify("Queued \(word.expression) for Anki")
+        }
+    }
+
+    private func filename(_ id: UUID) -> String { id.uuidString + ".json" }
+
+    @discardableResult private func save(_ item: StudyMark) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(filename(item.id))
+            try JSONEncoder().encode(item).write(to: file, options: .atomic)
+            if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = item }
+            else { items.insert(item, at: 0) }
+            return true
+        } catch {
+            storageError = "Couldn’t save a study item. Check available storage."
+            notify("Couldn’t save this study item")
+            return false
+        }
+    }
+
+    @discardableResult func remove(_ item: StudyMark) -> Bool {
+        guard !running || item.word == nil else { return false }
+        return erase(item)
+    }
+
+    private func erase(_ item: StudyMark) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent(filename(item.id)))
+            items.removeAll { $0.id == item.id }
+            problems[item.id] = nil
+            return true
+        } catch {
+            storageError = "Couldn’t remove a saved study item."
+            notify("Couldn’t remove this study item")
+            return false
+        }
+    }
+
+    func allowRetry(_ item: StudyMark) {
+        guard !running, var mark = items.first(where: { $0.id == item.id }), mark.needsReview else { return }
+        mark.needsReview = false
+        if save(mark) { problems[item.id] = nil; summary = nil }
+    }
+
+    var readyCount: Int { items.filter { $0.word != nil && !$0.needsReview }.count }
+
+    @ObservationIgnored private var preparation: Task<SendCard, Error>?
+
+    func stop() {
+        guard running else { return }
+        stopping = true
+        preparation?.cancel()
+    }
+
+    /// Preparation cannot send a note. The returned closure is invoked only
+    /// after the pending flag is durable and the playback/destination check passes.
+    typealias SendCard = @MainActor () async -> MinedCard
+    func runBatch(while allowed: () -> Bool,
+                  prepare: @escaping @MainActor (StudyMark, StudyWordMatch) async throws -> SendCard) async {
+        guard !running, allowed() else { return }
+        let pending = items.reversed().filter { $0.word != nil && !$0.needsReview }.map(\.id)
+        guard !pending.isEmpty else { return }
+        summary = nil
+        stopping = false
+        var added = 0, missingWordAudio = 0
+        defer {
+            progress = nil
+            stopping = false
+            let left = items.filter { $0.word != nil }.count
+            summary = "Added \(added) to Anki. \(left) remaining."
+                + (missingWordAudio > 0 ? " \(missingWordAudio) without word pronunciation." : "")
+        }
+        for (index, id) in pending.enumerated() {
+            guard !stopping, !Task.isCancelled, allowed() else { break }
+            guard let current = items.first(where: { $0.id == id }), let word = current.word else { continue }
+            progress = "\(index + 1) of \(pending.count) · \(word.expression)"
+            problems[id] = nil
+            do {
+                // Cancel extraction immediately on playback, but always wait for a
+                // committed request to return before deciding what stays queued.
+                let task = Task { try await prepare(current, word) }
+                preparation = task
+                defer { preparation = nil }
+                let send = try await task.value
+                guard !stopping, !Task.isCancelled, allowed() else { break }
+                // A lesson may have finished translating during media extraction.
+                guard var item = items.first(where: { $0.id == id }) else { continue }
+                item.needsReview = true
+                guard save(item) else { break }
+                let result = await send()
+                if result.added {
+                    added += 1
+                    if result.lacksAudio { missingWordAudio += 1 }
+                    guard erase(item) else { break }
+                } else if !result.studySubmissionUncertain {
+                    item.needsReview = false
+                    guard save(item) else { break }
+                    if !stopping {
+                        problems[item.id] = result.pictureFailed ? "Anki couldn’t store the screenshot."
+                            : "Card not added. Check the connection, media fields and duplicates."
+                    }
+                } else {
+                    problems[item.id] = "Anki didn’t confirm this card. Check your deck before retrying."
+                }
+            } catch {
+                if !stopping, !Task.isCancelled, !(error is CancellationError) { problems[id] = error.localizedDescription }
+            }
+        }
+    }
+}
+#endif

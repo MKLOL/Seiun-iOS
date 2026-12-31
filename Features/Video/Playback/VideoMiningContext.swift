@@ -137,15 +137,23 @@ extension EnvironmentValues {
     @concurrent static func picture(at url: URL, crop: PictureCrop, geometry: VideoDisplayGeometry? = nil) async -> Data? {
         guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               CGImageSourceGetStatus(source) == .statusComplete,
-              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let pixels = CGSize(width: image.width, height: image.height)
+        return picture(image: image, crop: crop, size: geometry?.size ?? .zero,
+                       orientation: geometry?.snapshotOrientation(for: pixels) ?? .up)
+    }
+
+    nonisolated static func picture(image original: CGImage, crop: PictureCrop, size: CGSize,
+                                    orientation: CGImagePropertyOrientation) -> Data? {
+        var image = original
         // Crops are normalized in display space. Bake rotation, reflection and pixel aspect
         // into the JPEG since Anki and the frame translation service consume plain pixels.
+        // Missing display metadata leaves the decoded image at its native aspect ratio.
         let pixels = CGSize(width: image.width, height: image.height)
-        if let geometry, geometry.size.width > 0, geometry.size.height > 0 {
-            let orientation = geometry.snapshotOrientation(for: pixels)
-            let scale = min(1, max(pixels.width, pixels.height) / max(geometry.size.width, geometry.size.height))
-            let target = CGSize(width: max(1, (geometry.size.width * scale).rounded()),
-                                height: max(1, (geometry.size.height * scale).rounded()))
+        if size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite {
+            let scale = min(1, max(pixels.width, pixels.height) / max(size.width, size.height))
+            let target = CGSize(width: max(1, (size.width * scale).rounded()),
+                                height: max(1, (size.height * scale).rounded()))
             if orientation != .up || pixels != target {
                 let upright = CIImage(cgImage: image).oriented(orientation)
                 let frame = upright.transformed(by: CGAffineTransform(scaleX: target.width / upright.extent.width,

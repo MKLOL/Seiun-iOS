@@ -826,6 +826,14 @@ class AnkiManager {
             reportFailure(error)
             return MinedCard()
         }
+        #if SEIUN_MAC_BUILD
+        // Batch mining promises both media fields. Never commit a silent card
+        // if AnkiConnect rejected or renamed the sentence recording.
+        if context.requiresStudyMedia {
+            guard !pictureHTML.isEmpty, let clip = context.sasayakiAudioData,
+                  sentenceSound == "[sound:seiun_sasayaki_\(clip.sha1).m4a]" else { return MinedCard() }
+        }
+        #endif
         let lacksAudio = (needsAudio && wordSound == nil)
             || (needsSasayakiAudio && context.sasayakiAudioData != nil && sentenceSound == nil)
 
@@ -891,6 +899,14 @@ class AnkiManager {
             return MinedCard(status: .added, lacksAudio: lacksAudio)
         } catch {
             reportFailure(error)
+            #if SEIUN_MAC_BUILD
+            if context.requiresStudyMedia {
+                // A server rejection is definitive. A transport error or a
+                // malformed success reply might have followed a committed note.
+                if case AnkiConnectResponse.Failure.rejected = error { return MinedCard() }
+                return MinedCard(studySubmissionUncertain: true)
+            }
+            #endif
             return MinedCard()
         }
     }
