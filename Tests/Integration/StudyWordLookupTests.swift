@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#if SEIUN_MAC_BUILD
+import SwiftUI
+import UIKit
+import XCTest
+import ViewerCore
+@testable import Sui_Manga
+
+nonisolated final class StudyWordLookupTests: XCTestCase {
+    @MainActor func testMacStudyClickUsesRubyGlyphAndSkipsTrailingSpace() throws {
+        let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る"), fontSize: 26)
+            .environment(\.studyWordAction, StudyWordAction(highlights: [NSRange(location: 4, length: 1)], select: { _ in }))
+        let host = UIHostingController(rootView: content)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.layoutIfNeeded()
+        func textView(in view: UIView) -> UITextView? {
+            if let text = view as? UITextView { return text }
+            for child in view.subviews {
+                if let text = textView(in: child) { return text }
+            }
+            return nil
+        }
+        let text = try XCTUnwrap(textView(in: host.view))
+        XCTAssertNotNil(text.textLayoutManager)
+        XCTAssertEqual(text.text, "学校へ\n橋を渡る")
+        XCTAssertNotNil(text.attributedText.attribute(.backgroundColor, at: 4, effectiveRange: nil))
+        for index in [0, 1, 2, 4, 7] {
+            let start = try XCTUnwrap(text.position(from: text.beginningOfDocument, offset: index))
+            let end = try XCTUnwrap(text.position(from: start, offset: 1))
+            let rect = text.firstRect(for: try XCTUnwrap(text.textRange(from: start, to: end)))
+            XCTAssertEqual(StudyWordAction.offset(in: text, at: CGPoint(x: rect.midX, y: rect.midY)), index)
+            XCTAssertNil(StudyWordAction.offset(in: text, at: CGPoint(x: text.bounds.maxX - 2, y: rect.midY)))
+        }
+    }
+
+    @MainActor func testStartsUseVisibleUTF16AndSkipNonWords() {
+        let displayed = Furigana.tokens("𠮷\n学校(がっこう)の図書館。").map(\.surface).joined()
+        XCTAssertEqual(displayed, "𠮷\n学校の図書館。")
+        XCTAssertTrue(StudyWordLookup.starts(in: displayed, at: 4).contains(3))
+        XCTAssertTrue(StudyWordLookup.starts(in: displayed, at: 8).contains(6))
+        for offset in [-1, 1, 2, 9, 10, Int.max] {
+            XCTAssertTrue(StudyWordLookup.starts(in: displayed, at: offset).isEmpty)
+        }
+        XCTAssertTrue(StudyWordLookup.starts(in: "猫 犬", at: 1).isEmpty)
+        XCTAssertTrue(StudyWordLookup.starts(in: "走った", at: 2).contains(0))
+        XCTAssertTrue(StudyWordLookup.starts(in: "読みました", at: 4).contains(0))
+        XCTAssertTrue(StudyWordLookup.starts(in: "食べないで", at: 4).contains(0))
+    }
+
+    @MainActor func testSavedReadingIsResolvedAgainWithoutChangingHomophones() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DictionaryManager.shared.rebuildLookupQuery()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let archive = try XCTUnwrap(Bundle(for: Self.self).url(
+            forResource: "Terms", withExtension: "zip", subdirectory: "dictionary-ranking"))
+        let name = try DictionaryDownloads.importArchive(at: archive, to: root)
+        LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(name)], freqPaths: [], pitchPaths: [])
+        let config = UserConfig()
+        let sentence = "－ 橋を渡る"
+        let found = await StudyWordLookup.word(in: sentence, at: 2, config: config)
+        let first = try XCTUnwrap(found)
+        XCTAssertEqual(first.offset, 2)
+        XCTAssertEqual(first.expression, "橋")
+        let alternate = first.reading == "はし" ? "きょう" : "はし"
+        let second = StudyWordMatch(expression: "橋", reading: alternate, matched: "橋", offset: 2)
+        let content = try await StudyWordLookup.content(for: second, in: sentence, config: config)
+        XCTAssertEqual(content["reading"], alternate)
+        XCTAssertEqual(content["glossary"]?.contains("arched bridge"), alternate == "きょう")
+        for invalid in [StudyWordMatch(expression: "橋", reading: "ほか", matched: "橋", offset: 2),
+                        StudyWordMatch(expression: "橋", reading: alternate, matched: "橋", offset: 3)] {
+            do {
+                _ = try await StudyWordLookup.content(for: invalid, in: sentence, config: config)
+                XCTFail("A changed word or reading must require review")
+            } catch { }
+        }
+    }
+
+    @MainActor func testPopupFieldsUseTheInflectedSurfaceAndDoNotCarryOverAcrossCards() async throws {
+        let flags = ["useAnkiConnect": true, "needsAudio": true, "compactGlossariesAnki": true]
+        var entry: [String: Any] = [
+            "expression": "読む", "reading": "よむ", "matched": "読んだ", "rules": ["v5m"],
+            "frequencies": [["dictionary": "Rank", "frequencies": [["value": 42]]]],
+            "pitches": [["dictionary": "Pitch", "pitchPositions": [1]]],
+            "glossaries": [["dictionary": "First", "content": "to read"],
+                           ["dictionary": "Second", "content": "to recite"]]
+        ]
+        let fields = try await StudyWordLookup.format(entry: entry, styles: [:], flags: flags)
+        XCTAssertEqual(fields["expression"], "読む")
+        XCTAssertEqual(fields["matched"], "読んだ")
+        XCTAssertTrue(fields["furiganaPlain"]?.contains("読[よ]") == true)
+        XCTAssertTrue(fields["glossaryFirst"]?.contains("to read") == true)
+        XCTAssertTrue(fields["glossary"]?.contains("to recite") == true)
+        XCTAssertEqual(fields["selectedDictionary"], "First")
+        XCTAssertEqual(fields["freqHarmonicRank"], "42")
+        XCTAssertFalse(try XCTUnwrap(fields["pitchPositions"]).isEmpty)
+        XCTAssertEqual(fields["audio"], "")
+        entry["glossaries"] = [["dictionary": "Other", "content": "new meaning"]]
+        let next = try await StudyWordLookup.format(entry: entry, styles: [:], flags: flags)
+        XCTAssertEqual(next["selectedDictionary"], "Other")
+        XCTAssertTrue(next["glossary"]?.contains("new meaning") == true)
+        XCTAssertFalse(try XCTUnwrap(next["glossary"]).contains("to recite"))
+    }
+}
+#endif

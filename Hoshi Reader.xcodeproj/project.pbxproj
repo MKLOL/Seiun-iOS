@@ -50,6 +50,9 @@
 		FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */; };
 		FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */; };
 		B1DE00000000000000000021 /* VideoPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DE00000000000000000121 /* VideoPlaybackTests.swift */; };
+		E7A500000000000000000031 /* StudyMarksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A500000000000000000131 /* StudyMarksTests.swift */; };
+		E7A500000000000000000021 /* StudyWordLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A500000000000000000121 /* StudyWordLookupTests.swift */; };
+		E7A500000000000000000011 /* StudyFrameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A500000000000000000111 /* StudyFrameTests.swift */; };
 		E6DF00000000000000000021 /* VideoGrammarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6DF00000000000000000121 /* VideoGrammarTests.swift */; };
 		C46F85C067AA698E9492EE53 /* DeviceAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11C64C9483B489221C9CCF2F /* DeviceAcceptanceTests.swift */; };
 		FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000103 /* RecentParitySafetyTests.swift */; };
@@ -153,6 +156,9 @@
 		FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptDataTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptPlaybackTests.swift; sourceTree = "<group>"; };
 		B1DE00000000000000000121 /* VideoPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlaybackTests.swift; sourceTree = "<group>"; };
+		E7A500000000000000000131 /* StudyMarksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyMarksTests.swift; sourceTree = "<group>"; };
+		E7A500000000000000000121 /* StudyWordLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyWordLookupTests.swift; sourceTree = "<group>"; };
+		E7A500000000000000000111 /* StudyFrameTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyFrameTests.swift; sourceTree = "<group>"; };
 		E6DF00000000000000000121 /* VideoGrammarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoGrammarTests.swift; sourceTree = "<group>"; };
 		11C64C9483B489221C9CCF2F /* DeviceAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAcceptanceTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000103 /* RecentParitySafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentParitySafetyTests.swift; sourceTree = "<group>"; };
@@ -368,6 +374,9 @@
 				FACE00000000000000000101 /* PodcastTranscriptDataTests.swift */,
 				FACE00000000000000000102 /* PodcastTranscriptPlaybackTests.swift */,
 				B1DE00000000000000000121 /* VideoPlaybackTests.swift */,
+				E7A500000000000000000131 /* StudyMarksTests.swift */,
+				E7A500000000000000000121 /* StudyWordLookupTests.swift */,
+				E7A500000000000000000111 /* StudyFrameTests.swift */,
 				E6DF00000000000000000121 /* VideoGrammarTests.swift */,
 				11C64C9483B489221C9CCF2F /* DeviceAcceptanceTests.swift */,
 				FACE00000000000000000103 /* RecentParitySafetyTests.swift */,
@@ -662,6 +671,9 @@
 				FACE00000000000000000001 /* PodcastTranscriptDataTests.swift in Sources */,
 				FACE00000000000000000002 /* PodcastTranscriptPlaybackTests.swift in Sources */,
 				B1DE00000000000000000021 /* VideoPlaybackTests.swift in Sources */,
+				E7A500000000000000000031 /* StudyMarksTests.swift in Sources */,
+				E7A500000000000000000021 /* StudyWordLookupTests.swift in Sources */,
+				E7A500000000000000000011 /* StudyFrameTests.swift in Sources */,
 				E6DF00000000000000000021 /* VideoGrammarTests.swift in Sources */,
 				C46F85C067AA698E9492EE53 /* DeviceAcceptanceTests.swift in Sources */,
 				FACE00000000000000000003 /* RecentParitySafetyTests.swift in Sources */,

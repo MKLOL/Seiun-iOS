@@ -11,6 +11,101 @@ import ZipArchive
 /// A word added from the popup takes its pronunciation along. Stands in for the audio source and for Anki
 /// on a computer; nothing here plays a sound or reaches a real Anki.
 nonisolated final class AnkiAudioTests: XCTestCase {
+    #if SEIUN_MAC_BUILD
+    @MainActor func testMacStudyBatchExportsTwoTimedCardsWithoutOpeningPlayer() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DictionaryManager.shared.rebuildLookupQuery()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let terms = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Terms", withExtension: "zip",
+                                                          subdirectory: "dictionary-ranking"))
+        let name = try DictionaryDownloads.importArchive(at: terms, to: root)
+        LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(name)], freqPaths: [], pitchPaths: [])
+        let sample = try XCTUnwrap(Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4"))
+        let library = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
+        let imported = await library.importURLs([sample])
+        let movie = try XCTUnwrap(imported)
+        let track = try JSONDecoder().decode(VideoSentenceTrack.self, from: Data(#"{"index":0,"count":1,"codec":0}"#.utf8))
+        let config = UserConfig()
+        let previous = config.maxResults
+        defer { config.maxResults = previous }
+        config.maxResults = 1 // A popup limit cannot suppress an exact ruby reading.
+        for (i, reading) in ["はし", "きょう"].enumerated() {
+            let start = 2.0 + Double(i) * 3
+            let cue = SubtitleCue(start: start, end: start + 1.5, text: "橋(\(reading))を渡る")
+            let line = StudySubtitle(movieID: movie.id, title: "Film", fingerprint: "ja", cue: cue,
+                markdown: "**Bridge**", delay: 0.25, duration: nil, audioTrack: track,
+                geometry: StudyFrameGeometry(VideoDisplayGeometry(pixels: .zero)), crop: .full)
+            let found = await StudyWordLookup.word(in: line.text, at: 0, config: config, tokens: line.tokens)
+            let word = try XCTUnwrap(found)
+            XCTAssertEqual(word.reading, reading)
+            library.studyMarks.enqueue(word, for: line)
+        }
+        XCTAssertTrue(server.requests("addNote").isEmpty)
+        let mappings = ["Expression": "{expression}", "Reading": "{reading}", "Meaning": "{glossary}",
+                        "Text": "{sentence}", "Translation": "{sentence-translation}", "Picture": "{video-screenshot}",
+                        "Audio": "{sasayaki-audio}", "Source": "{document-title}"]
+        try await withAnki(mappings, server: server) {
+            AnkiManager.shared.allowDupes = true
+            let playback = VideoPlaybackController()
+            await StudyAnkiExport.run(library: library, playback: playback, config: config)
+            XCTAssertNil(playback.movie)
+            XCTAssertTrue(library.studyMarks.items.isEmpty, "\(library.studyMarks.problems)")
+            let notes = server.requests("addNote")
+            let media = server.requests("storeMediaFile")
+            XCTAssertEqual(notes.count, 2)
+            XCTAssertEqual(media.count, 4)
+            for (i, request) in notes.enumerated() {
+                let note = try XCTUnwrap(request["note"] as? [String: Any])
+                let fields = try XCTUnwrap(note["fields"] as? [String: String])
+                XCTAssertEqual(fields["Expression"], "橋")
+                XCTAssertEqual(fields["Reading"], i == 0 ? "はし" : "きょう")
+                XCTAssertEqual(fields["Text"], "<b>橋</b>を渡る")
+                XCTAssertTrue(try XCTUnwrap(fields["Translation"]).contains("Bridge"))
+                XCTAssertTrue(try XCTUnwrap(fields["Meaning"]).contains("bridge"))
+                XCTAssertTrue(try XCTUnwrap(fields["Source"]).contains(i == 0 ? "0:02" : "0:05"))
+                for (key, suffix) in [("Audio", ".m4a"), ("Picture", ".jpg")] {
+                    let field = try XCTUnwrap(fields[key])
+                    let upload = try XCTUnwrap(media.first {
+                        guard let name = $0["filename"] as? String else { return false }
+                        return name.hasSuffix(suffix) && field.contains(name)
+                    })
+                    let encoded = try XCTUnwrap(upload["data"] as? String)
+                    let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
+                    if key == "Audio" { XCTAssertGreaterThan(try AVAudioPlayer(data: bytes).duration, 2) }
+                    else { XCTAssertNotNil(UIImage(data: bytes)) }
+                }
+            }
+        }
+    }
+
+    @MainActor func testMacStudyUploadFailureAndLostNoteReplyHaveDifferentRetryRules() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Sound": "{sasayaki-audio}",
+                            "Picture": "{video-screenshot}"], server: server) {
+            let video = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: Data([1, 2]))
+            let context = MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil,
+                sasayakiAudioData: Data([3, 4]), video: video, requiresStudyMedia: true)
+            let manager = AnkiManager.shared
+            let aborted = await manager.addNote(content: ["expression": "猫"], context: context,
+                isSourceCurrent: { server.requests("storeMediaFile").isEmpty })
+            XCTAssertFalse(aborted.added)
+            XCTAssertFalse(aborted.studySubmissionUncertain)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
+            server.loseNextAddReply = true
+            let lost = await manager.addNote(content: ["expression": "猫"], context: context)
+            XCTAssertFalse(lost.added)
+            XCTAssertTrue(lost.studySubmissionUncertain)
+            XCTAssertEqual(server.requests("addNote").count, 1)
+        }
+    }
+    #endif
+
     @MainActor func testAnkiBackupStreamsMultipleBlocksAndRejectsOverlappingAndTruncatedImports() async throws {
         let saved = Settings()
         defer { saved.restore() }
