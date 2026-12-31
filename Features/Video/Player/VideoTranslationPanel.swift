@@ -386,9 +386,18 @@ struct VideoTranslationPanel: View {
 
     private func sidebarWidth(in width: CGFloat) -> CGFloat {
         #if SEIUN_MAC_BUILD
-        if inWindow, readingOptions.showSidebarTranslations { return min(460, max(184, width * 0.34)) }
+        if inWindow, readingOptions.showSidebarTranslations || readingOptions.windowTextPercent >= 175 {
+            return min(460, max(184, width * 0.34))
+        }
         #endif
         return min(270, max(142, width * 0.26))
+    }
+
+    private var subtitleLineLimit: Int? {
+        #if SEIUN_MAC_BUILD
+        if inWindow { return nil }
+        #endif
+        return 4
     }
 
     private var sidebar: some View {
@@ -404,7 +413,7 @@ struct VideoTranslationPanel: View {
                                     Text(TimeLabel.format(page.videoTime(for: line.cue))).modifier(CardFont(style: .caption))
                                         .monospacedDigit().foregroundStyle(.secondary)
                                     Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
-                                        .modifier(CardFont(style: .callout)).lineLimit(4)
+                                        .modifier(CardFont(style: .callout)).lineLimit(subtitleLineLimit)
                                         .fixedSize(horizontal: false, vertical: true)
                                     #if SEIUN_MAC_BUILD
                                     if inWindow, readingOptions.showSidebarTranslations,
