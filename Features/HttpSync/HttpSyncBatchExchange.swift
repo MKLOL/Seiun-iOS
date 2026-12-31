@@ -45,7 +45,8 @@ nonisolated struct HttpSyncLocalLibrary: Sendable {
         var books: [Book] = []
         for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(FileNames.metadata)),
-                  let metadata = try? decoder.decode(BookMetadata.self, from: data) else { continue }
+                  var metadata = try? decoder.decode(BookMetadata.self, from: data) else { continue }
+            if metadata.contentType == nil { metadata.contentType = ContentType.detect(bookDir: folder) }
             let root = metadata.folder.map { booksDirectory.appendingPathComponent($0) }
             let bookmarkFile = root?.appendingPathComponent(FileNames.bookmark)
             switch purpose {
@@ -165,15 +166,89 @@ nonisolated struct HttpSyncListedKeys: Sendable {
     var all: [String: HttpSyncKvKeyMeta] = [:]
     var legacyEtags: [String: String] = [:]
     var bookmarkMaps: [HttpSyncKvKeyMeta] = []
+    var positionIDs = Set<String>()
 
     @concurrent static func index(_ listing: HttpSyncKvList) async -> HttpSyncListedKeys {
         var keys = HttpSyncListedKeys()
         for meta in listing.keys {
             keys.all[meta.key] = meta
+            if let id = ReadingPositionProtocol.parseKey(meta.key)?.book { keys.positionIDs.insert(id) }
             if httpNeedsFullReconcile(meta.key), let etag = meta.etag { keys.legacyEtags[meta.key] = etag }
             if meta.key == httpSyncBookmarksMapKey || meta.key.hasPrefix(httpSyncBookmarksMapPrefix) { keys.bookmarkMaps.append(meta) }
         }
         return keys
+    }
+}
+
+/// Legacy statistics and position maps carry no format. Do not publish or apply
+/// them while an installed replacement still has the previous edition's metadata.
+/// Normal books already have a matching manifest and need no extra requests.
+@MainActor
+enum HttpSyncEditionCheck {
+    // Some devices publish metadata without an archive, or old EPUB manifests
+    // under manga keys. Reuse successfully decoded formats between foreground polls.
+    private static var known: [String: (scope: String, etag: String, format: ContentType)] = [:]
+
+    private static func format(
+        _ meta: HttpSyncKvKeyMeta, scope: String, transport: any HttpSyncKvTransport,
+        stillCurrent: @MainActor () -> Bool
+    ) async throws -> ContentType? {
+        if let entry = known[meta.key], entry.scope == scope, entry.etag == meta.etag { return entry.format }
+        let remote = try? await transport.get(key: meta.key)
+        guard !Task.isCancelled, stillCurrent() else { throw CancellationError() }
+        guard let remote else { return nil }
+        let type: ContentType?
+        if meta.key.hasSuffix("/metadata") {
+            type = try? JSONDecoder().decode(HttpSyncMetadataBlob.self, from: remote.body).contentType
+        } else {
+            type = try? JSONDecoder().decode(HttpSyncPayloadManifest.self, from: remote.body).format
+        }
+        if let type, !remote.etag.isEmpty, remote.etag == meta.etag {
+            if known.count >= 1024 { known.removeAll(keepingCapacity: true) }
+            known[meta.key] = (scope, remote.etag, type)
+        }
+        return type
+    }
+
+    static func deferred(
+        books: [BookMetadata], listing: [String: HttpSyncKvKeyMeta], scope: String,
+        transport: any HttpSyncKvTransport, stillCurrent: @MainActor () -> Bool
+    ) async throws -> Set<String> {
+        let config = HttpSyncSettingsStore.shared.currentConfig()
+        let pending = config.isConfigured && HttpSyncBatchState.scope(config) == scope
+            ? HttpSyncDeletedBookStore.all(account: config.account) : [:]
+        var held = Set<String>()
+        for book in books {
+            guard let id = syncId(for: book) else { continue }
+            let type = book.resolvedContentType
+            if let deletion = pending[id], deletion.contentType != type {
+                held.insert(id)
+                continue
+            }
+            func hasManifest(_ format: ContentType) -> Bool {
+                listing[HttpSyncPayloadKeys.forFormat(format, syncId: id).manifest] != nil ||
+                listing[HttpSyncPayloadKeys.forFormat(format, syncId: id, split: true).manifest] != nil
+            }
+            if type == .mokuro && hasManifest(.epub) {
+                held.insert(id)
+                continue
+            }
+            if type == .epub && hasManifest(.mokuro) {
+                // Android 0.11 also wrote novels under these keys.
+                for split in [false, true] {
+                    let key = HttpSyncPayloadKeys.forFormat(.mokuro, syncId: id, split: split).manifest
+                    if let meta = listing[key], try await format(meta, scope: scope, transport: transport, stillCurrent: stillCurrent) != .epub {
+                        held.insert(id)
+                    }
+                }
+            }
+            if held.contains(id) || hasManifest(type) { continue }
+            if let meta = listing[SyncKeys.metadata(id)],
+               try await format(meta, scope: scope, transport: transport, stillCurrent: stillCurrent) != type {
+                held.insert(id)
+            }
+        }
+        return held
     }
 }
 
@@ -188,6 +263,8 @@ nonisolated struct HttpSyncMapChanges: Sendable {
     // library map is unchanged. Converged statistics still need no per-book requests.
     var statisticsMetadata: [String: HttpSyncKvKeyMeta] = [:]
     var localTranslationRoots: [String: URL] = [:]
+    var remoteBookmarkIDs: Set<String> = []
+    var deferredEditions: Set<String> = []
 }
 
 /// A logical bookmark map is physically sharded by installation. Each client only overwrites its
@@ -346,24 +423,13 @@ final class HttpSyncBatchState {
         let listing = await HttpSyncListedKeys.index(try await listAllMetadata(transport: transport, stillCurrent: stillCurrent))
         try ensureCurrent(stillCurrent)
         let legacyKeyEtags = listing.legacyEtags, statisticsMetadata = listing.all
-        guard let booksMeta = listing.all[httpSyncBooksMapKey] else {
-            return HttpSyncMapChanges(
-                needsBootstrap: true,
-                observedLegacyEtags: legacyKeyEtags,
-                statisticsMetadata: statisticsMetadata
-            )
-        }
+        let booksMeta = listing.all[httpSyncBooksMapKey]
         let bookmarkMetas = listing.bookmarkMaps
-        guard !bookmarkMetas.isEmpty else {
-            return HttpSyncMapChanges(
-                needsBootstrap: true,
-                observedLegacyEtags: legacyKeyEtags,
-                statisticsMetadata: statisticsMetadata
-            )
-        }
-
+        // A lost books map does not invalidate the surviving bookmark shards.
         let remoteBooks: [String: String]
-        if !before.initialized || booksMeta.etag?.isEmpty != false || before.booksEtag != booksMeta.etag {
+        if booksMeta == nil || bookmarkMetas.isEmpty {
+            remoteBooks = [:]
+        } else if !before.initialized || booksMeta?.etag?.isEmpty != false || before.booksEtag != booksMeta?.etag {
             guard let fetched = try await transport.get(key: httpSyncBooksMapKey) else {
                 throw HttpSyncError("The server's book map disappeared during sync.")
             }
@@ -422,12 +488,25 @@ final class HttpSyncBatchState {
         let samples = library.retiredSampleIDs
         try positions.quarantineCollisions(library.retired)
         let ambiguous = positions.ambiguousKeys(excluding: localBooks.lazy.compactMap { syncId(for: $0) })
-        let pending = pendingEntries(captured).filter { !samples.contains($0.key) }
+        let held = try await HttpSyncEditionCheck.deferred(
+            books: localBooks, listing: listing.all, scope: scope, transport: transport, stillCurrent: stillCurrent
+        )
+        if bookmarkMetas.isEmpty {
+            return HttpSyncMapChanges(
+                needsBootstrap: true, observedLegacyEtags: legacyKeyEtags, statisticsMetadata: statisticsMetadata,
+                remoteBookmarkIDs: listing.positionIDs, deferredEditions: held
+            )
+        }
+        let heldKeys = Set(held.map { SyncKeys.bookmark($0) })
+        let eligible = captured.filter { !heldKeys.contains($0.key) }
+        let pending = pendingEntries(eligible).filter { !samples.contains($0.key) }
         let local = merge(remote: localBookmarkEntries(library.books.map { ($0.metadata, $0.bookmark) }), local: pending)
-        let downloaded = try applyRemoteWinners(remote: remote, local: local, books: localBooks)
+            .filter { !held.contains($0.key) }
+        let downloaded = try applyRemoteWinners(remote: remote.filter { !held.contains($0.key) }, local: local, books: localBooks)
         let deviceKey = ownKey
         let serverOwned = shards[deviceKey] ?? [:]
         var owned = merge(remote: serverOwned, local: before.ownedBookmarks.filter { !samples.contains($0.key) })
+        for id in held { owned[id] = serverOwned[id] }
         for (id, entry) in local {
             let newerThanRemote = remote[id].map { compareEntries(entry, $0) > 0 } ?? true
             let newerThanOwned = owned[id].map { compareEntries(entry, $0) > 0 } ?? true
@@ -452,7 +531,7 @@ final class HttpSyncBatchState {
             shards[deviceKey] = owned
             uploaded = pending.count
         }
-        if !ownUnreadable { acknowledge(captured, scope: scope) }
+        if !ownUnreadable { acknowledge(eligible, scope: scope) }
         var latest = loadState(scope: scope)
         for key in ambiguous.union(samples) { latest.ownedBookmarks[key] = nil }
         let acknowledgedLegacy = legacyChangedBeforeWrites
@@ -464,7 +543,7 @@ final class HttpSyncBatchState {
         if let ownEtag { etags[deviceKey] = ownEtag }
         saveState(HttpSyncCachedMapState(
             scope: scope,
-            booksEtag: booksMeta.etag,
+            booksEtag: booksMeta?.etag,
             books: remoteBooks,
             bookmarkEtags: etags,
             bookmarkShards: shards,
@@ -498,14 +577,16 @@ final class HttpSyncBatchState {
             return revision.localRev > revision.baseRev
         }
         return HttpSyncMapChanges(
-            needsBootstrap: !before.initialized,
+            needsBootstrap: !before.initialized || booksMeta == nil,
             booksChanged: mismatch,
-            otherChanged: legacyChangedBeforeWrites || pendingMetadata,
+            otherChanged: legacyChangedBeforeWrites || pendingMetadata || !held.isEmpty,
             uploadedBookmarks: uploaded,
             downloadedBookmarks: downloaded,
             observedLegacyEtags: legacyKeyEtags,
             statisticsMetadata: statisticsMetadata,
-            localTranslationRoots: translationRoots
+            localTranslationRoots: translationRoots,
+            remoteBookmarkIDs: listing.positionIDs.union(remote.keys).union(unreadable.isEmpty ? [] : held),
+            deferredEditions: held
         )
     }
 
@@ -656,15 +737,18 @@ final class HttpSyncBatchState {
     ) throws -> Int {
         guard let booksDir = libraryDirectory() else { return 0 }
         // A root is built only for the rare position that may win; every poll checks them all.
-        let folders: [String: String] = Dictionary(localBooks.compactMap { book -> (String, String)? in
-            guard let id = syncId(for: book), let folder = book.folder else { return nil }
-            return (id, folder)
+        let booksByID = Dictionary(localBooks.compactMap { book -> (String, BookMetadata)? in
+            guard let id = syncId(for: book) else { return nil }
+            return (id, book)
         }, uniquingKeysWith: { first, _ in first })
         var applied = 0
         for (id, entry) in remote {
             if let localEntry = local[id], compareEntries(entry, localEntry) <= 0 { continue }
-            guard let blob = entry.value, blob.isValid, let folder = folders[id], let date = parseRfc3339(blob.lastModified) else { continue }
+            guard let blob = entry.value, blob.isValid, let book = booksByID[id],
+                  let folder = book.folder, let date = parseRfc3339(blob.lastModified) else { continue }
             let root = booksDir.appendingPathComponent(folder)
+            // The edition check may have awaited the network after scanning.
+            guard BookStorage.load(BookMetadata.self, from: root.appendingPathComponent(FileNames.metadata))?.id == book.id else { continue }
             if let current = BookStorage.loadBookmark(root: root),
                let currentEntry = bookmarkEntry(id: id, bookmark: current, rev: HttpSyncRevisionStore.current(SyncKeys.bookmark(id)).localRev) {
                 guard compareEntries(entry, currentEntry) > 0 else { continue }

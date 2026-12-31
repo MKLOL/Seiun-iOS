@@ -208,7 +208,8 @@ nonisolated struct HttpStatisticsDisk: Sendable {
         do {
             for folder in try manager.contentsOfDirectory(at: booksDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                 let metadata = folder.appendingPathComponent(FileNames.metadata)
-                if let book = (try? Data(contentsOf: metadata)).flatMap({ try? decoder.decode(BookMetadata.self, from: $0) }) {
+                if var book = (try? Data(contentsOf: metadata)).flatMap({ try? decoder.decode(BookMetadata.self, from: $0) }) {
+                    if book.contentType == nil { book.contentType = ContentType.detect(bookDir: folder) }
                     guard let id = syncId(for: book), let name = book.folder else { continue }
                     installed[id] = StatisticsRoot(syncId: id, root: booksDirectory.appendingPathComponent(name), title: book.title, contentType: book.resolvedContentType, book: book)
                 } else if manager.fileExists(atPath: metadata.path) || manager.fileExists(atPath: folder.appendingPathComponent(FileNames.statistics).path) {
@@ -224,7 +225,12 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     guard StatisticsHistory.validID(id) else { continue }
                     guard let info = (try? Data(contentsOf: folder.appendingPathComponent("history.json"))).flatMap({ try? decoder.decode(StatisticsHistoryInfo.self, from: $0) }),
                           info.syncId == id else { disk.errors.append("\(id): Unreadable retained history at \(id)"); continue }
-                    if installed[id] != nil { disk.needsAbsorb = true }
+                    if let edition = installed[id]?.contentType {
+                        if info.contentType == nil || info.contentType == edition ||
+                            manager.fileExists(atPath: StatisticsHistory.alternate(folder, edition).path) {
+                            disk.needsAbsorb = true
+                        }
+                    }
                     else { installed[id] = StatisticsRoot(syncId: id, root: folder, title: info.title, contentType: info.contentType, book: nil) }
                 }
             } catch { disk.errors.append("\(StatisticsHistory.directoryName): \(error.localizedDescription)") }
@@ -529,6 +535,12 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 roots[id] = StatisticsRoot(syncId: id, root: root, title: info?.title, contentType: info?.contentType, book: nil)
                 return root
             }
+            let held = try await HttpSyncEditionCheck.deferred(
+                books: roots.values.compactMap { $0.contentType == nil ? nil : StatisticsHistory.metadata(for: $0) },
+                listing: listing, scope: scope,
+                transport: transport, stillCurrent: stillCurrent
+            )
+            try checkCurrent()
             var readThisPass = Set<String>(), touched = Set<String>()
             // Apply each key only after all its rows are safely saved, including own keys after restore.
             try checkCurrent()
@@ -551,6 +563,18 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                         func save(_ id: String, _ value: HttpStatisticsShardBook) async throws {
                             let reading = value.reading, text = value.mangaText
                             guard !reading.isEmpty || !text.isEmpty else { return }
+                            if let edition = roots[id]?.contentType,
+                               let format = value.contentType.flatMap({ ContentType(rawValue: $0.lowercased()) }),
+                               edition != format {
+                                unsaved.insert(id)
+                                unsavedError = HttpSyncError("Reading history for \(id) belongs to another edition.")
+                                return
+                            }
+                            if held.contains(id) {
+                                // Retry this shard after the new edition's metadata is committed.
+                                unsaved.insert(id)
+                                return
+                            }
                             var committed = false
                             for _ in 0..<8 {
                                 try checkCurrent()
@@ -580,7 +604,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     readThisPass.insert(meta.key)
                     // Applied only when every row was saved. Which ones were not is not kept across
                     // launches, so the month is read again before anything replaces it.
-                    index.applied[meta.key] = unsavedError == nil ? fetched.etag : nil
+                    index.applied[meta.key] = unsaved.isEmpty ? fetched.etag : nil
                     index.hashes[meta.key] = sha(fetched.body)
                     if let unsavedError {
                         fail(meta.key, meta.etag, unsavedError)
@@ -600,6 +624,11 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                 stamps.map { $0 + "|" + (listed["books/\(id)/statistics"] ?? "") + "|" + (listed["books/\(id)/manga_statistics"] ?? "") }
             }
             for item in roots.values.sorted(by: { $0.syncId < $1.syncId }) {
+                if held.contains(item.syncId) {
+                    legacy[item.syncId] = nil
+                    legacySettled = false
+                    continue
+                }
                 let key = "books/\(item.syncId)/statistics"
                 guard !blocked(key, listing[key]?.etag) else { legacySettled = false; continue }
                 if !retryFailed, let signature = legacySignature(item.syncId, disk.stamps[item.syncId]), legacy[item.syncId] == signature {
@@ -632,7 +661,7 @@ nonisolated struct HttpStatisticsDisk: Sendable {
             let current = try await readDisk(booksDirectory, index: index, stillCurrent: stillCurrent) { rootErrors.append($0) }
             try checkCurrent()
             errors += rootErrors
-            let shards = await HttpStatisticsDisk.shards(roots: current.roots, device: own.id)
+            let shards = await HttpStatisticsDisk.shards(roots: current.roots.filter { !held.contains($0.syncId) }, device: own.id)
             try checkCurrent()
             // One unreadable book does not hold back the others' reading.
             let complete = rootErrors.isEmpty && shards.errors.isEmpty
@@ -646,8 +675,8 @@ nonisolated struct HttpStatisticsDisk: Sendable {
                     let key = BookSyncStatistics.shardKey(device: own.id, month: month)
                     var shard = shard
                     let unsaved = failures[key]?.books ?? []
-                    if !complete || !unsaved.isEmpty, listing[key] != nil {
-                        guard let kept = await HttpStatisticsDisk.keepingPublished(shard.body, books: unsaved, key: key, scope: scope, hash: index.hashes[key], booksDirectory: booksDirectory) else { continue }
+                    if !complete || !unsaved.isEmpty || !held.isEmpty, listing[key] != nil {
+                        guard let kept = await HttpStatisticsDisk.keepingPublished(shard.body, books: unsaved.union(held), key: key, scope: scope, hash: index.hashes[key], booksDirectory: booksDirectory) else { continue }
                         try checkCurrent()
                         shard = kept
                     }

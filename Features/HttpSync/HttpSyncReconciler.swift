@@ -132,6 +132,7 @@ struct HttpSyncReconciler {
     private let transport: HttpSyncKvTransport
     private let stillCurrent: @MainActor () -> Bool
     private let exchangeLegacyBookmarks: Bool
+    private let remoteBookmarkIDs: Set<String>
     private let onOversizedStatisticsWrite: ((String) -> Void)?
     private let account: String?
     private let payloadCodec: HttpSyncPayloadCodec
@@ -145,6 +146,7 @@ struct HttpSyncReconciler {
     /// `account` selects the staged deletions to publish; without one, none are.
     init(transport: HttpSyncKvTransport, account: String? = nil, exchangeLegacyBookmarks: Bool = true, cloudBooks: HttpSyncCloudBooks = .shared,
          parts: HttpSyncBookParts = HttpSyncBookParts(),
+         remoteBookmarkIDs: Set<String> = [],
          onOversizedStatisticsWrite: ((String) -> Void)? = nil,
          stillCurrent: @escaping @MainActor () -> Bool = { true }) {
         self.payloadCodec = HttpSyncPayloadCodec(parts: parts)
@@ -152,6 +154,7 @@ struct HttpSyncReconciler {
         self.stillCurrent = stillCurrent
         self.account = account
         self.exchangeLegacyBookmarks = exchangeLegacyBookmarks
+        self.remoteBookmarkIDs = remoteBookmarkIDs
         self.onOversizedStatisticsWrite = onOversizedStatisticsWrite
         self.cloudBooks = cloudBooks
     }
@@ -218,6 +221,9 @@ struct HttpSyncReconciler {
             formatConflicts.contains(id) || unreadableMetadata.contains(id)
         }
         var readingData = Set<String>()
+        // Untyped reading data must follow a successful change of edition. A failed
+        // conditional metadata write must leave a clean replacement retryable.
+        var changingEdition = Set<String>()
     }
 
     private func formatConflict(_ id: String) -> String {
@@ -447,6 +453,7 @@ struct HttpSyncReconciler {
         // server paginates, when equal timestamps straddle a page, or when an older client stored a
         // bad cursor. The durable per-key identity ledger below gives retries their speed without
         // sacrificing the complete remote snapshot needed for reconciliation.
+        cursor.readingData.formUnion(remoteBookmarkIDs)
         var statisticsMetas: [String: HttpSyncKvKeyMeta] = [:]
         var payloadManifests: [HttpSyncKvKeyMeta] = []
         /// EPUB manifests import through the same pass, but with the `epub.*` key pair.
@@ -578,6 +585,8 @@ struct HttpSyncReconciler {
                 // an old edition's bookmarks, translations or statistics to another.
                 if !revived || cursor.readingData.contains(parsed.syncId) {
                     noteFormat(parsed.syncId, remote.blob.contentType)
+                } else if let format = cursor.formats[parsed.syncId], format != remote.blob.contentType {
+                    cursor.changingEdition.insert(parsed.syncId)
                 }
                 guard !cursor.formatConflicts.contains(parsed.syncId) else { markUnhandled(meta); continue }
                 remoteFormatBySyncId[parsed.syncId] = remote.blob.contentType
@@ -626,8 +635,12 @@ struct HttpSyncReconciler {
 
         // A local tombstone can be the only remaining evidence that the listed
         // reading data belongs to an incompatible edition.
-        for (id, record) in pendingTombstones where remoteFormatBySyncId[id] == nil && cursor.readingData.contains(id) {
-            noteFormat(id, record.contentType)
+        for (id, record) in pendingTombstones where remoteFormatBySyncId[id] == nil {
+            if cursor.readingData.contains(id) {
+                noteFormat(id, record.contentType)
+            } else if let format = cursor.formats[id], format != record.contentType {
+                cursor.changingEdition.insert(id)
+            }
         }
 
         // A download must retain the original import date. Giving it today's date
@@ -861,6 +874,9 @@ struct HttpSyncReconciler {
             cloudBooks.endTransfer(syncId: parsed.syncId)
         }
         var retainedCloudIds: Set<String> = []
+        // A failed metadata read omits this manifest from installation, not from
+        // the catalogue. Keep its cover, partial download and retry control.
+        retainedCloudIds.formUnion(cursor.unreadableMetadata.filter { manifestsBySyncId[$0]?.mokuro != nil })
         for (meta, format) in allManifests where format == .mokuro {
             if let parsed = parseBookKey(meta.key), !deletedSyncIds.contains(parsed.syncId),
                pendingTombstones[parsed.syncId] == nil,
@@ -928,7 +944,7 @@ struct HttpSyncReconciler {
             }
         }
 
-        for (id, copy) in copies where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil && !cursor.mustDefer(id) {
+        for (id, copy) in copies where !deletedSyncIds.contains(id) && pendingTombstones[id] == nil && !cursor.mustDefer(id) && !cursor.changingEdition.contains(id) {
             guard isCurrent, cloudBooks.generation == cloudGeneration else { cursor.listingSucceeded = false; flushAppliedKeys(); return cursor }
             do {
                 try await HttpReadingStatisticsSync.shared.exchange(root: copy.root, syncId: id, transport: transport, listing: statisticsMetas,
@@ -1900,7 +1916,8 @@ struct HttpSyncReconciler {
                 ))
                 let copy = book.copy
                 let metadataKey = SyncKeys.metadata(book.syncId)
-                var exchangeBookmark = exchangeLegacyBookmarks
+                let changingEdition = inbound.changingEdition.contains(book.syncId)
+                var exchangeBookmark = exchangeLegacyBookmarks && !changingEdition
                 var retriedConflict = false
                 while isCurrent {
                     // A retry or a local shelf move during the previous PUT needs the latest
@@ -2014,6 +2031,24 @@ struct HttpSyncReconciler {
                                                           snapshot: latestSnapshot, state: shelfState)
                     let freshness = compareRfc3339(latestStamp, uploadShelfUpdatedAt)
                     if freshness < 0 || (freshness == 0 && latestName == uploadShelfName) { break }
+                }
+
+                if changingEdition {
+                    try copy.check()
+                    if exchangeLegacyBookmarks, let bookmark = BookStorage.loadBookmark(root: book.root),
+                       try await pushBookmarkIfLocalNewer(copy: copy, local: bookmark) {
+                        result.uploadedBookmarks += 1
+                    }
+                    try copy.check()
+                    do {
+                        try await HttpReadingStatisticsSync.shared.exchange(
+                            root: book.root, syncId: book.syncId, transport: transport, listing: [:],
+                            stillCurrent: { stillCurrent() && copy.isCurrent }
+                        )
+                    } catch {
+                        guard isCurrent else { return }
+                        reportStatisticsFailure(error, id: book.syncId, result: &result)
+                    }
                 }
 
                 // Payload — upload once if the server lacks a manifest. Mokuro goes to

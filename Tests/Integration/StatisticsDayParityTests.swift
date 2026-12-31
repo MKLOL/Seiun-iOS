@@ -415,6 +415,33 @@ nonisolated final class StatisticsDayParityTests: XCTestCase {
         XCTAssertTrue(errors.isEmpty)
         let after = await kv.requests; XCTAssertEqual(after, count)
     }
+    @MainActor func testRetainedHistoryStaysWithItsEditionWhenAnIDIsReused() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = "fixture", installed = root.appendingPathComponent(id)
+        let novel = try StatisticsHistory.historyRoot(id, type: .epub, directory: root)
+        let manga = try StatisticsHistory.historyRoot(id, type: .mokuro, directory: root)
+        XCTAssertNotEqual(novel, manga)
+        try BookStorage.save([row("2026-10-01", seconds: 600)], inside: novel, as: FileNames.statistics)
+        try BookStorage.save([row("2026-10-02", seconds: 45)], inside: manga, as: FileNames.statistics)
+        try FileManager.default.createDirectory(at: installed, withIntermediateDirectories: true)
+        // Old manga metadata did not always contain a format.
+        try Data("{}".utf8).write(to: installed.appendingPathComponent(FileNames.mokuro))
+        let book = BookMetadata(title: "Fixture", cover: nil, folder: id, lastAccess: .now, syncId: id)
+        try BookStorage.save(book, inside: installed, as: FileNames.metadata)
+        let roots = try StatisticsHistory.roots(directory: root)
+        XCTAssertEqual(roots.map(\.contentType), [.mokuro])
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: installed).map(\.readingTime), [45])
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: novel).map(\.readingTime), [600])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manga.path))
+        let disk = await HttpStatisticsDisk.read(booksDirectory: root, stateFile: "test")
+        XCTAssertEqual(disk.errors, [])
+        XCTAssertFalse(disk.needsAbsorb)
+        try StatisticsHistory.absorb(history: novel, into: installed)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: installed).map(\.readingTime), [45])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: novel.path))
+    }
+
     @MainActor func testReinstalledBookAbsorbsHistoryWithoutDoubleCounting() throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let history = try StatisticsHistory.historyRoot("fixture", title: "Fixture", type: .epub, directory: root)

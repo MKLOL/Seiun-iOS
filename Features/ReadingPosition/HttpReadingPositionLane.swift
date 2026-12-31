@@ -37,6 +37,7 @@ final class HttpReadingPositionLane {
     }
 
     func run(transport: HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], scope: String,
+             deferredEditions: Set<String> = [],
              stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> Outcome {
         if busy { await withCheckedContinuation { waiters.append($0) } } else { busy = true }
         defer { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
@@ -51,7 +52,7 @@ final class HttpReadingPositionLane {
             do { try store.quarantineCollisions(library.retired) }
             catch { return Outcome(errors: ["Could not set aside a shared reading history."]) }
             for book in library.books {
-                guard let id = syncId(for: book.metadata), let root = book.root else { continue }
+                guard let id = syncId(for: book.metadata), !deferredEditions.contains(id), let root = book.root else { continue }
                 roots[id] = root
                 stamps[id] = book.bookmarkModified
             }
@@ -59,7 +60,7 @@ final class HttpReadingPositionLane {
         }
         let journals = await Self.journalStamps(ids: Array(roots.keys), directory: store.directory)
         guard stillCurrent(), !Task.isCancelled else { return Outcome() }
-        return await exchange(transport: transport, listing: listing, roots: roots, bookmarkStamps: stamps, journalStamps: journals, retiredSamples: samples, scope: scope, stillCurrent: stillCurrent)
+        return await exchange(transport: transport, listing: listing, roots: roots, bookmarkStamps: stamps, journalStamps: journals, retiredSamples: samples, deferredEditions: deferredEditions, scope: scope, stillCurrent: stillCurrent)
     }
 
     /// Each book's journal modification time, read off the main thread with the library scan.
@@ -77,7 +78,7 @@ final class HttpReadingPositionLane {
     /// each root's bookmark file is checked here.
     func exchange(transport: HttpSyncKvTransport, listing: [String: HttpSyncKvKeyMeta], roots: [String: URL],
                   bookmarkStamps: [String: Date]? = nil, journalStamps: [String: Date]? = nil,
-                  retiredSamples: Set<String> = [], scope: String,
+                  retiredSamples: Set<String> = [], deferredEditions: Set<String> = [], scope: String,
                   stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> Outcome {
         do { try await store.prepareForSync(stillCurrent: stillCurrent) }
         catch { return Outcome() }
@@ -179,7 +180,7 @@ final class HttpReadingPositionLane {
             ReadingPositionProtocol.parseKey(meta.key).map { (meta, $0.book, $0.device) }
         }.sorted(by: activeFirst)
         let ownBefore = store.ownHistories()
-        var blocked = store.ambiguousKeys(excluding: roots.keys).union(retiredSamples)
+        var blocked = store.ambiguousKeys(excluding: roots.keys).union(retiredSamples).union(deferredEditions)
         // The journal outlives its local book. A different server must not receive
         // that history merely because its own listing is empty. Keep the bytes for
         // recovery, and let the original scope finish already established writes.

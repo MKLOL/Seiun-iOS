@@ -80,6 +80,43 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertNotNil(env.cloud.record(syncId: id))
     }
 
+    @MainActor func testTransientMetadataFailuresRetainCloudShelfAndStagedDownloadAcrossRestart() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV()
+        let requested = "requested", idle = "idle", removed = "removed"
+        for id in [requested, idle, removed] {
+            let source = env.scratch.appendingPathComponent(id)
+            _ = try makeBook(id, root: source)
+            _ = try await publish(id, root: source, transport: transport)
+            await transport.seed(SyncKeys.metadata(id), body: try metadata(id))
+        }
+        let reconciler = HttpSyncReconciler(transport: transport, cloudBooks: env.cloud)
+        let first = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertEqual(first.errors, [])
+        XCTAssertTrue(env.cloud.requestDownload(syncId: requested))
+        let stage = env.cloud.stagingRoot(syncId: requested)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let partial = stage.appendingPathComponent("partial")
+        try Data("bytes".utf8).write(to: partial)
+        try await transport.delete(key: SyncKeys.payloadManifest(removed))
+        for id in [requested, idle] {
+            let key = SyncKeys.metadata(id)
+            let reads = await transport.gets(key)
+            await transport.beforeGet(key, number: reads + 1) { throw HttpSyncError("Transient metadata failure") }
+        }
+        let failed = await reconciler.syncOnce(sinceCursor: nil)
+        XCTAssertTrue(failed.errors.contains { $0.contains(requested) })
+        XCTAssertEqual(failed.downloadedPayloads, 0)
+        let cold = HttpSyncCloudBooks(directory: env.scratch.appendingPathComponent("catalogue"))
+        XCTAssertEqual(Set(cold.records.map(\.syncId)), Set([requested, idle]))
+        XCTAssertNotNil(cold.record(syncId: requested)?.downloadError)
+        XCTAssertEqual(try Data(contentsOf: partial), Data("bytes".utf8))
+        XCTAssertTrue(cold.requestDownload(syncId: requested))
+        let retry = await HttpSyncReconciler(transport: transport, cloudBooks: cold).syncOnce(sinceCursor: nil)
+        XCTAssertEqual(retry.errors, [])
+        XCTAssertEqual(retry.downloadedPayloads, 1)
+        XCTAssertEqual(try BookStorage.loadAllBooks().compactMap(\.syncId), [requested])
+    }
+
     @MainActor func testLargeMangaUsesSeparateManifestAndDownloadsOnlyOnRequest() async throws {
         let env = try prepare(), transport = ReconcileRaceKV(), id = "oversized-manga"
         let parts = HttpSyncBookParts(threshold: 64, partBytes: 32)
@@ -849,6 +886,160 @@ nonisolated final class SyncReconcileRaceTests: XCTestCase {
         XCTAssertEqual(novel.contentType, .epub)
         XCTAssertNil(manga.deletedAt)
         XCTAssertNil(novel.deletedAt)
+    }
+
+    @MainActor func testReplacementPreflightWaitsForMetadataBeforeSendingStatisticsAndBookmarkMap() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "replacement"
+        let maps = HttpSyncBatchState(booksDirectory: env.books, pendingScope: { "" })
+        _ = try await maps.publishMaps(transport: transport, acknowledgedLegacyEtags: [:])
+        let root = env.books.appendingPathComponent(id)
+        let book = try makeBook(id, root: root)
+        let deletion = HttpSyncMetadataBlob(title: id, contentType: .epub, deletedAt: "2025-12-31T00:00:00Z", rev: 2)
+        await transport.seed(SyncKeys.metadata(id), body: try JSONEncoder().encode(deletion))
+        let page = Bookmark(chapterIndex: 2, progress: 0.25, characterCount: 3, lastModified: Date())
+        try BookStorage.save(page, inside: root, as: FileNames.bookmark)
+        maps.queueBookmark(book: book)
+        let device = ReadingDevice(id: "ios", name: "iOS")
+        var row = Statistics.empty(title: id, day: "2026-02-01", device: device)
+        row.readingTime = 60
+        row.charactersRead = 50
+        row.lastStatisticModified = 60
+        try ReadingStatisticsStore.save([row], root: root, scheduleSync: false)
+        let suite = "replacement-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lane = HttpStatisticsLane(directory: env.books, device: device, defaults: defaults)
+        let key = "books/\(id)/statistics"
+        for interrupt in [true, false] {
+            let tracked = HttpSyncWriteTrackingTransport(base: transport)
+            // Match the manager's order, including a retry after the conditional PUT fails.
+            let preflight = try await maps.syncMaps(transport: tracked)
+            XCTAssertTrue(preflight.otherChanged)
+            XCTAssertEqual(preflight.uploadedBookmarks, 0)
+            XCTAssertTrue(maps.hasPending)
+            XCTAssertFalse(preflight.remoteBookmarkIDs.contains(id))
+            let errors = await lane.run(transport: tracked, listing: preflight.statisticsMetadata, flush: true, retryFailed: true)
+            XCTAssertEqual(errors, [])
+            let early = try await transport.get(key: key)
+            XCTAssertNil(early)
+            let month = BookSyncStatistics.shardKey(device: device.id, month: "2026-02")
+            let earlyMonth = try await transport.get(key: month)
+            XCTAssertNil(earlyMonth)
+            if interrupt {
+                await transport.beforePut(SyncKeys.metadata(id)) { throw HttpSyncError("Interrupted replacement") }
+            }
+            let result = await HttpSyncReconciler(transport: tracked, exchangeLegacyBookmarks: preflight.needsBootstrap,
+                                                  cloudBooks: env.cloud, remoteBookmarkIDs: preflight.remoteBookmarkIDs)
+                .syncOnce(sinceCursor: nil)
+            let latest = try await remoteMetadata(id, transport)
+            let published = try await transport.get(key: key)
+            if interrupt {
+                XCTAssertFalse(result.errors.isEmpty)
+                XCTAssertEqual(latest, deletion)
+                XCTAssertNil(published)
+            } else {
+                XCTAssertEqual(result.errors, [])
+                XCTAssertEqual(latest.contentType, .mokuro)
+                XCTAssertNil(latest.deletedAt)
+                XCTAssertNotNil(published)
+                let etags = try await maps.observeLegacyEtags(transport: tracked)
+                let expected = try XCTUnwrap(tracked.expectedLegacyEtags(after: preflight.observedLegacyEtags))
+                XCTAssertEqual(etags, expected)
+                _ = try await maps.publishMaps(transport: tracked, acknowledgedLegacyEtags: expected)
+                XCTAssertFalse(maps.hasPending)
+                let readsBefore = await transport.gets(SyncKeys.metadata(id))
+                let converged = try await maps.syncMaps(transport: tracked)
+                let readsAfter = await transport.gets(SyncKeys.metadata(id))
+                XCTAssertEqual(readsAfter, readsBefore, "Matching archives should need no per-book metadata reads.")
+                XCTAssertTrue(converged.remoteBookmarkIDs.contains(id))
+                XCTAssertFalse(converged.otherChanged)
+            }
+        }
+    }
+
+    @MainActor func testOppositeEditionBookmarkMapCannotApplyToReplacement() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "incompatible-map"
+        let maps = HttpSyncBatchState(booksDirectory: env.books)
+        _ = try await maps.publishMaps(transport: transport, acknowledgedLegacyEtags: [:])
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let old = "2025-12-31T00:00:00Z"
+        let deletion = HttpSyncMetadataBlob(title: id, contentType: .epub, deletedAt: old, rev: 2)
+        let page = HttpSyncBookmarkBlob(chapterIndex: 4, progress: 0.45, characterCount: 98, lastModified: old, rev: 1)
+        let entry = HttpSyncBookmarkMapEntry(etag: "old", lastModified: old, value: page)
+        await transport.seed(SyncKeys.metadata(id), body: try JSONEncoder().encode(deletion))
+        await transport.seed(httpSyncBookmarksMapPrefix + "peer.json", body: try JSONEncoder().encode([id: entry]))
+        try await transport.delete(key: httpSyncBooksMapKey)
+        let preflight = try await maps.syncMaps(transport: transport)
+        XCTAssertTrue(preflight.needsBootstrap)
+        XCTAssertTrue(preflight.remoteBookmarkIDs.contains(id))
+        XCTAssertEqual(preflight.downloadedBookmarks, 0)
+        XCTAssertNil(BookStorage.loadBookmark(root: root))
+        let result = await HttpSyncReconciler(transport: transport, exchangeLegacyBookmarks: preflight.needsBootstrap, cloudBooks: env.cloud,
+                                              remoteBookmarkIDs: preflight.remoteBookmarkIDs).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.contains { $0.contains(id) && $0.contains("EPUB") })
+        XCTAssertNil(BookStorage.loadBookmark(root: root))
+        let latest = try await remoteMetadata(id, transport)
+        XCTAssertEqual(latest, deletion)
+    }
+
+    @MainActor func testOldPositionJournalBlocksReplacementEvenWithoutBookmarkMaps() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), id = "old-journal"
+        let root = env.books.appendingPathComponent(id)
+        _ = try makeBook(id, root: root)
+        let deletion = HttpSyncMetadataBlob(title: id, contentType: .epub, deletedAt: "2025-12-31T00:00:00Z", rev: 2)
+        await transport.seed(SyncKeys.metadata(id), body: try JSONEncoder().encode(deletion))
+        let key = ReadingPositionProtocol.prefix + id + "/peer.json"
+        await transport.seed(key, body: Data("{}".utf8))
+        let device = ReadingDevice(id: "ios", name: "iOS")
+        let store = ReadingPositionRepository(directory: env.scratch.appendingPathComponent("positions"), device: device)
+        let maps = HttpSyncBatchState(booksDirectory: env.books, positions: store)
+        let preflight = try await maps.syncMaps(transport: transport)
+        XCTAssertTrue(preflight.needsBootstrap)
+        XCTAssertTrue(preflight.remoteBookmarkIDs.contains(id))
+        XCTAssertTrue(preflight.deferredEditions.contains(id))
+        let lane = HttpReadingPositionLane(store: store, booksDirectory: env.books)
+        _ = await lane.run(transport: transport, listing: preflight.statisticsMetadata, scope: "",
+                           deferredEditions: preflight.deferredEditions)
+        let reads = await transport.gets(key)
+        XCTAssertEqual(reads, 0)
+        let result = await HttpSyncReconciler(transport: transport, cloudBooks: env.cloud,
+                                              remoteBookmarkIDs: preflight.remoteBookmarkIDs).syncOnce(sinceCursor: nil)
+        XCTAssertTrue(result.errors.contains { $0.contains(id) && $0.contains("EPUB") })
+        let latest = try await remoteMetadata(id, transport)
+        XCTAssertEqual(latest, deletion)
+    }
+
+    @MainActor func testIncompatibleStatisticsInSharedMonthDoNotBlockOtherBooks() async throws {
+        let env = try prepare(), transport = ReconcileRaceKV(), conflict = "a-old-edition", valid = "z-current"
+        let oldRoot = env.books.appendingPathComponent(conflict), newRoot = env.books.appendingPathComponent(valid)
+        _ = try makeBook(conflict, root: oldRoot)
+        _ = try makeBook(valid, root: newRoot)
+        let deletion = HttpSyncMetadataBlob(title: conflict, contentType: .epub, deletedAt: "2025-12-31T00:00:00Z", rev: 2)
+        await transport.seed(SyncKeys.metadata(conflict), body: try JSONEncoder().encode(deletion))
+        var row = Statistics.empty(title: valid, day: "2026-02-02", device: ReadingDevice(id: "peer", name: "peer"))
+        row.readingTime = 120
+        row.lastStatisticModified = 120
+        let month = HttpStatisticsShard(deviceId: "peer", month: "2026-02", books: [
+            conflict: HttpStatisticsShardBook(title: conflict, contentType: "Epub", reading: [row]),
+            valid: HttpStatisticsShardBook(title: valid, contentType: "Mokuro", reading: [row])
+        ])
+        let key = HttpStatisticsLane.prefix + "peer/2026-02.json"
+        let original = try JSONEncoder().encode(month)
+        await transport.seed(key, body: original)
+        let preflight = try await HttpSyncBatchState(booksDirectory: env.books).syncMaps(transport: transport)
+        let suite = "incompatible-month-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lane = HttpStatisticsLane(directory: env.books, device: ReadingDevice(id: "ios", name: "iOS"), defaults: defaults)
+        let errors = await lane.run(transport: transport, listing: preflight.statisticsMetadata, flush: true, retryFailed: true)
+        XCTAssertTrue(errors.contains { $0.contains(conflict) })
+        XCTAssertTrue(try ReadingStatisticsStore.strictReading(root: oldRoot).isEmpty)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: newRoot), [row])
+        let preserved = try await transport.get(key: key)
+        XCTAssertEqual(preserved?.body, original)
+        let legacy = try await transport.get(key: "books/\(conflict)/statistics")
+        XCTAssertNil(legacy)
     }
 
     @MainActor func testDifferentFormatCannotInheritOldBookmarksOrStatistics() async throws {

@@ -272,7 +272,7 @@ final class HttpSyncManager {
         scheduleGrammarRecovery(mapChanges, config: config, transport: transport, manual: preflight == nil)
         libraryChanged = mapChanges.downloadedBookmarks > 0
         let positions = await HttpReadingPositionLane.shared.run(
-            transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config)
+            transport: transport, listing: mapChanges.statisticsMetadata, scope: statisticsScope(config), deferredEditions: mapChanges.deferredEditions
         ) { self.settings.currentConfig() == config }
         libraryChanged = libraryChanged || !positions.moved.isEmpty
         // The metadata snapshot is also the availability index for statistics. Without it,
@@ -339,6 +339,7 @@ final class HttpSyncManager {
             return
         }
         let reconciler = HttpSyncReconciler(transport: transport, account: config.account, exchangeLegacyBookmarks: mapChanges.needsBootstrap,
+            remoteBookmarkIDs: mapChanges.remoteBookmarkIDs,
             onOversizedStatisticsWrite: noteOversizedStatistics,
             stillCurrent: { self.settings.currentConfig() == config })
         var revealedPositions = 0
@@ -449,7 +450,7 @@ final class HttpSyncManager {
         do {
             let afterImport = try await batchState.syncMaps(transport: transport, scope: statisticsScope(config), stillCurrent: { self.settings.currentConfig() == config })
             let positions = await HttpReadingPositionLane.shared.run(
-                transport: transport, listing: afterImport.statisticsMetadata, scope: statisticsScope(config)
+                transport: transport, listing: afterImport.statisticsMetadata, scope: statisticsScope(config), deferredEditions: afterImport.deferredEditions
             ) { self.settings.currentConfig() == config }
             try Task.checkCancellation()
             guard settings.currentConfig() == config else { return nil }
@@ -639,6 +640,7 @@ final class HttpSyncManager {
         guard settings.enabled, settings.isConfigured else { return }
         let changes = await exchangeMapsOnly(waitForHistories: false)
         guard changes?.needsBootstrap == true else { return }
+        if let id = syncId(for: book), changes?.deferredEditions.contains(id) == true { return }
         do {
             let config = settings.currentConfig()
             _ = try await batchState.syncLegacyBookmark(book: book, config: config, stillCurrent: { self.settings.currentConfig() == config })
@@ -762,7 +764,7 @@ final class HttpSyncManager {
                 await positionHistoryExchange(transport, changes.statisticsMetadata, statisticsScope(config), config)
             } else {
                 _ = await HttpReadingPositionLane.shared.run(
-                    transport: transport, listing: changes.statisticsMetadata, scope: statisticsScope(config)
+                    transport: transport, listing: changes.statisticsMetadata, scope: statisticsScope(config), deferredEditions: changes.deferredEditions
                 ) { self.settings.currentConfig() == config }
             }
             guard settings.currentConfig() == config, !Task.isCancelled else { return nil }
