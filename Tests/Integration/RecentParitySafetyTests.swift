@@ -325,6 +325,173 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         XCTAssertFalse(createBackup(of: root.appendingPathComponent("missing"), folder: "Books", at: root.appendingPathComponent("none.seiun")))
     }
 
+    func testRestoreRefusesToDropTheIntactEditionWhenAnEPUBAndMangaShareASyncID() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        for damaged in [ContentType.mokuro, .epub] {
+            let directory = root.appendingPathComponent(damaged.rawValue)
+            let books = directory.appendingPathComponent("staging"), live = directory.appendingPathComponent("Books")
+            for type in [ContentType.epub, .mokuro] {
+                let folder = books.appendingPathComponent(type.rawValue)
+                let book = BookMetadata(title: type.rawValue, cover: nil, folder: type.rawValue, lastAccess: .now,
+                                        contentType: type, syncId: "shared")
+                try write(["metadata.json": String(decoding: try JSONEncoder().encode(book), as: UTF8.self)], in: folder)
+                if type == .epub { try writeBackupEPUB(in: folder) }
+                else {
+                    try write([FileNames.mokuro: #"{"pages":[{"img_path":"images/1.jpg"},{"img_path":"images/2.jpg"}]}"#,
+                               "images/1.jpg": "one", "images/2.jpg": "two"], in: folder)
+                }
+                if type == damaged {
+                    let copy = live.appendingPathComponent(type.rawValue)
+                    try fm.createDirectory(at: live, withIntermediateDirectories: true)
+                    try fm.copyItem(at: folder, to: copy)
+                    try write(["note.txt": "intact"], in: copy)
+                    try fm.removeItem(at: folder.appendingPathComponent(type == .epub ? "chapter.xhtml" : "images/2.jpg"))
+                }
+            }
+            XCTAssertTrue(backupMatches("Books", staging: books, fileManager: fm))
+            XCTAssertThrowsError(try prepareRestoredFolder("Books", staging: books, live: live, fileManager: fm))
+            // Both editions must survive preparation. Active statistics cannot represent
+            // this pair, so the final swap must stop before it changes the installed copy.
+            XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: books.path)), ["epub", "mokuro"])
+            XCTAssertTrue(fm.fileExists(atPath: books.appendingPathComponent("epub/chapter.xhtml").path))
+            XCTAssertTrue(fm.fileExists(atPath: books.appendingPathComponent("mokuro/images/2.jpg").path))
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("\(damaged.rawValue)/note.txt"), encoding: .utf8), "intact")
+        }
+    }
+
+    func testRestoreStopsBeforeReplacingConflictingBooks() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let live = root.appendingPathComponent("live")
+        let book = BookMetadata(title: "Novel", cover: nil, folder: "Story", lastAccess: .now, contentType: .epub, syncId: "story")
+        try write(["Story/metadata.json": String(decoding: try JSONEncoder().encode(book), as: UTF8.self),
+                   "Story/notes": "unchanged"], in: live)
+        try writeBackupEPUB(in: live.appendingPathComponent("Story"))
+        // A partial manga must never be silently substituted with an unrelated EPUB,
+        // even where the folder name or UUID was reused.
+        for reuseID in [false, true] {
+            let staged = root.appendingPathComponent("staged-\(reuseID)")
+            let manga = BookMetadata(id: reuseID ? book.id : UUID(), title: "Manga", cover: nil, folder: "Story",
+                                     lastAccess: .now, contentType: .mokuro, syncId: "story")
+            try write(["Story/metadata.json": String(decoding: try JSONEncoder().encode(manga), as: UTF8.self),
+                       "Story/\(FileNames.mokuro)": #"{"pages":[{"img_path":"images/1.jpg"},{"img_path":"images/2.jpg"}]}"#,
+                       "Story/images/1.jpg": "available"], in: staged)
+            XCTAssertTrue(backupMatches("Books", staging: staged, fileManager: fm))
+            XCTAssertThrowsError(try prepareRestoredFolder("Books", staging: staged, live: live, fileManager: fm))
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("Story/notes"), encoding: .utf8), "unchanged")
+        }
+    }
+
+    func testRestoreStopsIfMissingMetadataWouldDiscardAnIntactManga() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let staged = root.appendingPathComponent("staged"), live = root.appendingPathComponent("Books")
+        try write(["Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"), "Manga/images/1.jpg": "partial"], in: staged)
+        try writeBackupEPUB(in: staged.appendingPathComponent("Novel"))
+        try write(["Manga/metadata.json": try bookMetadata("Manga", folder: "Manga", type: .mokuro),
+                   "Manga/\(FileNames.mokuro)": #"{"pages":[{"img_path":"images/1.jpg"}]}"#,
+                   "Manga/images/1.jpg": "intact"], in: live)
+        XCTAssertTrue(backupMatches("Books", staging: staged, fileManager: fm))
+        XCTAssertThrowsError(try prepareRestoredFolder("Books", staging: staged, live: live, fileManager: fm))
+        XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("Manga/images/1.jpg"), encoding: .utf8), "intact")
+    }
+
+    func testHistoryOnlyArchiveRoundTripMergesBothEditionsAndKeepsTheLibrary() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        let live = root.appendingPathComponent("Books")
+        let old = #"{"title":"Novel","dateKey":"2026-12-10","readingTime":60,"lastStatisticModified":1}"#
+        let current = #"{"title":"Novel","dateKey":"2026-12-10","readingTime":80,"lastStatisticModified":2}"#
+        let other = #"{"title":"Novel","dateKey":"2026-12-11","readingTime":45,"lastStatisticModified":1}"#
+        try write([
+            ".reading_history/story/history.json": #"{"syncId":"story","title":"Manga","contentType":"mokuro"}"#,
+            ".reading_history/story/statistics.json": #"[{"title":"Manga","dateKey":"2026-12-10","readingTime":600}]"#,
+            ".reading_history/story/manga_statistics.json": #"[{"dateKey":"2026-12-10","charactersRead":30,"lastModified":1}]"#,
+            ".reading_history/@editions/epub/story/history.json": #"{"syncId":"story","title":"Novel","contentType":"epub"}"#,
+            ".reading_history/@editions/epub/story/statistics.json": "[\(old),\(other)]",
+        ], in: source)
+        try write([".reading_history/story/history.json": #"{"syncId":"story","title":"My novel","contentType":"epub","progress":0.75}"#,
+                   ".reading_history/story/statistics.json": "[\(current)]",
+                   "Saved/metadata.json": try bookMetadata("Saved", folder: "Saved"),
+                   "Saved/bookmark.json": "unchanged", "shelves.json": "original"], in: live)
+        try writeBackupEPUB(in: live.appendingPathComponent("Saved"))
+        for iteration in 0...1 {
+            if iteration == 1 { try write(["shelves.json": "[]"], in: source) }
+            let archive = root.appendingPathComponent("books-\(iteration).seiun")
+            let staging = root.appendingPathComponent("staging-\(iteration)")
+            XCTAssertTrue(createBackup(of: source, folder: "Books", at: archive))
+            try ArchiveExtractor.unzip(archive, to: staging)
+            XCTAssertFalse(backupMatches("Books", staging: staging, fileManager: fm), "History must never authorize a shelf replacement")
+            try await mergeHistoryBackup(staging: staging, live: live)
+            let novel = live.appendingPathComponent(".reading_history/story")
+            let manga = StatisticsHistory.alternate(novel, .mokuro)
+            XCTAssertEqual(StatisticsHistory.info(novel)?.title, "My novel")
+            XCTAssertEqual(StatisticsHistory.info(novel)?.progress, 0.75)
+            XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: novel).map(\.readingTime), [80, 45])
+            XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: manga).map(\.readingTime), [600])
+            XCTAssertEqual(try ReadingStatisticsStore.strictText(root: manga).map(\.charactersRead), [30])
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("Saved/bookmark.json"), encoding: .utf8), "unchanged")
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("shelves.json"), encoding: .utf8), "original")
+        }
+    }
+
+    func testHistoryBackupRejectsInvalidOrAmbiguousDataWithoutReplacingAnything() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let live = root.appendingPathComponent("Books")
+        let row = #"[{"title":"Book","dateKey":"2026-12-10","readingTime":5}]"#
+        let descriptor = #"{"syncId":"story","contentType":"epub"}"#
+        try write([".reading_history/story/history.json": descriptor, ".reading_history/story/statistics.json": row], in: live)
+        let cancelled = root.appendingPathComponent("cancelled")
+        try write([".reading_history/new/history.json": #"{"syncId":"new","contentType":"epub"}"#,
+                   ".reading_history/new/statistics.json": row], in: cancelled)
+        let operation = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await mergeHistoryBackup(staging: cancelled, live: live)
+        }
+        do { try await operation.value; XCTFail("Cancelled restore was committed") }
+        catch is CancellationError {}
+        XCTAssertFalse(fm.fileExists(atPath: live.appendingPathComponent(".reading_history/new").path))
+        try await mergeHistoryBackup(staging: cancelled, live: root.appendingPathComponent("fresh"))
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("fresh/.reading_history/new/statistics.json").path))
+        for (index, pair) in [(descriptor, "[]"), (descriptor, "malformed"), (#"{"syncId":"wrong"}"#, row),
+                              (#"{"syncId":"story"}"#, row), (descriptor, #"[{"title":"Bad","dateKey":"never"}]"#)].enumerated() {
+            let staging = root.appendingPathComponent("staged-\(index)")
+            try write([".reading_history/story/history.json": pair.0, ".reading_history/story/statistics.json": pair.1], in: staging)
+            do {
+                try await mergeHistoryBackup(staging: staging, live: live)
+                XCTFail("Unsafe merge for case \(index)")
+            } catch {}
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent(".reading_history/story/statistics.json"), encoding: .utf8), row)
+        }
+    }
+
+    func testHistoryBackupRejectsUntypedRowsForInstalledAndOrphanedEditions() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let stage = root.appendingPathComponent("stage")
+        try write([".reading_history/story/history.json": #"{"syncId":"story"}"#,
+                   ".reading_history/story/statistics.json": #"[{"title":"Old","dateKey":"2026-12-10","readingTime":45}]"#], in: stage)
+        for orphan in [true, false] {
+            let live = root.appendingPathComponent("books-\(orphan)")
+            if orphan {
+                try write([".reading_history/@editions/mokuro/story/history.json": #"{"syncId":"story","contentType":"mokuro"}"#], in: live)
+            } else {
+                let novel = BookMetadata(title: "Novel", cover: nil, folder: "Novel", lastAccess: .now, contentType: .epub, syncId: "story")
+                try write(["Novel/metadata.json": String(decoding: try JSONEncoder().encode(novel), as: UTF8.self)], in: live)
+                try writeBackupEPUB(in: live.appendingPathComponent("Novel"))
+            }
+            let before = try fm.subpathsOfDirectory(atPath: live.path).sorted()
+            do {
+                try await mergeHistoryBackup(staging: stage, live: live)
+                XCTFail("An unknown edition must not be absorbed into a different book")
+            } catch {}
+            XCTAssertEqual(try fm.subpathsOfDirectory(atPath: live.path).sorted(), before)
+        }
+    }
+
     func testOneDamagedItemDoesNotKeepTheOthersFromBeingRestored() throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
@@ -471,7 +638,18 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         try Data("new".utf8).write(to: liveDicts.appendingPathComponent("dict.txt"))
         try Data("old".utf8).write(to: movedDicts.appendingPathComponent("old.txt"))
 
+        // The history move lives inside Books and may also need recovery.
+        let hidden = ".hoshi-restore-.reading_history-3333"
+        try write(["\(hidden)/story/statistics.json": "retained"], in: movedBooks)
         recoverInterruptedBackupRestores(in: root)
+        let restoredBooks = root.appendingPathComponent("Books")
+        let history = restoredBooks.appendingPathComponent(".reading_history/story/statistics.json")
+        XCTAssertEqual(try String(contentsOf: history, encoding: .utf8), "retained")
+        // An interrupted cleanup keeps the committed history and discards only the old copy.
+        try write(["\(hidden)/story/statistics.json": "orphaned"], in: restoredBooks)
+        recoverInterruptedBackupRestores(in: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: restoredBooks.appendingPathComponent(hidden).path))
+        XCTAssertEqual(try String(contentsOf: history, encoding: .utf8), "retained")
 
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Books/book.txt"), encoding: .utf8), "saved")
         XCTAssertFalse(FileManager.default.fileExists(atPath: movedBooks.path))

@@ -63,6 +63,17 @@ nonisolated struct ICloudStatisticsDay: Codable, Equatable, Sendable {
         }
     }
 
+    /// Unknown-format history can arrive via Book Sync before a book is installed.
+    /// Match only a complete row after the same redaction as an upload. Date and
+    /// device alone could belong to a different edition read on the same day.
+    static func unmatchedHistory(_ local: [Statistics], against days: [Self]) -> [Statistics] {
+        guard !local.isEmpty, !days.isEmpty else { return local }
+        let cloud = Dictionary(grouping: days.flatMap(\.reading), by: \.key)
+        return local.filter { row in
+            cloud[row.key]?.contains(row.forPrivateCloud) != true
+        }
+    }
+
     func merging(_ other: Self) -> Self {
         guard key == other.key, manga == other.manga, group == other.group else { return self }
         var result = self

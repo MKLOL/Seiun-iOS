@@ -137,6 +137,13 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
             var remoteOnly = cloudBooks
             for item in items {
                 let id = ICloudStatisticsDay.bookKey(item.syncId)
+                // Use all editions for exact duplicate checks and cache invalidation.
+                // Leave each typed day with its own edition, even if a sibling
+                // on disk has already claimed that day.
+                if item.contentType == nil {
+                    cloudForLocal[item.statisticsKey] = cloudBooks[id]
+                    continue
+                }
                 guard let days = remoteOnly[id] else { continue }
                 let manga = item.contentType == .mokuro
                 if days.allSatisfy({ $0.manga == manga }) {
@@ -184,8 +191,15 @@ nonisolated struct StatisticsOverviewSnapshot: Sendable {
 
             // Sidecars are cumulative JSON. A changed file is decoded once; compare its source dates
             // with the cached inputs before doing calendar allocation or calculating device totals.
-            let reading = sameInputs && prior?.readingStamp == readingStamp ? prior!.summary.reading
-                : Statistics.merged((load([Statistics].self, root: item.root, name: FileNames.statistics) ?? []) + cloud.flatMap(\.reading))
+            let reading: [Statistics]
+            if sameInputs, let prior, prior.readingStamp == readingStamp {
+                reading = prior.summary.reading
+            } else {
+                let local = load([Statistics].self, root: item.root, name: FileNames.statistics) ?? []
+                reading = item.contentType == nil
+                    ? ICloudStatisticsDay.unmatchedHistory(Statistics.merged(local), against: cloud)
+                    : Statistics.merged(local + cloud.flatMap(\.reading))
+            }
             let text: [MangaTextStatistic]
             if !isManga { text = [] }
             else if sameInputs && prior?.textStamp == textStamp { text = prior!.summary.mangaText }

@@ -104,6 +104,12 @@ nonisolated struct VideoAudioChoice: Identifiable, Equatable, Sendable {
 nonisolated struct VideoOutputProgress {
     enum Action { case advance, hold, stalled }
 
+    /// A rendered picture proves playback started, but says nothing about where it stopped.
+    /// Keep the last position until the decoder has supplied a usable end time.
+    static func isAtEnd(time: Double, duration: Double) -> Bool {
+        duration.isFinite && duration > 0 && time.isFinite && time >= duration - 2
+    }
+
     // The first decoder timestamp after resuming can trail VLC’s interpolated
     // pause position by a few tenths. Hold that position until output catches
     // up. Seek landings bypass this filter, and a large discontinuity must
@@ -1013,7 +1019,7 @@ final class VideoPlaybackController: NSObject {
     /// explicit failure must keep the last selected place, even near the end.
     private var atNaturalEnd: Bool {
         guard hasStarted, wantsPlayback, pendingSeek == nil, resumeTime == nil else { return false }
-        return duration > 0 ? time >= duration - 2 : videoSize != .zero
+        return VideoOutputProgress.isAtEnd(time: time, duration: duration)
     }
 
     private func finishStoppedPlayback() {

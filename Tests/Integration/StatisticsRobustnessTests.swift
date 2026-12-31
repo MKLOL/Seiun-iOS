@@ -488,6 +488,76 @@ extension StatisticsRobustnessTests {
 }
 
 extension StatisticsRobustnessTests {
+    @MainActor func testUntypedHistoryCountsCloudDuplicateOnceAcrossRefreshAndSignOut() async throws {
+        let (directory, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+        let root = try StatisticsHistory.historyRoot("fixture", directory: directory)
+        let duplicate = row(600)
+        try BookStorage.save([duplicate], inside: root, as: FileNames.statistics)
+        let key = ICloudStatisticsDay.bookKey("fixture"), calendar = StatisticsZone.calendar
+        let days = ICloudStatisticsDay.days(book: key, manga: true, reading: [duplicate], text: [
+            MangaTextStatistic(dateKey: duplicate.dateKey, charactersRead: 123, lastModified: 600, deviceId: "ios")
+        ])
+        let local = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar)
+        let fresh = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                          cloudBooks: [key: days])
+        let updated = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                            reusing: local, cloudBooks: [key: days])
+        let cached = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                           reusing: updated, cloudBooks: [key: days])
+        for snapshot in [fresh, updated, cached] {
+            XCTAssertEqual(snapshot.books.map(\.seconds), [600])
+            XCTAssertEqual(snapshot.books.map(\.isManga), [true])
+            XCTAssertEqual(snapshot.books.map(\.characters), [123])
+            XCTAssertEqual(snapshot.days.reduce(0) { $0 + $1.seconds }, 600)
+        }
+        let offline = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                            reusing: cached)
+        XCTAssertEqual(offline.books.map(\.seconds), [600])
+        XCTAssertEqual(offline.books.first?.reading, [duplicate])
+        XCTAssertEqual(offline.days.reduce(0) { $0 + $1.seconds }, 600)
+        XCTAssertNil(StatisticsHistory.info(root)?.contentType)
+        XCTAssertEqual(try ReadingStatisticsStore.strictReading(root: root), [duplicate])
+
+        // Only history.json changes. Once the local edition is known to be an
+        // EPUB the identical manga row belongs to a different book after all.
+        let resolved = try StatisticsHistory.historyRoot("fixture", type: .epub, directory: directory)
+        // Creating the directory can add a trailing slash to subsequent file URLs.
+        XCTAssertEqual(resolved.path, root.path)
+        let typed = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                          reusing: cached, cloudBooks: [key: days])
+        XCTAssertEqual(typed.books.map(\.seconds), [600, 600])
+        XCTAssertEqual(typed.books.filter(\.isManga).count, 1)
+        XCTAssertEqual(typed.days.reduce(0) { $0 + $1.seconds }, 1200)
+    }
+
+    @MainActor func testUntypedHistoryKeepsUnrelatedRowsAndSeparateCloudEditions() async throws {
+        let (directory, defaults, suite) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+        let root = try StatisticsHistory.historyRoot("fixture", directory: directory)
+        let duplicate = row(600), other = row(45, device: "second")
+        try BookStorage.save([duplicate, other], inside: root, as: FileNames.statistics)
+        let key = ICloudStatisticsDay.bookKey("fixture"), calendar = StatisticsZone.calendar
+        let manga = try XCTUnwrap(ICloudStatisticsDay.days(book: key, manga: true, reading: [duplicate], text: []).first)
+        let novel = try XCTUnwrap(ICloudStatisticsDay.days(book: key, manga: false, reading: [duplicate], text: []).first)
+        let days = [manga, try novel.alternateEdition()]
+        let both = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                         cloudBooks: [key: days])
+        XCTAssertEqual(both.books.map(\.seconds), [600, 600, 45])
+        XCTAssertEqual(both.books.filter(\.isManga).map(\.seconds), [600])
+        XCTAssertEqual(both.days.reduce(0) { $0 + $1.seconds }, 1245)
+
+        // Equal day, device and reading time alone do not identify the same row.
+        var different = duplicate
+        different.lastStatisticModified += 1
+        let changed = ICloudStatisticsDay.days(book: key, manga: false, reading: [different], text: [])
+        let restored = await StatisticsOverviewSnapshot.read(directory: directory, resetHour: 0, calendar: calendar,
+                                                             reusing: both, cloudBooks: [key: changed])
+        XCTAssertEqual(restored.books.map(\.seconds), [645, 600])
+        XCTAssertEqual(restored.days.reduce(0) { $0 + $1.seconds }, 1245)
+        XCTAssertNil(StatisticsHistory.info(root)?.contentType)
+    }
+
     @MainActor func testUntypedHistoryWaitsForItsFormatBeforeCloudUpload() async throws {
         let (directory, defaults, suite) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }

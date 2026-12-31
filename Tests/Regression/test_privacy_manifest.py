@@ -27,6 +27,18 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         self.assertIn("Seiun for iPhone and iPad", policy)
         self.assertIn("Book Sync, optional usage reporting and support services", policy)
 
+    def test_recording_backups_and_device_backups_are_distinct(self):
+        for path in ("PRIVACY.md", "Features/Settings/FirstLaunchSetupView.swift"):
+            with self.subTest(path=path):
+                notice = (ROOT / path).read_text()
+                self.assertNotIn("Nothing is backed up", notice)
+                for term in ("Back up", "Remove backup", "device backups",
+                             "recordings and transcripts", "does not change"):
+                    self.assertIn(term, notice)
+        notice = (ROOT / "PRIVACY.md").read_text()
+        self.assertIn("up to twenty account database snapshots", notice)
+        self.assertIn("including those paired with retained library snapshots", notice)
+
     def test_removing_a_book_keeps_personal_statistics(self):
         for path in ("PRIVACY.md", "Features/Settings/FirstLaunchSetupView.swift"):
             notice = (ROOT / path).read_text()

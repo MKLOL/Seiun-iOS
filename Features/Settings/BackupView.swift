@@ -92,10 +92,9 @@ struct BackupView: View {
                 pendingRestore = url
             }
         }
-        // Restoring replaces everything of that kind on this device, so the file is named
-        // and confirmed before anything is touched.
+        // Full archives replace a collection. Name the file and explain the history-only exception.
         .confirmationDialog(
-            target == "Books" ? "Replace all books?" : "Replace all dictionaries?",
+            target == "Books" ? "Restore books?" : "Replace all dictionaries?",
             isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
             titleVisibility: .visible,
             presenting: pendingRestore
@@ -104,7 +103,7 @@ struct BackupView: View {
             Button("Cancel", role: .cancel) {}
         } message: { url in
             Text(target == "Books"
-                 ? "The books, bookmarks and reading history on this device will be replaced by “\(url.lastPathComponent)”."
+                 ? "“\(url.lastPathComponent)” will replace your books, bookmarks and reading history. If it contains only reading history, Seiun will merge that history and keep your books."
                  : "The dictionaries on this device will be replaced by “\(url.lastPathComponent)”.")
         }
         .alert(alertTitle, isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
@@ -225,15 +224,23 @@ struct BackupView: View {
             } catch {
                 ok = false
             }
-            // Require at least one NON-hidden entry: a corrupt archive that only yields junk like
-            // `.DS_Store` / `__MACOSX` must not count as a successful extraction (it would still
-            // replace the live library with effectively-empty content).
+            // A history-only archive can merge rows, but must never authorize replacing a library.
             let staged = (try? fm.contentsOfDirectory(atPath: staging.path(percentEncoded: false))) ?? []
             let extractedSomething = staged.contains { !$0.hasPrefix(".") && $0 != "__MACOSX" }
             let restored: Bool
-            var failure: String?
+            var message: String?
             var damaged = (kept: [String](), lost: [String]())
-            if ok && extractedSomething && !Task.isCancelled {
+            if ok && !Task.isCancelled && folder == "Books" && staged.contains(StatisticsHistory.directoryName)
+                && (try? visibleDirectories(in: staging, fm).allSatisfy { $0.lastPathComponent == "__MACOSX" }) == true {
+                do {
+                    try await mergeHistoryBackup(staging: staging, live: destination)
+                    restored = true
+                    message = "Reading history merged. Your books and bookmarks were kept."
+                } catch {
+                    restored = false
+                    message = "The reading history could not be merged safely. Nothing was changed."
+                }
+            } else if ok && extractedSomething && !Task.isCancelled {
                 // Both kinds of backup share one file type. A dictionary backup restored as
                 // books would replace the whole library with dictionary folders.
                 if backupMatches(folder, staging: staging, fileManager: fm) {
@@ -248,24 +255,30 @@ struct BackupView: View {
                         damaged = try prepareRestoredFolder(folder, staging: staging, live: destination, fileManager: fm)
                         try replaceRestoredFolder(staging: staging, destination: destination, fileManager: fm)
                         restored = true
+                    } catch RestoreError.sharedSyncID(let first, let second) {
+                        restored = false
+                        message = "“\(first)” and “\(second)” share a Book Sync ID. Nothing was changed. Keep the original backup and import the editions separately using different titles."
+                    } catch RestoreError.conflictingBooks {
+                        restored = false
+                        message = "Two different books would use the same folder or identity. Nothing was changed."
                     } catch {
                         restored = false
-                        failure = "The backup could not be put in place. Nothing was changed."
+                        message = "The backup could not be put in place. Nothing was changed."
                     }
                 } else {
                     restored = false
-                    failure = "This file does not contain a complete backup of \(folder.lowercased()). Nothing was changed."
+                    message = "This file does not contain a complete backup of \(folder.lowercased()). Nothing was changed."
                 }
             } else {
                 restored = false
-                if !Task.isCancelled { failure = "The backup could not be read. Nothing was changed." }
+                if !Task.isCancelled { message = "The backup could not be read. Nothing was changed." }
             }
             await MainActor.run {
                 let shown = operationID == id
                 if shown {
                     isLoading = false
                     alertTitle = restored ? "Restored" : "Not restored"
-                    alertMessage = failure
+                    alertMessage = message
                 }
                 if restored {
                     var notes: [String] = []
@@ -337,8 +350,10 @@ nonisolated private func readableBook(at root: URL) -> (book: BookMetadata, comp
         return values.isRegularFile == true && (values.fileSize ?? 0) > 0
     }
     guard let data = try? Data(contentsOf: root.appendingPathComponent(FileNames.metadata)),
-          let book = try? JSONDecoder().decode(BookMetadata.self, from: data),
+          var book = try? JSONDecoder().decode(BookMetadata.self, from: data),
           book.folder == root.lastPathComponent else { return nil }
+    // Old metadata may predate contentType. Use the same positive signal as the reader.
+    if ContentType.detect(bookDir: root) == .mokuro { book.contentType = .mokuro }
     // Verify the files the reader will actually open. A leftover container must not pass for a book.
     var complete = true
     switch book.resolvedContentType {
@@ -394,6 +409,117 @@ nonisolated func backupMatches(_ folder: String, staging: URL, fileManager fm: F
     }
 }
 
+private nonisolated enum RestoreError: Error {
+    case conflictingBooks, invalidHistory
+    case sharedSyncID(String, String)
+}
+
+/// A reader can remove the last book but still have years of history. Only merge the
+/// typed records from such an archive. Never use its empty shelf as a replacement.
+@concurrent func mergeHistoryBackup(staging: URL, live: URL) async throws {
+    try Task.checkCancellation()
+    let fm = FileManager.default
+    let source = staging.appendingPathComponent(StatisticsHistory.directoryName)
+    let destination = live.appendingPathComponent(StatisticsHistory.directoryName)
+    let scratch = fm.temporaryDirectory.appendingPathComponent("hoshi-restore-\(UUID().uuidString)")
+    let merged = scratch.appendingPathComponent(StatisticsHistory.directoryName)
+    defer { try? fm.removeItem(at: scratch) }
+    guard try visibleDirectories(in: staging, fm).allSatisfy({ $0.lastPathComponent == "__MACOSX" }) else {
+        throw RestoreError.invalidHistory
+    }
+
+    // A reader save or a pending import may finish while the copy is being prepared.
+    // Commit only if every original file and directory still has the same identity.
+    typealias Stamp = HttpStatisticsPreparedBook.Stamp
+    @Sendable func snapshot() throws -> [String: Stamp] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: destination.path) else { return [:] }
+        var files: [String: Stamp] = [:]
+        for path in [""] + (try fm.subpathsOfDirectory(atPath: destination.path)) {
+            guard let stamp = Stamp.read(path.isEmpty ? destination : destination.appendingPathComponent(path)) else {
+                throw RestoreError.invalidHistory
+            }
+            files[path] = stamp
+        }
+        return files
+    }
+    let before = try snapshot()
+    try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+    if !before.isEmpty { try fm.copyItem(at: destination, to: merged) }
+
+    func histories(_ root: URL) throws -> [URL] {
+        try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]).filter {
+            try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        }
+    }
+    var inputs: [(URL, ContentType?)] = []
+    for root in try histories(source) {
+        switch root.lastPathComponent {
+        case "@editions":
+            for edition in try histories(root) {
+                guard let type = ContentType(rawValue: edition.lastPathComponent) else { throw RestoreError.invalidHistory }
+                inputs += try histories(edition).map { ($0, type) }
+            }
+        case "@recovery": continue
+        default: inputs.append((root, nil))
+        }
+    }
+    var untyped = Set<String>()
+    var hasRows = false
+    for (input, requiredType) in inputs {
+        try Task.checkCancellation()
+        let id = input.lastPathComponent
+        guard StatisticsHistory.validID(id), let info = StatisticsHistory.info(input), info.syncId == id,
+              requiredType == nil || requiredType == info.contentType else { throw RestoreError.invalidHistory }
+        let reading = try ReadingStatisticsStore.strictReading(root: input)
+        let text = try ReadingStatisticsStore.strictText(root: input)
+        guard reading.allSatisfy({ ReadingDay.isDay($0.dateKey) }),
+              text.allSatisfy({ ReadingDay.isDay($0.dateKey) }),
+              text.isEmpty || info.contentType == .mokuro else { throw RestoreError.invalidHistory }
+        guard !reading.isEmpty || !text.isEmpty else { continue }
+        let primary = merged.appendingPathComponent(id)
+        if info.contentType == nil {
+            untyped.insert(id)
+            // A crash can leave a typed alternate behind without its primary.
+            for type in [ContentType.epub, .mokuro] where fm.fileExists(atPath: StatisticsHistory.alternate(primary, type).path) {
+                throw RestoreError.invalidHistory
+            }
+        }
+        if fm.fileExists(atPath: primary.path) {
+            // Do not infer the edition of old, reading-only rows from an unrelated backup.
+            guard let old = StatisticsHistory.info(primary), old.syncId == id,
+                  (old.contentType == nil) == (info.contentType == nil) else { throw RestoreError.invalidHistory }
+        }
+        let root = try await StatisticsHistory.historyRoot(id, type: info.contentType, directory: scratch)
+        guard var descriptor = StatisticsHistory.info(root), descriptor.syncId == id,
+              descriptor.contentType == info.contentType else { throw RestoreError.invalidHistory }
+        descriptor.title = descriptor.title ?? info.title
+        descriptor.progress = descriptor.progress ?? info.progress
+        let prepared = try await HttpStatisticsPreparedBook.prepare(root: root, reading: reading, text: text)
+        guard prepared.stable else { throw RestoreError.invalidHistory }
+        try prepared.reading?.write(to: root.appendingPathComponent(FileNames.statistics), options: .atomic)
+        try prepared.text?.write(to: root.appendingPathComponent(FileNames.mangaStatistics), options: .atomic)
+        try JSONEncoder().encode(descriptor).write(to: root.appendingPathComponent("history.json"), options: .atomic)
+        hasRows = true
+    }
+    guard hasRows else { throw RestoreError.invalidHistory }
+    try await MainActor.run { [untyped] in
+        let fm = FileManager.default
+        // An installed book would absorb untyped history on its next statistics
+        // scan, even if these rows belonged to another edition with the same ID.
+        if !untyped.isEmpty, fm.fileExists(atPath: live.path) {
+            for folder in try visibleDirectories(in: live, fm) {
+                let url = folder.appendingPathComponent(FileNames.metadata)
+                guard fm.fileExists(atPath: url.path) else { continue }
+                guard let book = BookStorage.load(BookMetadata.self, from: url) else { throw RestoreError.invalidHistory }
+                if let id = syncId(for: book), untyped.contains(id) { throw RestoreError.invalidHistory }
+            }
+        }
+        guard try snapshot() == before else { throw RestoreError.invalidHistory }
+        try replaceRestoredFolder(staging: merged, destination: destination, fileManager: fm)
+    }
+}
+
 /// Removes what a restore cannot use from an unpacked backup, so one damaged book or dictionary
 /// does not keep all the others from being restored. The restore replaces everything on this
 /// device, so an intact copy in `live` takes the damaged one's place. Returns the names of the
@@ -415,7 +541,7 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         return (kept.sorted(), lost.sorted())
     }
     let now = rfc3339Now()
-    let library = (try? visibleDirectories(in: live, fm)) ?? []
+    let library = fm.fileExists(atPath: live.path) ? try visibleDirectories(in: live, fm) : []
     // Reads every book on this device, which only a backup with damaged books needs.
     var checked: [(root: URL, book: BookMetadata, complete: Bool)]?
     func installed() -> [(root: URL, book: BookMetadata, complete: Bool)] {
@@ -424,41 +550,71 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         checked = books
         return books
     }
-    func liveCopy(of book: BookMetadata?, folder: String) -> (root: URL, book: BookMetadata, complete: Bool)? {
-        installed().first { book != nil && $0.book.id == book?.id } ?? installed().first { $0.root.lastPathComponent == folder }
+    func liveCopy(of book: BookMetadata?, folder: String) throws -> (root: URL, book: BookMetadata, complete: Bool)? {
+        let candidates = installed()
+        let byFolder = candidates.first { $0.root.lastPathComponent == folder }
+        guard let book else {
+            // A folder name alone cannot identify a book with unreadable metadata.
+            if byFolder != nil { throw RestoreError.conflictingBooks }
+            return nil
+        }
+        if let match = candidates.first(where: { $0.book.id == book.id }) {
+            guard match.book.resolvedContentType == book.resolvedContentType else { throw RestoreError.conflictingBooks }
+            return match
+        }
+        // The same book on another device has a different local UUID. A folder
+        // can also be recycled for a completely different title or edition.
+        if let byFolder {
+            guard byFolder.book.resolvedContentType == book.resolvedContentType,
+                  syncId(for: byFolder.book) == syncId(for: book),
+                  byFolder.book.title == book.title else { throw RestoreError.conflictingBooks }
+        }
+        return byFolder
     }
-    var restored: [BookMetadata] = [], damaged: [(folder: String, book: BookMetadata?, listed: Bool)] = []
+    var restored: [UUID: BookMetadata] = [:], damaged: [(folder: String, book: BookMetadata?, listed: Bool)] = []
     for root in try visibleDirectories(in: staging, fm) {
         let metadata = root.appendingPathComponent(FileNames.metadata)
         let staged = readableBook(at: root)
         // A partial copy must not replace an intact one, but it is better than no book at all.
-        guard var book = staged?.book, staged?.complete == true || liveCopy(of: book, folder: root.lastPathComponent)?.complete != true else {
-            let title = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(BookMetadata.self, from: $0) }
-            damaged.append((root.lastPathComponent, title, fm.fileExists(atPath: metadata.path(percentEncoded: false))))
+        guard var book = staged?.book, try staged?.complete == true || liveCopy(of: book, folder: root.lastPathComponent)?.complete != true else {
+            var original = staged?.book ?? BookStorage.load(BookMetadata.self, from: metadata)
+            if ContentType.detect(bookDir: root) == .mokuro { original?.contentType = .mokuro }
+            damaged.append((root.lastPathComponent, original, fm.fileExists(atPath: metadata.path)))
             try fm.removeItem(at: root)
             continue
         }
         // Restoring a book is importing it again. With its old date, sync would apply a deletion
         // made since the backup and remove the book that was just brought back.
+        guard restored[book.id] == nil else { throw RestoreError.conflictingBooks }
         book.importedAt = now
         try JSONEncoder().encode(book).write(to: metadata, options: .atomic)
-        restored.append(book)
+        restored[book.id] = book
     }
     for item in damaged {
-        if let (root, book, _) = liveCopy(of: item.book, folder: item.folder) {
+        if let (root, book, _) = try liveCopy(of: item.book, folder: item.folder) {
             let target = staging.appendingPathComponent(root.lastPathComponent)
-            let id = syncId(for: book)
-            // The backup may hold the same book again, undamaged, in another folder.
-            if !restored.contains(where: { $0.id == book.id || (id != nil && syncId(for: $0) == id) }),
-               !fm.fileExists(atPath: target.path(percentEncoded: false)) {
-                try fm.copyItem(at: root, to: target)
-                restored.append(book)
-                kept.append(book.title ?? item.folder)
+            // A sync ID can be shared by different books. Only the same local
+            // identity and edition prove this copy is already in the backup.
+            if let other = restored[book.id] {
+                guard other.resolvedContentType == book.resolvedContentType else { throw RestoreError.conflictingBooks }
+                continue
             }
+            guard !fm.fileExists(atPath: target.path) else { throw RestoreError.conflictingBooks }
+            try fm.copyItem(at: root, to: target)
+            restored[book.id] = book
+            kept.append(book.title ?? item.folder)
         } else if item.listed {
-            // Without metadata it was never on the shelf, so there is nothing to report.
             lost.append(item.book?.title ?? item.folder)
         }
+    }
+    // Active statistics and Book Sync both key the shelf by sync ID alone.
+    // Rewriting an ID here would orphan its journal, so keep the original
+    // library and backup intact until the reader can resolve the collision.
+    var owners = [String: String]()
+    for book in restored.values {
+        guard let id = syncId(for: book) else { continue }
+        let name = book.title ?? book.folder ?? id
+        if let first = owners.updateValue(name, forKey: id) { throw RestoreError.sharedSyncID(first, name) }
     }
     return (kept.sorted(), lost.sorted())
 }
@@ -500,19 +656,21 @@ nonisolated private func restoreMovedDestination(_ movedDestination: URL?, to de
     try? fm.moveItem(at: movedDestination, to: destination)
 }
 
-/// Recovers any `Books` or `Dictionaries` folder that was moved aside just before a crash during
-/// backup restore, or removes leftover moved-aside copies when the replacement succeeded.
+/// Recover a collection before checking its hidden history. A crash may occur
+/// between moving either folder aside and putting its replacement in place.
 nonisolated func recoverInterruptedBackupRestores(in appDirectory: URL, fileManager fm: FileManager = .default) {
-    guard let entries = try? fm.contentsOfDirectory(at: appDirectory, includingPropertiesForKeys: nil) else { return }
-    for folder in ["Books", "Dictionaries"] {
+    let books = appDirectory.appendingPathComponent("Books")
+    for (parent, folder) in [(appDirectory, "Books"), (appDirectory, "Dictionaries"), (books, StatisticsHistory.directoryName)] {
+        guard let entries = try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil) else { continue }
         let prefix = ".hoshi-restore-\(folder)-"
         let movedAside = entries
             .filter { $0.lastPathComponent.hasPrefix(prefix) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !movedAside.isEmpty else { continue }
-        let destination = appDirectory.appendingPathComponent(folder, isDirectory: true)
+        let destination = parent.appendingPathComponent(folder, isDirectory: true)
         if !fm.fileExists(atPath: destination.path(percentEncoded: false)), let newest = movedAside.last {
-            try? fm.moveItem(at: newest, to: destination)
+            do { try fm.moveItem(at: newest, to: destination) }
+            catch { continue }
             for leftover in movedAside.dropLast() { try? fm.removeItem(at: leftover) }
         } else {
             for leftover in movedAside { try? fm.removeItem(at: leftover) }

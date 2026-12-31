@@ -12,7 +12,7 @@ Dragos Ristache, based in the United States, operates Seiun and Book Sync and is
 
 **Japanese Podcasts.** Seiun copies recordings into the app. Transcription runs on your device using Apple’s Japanese speech model, which iOS downloads from Apple the first time. Adding a card to Anki can share a transcript line and its audio clip even if you never back up the recording.
 
-**Back up** in a recording’s menu sends that recording’s audio, title, length and transcript to your private library at dragos.games if you have connected a library token, and otherwise to your own private iCloud database, where it counts against your iCloud storage. Nothing is backed up until you choose it for a recording, and **Remove backup** deletes that copy.
+**Back up** in a recording’s menu sends that recording’s audio, title, length and transcript to your private library at dragos.games if you have connected a library token, and otherwise to your own private iCloud database, where it counts against your iCloud storage. Depending on your settings, device backups may also include local recordings and transcripts. **Remove backup** deletes the copy Seiun made for that recording. It does not change your device backups.
 
 **Video.** Seiun plays your videos and subtitle files from your device or drive. Adding a card to Anki can share the selected subtitle, a frame from the video and an audio clip of the line.
 
@@ -52,7 +52,7 @@ You can also use an email app or another sharing service without connecting to B
 
 **Deletion and backups.** Deleting a personal account removes its active library, login sessions and bug reports. A numeric marker prevents a delayed upload from recreating deleted records. Other libraries keep their own copies of shared files. Cleanup removes unreferenced video files after safety checks and retries when a backup or migration prevents removal.
 
-Recovery copies can outlast deletion. The backup rotation keeps the last five successful library snapshots and the last twenty account database snapshots. Rotation depends on successful backups. Security records can include technical identifiers, times and outcomes. We keep these and support correspondence only as needed to investigate the issue, protect the service or meet a legal obligation.
+Recovery copies can outlast deletion. The backup rotation keeps the last five successful library snapshots and up to twenty account database snapshots, including those paired with retained library snapshots. Rotation depends on successful backups. Security records can include technical identifiers, times and outcomes. We keep these and support correspondence only as needed to investigate the issue, protect the service or meet a legal obligation.
 
 **Your privacy rights.** You can request access and a copy of your data, correction, deletion or restriction of processing. Where applicable, you can request a portable copy or object to processing based on legitimate interests. You may also complain to a data protection authority, including where you live or work in the EEA.
 

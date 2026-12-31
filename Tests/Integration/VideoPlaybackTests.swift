@@ -707,6 +707,15 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.error)
     }
 
+    func testAnUnknownVideoDurationDoesNotTurnAnInterruptionIntoCompletion() {
+        for duration in [0.0, -1, .nan, .infinity] {
+            XCTAssertFalse(VideoOutputProgress.isAtEnd(time: 12.35, duration: duration))
+        }
+        XCTAssertFalse(VideoOutputProgress.isAtEnd(time: 12.35, duration: 60))
+        XCTAssertTrue(VideoOutputProgress.isAtEnd(time: 59.25, duration: 60))
+        XCTAssertFalse(VideoOutputProgress.isAtEnd(time: .infinity, duration: 60))
+    }
+
     func testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall() {
         var output = VideoOutputProgress()
         XCTAssertEqual(output.sample(frames: 0, buffers: 0, at: 0), .advance)
