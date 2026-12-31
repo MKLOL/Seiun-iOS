@@ -415,6 +415,11 @@ nonisolated enum MangaPageHtml {
           margin: 0 -0.225em;
           background: transparent;
         }
+        /* Compact vertical columns share a little space with the reading on their left.
+           Trim only the yellow paint, keeping the original tap and scroll geometry. */
+        .ocr-layer:not(.welcome-page) .ocr-box.vertical.has-furigana .manga-word-highlight > span {
+          clip-path: inset(0 0 0 min(0.16em, 2.5px) round 0.1em);
+        }
         .ocr-box.furigana-scroll p { width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; }
         .ocr-actions {
           display: none;

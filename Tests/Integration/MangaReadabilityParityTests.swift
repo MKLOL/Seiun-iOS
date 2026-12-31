@@ -1441,6 +1441,43 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(doubled, 0)
     }
 
+    @MainActor func testVerticalHighlightLeavesSpaceForAdjacentFurigana() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 360))
+        defer { browser.close() }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "selection", withExtension: "js"))
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 360,
+            textBoxes: [MokuroTextBox(left: 80, top: 30, width: 150, height: 280, fontSize: 24,
+                                      vertical: true, lines: ["ヨルさんには悪い", "こうなってもう", "見つからんだろう"])])
+        let html = MangaPageHtml.build(page: page, backgroundCssColor: "#fff",
+            selectionScript: try String(contentsOf: url, encoding: .utf8), scanNonJapaneseText: false,
+            viewportCssWidth: 320, viewportCssHeight: 360, enlargeSmallText: false, showFurigana: false)
+        try await load(html, in: browser)
+        let separated = try await browser.web.callAsyncJavaScript("""
+            const manga = window.hoshiManga, box = document.querySelector('.ocr-box');
+            const p = box.querySelector('p');
+            box.dataset.readings = JSON.stringify([{start: box.dataset.ocrText.indexOf('見'), length: 1, reading: 'み'}]);
+            manga.applyFurigana();
+            manga.prepareReveal(box);
+            box.classList.add('revealed');
+            manga.fitFurigana(box);
+            const node = p.firstChild;
+            manga.selectBaseHit({node, offset: node.textContent.indexOf('こう')}, 16);
+            if (!window.hoshiSelection.highlightSelection(2)) return false;
+            if ([...CSS.highlights.get('hoshi-selection')].join('') !== 'こう') return false;
+            const mark = p.querySelector('.manga-word-highlight span');
+            const r = mark.getBoundingClientRect(), kana = p.querySelector('rt').getBoundingClientRect();
+            // Enable hit testing only in this test. WebKit hit tests the clipped paint
+            // while getBoundingClientRect still describes the full selection.
+            mark.style.pointerEvents = 'auto';
+            const y = kana.top + kana.height / 2;
+            const painted = (x, y) => document.elementFromPoint(x, y) === mark;
+            const mid = r.left + r.width / 2;
+            return !painted(Math.max(kana.right, r.left + 1), y) &&
+                   painted(mid, r.top + r.height / 4) && painted(mid, r.bottom - r.height / 4);
+        """, contentWorld: .page)
+        XCTAssertEqual(separated as? Bool, true, "Keep both characters of こう highlighted and leave み clear")
+    }
+
     @MainActor func testMangaWordHighlightBridgesRubyAndKanaInBothDirections() async throws {
         let browser = try MangaTestBrowser(viewport: CGSize(width: 500, height: 500))
         defer { browser.close() }
