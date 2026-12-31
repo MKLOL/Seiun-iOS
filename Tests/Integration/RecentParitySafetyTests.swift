@@ -492,6 +492,79 @@ nonisolated final class RecentParitySafetyTests: XCTestCase {
         }
     }
 
+    func testIncompleteRestoreRequiresConfirmationOfCurrentMissingItemsBeforeReplacingAnything() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        for folder in ["Books", "Dictionaries"] {
+            let live = root.appendingPathComponent(folder)
+            let stage = root.appendingPathComponent("new-\(folder)")
+            try write(["current": "intact"], in: live)
+            try write(["incoming": "recovered"], in: stage)
+            let missing = ["Damaged", "Missing"]
+            for consent in [[], ["Damaged"], ["Another", "Missing"]] {
+                XCTAssertFalse(try commitPreparedRestore(staging: stage, destination: live, missing: missing,
+                                                        confirmedMissing: consent, fileManager: fm))
+                XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("current"), encoding: .utf8), "intact")
+                XCTAssertTrue(fm.fileExists(atPath: stage.appendingPathComponent("incoming").path))
+            }
+            XCTAssertTrue(try commitPreparedRestore(staging: stage, destination: live, missing: missing,
+                                                   confirmedMissing: missing, fileManager: fm))
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("incoming"), encoding: .utf8), "recovered")
+            XCTAssertFalse(fm.fileExists(atPath: live.appendingPathComponent("current").path))
+            try write(["next": "complete"], in: stage)
+            XCTAssertFalse(try commitPreparedRestore(staging: stage, destination: live, missing: [],
+                                                    confirmedMissing: missing, fileManager: fm))
+            XCTAssertTrue(try commitPreparedRestore(staging: stage, destination: live, missing: [],
+                                                   confirmedMissing: [], fileManager: fm))
+            XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("next"), encoding: .utf8), "complete")
+        }
+        let url = root.appendingPathComponent("copy.seiun")
+        XCTAssertNil(BackupFileRevision(url))
+        try Data("original".utf8).write(to: url)
+        let selected = try XCTUnwrap(BackupFileRevision(url))
+        XCTAssertEqual(selected, BackupFileRevision(url))
+        try Data("replaced".utf8).write(to: url, options: .atomic)
+        XCTAssertNotEqual(selected, BackupFileRevision(url))
+    }
+
+    func testRestoreKeepsCompleteSyncedEditionAfterBothFolderAndUUIDChanged() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let live = root.appendingPathComponent("live"), stage = root.appendingPathComponent("stage")
+        func manga(_ name: String, in parent: URL, title: String = "Story") throws {
+            let book = BookMetadata(title: title, cover: nil, folder: name, lastAccess: .now, contentType: .mokuro, syncId: "shared")
+            try write(["metadata.json": String(decoding: try JSONEncoder().encode(book), as: UTF8.self),
+                       FileNames.mokuro: #"{"pages":[{"img_path":"images/1.jpg"},{"img_path":"images/2.jpg"}]}"#,
+                       "images/1.jpg": "first"], in: parent.appendingPathComponent(name))
+        }
+        try manga("local-2", in: live)
+        try write(["local-2/images/2.jpg": "last"], in: live)
+        try manga("old", in: stage)
+        let checked = try prepareRestoredFolder("Books", staging: stage, live: live, fileManager: fm)
+        XCTAssertEqual(checked.kept, ["Story"])
+        XCTAssertEqual(try String(contentsOf: stage.appendingPathComponent("local-2/images/2.jpg"), encoding: .utf8), "last")
+        XCTAssertFalse(fm.fileExists(atPath: stage.appendingPathComponent("old").path))
+        let changed = root.appendingPathComponent("different")
+        try manga("old", in: changed, title: "Different story")
+        XCTAssertThrowsError(try prepareRestoredFolder("Books", staging: changed, live: live, fileManager: fm))
+        let ambiguous = root.appendingPathComponent("ambiguous")
+        try manga("old", in: ambiguous)
+        try manga("another", in: live)
+        XCTAssertThrowsError(try prepareRestoredFolder("Books", staging: ambiguous, live: live, fileManager: fm))
+    }
+
+    func testRecognizedBooksMissingMetadataAreListedBeforeReplacement() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let stage = root.appendingPathComponent("stage")
+        try write(["Novel/metadata.json": try bookMetadata("Novel", folder: "Novel"),
+                   "Manga/\(FileNames.mokuro)": #"{"pages":[{"img_path":"images/1.jpg"}]}"#,
+                   "Manga/images/1.jpg": "page"], in: stage)
+        for name in ["Novel", "Older"] { try writeBackupEPUB(in: stage.appendingPathComponent(name)) }
+        let checked = try prepareRestoredFolder("Books", staging: stage, live: root.appendingPathComponent("live"), fileManager: fm)
+        XCTAssertEqual(checked.lost, ["Manga", "Older"])
+    }
+
     func testOneDamagedItemDoesNotKeepTheOthersFromBeingRestored() throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }

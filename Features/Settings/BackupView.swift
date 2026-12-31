@@ -33,6 +33,27 @@ nonisolated enum BackupArchive {
     }()
 }
 
+/// Ask again if the Files selection is replaced or edited while an incomplete restore is pending.
+/// Use fresh filesystem attributes, since the URL returned by a file picker may cache values.
+nonisolated struct BackupFileRevision: Equatable, Sendable {
+    let volume: UInt64
+    let file: UInt64
+    let bytes: UInt64
+    let modified: Date
+
+    init?(_ url: URL) {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false)),
+              let volume = attributes[.systemNumber] as? NSNumber,
+              let file = attributes[.systemFileNumber] as? NSNumber,
+              let bytes = attributes[.size] as? NSNumber,
+              let date = attributes[.modificationDate] as? Date else { return nil }
+        self.volume = volume.uint64Value
+        self.file = file.uint64Value
+        self.bytes = bytes.uint64Value
+        self.modified = date
+    }
+}
+
 struct BackupView: View {
     @State private var isExporting = false
     @State private var isImporting = false
@@ -44,6 +65,13 @@ struct BackupView: View {
     /// Leaving this screen abandons an operation, but it may end after the next one has begun.
     @State private var operationID = UUID()
     @State private var pendingRestore: URL?
+    private nonisolated struct PartialRestore: Sendable {
+        let url: URL
+        let folder: String
+        let missing: [String]
+        let revision: BackupFileRevision
+    }
+    @State private var partialRestore: PartialRestore?
     @State private var alertTitle = "Not restored"
     @State private var alertMessage: String?
     
@@ -106,6 +134,18 @@ struct BackupView: View {
                  ? "“\(url.lastPathComponent)” will replace your books, bookmarks and reading history. If it contains only reading history, Seiun will merge that history and keep your books."
                  : "The dictionaries on this device will be replaced by “\(url.lastPathComponent)”.")
         }
+        .alert(
+            "Some items can’t be restored",
+            isPresented: Binding(get: { partialRestore != nil }, set: { if !$0 { partialRestore = nil } }),
+            presenting: partialRestore
+        ) { request in
+            Button("Restore Remaining Items", role: .destructive) {
+                restoreFolder(from: request.url, to: request.folder, confirmation: request)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text("Nothing has changed yet. Restoring “\(request.url.lastPathComponent)” will replace your \(request.folder.lowercased()) without these damaged items:\n\n\(request.missing.joined(separator: "\n"))")
+        }
         .alert(alertTitle, isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -120,6 +160,7 @@ struct BackupView: View {
         }
         .navigationTitle("Backup")
         .onDisappear {
+            partialRestore = nil
             // The document mover owns the exported file until its completion/cancellation callback.
             // A cancelled archive stops before it would clear the overlay itself.
             if !isExporting { operation?.cancel(); operation = nil; cleanup(); isLoading = false }
@@ -182,7 +223,7 @@ struct BackupView: View {
         exportURL = nil
     }
     
-    private func restoreFolder(from url: URL, to folder: String) {
+    private func restoreFolder(from url: URL, to folder: String, confirmation: PartialRestore? = nil) {
         if folder == "Dictionaries", DictionaryManager.shared.isImporting || DictionaryManager.shared.isUpdating {
             alertTitle = "Not restored"
             alertMessage = "Wait for dictionary imports and updates to finish before restoring."
@@ -217,20 +258,26 @@ struct BackupView: View {
             // a corrupt/truncated archive (or a disk-full mid-unzip) wiped everything with no recovery.
             let staging = fm.temporaryDirectory.appendingPathComponent("hoshi-restore-\(UUID().uuidString)", isDirectory: true)
             defer { try? fm.removeItem(at: staging) }
+            let opened = BackupFileRevision(url)
+            let mayRead = confirmation == nil || opened == confirmation?.revision
             let ok: Bool
             do {
-                try ArchiveExtractor.unzip(url, to: staging)
-                ok = true
+                if mayRead { try ArchiveExtractor.unzip(url, to: staging) }
+                ok = mayRead
             } catch {
                 ok = false
             }
+            let unchanged = opened != nil && opened == BackupFileRevision(url)
             // A history-only archive can merge rows, but must never authorize replacing a library.
             let staged = (try? fm.contentsOfDirectory(atPath: staging.path(percentEncoded: false))) ?? []
             let extractedSomething = staged.contains { !$0.hasPrefix(".") && $0 != "__MACOSX" }
             let restored: Bool
             var message: String?
             var damaged = (kept: [String](), lost: [String]())
-            if ok && !Task.isCancelled && folder == "Books" && staged.contains(StatisticsHistory.directoryName)
+            if confirmation != nil && (!mayRead || !unchanged) {
+                restored = false
+                message = "The backup changed or is unavailable. Nothing was changed. Choose the file again."
+            } else if ok && !Task.isCancelled && folder == "Books" && staged.contains(StatisticsHistory.directoryName)
                 && (try? visibleDirectories(in: staging, fm).allSatisfy { $0.lastPathComponent == "__MACOSX" }) == true {
                 do {
                     try await mergeHistoryBackup(staging: staging, live: destination)
@@ -253,8 +300,15 @@ struct BackupView: View {
                     }
                     do {
                         damaged = try prepareRestoredFolder(folder, staging: staging, live: destination, fileManager: fm)
-                        try replaceRestoredFolder(staging: staging, destination: destination, fileManager: fm)
-                        restored = true
+                        // End the sync suspension and discard staging while the reader decides.
+                        // Reopen and check the archive again on confirmation, including the loss list.
+                        restored = try commitPreparedRestore(
+                            staging: staging, destination: destination, missing: damaged.lost,
+                            confirmedMissing: confirmation?.missing ?? [], fileManager: fm
+                        )
+                        if !restored && (!unchanged || damaged.lost.isEmpty) {
+                            message = "The backup or collection changed. Nothing was replaced. Choose the file again."
+                        }
                     } catch RestoreError.sharedSyncID(let first, let second) {
                         restored = false
                         message = "“\(first)” and “\(second)” share a Book Sync ID. Nothing was changed. Keep the original backup and import the editions separately using different titles."
@@ -277,8 +331,12 @@ struct BackupView: View {
                 let shown = operationID == id
                 if shown {
                     isLoading = false
-                    alertTitle = restored ? "Restored" : "Not restored"
-                    alertMessage = message
+                    if !restored, message == nil, !damaged.lost.isEmpty, !Task.isCancelled, let opened {
+                        partialRestore = PartialRestore(url: url, folder: folder, missing: damaged.lost, revision: opened)
+                    } else {
+                        alertTitle = restored ? "Restored" : "Not restored"
+                        alertMessage = message
+                    }
                 }
                 if restored {
                     var notes: [String] = []
@@ -568,8 +626,16 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
             guard byFolder.book.resolvedContentType == book.resolvedContentType,
                   syncId(for: byFolder.book) == syncId(for: book),
                   byFolder.book.title == book.title else { throw RestoreError.conflictingBooks }
+            return byFolder
         }
-        return byFolder
+        // A download on another device receives both a new UUID and a unique local folder.
+        guard let id = syncId(for: book) else { return nil }
+        let matches = candidates.filter {
+            $0.book.resolvedContentType == book.resolvedContentType && syncId(for: $0.book) == id
+        }
+        guard let only = matches.first else { return nil }
+        guard matches.count == 1, only.book.title == book.title else { throw RestoreError.conflictingBooks }
+        return only
     }
     var restored: [UUID: BookMetadata] = [:], damaged: [(folder: String, book: BookMetadata?, listed: Bool)] = []
     for root in try visibleDirectories(in: staging, fm) {
@@ -579,7 +645,9 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         guard var book = staged?.book, try staged?.complete == true || liveCopy(of: book, folder: root.lastPathComponent)?.complete != true else {
             var original = staged?.book ?? BookStorage.load(BookMetadata.self, from: metadata)
             if ContentType.detect(bookDir: root) == .mokuro { original?.contentType = .mokuro }
-            damaged.append((root.lastPathComponent, original, fm.fileExists(atPath: metadata.path)))
+            let listed = fm.fileExists(atPath: metadata.path) || ContentType.detect(bookDir: root) == .mokuro
+                || (try? BookStorage.loadEpub(root)) != nil
+            damaged.append((root.lastPathComponent, original, listed))
             try fm.removeItem(at: root)
             continue
         }
@@ -617,6 +685,15 @@ nonisolated func prepareRestoredFolder(_ folder: String, staging: URL, live: URL
         if let first = owners.updateValue(name, forKey: id) { throw RestoreError.sharedSyncID(first, name) }
     }
     return (kept.sorted(), lost.sorted())
+}
+
+/// A changed list of unrecoverable items needs a new decision before replacing the collection.
+nonisolated func commitPreparedRestore(staging: URL, destination: URL, missing: [String],
+                                       confirmedMissing: [String], fileManager fm: FileManager) throws -> Bool {
+    try Task.checkCancellation()
+    guard missing == confirmedMissing else { return false }
+    try replaceRestoredFolder(staging: staging, destination: destination, fileManager: fm)
+    return true
 }
 
 nonisolated func replaceRestoredFolder(staging: URL, destination: URL, fileManager fm: FileManager) throws {
