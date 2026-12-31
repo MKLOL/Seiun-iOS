@@ -18,6 +18,15 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         for term in ("Dragos Ristache", "United States", "withdraw", "data protection authority"):
             self.assertIn(term, policy)
 
+    def test_apple_privacy_notice_describes_only_the_app_and_its_services(self):
+        policy = (ROOT / "PRIVACY.md").read_text()
+        for path in ("PRIVACY.md", "Features/Settings/FirstLaunchSetupView.swift",
+                     "Features/Settings/AdvancedView.swift", "docs/APP_STORE_CHECKLIST.md"):
+            with self.subTest(path=path):
+                self.assertNotRegex((ROOT / path).read_text(), r"(?i)\bandroid\b|other Seiun clients")
+        self.assertIn("Seiun for iPhone and iPad", policy)
+        self.assertIn("Book Sync, optional usage reporting and support services", policy)
+
     def test_removing_a_book_keeps_personal_statistics(self):
         for path in ("PRIVACY.md", "Features/Settings/FirstLaunchSetupView.swift"):
             notice = (ROOT / path).read_text()

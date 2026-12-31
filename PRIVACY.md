@@ -2,7 +2,7 @@
 
 Updated December 31, 2026. Contact ristachedragos@gmail.com for support, privacy questions or data removal requests.
 
-Dragos Ristache, based in the United States, operates Seiun and Book Sync and is the controller for the personal data described here. You can read locally without an account. The device sections below describe the iPhone and iPad app. The Book Sync, usage reporting and support sections also apply to other Seiun clients that use these services.
+Dragos Ristache, based in the United States, operates Seiun and Book Sync and is the controller for the personal data described here. You can read locally without an account. This policy covers Seiun for iPhone and iPad and the Book Sync, optional usage reporting and support services.
 
 **Why we use data.** We use the account details and library data needed to provide the sync service you request and to take the steps you request to open an account (performance of a contract). Without a valid email address and login details we cannot create a personal Book Sync account. We rely on your consent for optional usage statistics. We rely on our legitimate interests in answering your requests, diagnosing reported problems, preventing abuse and protecting libraries to handle support messages, reports and essential security records.
 
