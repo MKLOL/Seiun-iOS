@@ -1393,6 +1393,48 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(preview.takeForPlay(), 0)
     }
 
+    func testInterruptedPlayRetainsOnlyAnUnstartedPreview() {
+        for study in [true, false] {
+            for paused in [true, false] {
+                var preview = VideoPausedPreview()
+                preview.seek(to: 31_020, wantsPlayback: false, resume: nil, hasAudio: true)
+                var request: VideoResumeRequest? = VideoResumeRequest(started: 0, studyPause: study, playSentAt: 0)
+                request?.previewTarget = preview.takeForPlay()
+                preview.interruptPlay(&request, stillPaused: paused)
+                XCTAssertNil(request)
+                XCTAssertEqual(preview.takeForPlay(), paused ? 31_020 : nil)
+                XCTAssertNil(preview.takeForPlay())
+            }
+        }
+        var preview = VideoPausedPreview()
+        var request: VideoResumeRequest? = VideoResumeRequest(started: 0, studyPause: false)
+        preview.seek(to: 0, wantsPlayback: true, resume: request, hasAudio: true)
+        preview.interruptPlay(&request, stillPaused: false)
+        XCTAssertEqual(preview.takeForPlay(), 0, "Pause before audio activation must leave the original preview alone")
+        request = VideoResumeRequest(started: 0, studyPause: true, playSentAt: 0)
+        request?.previewTarget = 5000
+        preview.seek(to: 9000, wantsPlayback: false, resume: nil, hasAudio: true)
+        preview.interruptPlay(&request, stillPaused: true)
+        XCTAssertEqual(preview.takeForPlay(), 9000)
+    }
+
+    func testSeekTimeoutAndReplacementClearPreviewRetry() {
+        var preview = VideoPausedPreview()
+        preview.seek(to: 31_020, wantsPlayback: false, resume: nil, hasAudio: true)
+        var request: VideoResumeRequest? = VideoResumeRequest(started: 14.95, studyPause: true, playSentAt: 14.95)
+        request?.previewTarget = preview.takeForPlay()
+        let seek = PlaybackSeek(target: 31.02, startedAt: 0, sourceClock: 3)
+        XCTAssertEqual(request?.observe(playing: false, paused: true, at: 15.04), .waitForOutput)
+        XCTAssertEqual(seek.sample(3, at: 15.04), .timedOut)
+        preview.discardSeek(&request)
+        XCTAssertEqual(request?.observe(playing: false, paused: true, at: 15.14), .retryPlay(preview: nil))
+        preview.interruptPlay(&request, stillPaused: true)
+        XCTAssertNil(preview.takeForPlay())
+        preview.seek(to: 2000, wantsPlayback: false, resume: nil, hasAudio: true)
+        preview.discardSeek(&request)
+        XCTAssertNil(preview.takeForPlay())
+    }
+
     func testMissedPlayRetriesThePairedPreviewSeekOnlyOnce() {
         var preview = VideoPausedPreview()
         preview.seek(to: 31_020, wantsPlayback: false, resume: nil, hasAudio: true)
@@ -2123,7 +2165,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         try Data([1]).write(to: translations)
         let readOnly = VideoLibraryStore(directory: root)
         XCTAssertTrue(readOnly.writesBlocked)
+        readOnly.error = nil // Dismiss the startup warning before trying Remove.
         readOnly.remove(movie)
+        XCTAssertTrue(readOnly.error?.contains("read-only") == true)
         XCTAssertEqual(readOnly.movies.map(\.id), [movie.id])
         XCTAssertEqual(try Data(contentsOf: copy), bytes)
         XCTAssertEqual(try readOnly.track(for: movie)?.cues.count, 2)
@@ -2138,6 +2182,164 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertTrue(VideoLibraryStore(directory: root).movies.isEmpty)
         XCTAssertFalse(fm.fileExists(atPath: copy.path))
         XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    /// Simulate a quit immediately after the row and cleanup intent reached disk.
+    private func writeRemovalSnapshot(_ root: URL, movies: [LocalMovie] = [], video: [String],
+                                      subtitles: [String] = [], damaged: Bool = false) throws {
+        var snapshot: [String: Any] = [
+            "version": 1, "states": [:] as [String: Any], "dirtyStates": [], "dirtyTranslations": [],
+            "movies": try JSONSerialization.jsonObject(with: JSONEncoder().encode(movies)),
+            "pendingRemovals": video.map { ["folder": "Media", "name": $0] }
+                + subtitles.map { ["folder": "Subtitles", "name": $0] }
+        ]
+        if damaged { snapshot["states"] = "broken" }
+        try JSONSerialization.data(withJSONObject: snapshot).write(to: root.appendingPathComponent("library.json"))
+    }
+
+    @MainActor func testRemovalJournalReplaysOnlyUnreferencedOwnedFiles() throws {
+        let fm = FileManager.default, root = try Self.folder()
+        defer { try? fm.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media"), subs = root.appendingPathComponent("Subtitles")
+        for folder in [media, subs] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let removed = ContentHash.text("remove") + ".mp4", detached = ContentHash.text("remove") + ".srt"
+        let retained = ContentHash.text("keep"), linked = ContentHash.text("linked")
+        let shared = ContentHash.text("shared") + ".srt", orphan = ContentHash.text("recover") + ".mov"
+        for file in [removed, retained + ".mp4", linked + ".mp4", orphan] {
+            try Data([1]).write(to: media.appendingPathComponent(file))
+        }
+        for file in [detached, shared] { try Data([1]).write(to: subs.appendingPathComponent(file)) }
+        let rows = [
+            LocalMovie(id: retained, title: "Reimport", bookmark: Data(), localVideoFile: retained + ".mp4",
+                       subtitleFile: shared, addedAt: Date()),
+            LocalMovie(id: linked, title: "External", bookmark: Data([1]), addedAt: Date())
+        ]
+        try writeRemovalSnapshot(root, movies: rows,
+            video: [removed, retained + ".mp4", linked + ".mp4", ContentHash.text("already-gone") + ".mp4"],
+            subtitles: [detached, shared])
+        let store = VideoLibraryStore(directory: root)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.movies.map(\.id), [retained, linked])
+        XCTAssertFalse(fm.fileExists(atPath: media.appendingPathComponent(removed).path))
+        XCTAssertFalse(fm.fileExists(atPath: subs.appendingPathComponent(detached).path))
+        for file in [retained + ".mp4", linked + ".mp4", orphan] {
+            XCTAssertTrue(fm.fileExists(atPath: media.appendingPathComponent(file).path))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: subs.appendingPathComponent(shared).path))
+        let saved = try Data(contentsOf: root.appendingPathComponent("library.json"))
+        XCTAssertNil((try JSONSerialization.jsonObject(with: saved) as? [String: Any])?["pendingRemovals"])
+        // A later file of the same name must never be removed by stale intent.
+        try Data([2]).write(to: media.appendingPathComponent(removed))
+        _ = VideoLibraryStore(directory: root)
+        XCTAssertEqual(try Data(contentsOf: media.appendingPathComponent(removed)), Data([2]))
+    }
+
+    @MainActor func testRemovalJournalSkipsReadOnlyAndDamagedSnapshots() throws {
+        let fm = FileManager.default, root = try Self.folder()
+        defer { try? fm.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media"), blocked = root.appendingPathComponent("Translations")
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        let name = ContentHash.text("rescue") + ".mp4", copy = media.appendingPathComponent(name)
+        try Data([1]).write(to: copy)
+        try writeRemovalSnapshot(root, video: [name])
+        try Data([0]).write(to: blocked)
+        XCTAssertTrue(VideoLibraryStore(directory: root).writesBlocked)
+        XCTAssertTrue(fm.fileExists(atPath: copy.path))
+        try fm.removeItem(at: blocked)
+        try writeRemovalSnapshot(root, video: [name], damaged: true)
+        let rescued = VideoLibraryStore(directory: root)
+        XCTAssertEqual(rescued.movies.first?.localVideoFile, name)
+        XCTAssertTrue(fm.fileExists(atPath: copy.path))
+    }
+
+    @MainActor func testVideoRecoveryAndSweepRespectFileOwnership() throws {
+        let fm = FileManager.default, root = try Self.folder()
+        defer { try? fm.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media")
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        let movie = media.appendingPathComponent(ContentHash.text("movie") + ".mp4")
+        let staging = media.appendingPathComponent(UUID().uuidString + ".importing")
+        let unrelated = media.appendingPathComponent("other.importing")
+        let blocked = root.appendingPathComponent("Translations")
+        for file in [movie, staging, unrelated, media.appendingPathComponent("legacy.mov"), blocked] {
+            try Data([7]).write(to: file)
+        }
+        let folder = media.appendingPathComponent(UUID().uuidString + ".importing")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let sentinel = folder.appendingPathComponent("keep")
+        try Data([8]).write(to: sentinel)
+        try fm.createDirectory(at: media.appendingPathComponent(ContentHash.text("directory") + ".mov"),
+                               withIntermediateDirectories: false)
+        let link = media.appendingPathComponent(ContentHash.text("link") + ".mov")
+        try fm.createSymbolicLink(at: link, withDestinationURL: movie)
+        let library = VideoLibraryStore(directory: root)
+        XCTAssertTrue(library.writesBlocked)
+        XCTAssertEqual(library.movies.map(\.localVideoFile), [movie.lastPathComponent])
+        XCTAssertTrue(fm.fileExists(atPath: staging.path))
+        try fm.removeItem(at: blocked)
+        _ = VideoLibraryStore(directory: root)
+        XCTAssertFalse(fm.fileExists(atPath: staging.path))
+        XCTAssertEqual(try Data(contentsOf: sentinel), Data([8]))
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data([7]))
+        let other = root.appendingPathComponent("other")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: other.appendingPathComponent("Media"), withDestinationURL: media)
+        try Data([9]).write(to: staging)
+        XCTAssertTrue(VideoLibraryStore(directory: other).movies.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: staging), Data([9]))
+    }
+
+    @MainActor func testLegacyVideoRemovalProtectsUnknownFilesAndRecognizesExtensionlessImports() throws {
+        let fm = FileManager.default, root = try Self.folder()
+        defer { try? fm.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media")
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        let id = ContentHash.text("extensionless")
+        let file = media.appendingPathComponent(id + ".")
+        let foreign = media.appendingPathComponent("legacy.mov")
+        try Data([4]).write(to: file)
+        try Data([5]).write(to: foreign)
+        let recovered = VideoLibraryStore(directory: root)
+        XCTAssertEqual(recovered.movies.map(\.id), [id])
+        let legacy = LocalMovie(id: "legacy", title: "Legacy", bookmark: Data(),
+                                localVideoFile: foreign.lastPathComponent, addedAt: Date())
+        let subs = root.appendingPathComponent("Subtitles")
+        try fm.createDirectory(at: subs, withIntermediateDirectories: true)
+        let track = subs.appendingPathComponent(ContentHash.text("subtitle") + ".")
+        try Data([7]).write(to: track)
+        var owned = try XCTUnwrap(recovered.movies.first)
+        owned.subtitleFile = track.lastPathComponent
+        try writeRemovalSnapshot(root, movies: [owned, legacy], video: [])
+        let library = VideoLibraryStore(directory: root)
+        for movie in library.movies { library.remove(movie) }
+        XCTAssertNil(library.error)
+        XCTAssertTrue(VideoLibraryStore(directory: root).movies.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: file.path))
+        XCTAssertFalse(fm.fileExists(atPath: track.path))
+        XCTAssertEqual(try Data(contentsOf: foreign), Data([5]))
+    }
+
+    @MainActor func testFailedVideoUnlinkRestoresRowAndClearsRemovalJournal() async throws {
+        let fm = FileManager.default, folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library"), source = folder.appendingPathComponent("Clip.mp4")
+        try Data([1, 2, 3]).write(to: source)
+        let library = VideoLibraryStore(directory: root)
+        let imported = await library.importURLs([source])
+        let movie = try XCTUnwrap(imported)
+        let path = try library.resolve(movie)
+        try fm.removeItem(at: path)
+        // A directory is never an app-owned video, even with a matching filename.
+        try fm.createDirectory(at: path, withIntermediateDirectories: false)
+        let sentinel = path.appendingPathComponent("other")
+        try Data([2]).write(to: sentinel)
+        library.remove(movie)
+        XCTAssertNotNil(library.error)
+        XCTAssertEqual(library.movies.map(\.id), [movie.id])
+        let saved = try Data(contentsOf: root.appendingPathComponent("library.json"))
+        XCTAssertNil((try JSONSerialization.jsonObject(with: saved) as? [String: Any])?["pendingRemovals"])
+        XCTAssertEqual(VideoLibraryStore(directory: root).movies.map(\.id), [movie.id])
+        XCTAssertTrue(fm.fileExists(atPath: sentinel.path))
     }
 
     @MainActor func testReimportingSameMovieUnderDifferentExtensionKeepsOneOwnedCopy() async throws {

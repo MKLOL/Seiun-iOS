@@ -178,6 +178,23 @@ final class VideoLibraryStore {
     private var translationsLoaded = false
     private var pendingTranslationsDirectory: URL { root.appendingPathComponent("PendingTranslations") }
 
+    /// Only explicit removals may delete copies. An unlisted Media file may still
+    /// belong to a linked movie or be the only copy after library recovery.
+    private struct Removal: Codable, Hashable {
+        enum Folder: String, Codable { case media = "Media", subtitles = "Subtitles" }
+        let folder: Folder
+        let name: String
+
+        var ownedID: String? {
+            guard name == (name as NSString).lastPathComponent, !name.utf8.contains(0),
+                  let separator = name.lastIndex(of: ".") else { return nil }
+            // Both importers append a period even for extensionless provider files.
+            let stem = String(name[..<separator])
+            return PodcastRules.validID(stem) ? stem : nil
+        }
+    }
+    @ObservationIgnored private var pendingRemovals = Set<Removal>()
+
     private struct Snapshot: Codable {
         static let currentVersion = 1
         var version: Int? = Snapshot.currentVersion
@@ -186,6 +203,7 @@ final class VideoLibraryStore {
         var dirtyStates: Set<String>
         var dirtyTranslations: Set<String>
         var progress: VideoProgressJournal?
+        var pendingRemovals: Set<Removal>?
     }
     /// Recovers whatever still decodes from a library written by another build or damaged on disk.
     private struct LenientSnapshot: Decodable {
@@ -214,7 +232,6 @@ final class VideoLibraryStore {
         progressWriter = String(ContentHash.text(writer + (UIDevice.current.identifierForVendor?.uuidString ?? "")).prefix(32))
         defaults.set(writer, forKey: VideoDefaults.writerKey)
         loadLibrary()
-        sweepAbandonedImports()
         let directory = root.appendingPathComponent("Translations")
         let files: [URL]
         do { files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" } }
@@ -244,7 +261,19 @@ final class VideoLibraryStore {
         // A temporarily unreadable entry must retain index-only upload intent too.
         dirtyTranslations.formIntersection(Set(files.map { $0.deletingPathExtension().lastPathComponent }).union(translations.keys))
         translationsLoaded = true
-        if previousDirty != dirtyTranslations || !pending.isEmpty { persist() }
+        // Only a fully decoded index provides cleanup intent. Wait for the
+        // remaining startup reads so a read-only session leaves all files alone.
+        guard !writesBlocked else { return }
+        sweepAbandonedImports()
+        let replaying = !pendingRemovals.isEmpty
+        for removal in pendingRemovals {
+            do { try finishRemoval(removal) }
+            catch {
+                Diagnostics.failure("library.operation_failed", error)
+                if self.error == nil { self.error = "Could not finish removing a saved file. Seiun will retry on restart." }
+            }
+        }
+        if replaying || previousDirty != dirtyTranslations || !pending.isEmpty { persist() }
     }
 
     private func loadLibrary() {
@@ -262,6 +291,7 @@ final class VideoLibraryStore {
             let stored = try JSONDecoder().decode(Snapshot.self, from: data)
             movies = stored.movies; states = stored.states
             progressJournal = stored.progress ?? VideoProgressJournal()
+            pendingRemovals = stored.pendingRemovals ?? []
             dirtyStates = stored.dirtyStates; dirtyTranslations = stored.dirtyTranslations
             // Older recovery code persisted valid snapshots with retained movies but no state.
             if restoreMissingMovieStates() { persist() }
@@ -292,22 +322,38 @@ final class VideoLibraryStore {
         }
     }
 
+    /// Only consider direct children of the real library directory. Skip
+    /// directories and links even if their names look like imported files.
+    private func libraryFiles(in directory: URL, matching accepts: (URL) -> Bool) -> [URL] {
+        guard (try? directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return [] }
+        return files.filter { file in
+            guard accepts(file),
+                  let info = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]) else { return false }
+            return info.isSymbolicLink == false && info.isRegularFile == true
+        }
+    }
+
     /// Imported copies are named by content hash, so a lost index can be rebuilt from `Media/`
     /// and re-linked to synced state and already-attached subtitles.
     private func rescueOrphanedMedia() {
         let media = root.appendingPathComponent("Media"), subtitles = root.appendingPathComponent("Subtitles")
         var known = Set(movies.map(\.id))
-        let files = ((try? FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for file in files where file.pathExtension != "importing" && !file.pathExtension.isEmpty {
-            let id = file.deletingPathExtension().lastPathComponent
+        let files = libraryFiles(in: media) {
+            Removal(folder: .media, name: $0.lastPathComponent).ownedID != nil
+        }
+        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             // A movie re-imported with another container keeps one entry per content hash.
-            guard !known.contains(id) else { continue }
-            known.insert(id)
+            guard let id = Removal(folder: .media, name: file.lastPathComponent).ownedID,
+                  known.insert(id).inserted else { continue }
             let title = states[id]?.title ?? "Recovered video \(id.prefix(8))"
             movies.append(LocalMovie(id: id, title: title, bookmark: Data(), localVideoFile: file.lastPathComponent, addedAt: Date()))
         }
         restoreMissingMovieStates()
-        let attached = ((try? FileManager.default.contentsOfDirectory(at: subtitles, includingPropertiesForKeys: nil)) ?? []).map(\.lastPathComponent)
+        let attached = libraryFiles(in: subtitles) {
+            Removal(folder: .subtitles, name: $0.lastPathComponent).ownedID != nil
+        }.map(\.lastPathComponent)
         for index in movies.indices where movies[index].subtitleFile == nil {
             let hash = states[movies[index].id]?.subtitleHash.value ?? ""
             if !hash.isEmpty, let name = attached.first(where: { $0.hasPrefix(hash + ".") }) {
@@ -328,7 +374,10 @@ final class VideoLibraryStore {
     /// A copy interrupted by a crash leaves a staging file that no import will ever finish.
     private func sweepAbandonedImports() {
         let media = root.appendingPathComponent("Media")
-        for file in (try? FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil)) ?? [] where file.pathExtension == "importing" {
+        let interrupted = libraryFiles(in: media) {
+            $0.pathExtension == "importing" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil
+        }
+        for file in interrupted {
             try? FileManager.default.removeItem(at: file)
         }
     }
@@ -786,10 +835,14 @@ final class VideoLibraryStore {
     /// A received file leaves the Inbox as soon as the caller sees a successful import.
     /// Keep the live library in step with its durable index, including on a full disk.
     private func commitImport(_ change: () -> Void) throws {
-        let oldMovies = movies, oldStates = states, oldDirty = dirtyStates
+        let oldMovies = movies, oldStates = states, oldDirty = dirtyStates, oldRemovals = pendingRemovals
         change()
         do { try writeSnapshot() }
-        catch { movies = oldMovies; states = oldStates; dirtyStates = oldDirty; throw error }
+        catch {
+            movies = oldMovies; states = oldStates; dirtyStates = oldDirty
+            pendingRemovals = oldRemovals
+            throw error
+        }
     }
 
     private func importVideo(_ url: URL, storage: VideoStorage) async throws -> LocalMovie {
@@ -1037,34 +1090,88 @@ final class VideoLibraryStore {
         return try SubtitleTrack(data: Data(contentsOf: root.appendingPathComponent("Subtitles").appendingPathComponent(name)), filename: name)
     }
 
+    /// Idempotent on restart, including after a reimport or a shared subtitle.
+    private func finishRemoval(_ removal: Removal) throws {
+        let name = removal.name
+        // Old recovery versions indexed arbitrary filenames. Forget those
+        // records when requested without treating the file as app-owned.
+        guard let stem = removal.ownedID else {
+            pendingRemovals.remove(removal)
+            return
+        }
+        let inUse = movies.contains { movie in
+            switch removal.folder {
+            case .media:
+                // A bookmark may itself point to an earlier content-addressed copy.
+                return movie.localVideoFile == name || (movie.isExternal && movie.id == stem)
+            case .subtitles: return movie.subtitleFile == name
+            }
+        }
+        if !inUse {
+            let directory = root.appendingPathComponent(removal.folder.rawValue)
+            let file = directory.appendingPathComponent(name)
+            do {
+                guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+                      try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+                      try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                try FileManager.default.removeItem(at: file)
+            } catch CocoaError.fileReadNoSuchFile { /* Already removed. */ }
+            catch CocoaError.fileNoSuchFile { /* Already removed. */ }
+        }
+        pendingRemovals.remove(removal)
+    }
+
     func remove(_ requested: LocalMovie) {
-        guard !writesBlocked, let index = movies.firstIndex(where: { $0.id == requested.id && $0.addedAt == requested.addedAt }) else { return }
+        guard !writesBlocked else {
+            if error == nil { error = "This video library is read-only. Restart Seiun before removing a video." }
+            return
+        }
+        guard let index = movies.firstIndex(where: { $0.id == requested.id && $0.addedAt == requested.addedAt }) else { return }
         let movie = movies[index]
-        // Never unlink an owned copy or subtitle while the durable index still needs it.
-        do { try commitImport { movies.remove(at: index) } }
-        catch {
+        let video = movie.localVideoFile.map { Removal(folder: .media, name: $0) }
+        let subtitle = movie.subtitleFile.map { Removal(folder: .subtitles, name: $0) }
+        // Commit the row removal and cleanup intent together. A failed write
+        // leaves both the row and its files intact.
+        do {
+            try commitImport {
+                movies.remove(at: index)
+                if let video { pendingRemovals.insert(video) }
+                if let subtitle { pendingRemovals.insert(subtitle) }
+            }
+        } catch {
             Diagnostics.failure("library.save_failed", error)
             self.error = "Could not save your library: \(error.localizedDescription)"
             return
         }
-        if let file = movie.localVideoFile, !movies.contains(where: { $0.localVideoFile == file }) {
-            do { try FileManager.default.removeItem(at: root.appendingPathComponent("Media").appendingPathComponent(file)) }
-            catch CocoaError.fileNoSuchFile { /* Already absent after a restore or external cleanup. */ }
+        if let video {
+            do { try finishRemoval(video) }
             catch {
                 Diagnostics.failure("library.operation_failed", error)
                 self.error = "Could not remove the imported video: \(error.localizedDescription)"
                 // Leave the row available for another attempt when the file is busy.
-                do { try commitImport { movies.insert(movie, at: index) } }
-                catch { Diagnostics.failure("library.save_failed", error) }
+                do {
+                    try commitImport {
+                        movies.insert(movie, at: index)
+                        pendingRemovals.remove(video)
+                        if let subtitle { pendingRemovals.remove(subtitle) }
+                    }
+                } catch { Diagnostics.failure("library.save_failed", error) }
                 return
             }
         }
         pendingSubtitleOffers.removeAll { $0.id == movie.id }
         cancelTranscription(movie.id)
-        // Synced state and translations stay so the video reconnects later; the subtitle copy does not.
-        if let subtitle = movie.subtitleFile, !movies.contains(where: { $0.subtitleFile == subtitle }) {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent("Subtitles").appendingPathComponent(subtitle))
+        // Synced state and translations stay so the video reconnects later.
+        if let subtitle {
+            do { try finishRemoval(subtitle) }
+            catch {
+                Diagnostics.failure("library.operation_failed", error)
+                self.error = "Could not remove the subtitle copy. Seiun will retry on restart."
+            }
         }
+        if video != nil || subtitle != nil { persist() }
     }
 
     func markAllForSync() throws {
@@ -1086,7 +1193,9 @@ final class VideoLibraryStore {
         // Keep the launch-time explanation on screen instead of a generic permission error.
         guard !writesBlocked else { throw CocoaError(.fileWriteNoPermission) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let snapshot = Snapshot(movies: movies, states: states, dirtyStates: dirtyStates, dirtyTranslations: dirtyTranslations, progress: progressJournal)
+        let snapshot = Snapshot(movies: movies, states: states, dirtyStates: dirtyStates,
+                                dirtyTranslations: dirtyTranslations, progress: progressJournal,
+                                pendingRemovals: pendingRemovals.isEmpty ? nil : pendingRemovals)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(snapshot).write(to: root.appendingPathComponent("library.json"), options: .atomic)
         if Self.loaded === self {

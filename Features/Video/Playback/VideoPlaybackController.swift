@@ -208,6 +208,20 @@ nonisolated struct VideoPausedPreview {
         position = (!wantsPlayback || waitingForPlay) && hasAudio() ? milliseconds : nil
     }
 
+    // A dispatched Play consumes the preview. If Pause gets there before
+    // VLC even leaves the paused state, the next user Play still needs it.
+    // Never wind back a decoder that already resumed between clock polls.
+    mutating func interruptPlay(_ request: inout VideoResumeRequest?, stillPaused: @autoclosure () -> Bool) {
+        defer { request = nil }
+        guard position == nil, let target = request?.previewTarget, stillPaused() else { return }
+        position = target
+    }
+
+    mutating func discardSeek(_ request: inout VideoResumeRequest?) {
+        position = nil
+        request?.previewTarget = nil
+    }
+
     mutating func takeForPlay() -> Int32? {
         defer { position = nil }
         return position
@@ -789,6 +803,7 @@ final class VideoPlaybackController: NSObject {
         previousSubtitleTarget = nil
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
         pendingSeek = nil; resumeTime = nil; restartAfterStop = false
+        resumeRequest = nil; pausedPreview = VideoPausedPreview()
         player.stop(); timer?.invalidate(); timer = nil
         releaseAudioSession()
         error = message; VideoPlayerChrome.idleDisabled(false)
@@ -980,6 +995,7 @@ final class VideoPlaybackController: NSObject {
     }
 
     private func finishPlayback(failed: Bool) {
+        resumeRequest = nil
         pausedPreview = VideoPausedPreview()
         // VLC may stop a restored, paused preview on its own. Studying that
         // frame is still part of the original session until Play or Close.
@@ -1100,11 +1116,13 @@ final class VideoPlaybackController: NSObject {
             case .confirmed:
                 resumeRequest = nil
             case .waitForOutput: break
-            case .retryPlay(let preview):
+            case .retryPlay:
                 resumeRequest = request
                 if retainedAudioForResume {
+                    // A pending seek can time out on the same tick as this retry.
+                    if request.previewTarget != nil, pendingSeek != nil { observeClock() }
                     player.play()
-                    if let target = preview { player.time = VLCTime(int: target) }
+                    if let target = resumeRequest?.previewTarget { player.time = VLCTime(int: target) }
                 }
             case .recover:
                 recoverStalledOutput()
@@ -1350,7 +1368,7 @@ final class VideoPlaybackController: NSObject {
             case .landed(let position): pendingSeek = nil; acceptPlaybackClock(position); logStatus("playback.seek_landed")
             case .timedOut:
                 logStatus("playback.seek_timeout", level: "warning")
-                pausedPreview = VideoPausedPreview()
+                pausedPreview.discardSeek(&resumeRequest)
                 pendingSeek = nil
                 previousSubtitleTarget = nil
                 if let observedClock { time = observedClock }
@@ -1490,7 +1508,7 @@ final class VideoPlaybackController: NSObject {
     func pause() { pause(keepSession: false, source: "system") }
     private func pause(keepSession: Bool, source: String) {
         outputClock.interrupt()
-        resumeRequest = nil
+        pausedPreview.interruptPlay(&resumeRequest, stillPaused: player.state == .paused && !player.isPlaying)
         firstAudioWithoutPicture = nil
         // Route loss and interruptions matter even when the decoder is already paused.
         pauseRevision &+= 1
@@ -1526,7 +1544,7 @@ final class VideoPlaybackController: NSObject {
         guard movie != nil, !suspendedForBackground else { return }
         ankiSwitch = nil
         seekRevision &+= 1
-        resumeRequest?.previewTarget = nil // Never replay an older target after a newer seek.
+        pausedPreview.discardSeek(&resumeRequest) // A newer seek supersedes both preview paths.
         defer { if !wantsPlayback { saveProgress(force: true) } }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
