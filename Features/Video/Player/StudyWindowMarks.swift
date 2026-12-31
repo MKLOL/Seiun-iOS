@@ -92,7 +92,8 @@ struct StudyWordReviewPresenter: ViewModifier {
                 let word = choice.word
                 let reading = word.reading.isEmpty || word.reading == word.expression ? "" : " (\(word.reading))"
                 let line = choice.subtitle
-                Text(verbatim: "\(word.expression)\(reading)\n\(TimeLabel.format(line.start)) · \(line.text)\n\nSaved locally. Send to Anki later from Saved study.")
+                let meaning = choice.meaning ?? "No definition available"
+                Text(verbatim: "\(word.expression)\(reading)\n\(meaning)\n\n\(TimeLabel.format(line.start)) · \(line.text)\n\nQueue locally and send later from Saved study.")
             }
             .studyRemoval(Binding(get: { review.removing }, set: { review.removing = $0 }), marks: marks)
             .onChange(of: blocked) { _, value in if value { review.cancel() } }
@@ -183,7 +184,7 @@ struct StudyWordLine: View {
                 // A new cue can replace this view during lookup. The tap still belongs
                 // to the captured subtitle and must not interrupt the movie.
                 review.begin(subtitle, marks: marks) { [config, tokens] in
-                    await StudyWordLookup.word(in: text, at: offset, config: config, tokens: tokens)
+                    await StudyWordLookup.choice(in: text, at: offset, config: config, tokens: tokens)
                 }
             })
             .accessibilityLabel(text)

@@ -87,10 +87,21 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(name)], freqPaths: [], pitchPaths: [])
         let config = UserConfig()
         let sentence = "－ 橋を渡る"
-        let found = await StudyWordLookup.word(in: sentence, at: 2, config: config)
-        let first = try XCTUnwrap(found)
+        let found = await StudyWordLookup.choice(in: sentence, at: 2, config: config)
+        let first = try XCTUnwrap(found?.word)
         XCTAssertEqual(first.offset, 2)
         XCTAssertEqual(first.expression, "橋")
+        XCTAssertEqual(found?.meaning, first.reading == "はし" ? "bridge" : "arched bridge")
+        for (reading, meaning) in [("はし", "bridge"), ("きょう", "arched bridge")] {
+            let tokens = [RubyToken(surface: "－ ", reading: nil, offset: 0),
+                          RubyToken(surface: "橋", reading: reading, offset: 2, isAutomaticReading: true)]
+            let choice = await StudyWordLookup.choice(in: sentence, at: 2, config: config, tokens: tokens)
+            let word = try XCTUnwrap(choice?.word)
+            XCTAssertEqual(word.reading, reading)
+            XCTAssertEqual(choice?.meaning, meaning)
+            let saved = await StudyWordLookup.meaning(for: word, in: sentence, config: config)
+            XCTAssertEqual(saved, meaning)
+        }
         let alternate = first.reading == "はし" ? "きょう" : "はし"
         let second = StudyWordMatch(expression: "橋", reading: alternate, matched: "橋", offset: 2)
         let content = try await StudyWordLookup.content(for: second, in: sentence, config: config)
@@ -105,6 +116,22 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         }
     }
 
+    @MainActor func testSavedStudyMeaningUsesPlainTextFromStructuredAndSimpleEntries() async {
+        let simple = await StudyWordLookup.preview(#"["bridge","crossing"]"#)
+        XCTAssertEqual(simple, "bridge · crossing")
+        let structured = await StudyWordLookup.preview(#"""
+            [{"type":"structured-content","content":[
+              {"tag":"ul","data":{"content":"glossary"},"content":[
+                {"tag":"li","content":"to cross"},{"tag":"li","content":"to pass over"}]},
+              {"tag":"div","content":"Example sentence"}]}]
+            """#)
+        XCTAssertEqual(structured, "to cross · to pass over")
+        let empty = await StudyWordLookup.preview("[]")
+        XCTAssertNil(empty)
+        let raw = await StudyWordLookup.preview("  Plain   meaning  ")
+        XCTAssertEqual(raw, "Plain meaning")
+    }
+
     @MainActor func testPopupFieldsUseTheInflectedSurfaceAndDoNotCarryOverAcrossCards() async throws {
         let flags = ["useAnkiConnect": true, "needsAudio": true, "compactGlossariesAnki": true]
         var entry: [String: Any] = [
@@ -115,6 +142,10 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
                            ["dictionary": "Second", "content": "to recite"]]
         ]
         let fields = try await StudyWordLookup.format(entry: entry, styles: [:], flags: flags)
+        let mixed = await StudyWordLookup.preview(#"""
+            [{"type":"structured-content","content":["to read",{"tag":"img","path":"read.png","title":"illustration"}]}]
+            """#)
+        XCTAssertEqual(mixed, "to read")
         XCTAssertEqual(fields["expression"], "読む")
         XCTAssertEqual(fields["matched"], "読んだ")
         XCTAssertTrue(fields["furiganaPlain"]?.contains("読[よ]") == true)

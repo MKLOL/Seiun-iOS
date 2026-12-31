@@ -17,6 +17,7 @@ enum MacStudyLog {
 @MainActor @Observable final class StudyWordReview {
     struct Candidate {
         let word: StudyWordMatch
+        let meaning: String?
         let subtitle: StudySubtitle
     }
 
@@ -34,20 +35,20 @@ enum MacStudyLog {
 
     @discardableResult
     func begin(_ subtitle: StudySubtitle, marks: StudyMarks,
-               resolve: @escaping @MainActor () async -> StudyWordMatch?) -> Task<Void, Never> {
+               resolve: @escaping @MainActor () async -> (word: StudyWordMatch, meaning: String?)?) -> Task<Void, Never> {
         cancel()
         MacStudyLog.action("word.lookup")
         let task = Task { [weak self] in
-            let word = await resolve()
+            let choice = await resolve()
             guard let self, !Task.isCancelled else { return }
             self.lookup = nil
-            guard let word else { marks.notify("No matching dictionary entry"); return }
+            guard let (word, meaning) = choice else { marks.notify("No matching dictionary entry"); return }
             if marks.contains(word, for: subtitle) {
                 marks.notify("\(word.expression) is already in Saved study → Anki")
                 return
             }
             MacStudyLog.action("word.review")
-            self.candidate = Candidate(word: word, subtitle: subtitle)
+            self.candidate = Candidate(word: word, meaning: meaning, subtitle: subtitle)
         }
         lookup = task
         return task

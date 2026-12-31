@@ -188,6 +188,8 @@ struct SavedStudyView: View {
                     Text(verbatim: word.expression).font(.title3.bold())
                     if word.reading != word.expression { Text(verbatim: word.reading).foregroundStyle(.secondary) }
                 }
+                SavedWordMeaning(word: word, subtitle: line, config: config)
+                    .id(item.id)
             }
             Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
                 .font(item.word == nil ? .headline : .callout).lineLimit(3)
@@ -254,6 +256,26 @@ struct SavedStudyView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
+    }
+}
+
+/// Load only visible rows. Existing saved words have no stored dictionary text.
+private struct SavedWordMeaning: View {
+    let word: StudyWordMatch
+    let subtitle: StudySubtitle
+    let config: UserConfig
+    @State private var meaning: String?
+
+    var body: some View {
+        Text(verbatim: meaning ?? "Looking up meaning…")
+            .font(.body).lineLimit(3)
+            .foregroundStyle(meaning == nil ? Color.secondary : Color.primary)
+            .task {
+                guard meaning == nil else { return }
+                let result = await StudyWordLookup.meaning(for: word, in: subtitle.text, config: config)
+                guard !Task.isCancelled else { return }
+                meaning = result ?? "Definition unavailable. Check your dictionaries."
+            }
     }
 }
 

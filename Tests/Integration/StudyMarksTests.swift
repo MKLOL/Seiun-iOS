@@ -31,19 +31,20 @@ nonisolated final class StudyMarksTests: XCTestCase {
         let root = try makeRoot()
         let store = StudyMarks(root: root), review = StudyWordReview()
         let line = subtitle(), word = today
-        await review.begin(line, marks: store) { word }.value
+        await review.begin(line, marks: store) { (word, "today") }.value
         XCTAssertEqual(review.candidate?.word, word)
+        XCTAssertEqual(review.candidate?.meaning, "today")
         XCTAssertTrue(store.items.isEmpty)
         review.cancel()
         XCTAssertFalse(review.isPresenting)
         XCTAssertTrue(StudyMarks(root: root).items.isEmpty)
 
-        await review.begin(line, marks: store) { word }.value
+        await review.begin(line, marks: store) { (word, "today") }.value
         let choice = try XCTUnwrap(review.candidate)
         XCTAssertEqual(choice.subtitle.cue, line.cue)
         store.enqueue(choice.word, for: choice.subtitle)
         review.cancel()
-        await review.begin(line, marks: store) { word }.value
+        await review.begin(line, marks: store) { (word, "today") }.value
         XCTAssertFalse(review.isPresenting)
         XCTAssertEqual(StudyMarks(root: root).items.compactMap(\.word), [word])
     }
@@ -51,13 +52,13 @@ nonisolated final class StudyMarksTests: XCTestCase {
     @MainActor func testSupersededOrDismissedLookupCannotPresent() async throws {
         let store = StudyMarks(root: try makeRoot()), review = StudyWordReview()
         let old = today, new = school, line = subtitle(ordinal: 1)
-        let first = review.begin(subtitle(), marks: store) { await Task.yield(); return old }
-        let last = review.begin(line, marks: store) { new }
+        let first = review.begin(subtitle(), marks: store) { await Task.yield(); return (old, "today") }
+        let last = review.begin(line, marks: store) { (new, "school") }
         await first.value
         await last.value
         XCTAssertEqual(review.candidate?.word, new)
         XCTAssertEqual(review.candidate?.subtitle.cue.id, line.cue.id)
-        let cancelled = review.begin(line, marks: store) { new }
+        let cancelled = review.begin(line, marks: store) { (new, "school") }
         review.cancel()
         await cancelled.value
         XCTAssertFalse(review.isPresenting)

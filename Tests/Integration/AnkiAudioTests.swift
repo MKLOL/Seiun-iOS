@@ -41,8 +41,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let line = StudySubtitle(movieID: movie.id, title: "Film", fingerprint: "ja", cue: cue,
                 markdown: "**Bridge**", delay: 0.25, duration: nil, audioTrack: track,
                 geometry: StudyFrameGeometry(VideoDisplayGeometry(pixels: .zero)), crop: .full)
-            let found = await StudyWordLookup.word(in: line.text, at: 0, config: config, tokens: line.tokens)
-            let word = try XCTUnwrap(found)
+            let found = await StudyWordLookup.choice(in: line.text, at: 0, config: config, tokens: line.tokens)
+            let word = try XCTUnwrap(found?.word)
             XCTAssertEqual(word.reading, reading)
             library.studyMarks.enqueue(word, for: line)
             if i < 2 { selected = library.studyMarks.readyIDs }

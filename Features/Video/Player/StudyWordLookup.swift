@@ -51,8 +51,8 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
                               matched: surface, offset: tap.offset)
     }
 
-    static func word(in text: String, at offset: Int, config: UserConfig,
-                     tokens: [RubyToken] = []) async -> StudyWordMatch? {
+    static func choice(in text: String, at offset: Int, config: UserConfig,
+                       tokens: [RubyToken] = []) async -> (word: StudyWordMatch, meaning: String?)? {
         let limit = config.scanLength, count = max(16, config.maxResults)
         for start in starts(in: text, at: offset) {
             guard !Task.isCancelled else { return nil }
@@ -61,26 +61,31 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
                 scanLength: limit, precedingText: tap.precedingText)
             guard !Task.isCancelled, let first = snapshot.results.first, let word = match(first, tap: tap),
                   tap.endOffset(matched: word.matched) > offset else { continue }
-            // A supplied reading can disambiguate two entries with identical spelling.
-            // Never substitute an automatically inferred reading for dictionary ranking.
+            // A displayed automatic reading can break a tie between readings
+            // of the same headword, but must not change the ranked headword.
             var position = 0
             for token in tokens {
-                if position == start, !token.isAutomaticReading, token.surface == word.matched,
-                   let reading = token.reading, !reading.isEmpty,
-                   let exact = snapshot.results.lazy.compactMap({ match($0, tap: tap) }).first(where: {
-                       $0.matched == word.matched && $0.reading == reading
-                   }) { return exact }
+                if position == start, token.surface == word.matched, let reading = token.reading,
+                   !reading.isEmpty, reading != word.reading {
+                    for hit in snapshot.results.dropFirst() {
+                        guard let exact = match(hit, tap: tap), exact.matched == word.matched,
+                              exact.reading == reading,
+                              !token.isAutomaticReading || exact.expression == word.expression else { continue }
+                        return (exact, await meaning(of: hit))
+                    }
+                }
                 position += token.surface.utf16.count
                 if position > start { break }
             }
-            return word
+            return (word, await meaning(of: first))
         }
         return nil
     }
 
-    static func content(for word: StudyWordMatch, in text: String, config: UserConfig) async throws -> [String: String] {
+    /// A saved reading is part of the choice, even if dictionary ranking changed.
+    private static func resolve(_ word: StudyWordMatch, in text: String, config: UserConfig) async throws
+        -> (hit: LookupResult, styles: [String: String]) {
         try Task.checkCancellation()
-        // Do not silently mine a different homophone if dictionaries or ranking changed.
         let limit = max(config.scanLength, word.matched.unicodeScalars.count)
         guard let tap = VideoSubtitleTap(text: text, offset: word.offset, scanLength: limit),
               tap.query.hasPrefix(word.matched) else { throw Failure.wordChanged }
@@ -88,9 +93,54 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
             scanLength: limit, precedingText: tap.precedingText)
         try Task.checkCancellation()
         guard let hit = snapshot.results.first(where: { match($0, tap: tap) == word }) else { throw Failure.wordChanged }
+        return (hit, snapshot.styles)
+    }
+
+    static func meaning(for word: StudyWordMatch, in text: String, config: UserConfig) async -> String? {
+        guard let entry = try? await resolve(word, in: text, config: config) else { return nil }
+        return await meaning(of: entry.hit)
+    }
+
+    private static func meaning(of hit: LookupResult) async -> String? {
+        for gloss in hit.term.glossaries.prefix(4) {
+            guard !Task.isCancelled else { return nil }
+            if let text = await preview(cxxStringToSwift(gloss.glossary)) { return text }
+        }
+        return nil
+    }
+
+    /// Common string glosses need no web view. Structured entries use the
+    /// popup's own renderer in an unattached element without loading media.
+    static func preview(_ content: String) async -> String? {
+        let text: String
+        if let strings = try? JSONDecoder().decode([String].self, from: Data(content.utf8)) {
+            text = strings.prefix(4).joined(separator: " · ")
+        } else {
+            guard let formatterScript, !Task.isCancelled else { return nil }
+            let value = try? await formatter.callAsyncJavaScript(bootstrap + #"""
+                let node;
+                try { node = JSON.parse(content); } catch { node = content; }
+                const root = document.createElement('div');
+                renderStructuredContent(root, node, null, null, true);
+                root.querySelectorAll('rt,rp,img,.gloss-image-container,style,script').forEach(el => el.remove());
+                root.querySelectorAll('br').forEach(el => el.replaceWith(' '));
+                const list = root.querySelector('[data-sc-content="glossary"], .glossary-list') || root;
+                const items = Array.from(list.querySelectorAll('li')).slice(0,4);
+                return items.length ? items.map(el => el.textContent.trim()).join(' · ') : list.textContent;
+                """#, arguments: ["source": formatterScript, "content": content], in: nil, contentWorld: .page)
+            guard let result = value as? String else { return nil }
+            text = result
+        }
+        let clean = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !clean.isEmpty else { return nil }
+        return clean.count > 180 ? String(clean.prefix(179)) + "…" : clean
+    }
+
+    static func content(for word: StudyWordMatch, in text: String, config: UserConfig) async throws -> [String: String] {
+        let (hit, styles) = try await resolve(word, in: text, config: config)
         var entry = DictionaryEntry.entryDict(from: hit)
         entry["matched"] = word.matched
-        return try await format(entry: entry, styles: snapshot.styles, flags: AnkiManager.shared.popupSettings.flags)
+        return try await format(entry: entry, styles: styles, flags: AnkiManager.shared.popupSettings.flags)
     }
 
     nonisolated private enum Failure: LocalizedError {
@@ -118,15 +168,18 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
         return furigana + "\n" + PopupWebView.popupJs
     }()
 
-    static func format(entry: [String: Any], styles: [String: String], flags: [String: Bool]) async throws -> [String: String] {
-        guard let formatterScript else { throw Failure.formatting }
-        let result = try await formatter.callAsyncJavaScript("""
+    private static let bootstrap = """
             if (typeof mineEntry !== 'function') {
                 const script = document.createElement('script');
                 script.textContent = source;
                 document.head.appendChild(script);
                 window.webkit = {messageHandlers: {mineEntry: {postMessage: content => content}}};
             }
+            """
+
+    static func format(entry: [String: Any], styles: [String: String], flags: [String: Bool]) async throws -> [String: String] {
+        guard let formatterScript else { throw Failure.formatting }
+        let result = try await formatter.callAsyncJavaScript(bootstrap + """
             Object.assign(window, flags, {audioSources: [], needsAudio: false, audioEnableAutoplay: false});
             window.lookupEntries = [entry];
             window.dictionaryStyles = styles;
@@ -138,6 +191,8 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
             } finally {
                 window.lookupEntries = [];
                 window.dictionaryStyles = {};
+                // An image in a later meaning preview has no Anki media collector.
+                window.useAnkiConnect = window.embedMedia = false;
             }
             """, arguments: ["source": formatterScript, "flags": flags, "entry": entry, "styles": styles],
             in: nil, contentWorld: .page)

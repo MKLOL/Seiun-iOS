@@ -89,7 +89,7 @@ controls, then press Play when ready.
 - Click the bookmark beside a lesson’s timestamp to keep that subtitle, translation
   and study notes. Click the filled bookmark and confirm to remove it. In **Recent subtitles**,
   select a past line first. Neither action pauses or seeks the movie.
-- Click a word in the Japanese line to review the expression, reading, original
+- Click a word in the Japanese line to review the expression, reading, meaning, original
   sentence and time. **Cancel** leaves the queue unchanged. **Queue for Anki**
   saves it locally and highlights the word in yellow. To remove it, click the ×
   beside the word under **Saved study → Anki** and confirm.
@@ -101,7 +101,8 @@ controls, then press Play when ready.
   matching lesson and then **Open full Migaku lesson** for its Academy page.
   Offline links use the Japanese subtitle fingerprint or manga sync ID and the
   exact study translation. Edited lines can lose their links. Book Sync is optional.
-- In **Saved study → Anki**, check individual words or choose **Select all**.
+- In **Saved study → Anki**, each word shows its dictionary meaning for the saved
+  reading and the original subtitle. Check individual words or choose **Select all**.
   Each newly opened list starts with nothing checked. Pause or close the movie
   and open desktop Anki with the intended profile. Choose **Add selected to Anki**,
   check the card count, deck and note type, then confirm. Unchecked words stay
