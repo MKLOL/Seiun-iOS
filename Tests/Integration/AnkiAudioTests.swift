@@ -34,7 +34,8 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let previous = config.maxResults
         defer { config.maxResults = previous }
         config.maxResults = 1 // A popup limit cannot suppress an exact ruby reading.
-        for (i, reading) in ["はし", "きょう"].enumerated() {
+        var selected: Set<UUID> = []
+        for (i, reading) in ["はし", "きょう", "はし"].enumerated() {
             let start = 2.0 + Double(i) * 3
             let cue = SubtitleCue(start: start, end: start + 1.5, text: "橋(\(reading))を渡る")
             let line = StudySubtitle(movieID: movie.id, title: "Film", fingerprint: "ja", cue: cue,
@@ -44,7 +45,10 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let word = try XCTUnwrap(found)
             XCTAssertEqual(word.reading, reading)
             library.studyMarks.enqueue(word, for: line)
+            if i < 2 { selected = library.studyMarks.readyIDs }
         }
+        let unchecked = library.studyMarks.readyIDs.subtracting(selected)
+        XCTAssertEqual(unchecked.count, 1)
         XCTAssertTrue(server.requests("addNote").isEmpty)
         let mappings = ["Expression": "{expression}", "Reading": "{reading}", "Meaning": "{glossary}",
                         "Text": "{sentence}", "Translation": "{sentence-translation}", "Picture": "{video-screenshot}",
@@ -52,9 +56,10 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         try await withAnki(mappings, server: server) {
             AnkiManager.shared.allowDupes = true
             let playback = VideoPlaybackController()
-            await StudyAnkiExport.run(library: library, playback: playback, config: config)
+            await StudyAnkiExport.run(library: library, playback: playback, config: config,
+                                      selected: selected)
             XCTAssertNil(playback.movie)
-            XCTAssertTrue(library.studyMarks.items.isEmpty, "\(library.studyMarks.problems)")
+            XCTAssertEqual(Set(library.studyMarks.items.map(\.id)), unchecked, "\(library.studyMarks.problems)")
             let notes = server.requests("addNote")
             let media = server.requests("storeMediaFile")
             XCTAssertEqual(notes.count, 2)

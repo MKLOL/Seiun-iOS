@@ -7,6 +7,29 @@ import ViewerCore
 @testable import Sui_Manga
 
 nonisolated final class StudyWordLookupTests: XCTestCase {
+    /// A detached scene does not inherit the main library's SwiftUI environment.
+    /// An environment-only UserConfig here used to terminate the entire player.
+    @MainActor func testSavedStudyMountsWithoutMainWindowEnvironment() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = VideoLibraryStore(directory: root)
+        let playback = VideoPlaybackController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        var appeared = false
+        let saved = SavedStudyView(library: library, playback: playback, config: UserConfig())
+            .onAppear { appeared = true }
+        window.rootViewController = UIHostingController(rootView: saved)
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.layoutIfNeeded()
+        for _ in 0..<40 where !appeared { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(appeared)
+        XCTAssertTrue(library.studyMarks.items.isEmpty)
+        XCTAssertNil(playback.movie)
+    }
+
     @MainActor func testMacStudyClickUsesRubyGlyphAndSkipsTrailingSpace() throws {
         let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る"), fontSize: 26)
             .environment(\.studyWordAction, StudyWordAction(highlights: [NSRange(location: 4, length: 1)], select: { _ in }))

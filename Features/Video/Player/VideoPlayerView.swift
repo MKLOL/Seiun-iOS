@@ -144,7 +144,7 @@ struct VideoPlayerView: View {
                     VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
                         captionFrame: captionFrame,
                         close: { finishTranslation(page) },
-                        play: { finishTranslation(page, replay: $0) })
+                        play: { finishTranslation(page, replay: $0) }, config: config)
                         .id(page.id)
                         .transaction { $0.disablesAnimations = true }
                         .transition(.identity)

@@ -249,8 +249,12 @@ private struct VideoTranslationAction: View {
                     playback.recordVideoEvent(.translationRequest, cue: cue, source: cue == nil ? "batch" : "line")
                     request = UUID()
                 } label: {
-                    Label(cue == nil ? "Translate missing lines on device" : "Translate on device",
-                          systemImage: "character.bubble")
+                    #if SEIUN_MAC_BUILD
+                    let single = translatingLiveSubtitle ? "Pause & translate on device" : "Translate on device"
+                    #else
+                    let single = "Translate on device"
+                    #endif
+                    Label(cue == nil ? "Translate missing lines on device" : single, systemImage: "character.bubble")
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier(cue == nil ? "video-prepare-missing" : "video-translate-line")

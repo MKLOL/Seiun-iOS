@@ -87,11 +87,12 @@ controls, then press Play when ready.
 ### Saved study on Mac
 
 - Click the bookmark beside a lesson’s timestamp to keep that subtitle, translation
-  and study notes. Click the filled bookmark to remove it. In **Recent subtitles**,
+  and study notes. Click the filled bookmark and confirm to remove it. In **Recent subtitles**,
   select a past line first. Neither action pauses or seeks the movie.
-- Click a word in the Japanese line at the top of a lesson to queue the dictionary
-  entry. Yellow marks show queued words. Check the expression and reading under
-  **Saved study → Anki**. Remove an unwanted word with the × beside it.
+- Click a word in the Japanese line to review the expression, reading, original
+  sentence and time. **Cancel** leaves the queue unchanged. **Queue for Anki**
+  saves it locally and highlights the word in yellow. To remove it, click the ×
+  beside the word under **Saved study → Anki** and confirm.
 - Open **Saved study** (books icon) from Live Translation or the Video library.
   Open **Lessons** to read saved subtitles and their grammar links after the movie.
   Bookmarks and queued words are independent and stay local to this Mac.
@@ -100,8 +101,11 @@ controls, then press Play when ready.
   matching lesson and then **Open full Migaku lesson** for its Academy page.
   Offline links use the Japanese subtitle fingerprint or manga sync ID and the
   exact study translation. Edited lines can lose their links. Book Sync is optional.
-- Pause or close the movie, open desktop Anki with the intended profile, and choose
-  **Add all to Anki**. Set up AnkiConnect, the deck and the note type under
+- In **Saved study → Anki**, check individual words or choose **Select all**.
+  Each newly opened list starts with nothing checked. Pause or close the movie
+  and open desktop Anki with the intended profile. Choose **Add selected to Anki**,
+  check the card count, deck and note type, then confirm. Unchecked words stay
+  queued. Set up AnkiConnect, the deck and the note type under
   **Settings → Anki**. Custom mappings need both `{sasayaki-audio}` and
   `{video-screenshot}` (or the video-compatible cover field).
 - Keep the original video and dictionaries available. Each card uses the saved

@@ -23,7 +23,8 @@ import ViewerCore
 
     static func setupMessage(_ anki: AnkiManager) -> String? {
         guard anki.useAnkiConnect else { return "Enable AnkiConnect in Settings → Anki to add cards in bulk." }
-        guard anki.isAnkiConnectReachable else { return "Open Anki on your computer and connect to AnkiConnect." }
+        if anki.isConnecting { return "Connecting to Anki…" }
+        guard anki.isAnkiConnectReachable else { return "Open Anki, then connect in Settings → Anki." }
         guard anki.canAddNotes else { return "Choose a deck and note type in Settings → Anki." }
         guard anki.needsSasayakiAudio, anki.needsVideoPicture else {
             return "In Settings → Anki, map {sasayaki-audio} and {video-screenshot} to include the clip and picture."
@@ -31,7 +32,8 @@ import ViewerCore
         return nil
     }
 
-    static func run(library: VideoLibraryStore, playback: VideoPlaybackController, config: UserConfig) async {
+    static func run(library: VideoLibraryStore, playback: VideoPlaybackController, config: UserConfig,
+                    selected: Set<UUID>) async {
         let store = library.studyMarks
         let anki = AnkiManager.shared
         guard setupMessage(anki) == nil else { return }
@@ -40,7 +42,7 @@ import ViewerCore
             !Task.isCancelled && !store.stopping && canExport(playback) && anki.popupSettings == destination
                 && anki.tags == tags && setupMessage(anki) == nil
         }
-        await store.runBatch(while: allowed) { item, word in
+        await store.runBatch(only: selected, while: allowed) { item, word in
             let subtitle = item.subtitle
             guard let movie = library.movies.first(where: { $0.id == subtitle.movieID }) else { throw Failure.missing }
             if !anki.allowDupes, await anki.checkDuplicate(word: word.expression) { throw Failure.duplicate }

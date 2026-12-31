@@ -2,7 +2,57 @@
 #if SEIUN_MAC_BUILD
 import Foundation
 import Observation
+import OSLog
 import ViewerCore
+
+/// Static action names only. Never log content, vocabulary, filenames, or Anki settings.
+enum MacStudyLog {
+    private static let logger = Logger(subsystem: "com.ristache.seiun", category: "MacStudy")
+    static func action(_ name: StaticString) {
+        logger.notice("\(name.description, privacy: .public)")
+    }
+}
+
+/// Review belongs to the window or saved lesson, not the short-lived subtitle row.
+@MainActor @Observable final class StudyWordReview {
+    struct Candidate {
+        let word: StudyWordMatch
+        let subtitle: StudySubtitle
+    }
+
+    private(set) var candidate: Candidate?
+    var removing: StudyMark?
+    var isPresenting: Bool { candidate != nil || removing != nil }
+    @ObservationIgnored private var lookup: Task<Void, Never>?
+
+    func cancel() {
+        lookup?.cancel()
+        lookup = nil
+        candidate = nil
+        removing = nil
+    }
+
+    @discardableResult
+    func begin(_ subtitle: StudySubtitle, marks: StudyMarks,
+               resolve: @escaping @MainActor () async -> StudyWordMatch?) -> Task<Void, Never> {
+        cancel()
+        MacStudyLog.action("word.lookup")
+        let task = Task { [weak self] in
+            let word = await resolve()
+            guard let self, !Task.isCancelled else { return }
+            self.lookup = nil
+            guard let word else { marks.notify("No matching dictionary entry"); return }
+            if marks.contains(word, for: subtitle) {
+                marks.notify("\(word.expression) is already in Saved study → Anki")
+                return
+            }
+            MacStudyLog.action("word.review")
+            self.candidate = Candidate(word: word, subtitle: subtitle)
+        }
+        lookup = task
+        return task
+    }
+}
 
 /// One exact subtitle, including the context that was in use when the user clicked.
 /// A past line can be hours away from the playback clock. Never sample the clock here.
@@ -80,7 +130,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
 
     func fillTranslations(movieID: String, fingerprint: String, lines: [String: String]) {
         for var mark in items where mark.subtitle.movieID == movieID && mark.subtitle.fingerprint == fingerprint
-            && mark.subtitle.markdown == nil && !mark.needsReview {
+            && mark.subtitle.markdown == nil {
             guard let text = lines[mark.subtitle.cue.id] else { continue }
             mark.subtitle.markdown = text
             save(mark)
@@ -105,9 +155,18 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         }
     }
 
+    func contains(_ word: StudyWordMatch, for subtitle: StudySubtitle) -> Bool {
+        marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
+            .contains { $0.word?.expression == word.expression && $0.word?.reading == word.reading }
+    }
+
     func enqueue(_ word: StudyWordMatch, for subtitle: StudySubtitle) {
-        let matches = marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
-        if matches.contains(where: { $0.word?.expression == word.expression && $0.word?.reading == word.reading }) {
+        var subtitle = subtitle
+        if subtitle.markdown == nil {
+            subtitle.markdown = marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
+                .compactMap(\.subtitle.markdown).first
+        }
+        if contains(word, for: subtitle) {
             notify("\(word.expression) is already queued")
         } else if save(StudyMark(id: UUID(), subtitle: subtitle, word: word)) {
             summary = nil
@@ -133,7 +192,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     }
 
     @discardableResult func remove(_ item: StudyMark) -> Bool {
-        guard !running || item.word == nil else { return false }
+        guard !running || item.word == nil, items.contains(where: { $0.id == item.id }) else { return false }
         return erase(item)
     }
 
@@ -156,7 +215,8 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         if save(mark) { problems[item.id] = nil; summary = nil }
     }
 
-    var readyCount: Int { items.filter { $0.word != nil && !$0.needsReview }.count }
+    var readyIDs: Set<UUID> { Set(items.lazy.filter { $0.word != nil && !$0.needsReview }.map(\.id)) }
+    var readyCount: Int { readyIDs.count }
 
     @ObservationIgnored private var preparation: Task<SendCard, Error>?
 
@@ -169,10 +229,11 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     /// Preparation cannot send a note. The returned closure is invoked only
     /// after the pending flag is durable and the playback/destination check passes.
     typealias SendCard = @MainActor () async -> MinedCard
-    func runBatch(while allowed: () -> Bool,
+    func runBatch(only selected: Set<UUID>, while allowed: () -> Bool,
                   prepare: @escaping @MainActor (StudyMark, StudyWordMatch) async throws -> SendCard) async {
         guard !running, allowed() else { return }
-        let pending = items.reversed().filter { $0.word != nil && !$0.needsReview }.map(\.id)
+        let included = selected.intersection(readyIDs)
+        let pending = items.reversed().map(\.id).filter(included.contains)
         guard !pending.isEmpty else { return }
         summary = nil
         stopping = false
@@ -181,7 +242,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
             progress = nil
             stopping = false
             let left = items.filter { $0.word != nil }.count
-            summary = "Added \(added) to Anki. \(left) remaining."
+            summary = "Added \(added) of \(pending.count) selected to Anki. \(left) still in queue."
                 + (missingWordAudio > 0 ? " \(missingWordAudio) without word pronunciation." : "")
         }
         for (index, id) in pending.enumerated() {
@@ -207,6 +268,8 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
                     if result.lacksAudio { missingWordAudio += 1 }
                     guard erase(item) else { break }
                 } else if !result.studySubmissionUncertain {
+                    // Keep translations that arrived while Anki was responding.
+                    guard var item = items.first(where: { $0.id == id }) else { continue }
                     item.needsReview = false
                     guard save(item) else { break }
                     if !stopping {

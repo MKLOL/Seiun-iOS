@@ -36,6 +36,7 @@ struct VideoLibraryView: View {
     @State private var showingHistory = false
     @State private var showingStatistics = false
     #if SEIUN_MAC_BUILD
+    @Environment(UserConfig.self) private var config
     @State private var showingSaved = false
     #endif
     @State private var syncSelection: LocalMovie?
@@ -105,6 +106,9 @@ struct VideoLibraryView: View {
     }
 
     var body: some View {
+        #if SEIUN_MAC_BUILD
+        let studyConfig = config
+        #endif
         let browsing = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let rows = Self.results(library.movies, matching: search).sorted { lhs, rhs in
             let leftDate = library.state(for: lhs).position.date
@@ -186,7 +190,7 @@ struct VideoLibraryView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     #if SEIUN_MAC_BUILD
-                    StudySavedButton(marks: library.studyMarks, presented: $showingSaved)
+                    StudySavedButton(marks: library.studyMarks, presented: $showingSaved, fromLibrary: true)
                     #endif
                     Button("Translation history", systemImage: "clock.arrow.circlepath") { showingHistory = true }
                         .accessibilityIdentifier("video-library-history")
@@ -215,7 +219,7 @@ struct VideoLibraryView: View {
         }
         #if SEIUN_MAC_BUILD
         .sheet(isPresented: $showingSaved) {
-            SavedStudyView(library: library, playback: playback)
+            SavedStudyView(library: library, playback: playback, config: studyConfig)
         }
         #endif
         .sheet(isPresented: $showingHistory) {

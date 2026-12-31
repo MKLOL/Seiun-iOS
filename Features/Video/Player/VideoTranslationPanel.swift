@@ -134,8 +134,10 @@ struct VideoTranslationPanel: View {
     var readingOptions = StudyWindowReadingOptions()
     @State private var previews = StudyWindowPreviews()
     @Environment(\.studySavedSheet) private var saved
+    @Environment(\.studyWordReview) private var review
+    private var windowModal: Bool { saved.wrappedValue || review?.isPresenting == true || lesson != nil }
     #endif
-    @Environment(UserConfig.self) private var config
+    let config: UserConfig
     @State private var selection: Int?
     @State private var lesson: VideoGrammarNotes.Match?
     @State private var newTranslations: [String: String] = [:]
@@ -180,6 +182,7 @@ struct VideoTranslationPanel: View {
         #if SEIUN_MAC_BUILD
         .environment(\.studyWindowGrammarScale, inWindow ? (style.fontScale ?? 1) : 1)
         .onChange(of: lesson?.id) { _, id in
+            if id != nil { review?.cancel() }
             if selection == nil { pin?(id == nil ? nil : page) }
         }
         #endif
@@ -226,7 +229,7 @@ struct VideoTranslationPanel: View {
         #if SEIUN_MAC_BUILD
         if inWindow {
             // Keep history navigation and Escape available when the movie is hidden.
-            return VideoPlayerKeyCommands(enabled: enabled && !saved.wrappedValue && playback.translationWindowCommandsEnabled,
+            return VideoPlayerKeyCommands(enabled: enabled && !windowModal && playback.translationWindowCommandsEnabled,
                 seek: seek, previousSubtitle: playback.playPreviousSubtitle,
                 translationClose: escape, translationPlay: replay, windowStep: step)
         }
@@ -336,7 +339,7 @@ struct VideoTranslationPanel: View {
                 }
                 .accessibilityLabel(playback.intendsToPlay ? "Pause video" : "Play video")
                 .keyboardShortcut(.space, modifiers: [])
-                .disabled(!transportEnabled)
+                .disabled(windowModal || !transportEnabled)
             }
             #endif
             Text("Translation").font(.headline).lineLimit(1)
@@ -370,7 +373,12 @@ struct VideoTranslationPanel: View {
             }
             #endif
             Button(action: close) {
-                Text("Done").fontWeight(.semibold)
+                #if SEIUN_MAC_BUILD
+                let title = inWindow ? "Close window" : "Done"
+                #else
+                let title = "Done"
+                #endif
+                Text(title).fontWeight(.semibold)
                     .frame(minWidth: target, minHeight: target).contentShape(Rectangle())
             }
             .accessibilityIdentifier("video-translation-done")
@@ -506,7 +514,7 @@ struct VideoTranslationPanel: View {
                     VStack(alignment: .leading, spacing: 10) {
                         #if SEIUN_MAC_BUILD
                         if inWindow {
-                            StudyLineHeader(movie: movie, fingerprint: page.fingerprint, line: line,
+                            StudyLineHeader(config: config, movie: movie, fingerprint: page.fingerprint, line: line,
                                 markdown: line.markdown ?? newTranslations[line.id], playback: playback,
                                 marks: library.studyMarks, fontSize: 22 * (style.fontScale ?? 1))
                         } else {

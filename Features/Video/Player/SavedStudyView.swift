@@ -8,66 +8,31 @@ struct SavedStudyView: View {
     let library: VideoLibraryStore
     let playback: VideoPlaybackController
     @Environment(\.dismiss) private var dismiss
-    @Environment(UserConfig.self) private var config
+    let config: UserConfig
     @State private var showWords = false
     @State private var retry: StudyMark?
+    @State private var removing: StudyMark?
+    @State private var batch: Batch?
+    @State private var checked: Set<UUID> = []
+    @State private var ownsExport = false
+    private struct Batch: Equatable {
+        let ids: Set<UUID>
+        let destination: AnkiManager.PopupSettings
+        let tags: String
+    }
+
+    private var currentBatch: Batch {
+        Batch(ids: checked.intersection(marks.readyIDs),
+              destination: anki.popupSettings, tags: anki.tags)
+    }
     private var marks: StudyMarks { library.studyMarks }
     private var anki: AnkiManager { .shared }
 
     var body: some View {
         let count = marks.items.filter { $0.word != nil }.count
-        let rows = marks.items.filter { ($0.word != nil) == showWords }
+        let eligible = marks.readyIDs
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Saved items", selection: $showWords) {
-                    Text("Lessons (\(marks.items.count - count))").tag(false)
-                    Text("Anki (\(count))").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal).padding(.vertical, 8)
-                if let error = marks.storageError {
-                    Text(verbatim: error).foregroundStyle(.orange).font(.callout).padding()
-                }
-                if rows.isEmpty {
-                    if showWords {
-                        ContentUnavailableView("No queued words", systemImage: "rectangle.stack",
-                            description: Text("Click a word in the Japanese subtitle in Live Translation or a saved lesson."))
-                    } else {
-                        ContentUnavailableView("No bookmarks", systemImage: "bookmark",
-                            description: Text("Click the bookmark beside a subtitle in Live Translation to keep its lesson here."))
-                    }
-                } else {
-                    List(rows) { item in
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                NavigationLink {
-                                    SavedStudyLesson(library: library, playback: playback, item: item)
-                                } label: {
-                                    label(item)
-                                }
-                                if let message = marks.problems[item.id] {
-                                    Text(verbatim: message).foregroundStyle(.orange).font(.callout)
-                                }
-                                if item.needsReview && !marks.running {
-                                    Button("Check before retrying…") { retry = item }.buttonStyle(.borderless)
-                                }
-                            }
-                            Button { marks.remove(item) } label: {
-                                Image(systemName: "xmark.circle").videoTouchTarget()
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel(item.word == nil ? "Remove bookmark" : "Remove queued word")
-                            .disabled(marks.running && item.word != nil)
-                        }
-                    }
-                    .listStyle(.plain)
-                    .accessibilityIdentifier("study-saved-list")
-                }
-                if showWords {
-                    Divider()
-                    exportBar
-                }
-            }
+            list(count: count, eligible: eligible)
             .navigationTitle("Saved study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -78,12 +43,46 @@ struct SavedStudyView: View {
                         } label: {
                             Label("Migaku", systemImage: "books.vertical").labelStyle(.titleAndIcon)
                         }
+                        .disabled(marks.running)
                         .accessibilityIdentifier("study-migaku-library")
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(marks.running)
+                }
             }
-            .onAppear { if count > 0 && count == marks.items.count { showWords = true } }
+            .onAppear {
+                MacStudyLog.action("saved.visible")
+                if marks.running || (count > 0 && count == marks.items.count) { showWords = true }
+            }
+        }
+        .interactiveDismissDisabled(marks.running)
+        .onChange(of: eligible) { _, ids in checked.formIntersection(ids) }
+        .onDisappear { if ownsExport { marks.stop() } }
+        .studyRemoval($removing, marks: marks)
+        .alert("Add cards to Anki?", isPresented: Binding(
+            get: { batch != nil }, set: { if !$0 { batch = nil } }
+        ), presenting: batch) { confirmed in
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Add to Anki") {
+                Task { @MainActor in
+                    guard !marks.running, !confirmed.ids.isEmpty, currentBatch == confirmed,
+                          StudyAnkiExport.canExport(playback), StudyAnkiExport.setupMessage(anki) == nil else {
+                        marks.notify("Playback, settings or queued words changed. Review the queue again.")
+                        return
+                    }
+                    ownsExport = true
+                    defer { ownsExport = false }
+                    MacStudyLog.action("anki.batch.confirm")
+                    await StudyAnkiExport.run(library: library, playback: playback, config: config,
+                                              selected: confirmed.ids)
+                }
+            }
+        } message: { confirmed in
+            let count = confirmed.ids.count
+            let deck = confirmed.destination.deck ?? ""
+            let type = confirmed.destination.noteType ?? ""
+            Text(verbatim: "\(count) \(count == 1 ? "card" : "cards") → \(deck)\n\(type)\nIncludes sentence audio and a screenshot.")
         }
         .overlay(alignment: .bottom) { StudyMarkNotice(marks: marks) }
         .tint(.seiunAccent)
@@ -94,9 +93,86 @@ struct SavedStudyView: View {
         .alert("Check Anki first", isPresented: Binding(get: { retry != nil }, set: { if !$0 { retry = nil } }),
                presenting: retry) { item in
             Button("Queue again") { marks.allowRetry(item) }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { item in
             Text("Anki may already have saved \(item.word?.expression ?? "this word"). Queue it again only if it’s missing from your deck.")
+        }
+    }
+
+    private func list(count: Int, eligible: Set<UUID>) -> some View {
+        let selected = checked.intersection(eligible)
+        let rows = marks.items.filter { ($0.word != nil) == showWords }
+        return VStack(spacing: 0) {
+            Picker("Saved items", selection: $showWords) {
+                Text("Lessons (\(marks.items.count - count))").tag(false)
+                Text("Anki (\(count))").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(marks.running)
+            .padding(.horizontal).padding(.vertical, 8)
+            if let error = marks.storageError {
+                Text(verbatim: error).foregroundStyle(.orange).font(.callout).padding()
+            }
+            if showWords, !eligible.isEmpty, !marks.running {
+                HStack {
+                    Text("\(selected.count) of \(eligible.count) selected").monospacedDigit()
+                    Spacer()
+                    Button(selected == eligible ? "Deselect all" : "Select all") {
+                        checked = selected == eligible ? [] : eligible
+                        MacStudyLog.action("anki.selection.all")
+                    }
+                    .accessibilityIdentifier("study-select-all")
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 6)
+            }
+            if rows.isEmpty {
+                if showWords {
+                    ContentUnavailableView("No queued words", systemImage: "rectangle.stack",
+                        description: Text("Click a word in the Japanese subtitle in Live Translation or a saved lesson."))
+                } else {
+                    ContentUnavailableView("No bookmarks", systemImage: "bookmark",
+                        description: Text("Click the bookmark beside a subtitle in Live Translation to keep its lesson here."))
+                }
+            } else {
+                List(rows) { item in
+                    row(item, selected: selected.contains(item.id))
+                }
+                .listStyle(.plain)
+                .accessibilityIdentifier("study-saved-list")
+            }
+            if showWords || marks.running {
+                Divider()
+                exportBar(count: selected.count)
+            }
+        }
+    }
+
+    private func row(_ item: StudyMark, selected: Bool) -> some View {
+        HStack(alignment: .top) {
+            if let word = item.word {
+                checkBox(for: item, word: word, selected: selected)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                NavigationLink {
+                    SavedStudyLesson(library: library, playback: playback, item: item, config: config)
+                } label: {
+                    label(item)
+                }
+                .disabled(marks.running)
+                if let message = marks.problems[item.id] {
+                    Text(verbatim: message).foregroundStyle(.orange).font(.callout)
+                }
+                if item.needsReview && !marks.running {
+                    Button("Check before retrying…") { retry = item }.buttonStyle(.borderless)
+                }
+            }
+            Button { removing = item } label: {
+                Image(systemName: "xmark.circle").videoTouchTarget()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(item.word == nil ? "Remove bookmark" : "Remove queued word")
+            .disabled(marks.running && item.word != nil)
         }
     }
 
@@ -119,7 +195,26 @@ struct SavedStudyView: View {
         .padding(.vertical, 6)
     }
 
-    private var exportBar: some View {
+    private func checkBox(for item: StudyMark, word: StudyWordMatch, selected: Bool) -> some View {
+        Button {
+            guard !marks.running, !item.needsReview else { return }
+            if selected { checked.remove(item.id) } else { checked.insert(item.id) }
+            MacStudyLog.action(selected ? "anki.selection.off" : "anki.selection.on")
+        } label: {
+            Image(systemName: selected ? "checkmark.square.fill" : "square")
+                .font(.title3)
+                .videoTouchTarget()
+        }
+        .buttonStyle(.borderless)
+        .disabled(marks.running || item.needsReview)
+        .accessibilityLabel("Include \(word.expression) at \(TimeLabel.format(item.subtitle.start)) in export")
+        .accessibilityValue(item.needsReview ? "Check Anki first" : (selected ? "Checked" : "Unchecked"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("study-export-check-\(item.id)")
+        .help(item.needsReview ? "Check Anki before retrying this word" : "Include this word in the next export")
+    }
+
+    private func exportBar(count: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let progress = marks.progress {
                 HStack {
@@ -142,13 +237,15 @@ struct SavedStudyView: View {
                         Text(verbatim: "\(anki.selectedDeck ?? "") · \(anki.selectedNoteType ?? "")")
                             .font(.caption).foregroundStyle(.secondary)
                         Button {
-                            Task { await StudyAnkiExport.run(library: library, playback: playback, config: config) }
+                            MacStudyLog.action("anki.batch.review")
+                            batch = currentBatch
                         } label: {
-                            Label("Add all to Anki (\(marks.readyCount))", systemImage: "plus.rectangle.on.rectangle")
+                            Label("Add selected to Anki (\(count))", systemImage: "plus.rectangle.on.rectangle")
                                 .frame(maxWidth: .infinity)
                         }
                         .seiunProminentButton()
-                        .accessibilityIdentifier("study-add-all-anki")
+                        .disabled(count == 0)
+                        .accessibilityIdentifier("study-add-selected-anki")
                         Text("Each card includes the sentence audio and a frame from that subtitle.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -160,11 +257,30 @@ struct SavedStudyView: View {
     }
 }
 
+extension View {
+    func studyRemoval(_ item: Binding<StudyMark?>, marks: StudyMarks) -> some View {
+        alert(item.wrappedValue?.word == nil ? "Remove bookmark?" : "Remove queued word?", isPresented: Binding(
+            get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } }
+        ), presenting: item.wrappedValue) { entry in
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Remove", role: .destructive) {
+                MacStudyLog.action("saved.remove")
+                if marks.remove(entry) {
+                    marks.notify(entry.word == nil ? "Bookmark removed" : "Word removed from queue")
+                }
+            }
+        } message: { entry in
+            let value = entry.word?.expression ?? entry.subtitle.text
+            Text(verbatim: "\(value)\n\(TimeLabel.format(entry.subtitle.start)) · \(entry.subtitle.title)")
+        }
+    }
+}
+
 private struct SavedStudyLesson: View {
     let library: VideoLibraryStore
     let playback: VideoPlaybackController
     let item: StudyMark
-    @Environment(UserConfig.self) private var config
+    let config: UserConfig
     @State private var lesson: VideoGrammarNotes.Match?
     private var options = StudyWindowReadingOptions()
 
@@ -176,7 +292,7 @@ private struct SavedStudyLesson: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text(verbatim: line.title).foregroundStyle(.secondary)
-                StudyWordLine(tokens: line.tokens, fontSize: 22 * scale,
+                StudyWordLine(config: config, tokens: line.tokens, fontSize: 22 * scale,
                               showFurigana: library.states[line.movieID]?.furigana?.value ?? true,
                               marks: library.studyMarks, saved: saved) {
                     var copy = line
@@ -199,6 +315,8 @@ private struct SavedStudyLesson: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
+        .modifier(StudyWordReviewPresenter(playback: playback, marks: library.studyMarks, blocked: lesson != nil))
+        .onAppear { MacStudyLog.action("saved.lesson.visible") }
         .navigationTitle(TimeLabel.format(line.start))
         .sheet(item: $lesson) { VideoGrammarLesson(match: $0) }
         .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) { _, _ in lesson = nil }

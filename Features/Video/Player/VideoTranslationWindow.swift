@@ -124,12 +124,14 @@ struct VideoTranslationWindow: View {
 
     let playback: VideoPlaybackController
     let library: VideoLibraryStore
+    let config: UserConfig
     @State private var showingSaved = false
 
     var body: some View {
         ZStack {
             if let movie = playback.movie, let track = playback.track {
-                StudyWindowContent(playback: playback, library: library, movie: movie, track: track)
+                StudyWindowContent(playback: playback, library: library, movie: movie, track: track, config: config)
+                    .modifier(StudyWordReviewPresenter(playback: playback, marks: library.studyMarks, blocked: showingSaved))
                     .id(track.fingerprint)
                     .id(playback.playbackSessionID)
             } else if playback.movie != nil {
@@ -164,7 +166,7 @@ struct VideoTranslationWindow: View {
         .environment(\.studySavedSheet, $showingSaved)
         .overlay(alignment: .bottom) { StudyMarkNotice(marks: library.studyMarks) }
         .sheet(isPresented: $showingSaved) {
-            SavedStudyView(library: library, playback: playback)
+            SavedStudyView(library: library, playback: playback, config: config)
         }
         .onAppear { playback.translationWindowOpen = true }
         .onDisappear { playback.translationWindowOpen = false }
@@ -176,8 +178,10 @@ private struct StudyWindowContent: View {
     let library: VideoLibraryStore
     let movie: LocalMovie
     let track: SubtitleTrack
+    let config: UserConfig
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.studySavedSheet) private var saved
+    @Environment(\.studyWordReview) private var review
     // The panel indexes a fixed 36-line history. Never slide that history out
     // from under a selection or an open lesson while the movie continues.
     @State private var pinned: VideoTranslationPage?
@@ -209,7 +213,7 @@ private struct StudyWindowContent: View {
                     playback.recordVideoEvent(.translationReplay, cue: cue)
                     playback.playSubtitle(cue)
                 },
-                pin: { pinned = $0 })
+                pin: { pinned = $0 }, config: config)
         } else {
             ContentUnavailableView {
                 Label("Waiting for subtitles", systemImage: "captions.bubble")
@@ -223,7 +227,7 @@ private struct StudyWindowContent: View {
                           systemImage: playback.intendsToPlay ? "pause.fill" : "play.fill")
                 }
                 .keyboardShortcut(.space, modifiers: [])
-                .disabled(!playback.allowsTranslationWindowControls)
+                .disabled(saved.wrappedValue || review?.isPresenting == true || !playback.allowsTranslationWindowControls)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack {
@@ -234,7 +238,7 @@ private struct StudyWindowContent: View {
                     .padding(.horizontal, 18).padding(.vertical, 4)
             }
             .background {
-                VideoPlayerKeyCommands(enabled: !saved.wrappedValue && playback.allowsTranslationWindowControls, seek: { direction in
+                VideoPlayerKeyCommands(enabled: !saved.wrappedValue && review?.isPresenting != true && playback.allowsTranslationWindowControls, seek: { direction in
                     playback.seek(playback.time + Double(direction * min(60, max(1, seekSeconds))))
                 }, previousSubtitle: playback.playPreviousSubtitle)
                     .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)

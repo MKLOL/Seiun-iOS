@@ -27,6 +27,92 @@ nonisolated final class StudyMarksTests: XCTestCase {
     private var today: StudyWordMatch { .init(expression: "今日", reading: "きょう", matched: "今日", offset: 0) }
     private var school: StudyWordMatch { .init(expression: "学校", reading: "がっこう", matched: "学校", offset: 3) }
 
+    @MainActor func testReviewIsReadOnlyUntilConfirmedAndDeduplicates() async throws {
+        let root = try makeRoot()
+        let store = StudyMarks(root: root), review = StudyWordReview()
+        let line = subtitle(), word = today
+        await review.begin(line, marks: store) { word }.value
+        XCTAssertEqual(review.candidate?.word, word)
+        XCTAssertTrue(store.items.isEmpty)
+        review.cancel()
+        XCTAssertFalse(review.isPresenting)
+        XCTAssertTrue(StudyMarks(root: root).items.isEmpty)
+
+        await review.begin(line, marks: store) { word }.value
+        let choice = try XCTUnwrap(review.candidate)
+        XCTAssertEqual(choice.subtitle.cue, line.cue)
+        store.enqueue(choice.word, for: choice.subtitle)
+        review.cancel()
+        await review.begin(line, marks: store) { word }.value
+        XCTAssertFalse(review.isPresenting)
+        XCTAssertEqual(StudyMarks(root: root).items.compactMap(\.word), [word])
+    }
+
+    @MainActor func testSupersededOrDismissedLookupCannotPresent() async throws {
+        let store = StudyMarks(root: try makeRoot()), review = StudyWordReview()
+        let old = today, new = school, line = subtitle(ordinal: 1)
+        let first = review.begin(subtitle(), marks: store) { await Task.yield(); return old }
+        let last = review.begin(line, marks: store) { new }
+        await first.value
+        await last.value
+        XCTAssertEqual(review.candidate?.word, new)
+        XCTAssertEqual(review.candidate?.subtitle.cue.id, line.cue.id)
+        let cancelled = review.begin(line, marks: store) { new }
+        review.cancel()
+        await cancelled.value
+        XCTAssertFalse(review.isPresenting)
+        XCTAssertTrue(store.items.isEmpty)
+    }
+
+    @MainActor func testEmptyAndRemovedSelectionsDoNotExport() async throws {
+        let store = StudyMarks(root: try makeRoot())
+        let line = subtitle()
+        store.enqueue(today, for: line)
+        let stale = try XCTUnwrap(store.items.first)
+        XCTAssertTrue(store.remove(stale))
+        store.enqueue(today, for: line)
+        XCTAssertFalse(store.remove(stale))
+        XCTAssertNil(store.storageError)
+        for ids in [Set<UUID>(), [stale.id]] {
+            await store.runBatch(only: ids, while: { true }) { _, _ in
+                XCTFail("A stale selection must not send a newly queued copy")
+                return { MinedCard() }
+            }
+        }
+        XCTAssertEqual(store.readyCount, 1)
+    }
+
+    @MainActor func testOnlySelectedEligibleWordsReachMediaAndSend() async throws {
+        let root = try makeRoot()
+        let store = StudyMarks(root: root)
+        let line = subtitle()
+        store.enqueue(today, for: subtitle(ordinal: 1))
+        let held = try XCTUnwrap(store.items.first)
+        await store.runBatch(only: [held.id], while: { true }) { _, _ in
+            { MinedCard(status: .unconfirmed, studySubmissionUncertain: true) }
+        }
+        store.toggleLesson(line)
+        let bookmark = try XCTUnwrap(store.items.first { $0.word == nil })
+        store.enqueue(today, for: line)
+        let chosen = try XCTUnwrap(store.readyIDs.first)
+        let ids: Set<UUID> = [chosen, held.id, bookmark.id, UUID()]
+        store.enqueue(school, for: line)
+        var prepared = [UUID](), sent = [UUID]()
+        await store.runBatch(only: ids, while: { true }) { mark, _ in
+            prepared.append(mark.id)
+            return { sent.append(mark.id); return MinedCard(status: .added) }
+        }
+        XCTAssertEqual(prepared, [chosen])
+        XCTAssertEqual(sent, [chosen])
+        XCTAssertEqual(store.summary, "Added 1 of 1 selected to Anki. 2 still in queue.")
+        let saved = StudyMarks(root: root)
+        XCTAssertEqual(saved.items.count, 3)
+        XCTAssertEqual(saved.readyCount, 1)
+        XCTAssertTrue(saved.contains(school, for: line))
+        XCTAssertTrue(saved.items.first { $0.id == held.id }?.needsReview == true)
+        XCTAssertTrue(saved.items.contains { $0.id == bookmark.id })
+    }
+
     @MainActor func testBookmarkAndWordPersistIndependentOfEachOtherAndPlayback() throws {
         let root = try makeRoot()
         let audio = try JSONDecoder().decode(VideoSentenceTrack.self, from: Data(#"{"index":1,"count":3,"codec":42}"#.utf8))
@@ -101,7 +187,7 @@ nonisolated final class StudyMarksTests: XCTestCase {
         let backup = root.appendingPathComponent("backup")
         try FileManager.default.moveItem(at: directory, to: backup)
         try Data().write(to: directory)
-        await store.runBatch(while: { true }) { _, _ in
+        await store.runBatch(only: store.readyIDs, while: { true }) { _, _ in
             { XCTFail("A failed save must prevent the Anki request"); return MinedCard() }
         }
         XCTAssertNotNil(store.storageError)
@@ -113,16 +199,16 @@ nonisolated final class StudyMarksTests: XCTestCase {
         let store = StudyMarks(root: try makeRoot())
         store.enqueue(today, for: subtitle())
         var paused = false
-        await store.runBatch(while: { paused }) { _, _ in
+        await store.runBatch(only: store.readyIDs, while: { paused }) { _, _ in
             XCTFail("Do not prepare media during playback")
             return { MinedCard() }
         }
         paused = true
-        await store.runBatch(while: { paused }) { _, _ in
+        await store.runBatch(only: store.readyIDs, while: { paused }) { _, _ in
             paused = false
             return { XCTFail("Playback resumed during preparation"); return MinedCard() }
         }
-        await store.runBatch(while: { true }) { _, _ in
+        await store.runBatch(only: store.readyIDs, while: { true }) { _, _ in
             store.stop()
             return { XCTFail("Stopped during preparation"); return MinedCard() }
         }
@@ -138,11 +224,11 @@ nonisolated final class StudyMarksTests: XCTestCase {
         store.enqueue(today, for: line)
         let later = school
         var sent = [StudyWordMatch]()
-        await store.runBatch(while: { true }) { item, word in
+        await store.runBatch(only: store.readyIDs, while: { true }) { item, word in
             XCTAssertTrue(store.running)
             XCTAssertFalse(store.remove(item))
             store.enqueue(later, for: line)
-            await store.runBatch(while: { true }) { _, _ in
+            await store.runBatch(only: store.readyIDs, while: { true }) { _, _ in
                 XCTFail("Reentered during preparation")
                 return { MinedCard() }
             }
@@ -153,6 +239,37 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertEqual(store.items.filter { $0.word == nil }.count, 1)
     }
 
+    @MainActor func testNewWordWhenTranslationFinishesDuringLookup() throws {
+        let root = try makeRoot()
+        let store = StudyMarks(root: root)
+        var line = subtitle()
+        line.markdown = nil
+        store.toggleLesson(line)
+        store.fillTranslations(movieID: line.movieID, fingerprint: line.fingerprint, lines: [line.cue.id:"Complete"])
+        store.enqueue(today, for: line)
+        let ready = StudyMarks(root: root)
+        XCTAssertEqual(ready.items.first(where: { $0.word == nil })?.subtitle.markdown, "Complete")
+        XCTAssertEqual(ready.items.first(where: { $0.word != nil })?.subtitle.markdown, "Complete")
+    }
+
+    @MainActor func testTranslationDuringFailedSend() async throws {
+        let root = try makeRoot()
+        let store = StudyMarks(root: root)
+        var line = subtitle()
+        line.markdown = nil
+        store.enqueue(today, for: line)
+        await store.runBatch(only: store.readyIDs, while: { true }) { item, _ in
+            return {
+                store.fillTranslations(movieID: item.subtitle.movieID, fingerprint: item.subtitle.fingerprint,
+                                       lines: [item.subtitle.cue.id: "Complete"])
+                return MinedCard()
+            }
+        }
+        let restored = StudyMarks(root: root)
+        XCTAssertEqual(restored.readyCount, 1)
+        XCTAssertEqual(restored.items.first?.subtitle.markdown, "Complete")
+    }
+
     @MainActor func testTranslationsArrivingDuringPreparationSurviveRetry() async throws {
         let root = try makeRoot()
         let store = StudyMarks(root: root)
@@ -161,7 +278,7 @@ nonisolated final class StudyMarksTests: XCTestCase {
         store.enqueue(today, for: line)
         store.enqueue(school, for: line)
         let first = today
-        await store.runBatch(while: { true }) { item, word in
+        await store.runBatch(only: store.readyIDs, while: { true }) { item, word in
             if word == first {
                 store.fillTranslations(movieID: line.movieID, fingerprint: line.fingerprint,
                                        lines: [line.cue.id: "Late lesson"])
@@ -180,7 +297,7 @@ nonisolated final class StudyMarksTests: XCTestCase {
         let store = StudyMarks(root: root)
         for n in 0..<3 { store.enqueue(today, for: subtitle(ordinal: n)) }
         let first = subtitle().cue.id, second = subtitle(ordinal: 1).cue.id
-        await store.runBatch(while: { true }) { mark, _ in
+        await store.runBatch(only: store.readyIDs, while: { true }) { mark, _ in
             if mark.subtitle.cue.id == first { throw CocoaError(.fileNoSuchFile) }
             if mark.subtitle.cue.id == second { return { MinedCard(pictureFailed: true) } }
             return { MinedCard(status: .added) }
@@ -189,7 +306,7 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertEqual(store.problems.count, 2)
         let reloaded = StudyMarks(root: root)
         var resent = Set<String>()
-        await reloaded.runBatch(while: { true }) { item, _ in
+        await reloaded.runBatch(only: reloaded.readyIDs, while: { true }) { item, _ in
             return { resent.insert(item.subtitle.cue.id); return MinedCard(status: .added) }
         }
         XCTAssertEqual(resent, [first, second])
@@ -200,7 +317,7 @@ nonisolated final class StudyMarksTests: XCTestCase {
         let root = try makeRoot()
         let store = StudyMarks(root: root)
         store.enqueue(today, for: subtitle())
-        await store.runBatch(while: { true }) { _, _ in
+        await store.runBatch(only: store.readyIDs, while: { true }) { _, _ in
             XCTAssertEqual(StudyMarks(root: root).readyCount, 1)
             return {
                 XCTAssertTrue(StudyMarks(root: root).items.first?.needsReview == true)
@@ -211,14 +328,14 @@ nonisolated final class StudyMarksTests: XCTestCase {
         let held = try XCTUnwrap(loaded.items.first)
         XCTAssertTrue(held.needsReview)
         XCTAssertEqual(loaded.readyCount, 0)
-        await loaded.runBatch(while: { true }) { _, _ in
+        await loaded.runBatch(only: loaded.readyIDs, while: { true }) { _, _ in
             XCTFail("Anki may already have stored the card")
             return { MinedCard() }
         }
         loaded.allowRetry(held)
         let retry = StudyMarks(root: root)
         XCTAssertEqual(retry.readyCount, 1)
-        await retry.runBatch(while: { true }) { _, _ in { MinedCard(status: .added) } }
+        await retry.runBatch(only: retry.readyIDs, while: { true }) { _, _ in { MinedCard(status: .added) } }
         XCTAssertTrue(StudyMarks(root: root).items.isEmpty)
     }
 }

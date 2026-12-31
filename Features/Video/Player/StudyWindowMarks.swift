@@ -5,6 +5,7 @@ import ViewerCore
 
 extension EnvironmentValues {
     @Entry var studySavedSheet: Binding<Bool> = .constant(false)
+    @Entry var studyWordReview: StudyWordReview? = nil
     @Entry var studyWordAction: StudyWordAction? = nil
 }
 
@@ -25,20 +26,24 @@ struct StudyWordAction {
 struct StudySavedButton: View {
     let marks: StudyMarks
     @Binding var presented: Bool
+    var fromLibrary = false
 
     var body: some View {
         let count = marks.items.count
-        Button { presented = true } label: {
+        Button {
+            MacStudyLog.action(fromLibrary ? "saved.open.library" : "saved.open.live")
+            presented = true
+        } label: {
             HStack(spacing: 5) {
                 Image(systemName: count == 0 ? "books.vertical" : "books.vertical.fill")
                 if count > 0 { Text("\(count)").monospacedDigit().font(.subheadline) }
             }
             .fixedSize().videoTouchTarget()
         }
-        .accessibilityLabel("Saved lessons and Anki words")
+        .accessibilityLabel("Saved study — lessons and Anki words")
         .accessibilityValue("\(count) saved")
         .accessibilityIdentifier("study-saved")
-        .help("Saved lessons and Anki words")
+        .help("Saved study — lessons and Anki words")
     }
 }
 
@@ -58,7 +63,45 @@ struct StudyMarkNotice: View {
     }
 }
 
+struct StudyWordReviewPresenter: ViewModifier {
+    let playback: VideoPlaybackController
+    let marks: StudyMarks
+    var blocked = false
+    @State private var review = StudyWordReview()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.studyWordReview, review)
+            .alert("Queue this word for Anki?", isPresented: Binding(
+                get: { review.candidate != nil },
+                set: { if !$0 { review.cancel() } }
+            ), presenting: review.candidate) { choice in
+                Button("Cancel", role: .cancel) { MacStudyLog.action("word.cancel") }
+                    .keyboardShortcut(.defaultAction)
+                Button("Queue for Anki") {
+                    var line = choice.subtitle
+                    if line.markdown == nil, playback.movie?.id == line.movieID,
+                       playback.track?.fingerprint == line.fingerprint {
+                        line.markdown = playback.subtitleTranslations?[line.cue.id]
+                    }
+                    MacStudyLog.action("word.confirm")
+                    marks.enqueue(choice.word, for: line)
+                }
+                .accessibilityIdentifier("study-word-confirm")
+            } message: { choice in
+                let word = choice.word
+                let reading = word.reading.isEmpty || word.reading == word.expression ? "" : " (\(word.reading))"
+                let line = choice.subtitle
+                Text(verbatim: "\(word.expression)\(reading)\n\(TimeLabel.format(line.start)) · \(line.text)\n\nSaved locally. Send to Anki later from Saved study.")
+            }
+            .studyRemoval(Binding(get: { review.removing }, set: { review.removing = $0 }), marks: marks)
+            .onChange(of: blocked) { _, value in if value { review.cancel() } }
+            .onDisappear { review.cancel() }
+    }
+}
+
 struct StudyLineHeader: View {
+    let config: UserConfig
     let movie: LocalMovie
     let fingerprint: String
     let line: VideoTranslationPage.Line
@@ -66,6 +109,8 @@ struct StudyLineHeader: View {
     let playback: VideoPlaybackController
     let marks: StudyMarks
     let fontSize: Double
+
+    @Environment(\.studyWordReview) private var review
 
     /// Capture the exact clicked line and audio choice before any lookup suspends.
     /// This may be an overlapping sign or a selected history row.
@@ -80,17 +125,24 @@ struct StudyLineHeader: View {
 
     var body: some View {
         let saved = marks.marks(movieID: movie.id, fingerprint: fingerprint, cueID: line.id)
-        let bookmarked = saved.contains { $0.word == nil }
+        let bookmark = saved.first { $0.word == nil }
+        let bookmarked = bookmark != nil
         HStack(spacing: 8) {
             Label(TimeLabel.format(max(0, line.cue.start + playback.delay)), systemImage: "captions.bubble")
                 .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
-                Text("Click a word to queue it for Anki").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text("Click a word to review it for Anki").font(.caption).foregroundStyle(.secondary).fixedSize()
                 EmptyView()
             }
             Button {
-                if let subtitle = snapshot() { marks.toggleLesson(subtitle) }
+                if let bookmark {
+                    review?.cancel()
+                    review?.removing = bookmark
+                } else if let subtitle = snapshot() {
+                    MacStudyLog.action("bookmark.save")
+                    marks.toggleLesson(subtitle)
+                }
             } label: {
                 Image(systemName: bookmarked ? "bookmark.fill" : "bookmark").videoTouchTarget()
             }
@@ -98,19 +150,20 @@ struct StudyLineHeader: View {
             .accessibilityIdentifier("study-bookmark-\(line.id)")
             .help(bookmarked ? "Remove bookmark" : "Save this lesson without pausing")
         }
-        StudyWordLine(tokens: playback.subtitleTokens(for: line.cue), fontSize: fontSize,
+        StudyWordLine(config: config, tokens: playback.subtitleTokens(for: line.cue), fontSize: fontSize,
                       showFurigana: playback.showFurigana, marks: marks, saved: saved, snapshot: snapshot)
     }
 }
 
 struct StudyWordLine: View {
+    let config: UserConfig
     let tokens: [RubyToken]
     let fontSize: Double
     let showFurigana: Bool
     let marks: StudyMarks
     let saved: [StudyMark]
     let snapshot: () -> StudySubtitle?
-    @Environment(UserConfig.self) private var config
+    @Environment(\.studyWordReview) private var review
 
     var body: some View {
         let text = tokens.map(\.surface).joined()
@@ -121,24 +174,21 @@ struct StudyWordLine: View {
         }
         VideoFuriganaText(tokens: tokens, fontSize: fontSize, showFurigana: showFurigana)
             .environment(\.studyWordAction, StudyWordAction(highlights: highlights) { offset in
-                guard let subtitle = snapshot() else { return }
+                guard let review, let subtitle = snapshot() else { return }
+                review.cancel()
                 guard subtitle.audioTrack != nil else {
                     marks.notify("Open this video and select an audio track to queue words")
                     return
                 }
                 // A new cue can replace this view during lookup. The tap still belongs
                 // to the captured subtitle and must not interrupt the movie.
-                Task { [config, marks] in
-                    if let word = await StudyWordLookup.word(in: text, at: offset, config: config, tokens: tokens) {
-                        marks.enqueue(word, for: subtitle)
-                    } else {
-                        marks.notify("No matching dictionary entry")
-                    }
+                review.begin(subtitle, marks: marks) { [config, tokens] in
+                    await StudyWordLookup.word(in: text, at: offset, config: config, tokens: tokens)
                 }
             })
             .accessibilityLabel(text)
             .accessibilityIdentifier("translation-japanese")
-            .help("Click a Japanese word to queue it for Anki")
+            .help("Click a Japanese word to review it before queueing")
     }
 }
 #endif
