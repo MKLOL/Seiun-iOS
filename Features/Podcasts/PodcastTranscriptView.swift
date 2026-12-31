@@ -173,6 +173,7 @@ struct PodcastTranscriptView: View {
     }
 
     private func dismissLookup() {
+        guard !CardInProgress.shared.holdsLookup else { return }
         if let line = lookup.line { record(.popupDismiss, source: "dictionary", line: line) }
         lookup.dismiss()
         selectionRevision += 1

@@ -75,15 +75,18 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
         }
     }
 
-    func summaries() async throws -> [MediaEpisodeSummary] {
+    func summaries() async throws -> [MediaEpisodeSummary] { try await summaryReport().rows }
+
+    func summaryReport() async throws -> (rows: [MediaEpisodeSummary], skipped: Int) {
         try await read { db in
             var episodes: [String: MediaEpisodeSummary] = [:]
             try db.eachSession { session in
                 episodes[session.movieID, default: MediaEpisodeSummary(session)].include(session)
             }
-            return episodes.values.sorted {
+            let rows = episodes.values.sorted {
                 $0.lastViewed == $1.lastViewed ? $0.id < $1.id : $0.lastViewed > $1.lastViewed
             }
+            return (rows, db.skipped)
         }
     }
 
@@ -125,7 +128,13 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
         }
     }
 
-    func export() async throws -> URL { try await read { try $0.export() } }
+    func export() async throws -> URL { try await exportReport().url }
+    func exportReport() async throws -> (url: URL, skipped: Int) {
+        try await read { db in
+            let url = try db.export()
+            return (url, db.skipped)
+        }
+    }
 
     func clear() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -155,6 +164,7 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
     }
 
     private final class Connection {
+        private(set) var skipped = 0
         private let handle: OpaquePointer
         private let folder: URL
         private let encoder = JSONEncoder()
@@ -327,14 +337,17 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             while true {
                 let result = sqlite3_step(query)
                 if result == SQLITE_DONE { break }
-                guard result == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { throw Failure.database }
+                guard result == SQLITE_ROW else { throw Failure.database }
+                // A malformed record must not obscure other sessions. Only skip
+                // invalid payloads. SQLite, access and output errors still propagate.
+                guard let bytes = sqlite3_column_blob(query, 0) else { skipped += 1; continue }
                 let size = Int(sqlite3_column_bytes(query, 0))
-                guard (1...1_048_576).contains(size) else { throw Failure.database }
+                guard (1...1_048_576).contains(size) else { skipped += 1; continue }
                 var length: Int?
                 if hasSize && sqlite3_column_type(query, 1) != SQLITE_NULL {
                     let value = Int(sqlite3_column_int64(query, 1))
                     guard sqlite3_column_type(query, 1) == SQLITE_INTEGER,
-                          (0...Self.blockLimit).contains(value) else { throw Failure.database }
+                          (0...Self.blockLimit).contains(value) else { skipped += 1; continue }
                     length = value
                 }
                 try body(Data(bytes: bytes, count: size), length)
@@ -348,10 +361,24 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
             // Ordering by rowid here would force a full scan for today's timeline.
             let order = playingSince == nil ? " ORDER BY rowid" : ""
             try rows("SELECT data FROM sessions" + filter + order, movieID: movieID, since: playingSince) { bytes, _ in
-                let row = try decoder.decode(MediaSessionSummary.self, from: bytes)
-                guard row.metrics.valid, (0...1e12).contains(row.position), (0...1e12).contains(row.duration),
-                      (0...1e12).contains(row.startPosition) else { throw Failure.database }
+                guard let row = session(bytes) else { skipped += 1; return }
                 body(row)
+            }
+        }
+
+        private func session(_ bytes: Data) -> MediaSessionSummary? {
+            guard let row = try? decoder.decode(MediaSessionSummary.self, from: bytes),
+                  row.metrics.valid, (0...1e12).contains(row.position), (0...1e12).contains(row.duration),
+                  (0...1e12).contains(row.startPosition) else { return nil }
+            return row
+        }
+
+        private func validEvents(_ block: Data) -> Bool {
+            guard block.count <= Self.blockLimit, block.starts(with: Self.eventPrefix),
+                  block.suffix(Self.suffix.count) == Self.suffix else { return false }
+            return block.split(separator: 10).allSatisfy { line in
+                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return false }
+                return object["type"] as? String == "event" && object["data"] is [String: Any]
             }
         }
 
@@ -382,19 +409,18 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
                 }
                 let sessionPrefix = Data("{\"type\":\"session\",\"data\":".utf8)
                 try rows("SELECT data FROM sessions ORDER BY rowid") { bytes, _ in
-                    guard try JSONSerialization.jsonObject(with: bytes) is [String: Any] else { throw Failure.database }
+                    guard session(bytes) != nil else { skipped += 1; return }
                     try emit(sessionPrefix)
                     try emit(bytes)
                     try emit(Self.suffix)
                 }
                 try rows("SELECT data, expandedBytes FROM actions ORDER BY rowid") { bytes, size in
                     if let size {
-                        let block = try size == 0 ? bytes : expand(bytes, to: size)
-                        guard block.count <= Self.blockLimit, block.starts(with: Self.eventPrefix),
-                              block.suffix(Self.suffix.count) == Self.suffix else { throw Failure.database }
+                        guard let block = size == 0 ? bytes : try? expand(bytes, to: size),
+                              validEvents(block) else { skipped += 1; return }
                         try emit(block)
                     } else {
-                        guard try JSONSerialization.jsonObject(with: bytes) is [String: Any] else { throw Failure.database }
+                        guard (try? JSONSerialization.jsonObject(with: bytes)) is [String: Any] else { skipped += 1; return }
                         try emit(Self.eventPrefix)
                         try emit(bytes)
                         try emit(Self.suffix)

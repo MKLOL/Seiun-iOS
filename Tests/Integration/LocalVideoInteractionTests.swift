@@ -420,8 +420,10 @@ nonisolated final class LocalVideoInteractionTests: XCTestCase {
         if let alternate = playback.audioChoices.first(where: { !$0.selected }) {
             playback.setSpeed(1)
             playback.setAudioTrack(alternate.id)
-            try await wait("switching audio tracks") {
-                playback.audioChoices.filter(\.selected).map(\.id) == [alternate.id]
+            XCTAssertEqual(playback.audioChoices.filter(\.selected).map(\.id), [alternate.id])
+            XCTAssertEqual(playback.studyAudioTrack?.index, alternate.id)
+            try await wait("VLC switching audio tracks") {
+                VideoSentenceTrack(player: playback.player)?.index == alternate.id
             }
             XCTAssertEqual(library.state(for: movie).audioTrack.value, String(alternate.id), asset)
             try await requireOutput("alternate audio", from: playback.time, rate: 1)

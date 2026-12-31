@@ -56,22 +56,26 @@ actor PictureSampler {
         let request = ThumbnailRequest()
         let thumbnailer = VLCMediaThumbnailer(media: media, delegate: request, andVLCLibrary: library.library)
         configure(thumbnailer)
-        let cancellation = ThumbnailCancellation(thumbnailer: thumbnailer)
         let watchdog = Task {
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
-            request.complete(nil); cancellation.cancel()
+            request.complete(nil)
         }
-        defer { watchdog.cancel() }
-        return await withTaskCancellationHandler {
+        // Only the sampler actor touches VLC. The cancellation handler may run
+        // synchronously on the main thread, even while fetchThumbnail is starting.
+        let image: CGImage? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if request.install(finish: { continuation.resume(returning: $0) }) {
                     thumbnailer.fetchThumbnail()
                 }
             }
         } onCancel: {
-            request.complete(nil); cancellation.cancel()
+            request.complete(nil)
         }
+        watchdog.cancel()
+        if image == nil { thumbnailer.cancel() }
+        await watchdog.value
+        return Task.isCancelled ? nil : image
     }
 }
 
@@ -82,11 +86,28 @@ nonisolated struct SharedVLCLibrary: @unchecked Sendable {
     init(_ library: VLCLibrary) { self.library = library }
 }
 
-/// VLCKit carries no concurrency annotations. As in Hoshi Video, the watchdog and a cancelled
-/// task both ask the thumbnailer to stop from outside the sampler while it waits for a frame.
-nonisolated private struct ThumbnailCancellation: @unchecked Sendable {
-    let thumbnailer: VLCMediaThumbnailer
-    func cancel() { thumbnailer.cancel() }
+/// Per playback session. Replacing a scan still has to drain the cancelled
+/// decoder before a later Close or file-presenter handoff can release the URL.
+@MainActor final class VideoPictureDetection {
+    private var current: Task<Void, Never>?
+
+    @discardableResult
+    func start(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = cancel()
+        let task = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        current = task
+        return task
+    }
+
+    @discardableResult
+    func cancel() -> Task<Void, Never>? {
+        current?.cancel()
+        return current
+    }
 }
 
 /// Resumes its continuation exactly once, whichever of VLC's callbacks, the watchdog, or a

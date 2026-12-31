@@ -1393,6 +1393,17 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(preview.takeForPlay(), 0)
     }
 
+    func testMissedPlayRetriesThePairedPreviewSeekOnlyOnce() {
+        var preview = VideoPausedPreview()
+        preview.seek(to: 31_020, wantsPlayback: false, resume: nil, hasAudio: true)
+        var study = VideoResumeRequest(started: 0, studyPause: true, playSentAt: 0)
+        study.previewTarget = preview.takeForPlay()
+        XCTAssertNil(preview.takeForPlay())
+        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.2), .retryPlay(preview: 31_020))
+        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.3), .waitForOutput)
+        XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.4), .confirmed)
+    }
+
     func testSubtitleSizeStaysWithinCurrentBuildRange() {
         #if SEIUN_MAC_BUILD
         let maximum = 96.0
@@ -1412,7 +1423,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.02), .waitForOutput)
         XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.08), .waitForOutput)
         XCTAssertEqual(study.observe(playing: false, paused: false, at: 0.16), .waitForOutput)
-        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.2), .retryPlay)
+        XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.2), .retryPlay(preview: nil))
         XCTAssertEqual(study.observe(playing: false, paused: true, at: 0.3), .waitForOutput)
         XCTAssertEqual(study.observe(playing: true, paused: false, at: 0.4), .confirmed)
         var handoff = VideoResumeRequest(started: 0, studyPause: false, playSentAt: 0)
@@ -1598,7 +1609,15 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
     /// VLC can stop the paused preview by itself before reaching the end of the movie.
     @MainActor func testPlayKeepsThePlaceWhenThePausedPreviewStopsByItself() async throws {
-        let (playback, _, _) = try await playing(seconds: 60, source: Self.localMovie)
+        try await checkStoppedPreview(storage: .copy)
+    }
+
+    @MainActor func testRestoredExternalPreviewStopDoesNotReportDisconnect() async throws {
+        try await checkStoppedPreview(storage: .external)
+    }
+
+    @MainActor private func checkStoppedPreview(storage: VideoStorage) async throws {
+        let (playback, _, _) = try await playing(seconds: 60, storage: storage, source: Self.localMovie)
         let initial = try XCTUnwrap(playback.player.drawable as? UIView)
         let target = Self.localMovie == nil ? 20.0 : playback.duration / 3
         playback.seek(target)
@@ -1609,7 +1628,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let preview = try replaceSurface(initial, for: playback)
         try await Self.wait(15, "the paused preview") { playback.player.state == .paused && playback.hasVideo }
         playback.player.stop()
-        try await Self.wait(15, "the preview to stop") { !playback.hasVideo }
+        try await Self.wait(15, "the preview to stop") { !playback.hasVideo || playback.error != nil }
+        XCTAssertNil(playback.error, "A healthy file can have an externally stopped preview")
         XCTAssertEqual(playback.time, place)
         playback.play()
         _ = try replaceSurface(preview, for: playback)
@@ -2066,6 +2086,58 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let reopened = VideoLibraryStore(directory: root)
         XCTAssertEqual(try reopened.track(for: movie)?.cues.count, 2)
         XCTAssertEqual(try Data(contentsOf: reopened.resolve(movie)), movieData)
+    }
+
+    @MainActor func testRemovalPreservesVideoAndSubtitlesWhenTheIndexCannotCommit() async throws {
+        let fm = FileManager.default
+        let folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library")
+        let source = folder.appendingPathComponent("Clip.mp4")
+        let subtitle = folder.appendingPathComponent("Clip.ja.srt")
+        let bytes = Data([1, 2, 3, 4])
+        try bytes.write(to: source)
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        var cancelled = [String]()
+        let library = VideoLibraryStore(directory: root, cancelTranscription: { cancelled.append($0) })
+        let imported = await library.importURLs([source, subtitle])
+        let movie = try XCTUnwrap(imported)
+        cancelled.removeAll() // Attaching the original subtitles also ends transcription.
+        let copy = try library.resolve(movie)
+        let index = root.appendingPathComponent("library.json")
+        let backup = root.appendingPathComponent("index.backup")
+        try fm.moveItem(at: index, to: backup)
+        try fm.createDirectory(at: index, withIntermediateDirectories: false)
+        try Data([1]).write(to: index.appendingPathComponent("block"))
+        library.remove(movie)
+        XCTAssertNotNil(library.error)
+        XCTAssertEqual(library.movies.map(\.id), [movie.id])
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        XCTAssertEqual(try library.track(for: movie)?.cues.count, 2)
+        XCTAssertTrue(cancelled.isEmpty)
+
+        try fm.removeItem(at: index)
+        try fm.moveItem(at: backup, to: index)
+        let translations = root.appendingPathComponent("Translations")
+        if fm.fileExists(atPath: translations.path) { try fm.removeItem(at: translations) }
+        try Data([1]).write(to: translations)
+        let readOnly = VideoLibraryStore(directory: root)
+        XCTAssertTrue(readOnly.writesBlocked)
+        readOnly.remove(movie)
+        XCTAssertEqual(readOnly.movies.map(\.id), [movie.id])
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        XCTAssertEqual(try readOnly.track(for: movie)?.cues.count, 2)
+
+        try fm.removeItem(at: translations)
+        var stale = movie
+        stale.addedAt = movie.addedAt.addingTimeInterval(-10)
+        library.remove(stale)
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        library.remove(movie)
+        XCTAssertEqual(cancelled, [movie.id])
+        XCTAssertTrue(VideoLibraryStore(directory: root).movies.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: copy.path))
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
     @MainActor func testReimportingSameMovieUnderDifferentExtensionKeepsOneOwnedCopy() async throws {
@@ -4079,6 +4151,37 @@ extension VideoPlaybackTests {
 
     /// Exercise real SQLite checkpoint writes, close/reopen, then stream the export.
     /// Opt into a longer storage benchmark without slowing every release check.
+    func testDamagedEpisodeRecordsDoNotHideIntactHistoryOrExport() async throws {
+        let root = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = MediaEpisodeDatabase(root: root, kind: .video)
+        let timestamp = Date()
+        let good = MediaSessionSummary(id: "good", movieID: "movie", title: "Entry", show: nil,
+            season: nil, episode: nil, started: timestamp, ended: timestamp,
+            startPosition: 0, position: 2, duration: 120)
+        db.enqueue(good, events: [])
+        _ = try await db.summaries()
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("VideoActivity/episodes.sqlite").path, &handle), SQLITE_OK)
+        let status = sqlite3_exec(handle, """
+            INSERT INTO sessions (id,movie,data) VALUES ('bad','movie','{');
+            INSERT INTO actions(data,expandedBytes) VALUES (x'11223344',120);
+            INSERT INTO actions(data,expandedBytes) VALUES ('{"sessionID":"good","kind":"start"}',NULL);
+            """, nil, nil, nil)
+        sqlite3_close(handle)
+        XCTAssertEqual(status, SQLITE_OK)
+        let report = try await db.summaryReport()
+        XCTAssertEqual(report.skipped, 1)
+        XCTAssertEqual(report.rows.count, 1)
+        let sessions = try await db.sessions(for: "movie")
+        XCTAssertEqual(sessions.map(\.id), ["good"])
+        let exported = try await db.exportReport()
+        XCTAssertEqual(exported.skipped, 2)
+        let lines = try String(contentsOf: exported.url, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 3)
+        for line in lines { XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(line.utf8))) }
+    }
+
     func testEpisodeJournalStorageAndLosslessExport() async throws {
         let root = try Self.folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -4850,11 +4953,21 @@ extension VideoPlaybackTests {
         // Use a two-track SEIUN_REPORT_MOVIE to exercise a real language switch.
         if let alternate = playback.audioChoices.first(where: { !$0.selected }) {
             playback.setAudioTrack(alternate.id)
+            XCTAssertEqual(playback.studyAudioTrack?.index, alternate.id)
+            XCTAssertEqual(playback.audioChoices.filter(\.selected).map(\.id), [alternate.id])
             await assertObsolete(repositioned)
-            try await Self.wait(6, "new audio track") { playback.audioChoices.first(where: \.selected)?.id == alternate.id }
             let recording = await snapshot().sentenceAudio(root: library.root)()
             XCTAssertNotNil(recording)
+            playback.play()
+            try await Self.wait(6, "VLC applied the audio track") {
+                playback.player.audioTracks.firstIndex(where: { $0.isSelected }) == alternate.id
+            }
+            playback.suspendForBackground()
+            XCTAssertEqual(playback.studyAudioTrack?.index, alternate.id)
         }
+        playback.close()
+        XCTAssertNil(playback.studyAudioTrack)
+        XCTAssertTrue(playback.audioChoices.isEmpty)
     }
 
     @MainActor func testVideoAnkiHandoffIsOneShotAndPreservesOnlyHealthyPausedFrames() async throws {
@@ -4924,6 +5037,30 @@ extension VideoPlaybackTests {
             userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
         resume.resume(playback)
         XCTAssertFalse(playback.intendsToPlay)
+    }
+
+    @MainActor func testReplacingPictureScanWaitsForPriorDecoderTeardown() async throws {
+        let scans = VideoPictureDetection()
+        var events: [String] = []
+        var finish: CheckedContinuation<Void, Never>?
+        let first = scans.start {
+            events.append("started")
+            await withCheckedContinuation { finish = $0 }
+            events.append("drained")
+        }
+        try await Self.wait(3, "first decoder startup") { finish != nil }
+        let superseded = scans.start { events.append("superseded") }
+        let last = scans.start { events.append("replacement") }
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertTrue(superseded.isCancelled)
+        finish?.resume()
+        await last.value
+        XCTAssertEqual(events, ["started", "drained", "replacement"])
+
+        let closing = scans.start { events.append("must not start") }
+        await scans.cancel()?.value
+        XCTAssertTrue(closing.isCancelled)
+        XCTAssertEqual(events.last, "replacement")
     }
 
     @MainActor func testPendingBlackBarScanCannotOverrideANewerPresetOrSession() async throws {
@@ -5030,7 +5167,17 @@ extension VideoPlaybackTests {
             UIColor.orange.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 400, height: 160))
         }
-        try XCTUnwrap(image.pngData()).write(to: file)
+        let png = try XCTUnwrap(image.pngData())
+        for partial in [png.prefix(png.count / 2), png.dropLast(12), png.dropLast(1)] {
+            try partial.write(to: file)
+            let capture = await VideoMiningContext.picture(at: file, crop: .full)
+            let scan = await PictureBounds.scan(at: file)
+            XCTAssertNil(capture)
+            XCTAssertNil(scan)
+        }
+        try png.write(to: file)
+        let complete = await PictureBounds.scan(at: file)
+        XCTAssertNotNil(complete)
         let jpeg = await VideoMiningContext.picture(at: file, crop: PictureCrop(x: 0.25, y: 0, width: 0.5, height: 1))
         XCTAssertEqual(UIImage(data: try XCTUnwrap(jpeg))?.size, CGSize(width: 200, height: 160))
         try Data("incomplete".utf8).write(to: file)

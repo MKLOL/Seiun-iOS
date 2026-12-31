@@ -33,7 +33,7 @@ extension EnvironmentValues {
         time = playback.time
         delay = playback.delay
         seekRevision = playback.settledSeekRevision
-        audioTrack = VideoSentenceTrack(player: playback.player)
+        audioTrack = playback.studyAudioTrack
         audioTrackRevision = playback.audioTrackRevision
         self.cue = cue
         self.translation = translation
@@ -53,7 +53,7 @@ extension EnvironmentValues {
             && playback.settledSeekRevision == seekRevision && abs(playback.time - time) <= 0.05 && playback.delay == delay
             && playback.track?.fingerprint == track && playback.displayedCues.contains(cue)
             && playback.audioTrackRevision == audioTrackRevision
-            && VideoSentenceTrack(player: playback.player) == audioTrack
+            && playback.studyAudioTrack == audioTrack
     }
 
     /// A card may request sound after waiting for its picture. Use the same paused
@@ -135,9 +135,7 @@ extension EnvironmentValues {
     /// Preserve the chosen crop, without applying transient player zoom. The VLC request
     /// bounds both dimensions. Wait for a complete PNG before decoding it off the main actor.
     @concurrent static func picture(at url: URL, crop: PictureCrop, geometry: VideoDisplayGeometry? = nil) async -> Data? {
-        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              CGImageSourceGetStatus(source) == .statusComplete,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        guard let image = PictureBounds.snapshot(at: url) else { return nil }
         let pixels = CGSize(width: image.width, height: image.height)
         return picture(image: image, crop: crop, size: geometry?.size ?? .zero,
                        orientation: geometry?.snapshotOrientation(for: pixels) ?? .up)

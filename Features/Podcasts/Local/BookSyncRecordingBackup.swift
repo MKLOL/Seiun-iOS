@@ -234,7 +234,7 @@ nonisolated struct BookSyncRecordingBackup: RecordingBackupStore {
             // If the audio is still present, let the user see and retry a
             // partial deletion. Never overwrite a concurrent publication.
             if unpublished, let remaining = try? await snapshot(),
-               remaining[description] == nil, remaining[audio] != nil {
+               remaining[description] == nil, remaining[audio]?.etag == audioTag {
                 if let originalText, remaining[text] == nil {
                     _ = try? await transport.put(key: text, contentType: Self.json, body: originalText, condition: .absent)
                 }

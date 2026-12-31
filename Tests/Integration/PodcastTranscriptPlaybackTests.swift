@@ -1136,6 +1136,30 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    @MainActor func testGuardedDeletePreservesReplacedAudioWithoutRestoringStaleMetadata() async throws {
+        let id = String(repeating: "c", count: 64)
+        let meta = RecordingBackupMeta(id: id, title: "初回", addedAt: .now, durationSeconds: 5, fileExtension: "wav")
+        let description = BookSyncRecordingBackup.metaKey(id), audio = BookSyncRecordingBackup.audioKey(id, "wav")
+        let text = BookSyncRecordingBackup.transcriptKey(id)
+        let kv = RecordingMemoryKV()
+        let store = BookSyncRecordingBackup(transport: HttpSyncCurrentTransport(base: kv, stillCurrent: { true }))
+        await kv.seed(description, try RecordingBackupCoding.encode(meta))
+        await kv.seed(audio, Self.silentWAV(seconds: 5))
+        await kv.seed(text, Data("first".utf8))
+        let listing = try await store.list()
+        let reviewed = try XCTUnwrap(listing.first)
+        let replacement = Self.silentWAV(seconds: 6)
+        await kv.replaceBeforeDelete(audio, with: replacement)
+        do {
+            try await store.delete(reviewed)
+            XCTFail("The reviewed audio was replaced during removal.")
+        } catch let error as RecordingBackupError { XCTAssertEqual(error, .changed) }
+        let remaining = await kv.bodies
+        XCTAssertEqual(remaining[audio], replacement)
+        XCTAssertNil(remaining[description])
+        XCTAssertNil(remaining[text])
+    }
+
     func testCloudBackupRemovalRejectsStaleMetadataWithoutFetchingAssets() throws {
         let id = String(repeating: "d", count: 64)
         let record = CKRecord(recordType: ICloudRecordingBackup.type,
@@ -2096,6 +2120,15 @@ nonisolated final class PodcastTranscriptPlaybackTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(playback.position, saved + 0.15)
                 playback.stop()
             } else if key == "b" {
+                library.savePosition(saved, account: account, id: item.id, original: true)
+                playback.resumeOriginal(item.episode)
+                for _ in 0..<300 where playback.seeking || playback.position < 0.1 || playback.position >= 5 {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertTrue(playback.playing)
+                XCTAssertGreaterThan(playback.position, 0)
+                XCTAssertLessThan(playback.position, 5)
+                playback.stop()
                 // A user seek during startup overrides a bookmark beyond EOF.
                 library.savePosition(saved, account: account, id: item.id, original: true)
                 playback.prepareOriginal(item.episode)

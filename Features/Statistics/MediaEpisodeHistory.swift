@@ -373,6 +373,8 @@ nonisolated struct MediaEpisodeAction: Codable, Sendable {
     func playbackSpans(on date: Date = .now, calendar: Calendar = .current) async throws -> [UsageSpan] {
         try await snapshot().playbackSpans(on: date, calendar: calendar)
     }
+    func summaryReport() async throws -> (rows: [MediaEpisodeSummary], skipped: Int) { try await snapshot().summaryReport() }
+    func exportReport() async throws -> (url: URL, skipped: Int) { try await snapshot().exportReport() }
     func summaries() async throws -> [MediaEpisodeSummary] { try await snapshot().summaries() }
     func sessions(for id: String) async throws -> [MediaSessionSummary] { try await snapshot().sessions(for: id) }
     func storageBytes() async throws -> Int64 { try await snapshot().storageBytes() }

@@ -29,6 +29,7 @@ struct MediaEpisodeStatisticsView: View {
     let close: () -> Void
     @State private var rows: [MediaEpisodeSummary]?
     @State private var failure: String?
+    @State private var partialHistory = false
     @State private var retry = 0
     @State private var search = ""
     @State private var recording = true
@@ -64,6 +65,7 @@ struct MediaEpisodeStatisticsView: View {
                 NavigationLink {
                     MediaHistoryOptions(study: study, recording: $recording, close: close) {
                         search = ""
+                        partialHistory = false
                         rows = []
                     }
                 } label: {
@@ -73,13 +75,22 @@ struct MediaEpisodeStatisticsView: View {
                 .disabled(rows == nil && failure == nil)
             }
         }
+        .safeAreaInset(edge: .top) {
+            if partialHistory, rows != nil {
+                Label("Some damaged sessions were skipped. Totals may be incomplete.", systemImage: "exclamationmark.triangle")
+                    .font(.callout).padding(.horizontal).padding(.vertical, 6)
+            }
+        }
         .task(id: retry) {
             recording = study.episodes.enabled
             failure = nil
             do {
                 if rows == nil {
-                    let result = try await study.episodes.summaries()
-                    if !Task.isCancelled { rows = result }
+                    let result = try await study.episodes.summaryReport()
+                    if !Task.isCancelled {
+                        rows = result.rows
+                        partialHistory = result.skipped > 0
+                    }
                 } else if let currentID {
                     // Returning from a detail or History Options only requires
                     // a refresh of the current episode. Keep the list in place.
@@ -338,6 +349,7 @@ private struct MediaHistoryOptions: View {
     @State private var clearing = false
     @State private var preparing = false
     @State private var exportURL: URL?
+    @State private var partialExport = false
     @State private var storedBytes: Int64?
     @State private var status: String?
 
@@ -370,7 +382,11 @@ private struct MediaHistoryOptions: View {
                     .accessibilityIdentifier("\(study.kind.rawValue)-episode-export")
                 }
             } footer: {
-                Text("The JSON Lines file includes all recorded sessions and individual events. You choose where to share it.")
+                if partialExport, exportURL != nil {
+                    Text("Partial export. Some damaged sessions or event blocks were skipped. Your original history is unchanged.")
+                } else {
+                    Text("The JSON Lines file includes recorded sessions and individual events. You choose where to share it.")
+                }
             }
             .disabled(clearing)
             Section {
@@ -401,9 +417,12 @@ private struct MediaHistoryOptions: View {
             guard preparing else { return }
             defer { preparing = false }
             do {
-                let url = try await study.episodes.export()
-                if Task.isCancelled { try? FileManager.default.removeItem(at: url) }
-                else { exportURL = url }
+                let result = try await study.episodes.exportReport()
+                if Task.isCancelled { try? FileManager.default.removeItem(at: result.url) }
+                else {
+                    exportURL = result.url
+                    partialExport = result.skipped > 0
+                }
             } catch {
                 status = "Couldn’t export episode history. Please try again."
             }

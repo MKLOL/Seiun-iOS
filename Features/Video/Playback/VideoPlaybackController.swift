@@ -174,10 +174,12 @@ nonisolated struct VideoOutputClock {
 /// VLC queues both commands. An immediate Play can arrive before Pause has
 /// settled, leaving the decoder paused despite the last user action.
 nonisolated struct VideoResumeRequest {
-    enum Action { case waitForOutput, confirmed, retryPlay, recover }
+    enum Action: Equatable { case waitForOutput, confirmed, retryPlay(preview: Int32?), recover }
     let started: TimeInterval
     let studyPause: Bool
     var playSentAt: TimeInterval?
+    // A play lost to an in-flight pause may also lose its paired preview seek.
+    var previewTarget: Int32?
     private(set) var retried = false
 
     mutating func observe(playing: Bool, paused: Bool, at now: TimeInterval) -> Action {
@@ -189,7 +191,7 @@ nonisolated struct VideoResumeRequest {
         if elapsed >= 3 { return .recover }
         if studyPause, paused, elapsed >= 0.15, !retried {
             retried = true
-            return .retryPlay
+            return .retryPlay(preview: previewTarget)
         }
         return .waitForOutput
     }
@@ -465,7 +467,7 @@ final class VideoPlaybackController: NSObject {
     private let audioOwner = UUID()
     var playbackSessionID: UUID { sessionID }
     private var openingTask: Task<Void, Never>?
-    private var pictureDetection: Task<Void, Never>?
+    @ObservationIgnored private var pictureDetection = VideoPictureDetection()
     private var store: VideoLibraryStore?
     private var resumeTime: Double?
     private var pendingSeek: PlaybackSeek?
@@ -482,12 +484,25 @@ final class VideoPlaybackController: NSObject {
     var pollingInterval: TimeInterval? { timer?.timeInterval }
     private var audioSelectionApplied = false
     private(set) var audioTrackRevision = 0
-    #if SEIUN_MAC_BUILD
-    // A hidden movie can release VLC's tracks while its study window stays open.
-    @ObservationIgnored private var lastStudyTrack: VideoSentenceTrack?
-    var studyAudioTrack: VideoSentenceTrack? {
-        VideoSentenceTrack(player: player) ?? lastStudyTrack
+    // selectTrack is asynchronous, particularly on paused decoders. The menu
+    // and both mining paths must agree on the requested track from the same tap.
+    @ObservationIgnored private var chosenAudioTrack: VideoSentenceTrack?
+    private func selectedTrack(in tracks: [VLCMediaPlayer.Track]) -> VideoSentenceTrack? {
+        if let chosenAudioTrack {
+            // A hidden movie can release VLC's tracks while its study window stays open.
+            if tracks.isEmpty { return chosenAudioTrack }
+            if VideoSentenceTrack(tracks: tracks, index: chosenAudioTrack.index) == chosenAudioTrack {
+                return chosenAudioTrack
+            }
+        }
+        return VideoSentenceTrack(tracks: tracks, index: tracks.firstIndex { $0.isSelected })
     }
+    var studyAudioTrack: VideoSentenceTrack? {
+        guard movie != nil else { return nil }
+        _ = audioTrackRevision
+        return selectedTrack(in: player.audioTracks)
+    }
+    #if SEIUN_MAC_BUILD
     private var wantsPlayback = false {
         didSet { if wantsPlayback && !oldValue { store?.studyMarks.stop() } }
     }
@@ -605,13 +620,15 @@ final class VideoPlaybackController: NSObject {
         if !reuseDrawable { attachedSurfaceID = nil }
         self.movie = movie; self.store = store
         #if SEIUN_MAC_BUILD
-        lastStudyTrack = nil
+        // A paused open still starts a decoder that competes with media extraction.
+        store.studyMarks.stop()
         #endif
         prepareVideoStatistics(in: store)
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0
         observeAudioSession()
         let openedSession = sessionID
+        let openedPictures = pictureDetection
         let waitForOpenedPlayer: @MainActor @Sendable () async -> Void = { [openedPlayer = player] in
             await Self.waitForStop(openedPlayer)
         }
@@ -660,7 +677,9 @@ final class VideoPlaybackController: NSObject {
                     let access = try await store.prepareExternalVideo(movie) { [weak self] completion in
                         Task { @MainActor in
                             if let self, self.sessionID == openedSession { self.externalVideoBecameUnavailable() }
+                            let scan = openedPictures.cancel()
                             await waitForOpenedPlayer()
+                            await scan?.value
                             completion()
                         }
                     }
@@ -765,6 +784,8 @@ final class VideoPlaybackController: NSObject {
         // Freeze the last good clock before VLC clears it during an I/O failure or forced unmount.
         saveProgress(force: true)
         externalUnavailable = true; resumeAfterInterruption = false
+        openingTask?.cancel(); openingTask = nil
+        pictureDetection.cancel()
         previousSubtitleTarget = nil
         wantsPlayback = false; awaitingPlaybackStart = false; isPlaying = false; isOpening = false
         pendingSeek = nil; resumeTime = nil; restartAfterStop = false
@@ -829,13 +850,11 @@ final class VideoPlaybackController: NSObject {
         guard let movie, !suspendedForBackground else { return }
         videoStudy.episodes.suspend("background")
         videoStudy.finish(reset: false)
-        #if SEIUN_MAC_BUILD
-        lastStudyTrack = studyAudioTrack
-        #endif
+        chosenAudioTrack = studyAudioTrack
         suspendedForBackground = true
         sliderEditingChanged(false)
         timer?.invalidate(); timer = nil
-        pictureDetection?.cancel(); pictureDetection = nil
+        pictureDetection.cancel()
         if let request = ankiSwitch, now < request.requested + .seconds(5), canKeepPausedFrame, let store {
             // VLC is already paused. Keep its drawable, clock and lookup untouched. A second
             // pause would invalidate the popup's original permission to resume on dismissal.
@@ -974,7 +993,7 @@ final class VideoPlaybackController: NSObject {
         hasStarted = false; hasVideo = false; audioSelectionApplied = false; decoderStarting = false
         pendingSeek = nil; resumeTime = nil; stoppedWhileStartingAt = nil; restartAfterStop = false
         timer?.invalidate(); timer = nil
-        pictureDetection?.cancel()
+        pictureDetection.cancel()
         releaseAudioSession()
         VideoPlayerChrome.idleDisabled(false)
         if failed {
@@ -1016,7 +1035,8 @@ final class VideoPlaybackController: NSObject {
             }
             // A normal end is near the known duration. An early stop is an I/O interruption;
             // do not replace the saved clock with VLC's reset-to-zero stopped clock.
-            if state == .stopped, hasStarted, !awaitingPlaybackStart, duration > 0, time < duration - 2 {
+            if state == .stopped, hasStarted, !awaitingPlaybackStart, !needsFreshPlaybackAfterRecovery,
+               duration > 0, time < duration - 2 {
                 externalVideoBecameUnavailable(); return
             }
         }
@@ -1080,9 +1100,12 @@ final class VideoPlaybackController: NSObject {
             case .confirmed:
                 resumeRequest = nil
             case .waitForOutput: break
-            case .retryPlay:
+            case .retryPlay(let preview):
                 resumeRequest = request
-                if retainedAudioForResume { player.play() }
+                if retainedAudioForResume {
+                    player.play()
+                    if let target = preview { player.time = VLCTime(int: target) }
+                }
             case .recover:
                 recoverStalledOutput()
                 return
@@ -1180,18 +1203,18 @@ final class VideoPlaybackController: NSObject {
                 observeClock()
             }
         }
-        if !audioSelectionApplied, !quiet, !player.audioTracks.isEmpty, let movie, let store {
-            let saved = store.state(for: movie).audioTrack.value
+        if !audioSelectionApplied, let movie, let store {
             let tracks = player.audioTracks
-            let preferred = VideoAudioChoice.preferredIndex(saved: saved, languages: tracks.map(\.language))
-            #if SEIUN_MAC_BUILD
-            lastStudyTrack = VideoSentenceTrack(tracks: tracks, index: preferred ?? tracks.firstIndex { $0.isSelected })
-            #endif
-            if let index = preferred, !tracks[index].isSelected {
-                player.selectTrack(at: index, type: .audio)
+            if !tracks.isEmpty {
+                let saved = store.state(for: movie).audioTrack.value
+                let preferred = VideoAudioChoice.preferredIndex(saved: saved, languages: tracks.map(\.language))
+                if let index = preferred ?? tracks.firstIndex(where: { $0.isSelected }) {
+                    chosenAudioTrack = VideoSentenceTrack(tracks: tracks, index: index)
+                    if !tracks[index].isSelected { player.selectTrack(at: index, type: .audio) }
+                    audioSelectionApplied = true
+                    audioTrackRevision &+= 1
+                }
             }
-            audioSelectionApplied = true
-            audioTrackRevision &+= 1
         }
         VideoPlayerChrome.idleDisabled(wantsPlayback && (isPlaying || isOpening))
         if abs(time - lastSavedTime) >= Self.periodicSaveInterval { saveProgress() }
@@ -1460,6 +1483,7 @@ final class VideoPlaybackController: NSObject {
         // discards the paused queue before decoding the next frames.
         resumeRequest?.playSentAt = ProcessInfo.processInfo.systemUptime
         if let target = pausedPreview.takeForPlay(), hasStarted, wantsPlayback, resumeTime == nil {
+            resumeRequest?.previewTarget = target
             player.time = VLCTime(int: target)
         }
     }
@@ -1502,6 +1526,7 @@ final class VideoPlaybackController: NSObject {
         guard movie != nil, !suspendedForBackground else { return }
         ankiSwitch = nil
         seekRevision &+= 1
+        resumeRequest?.previewTarget = nil // Never replay an older target after a newer seek.
         defer { if !wantsPlayback { saveProgress(force: true) } }
         // Before VLC reports a length the target cannot be clamped; it is applied once it can.
         let target = duration > 0 ? PlaybackSeek.clamp(seconds, duration: duration) : max(0, seconds.isFinite ? seconds : 0)
@@ -1666,8 +1691,7 @@ final class VideoPlaybackController: NSObject {
     func setCrop(_ value: PictureCrop, automatic: Bool = false) {
         if !automatic { recordVideoEvent(.crop, value: value.width * value.height) }
         // Any choice, the user's or a finished first-play scan, ends a scan still sampling.
-        pictureDetection?.cancel()
-        pictureDetection = nil
+        pictureDetection.cancel()
         pictureStatus = nil
         pictureNotice = nil
         crop = value
@@ -1684,13 +1708,11 @@ final class VideoPlaybackController: NSObject {
         guard movie != nil, hasVideo else { pictureStatus = "Start the video first, then detect."; return nil }
         // Register synchronously so the next preset, scan or teardown cancels this
         // request even if VLC hasn't started writing its snapshot yet.
-        pictureDetection?.cancel()
         let session = sessionID
-        let task = Task { [weak self] in
+        return pictureDetection.start { [weak self] in
             guard let self, !Task.isCancelled, self.sessionID == session else { return }
             let scan = await self.scanCurrentFrame()
             guard !Task.isCancelled, self.sessionID == session else { return }
-            self.pictureDetection = nil
             guard let scan else { self.pictureStatus = "Could not read a frame from the video."; return }
             guard case .picture(let lit) = scan, let detected = PictureCrop.bars(across: [lit]).map(self.geometry.displayCrop) else {
                 self.pictureStatus = "No black bars found in this frame. Try a brighter scene."; return
@@ -1698,8 +1720,6 @@ final class VideoPlaybackController: NSObject {
             self.setCrop(detected)
             self.pictureStatus = "Cropped to the picture: \(Int((detected.width * 100).rounded()))% of the width, \(Int((detected.height * 100).rounded()))% of the height."
         }
-        pictureDetection = task
-        return task
     }
     func requestSnapshot(at url: URL, width: Int32, height: Int32) -> Bool {
         // VLC can report an output even before a movie has been loaded. Never
@@ -1722,8 +1742,7 @@ final class VideoPlaybackController: NSObject {
         for _ in 0..<60 {
             try? await Task.sleep(for: .milliseconds(50))
             guard !Task.isCancelled else { return nil }
-            if FileManager.default.fileExists(atPath: url.path), let image = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetStatus(image) == .statusComplete,
-               let scan = PictureBounds.scan(at: url) {
+            if let scan = await PictureBounds.scan(at: url) {
                 return scan
             }
         }
@@ -1743,9 +1762,8 @@ final class VideoPlaybackController: NSObject {
     /// never overrides what the user picks, and a run that sees no lit frame leaves the next
     /// open free to try again.
     private func detectPictureAutomatically(state: MovieState, session: UUID) {
-        pictureDetection?.cancel()
         guard automaticPictureDetectionEnabled, state.pictureNeverChosen else { return }
-        pictureDetection = Task { [weak self] in
+        pictureDetection.start { [weak self] in
             var url: URL?
             // A video that never comes up, a lost drive, or a failed open ends the wait as well.
             for _ in 0..<240 where url == nil {
@@ -1793,7 +1811,6 @@ final class VideoPlaybackController: NSObject {
                 ?? "No black bars found on first play; showing the frame as encoded."
             Diagnostics.record("picture.auto_detected", ["samples": .count(lit.count), "attempts": .count(attempts), "bars": .flag(bars != nil),
                                                          "width": .number(bars?.width ?? 1), "height": .number(bars?.height ?? 1)])
-            self.pictureDetection = nil
         }
     }
     /// The view VLC renders the picture into.
@@ -1807,17 +1824,19 @@ final class VideoPlaybackController: NSObject {
     }
     var audioChoices: [VideoAudioChoice] {
         _ = audioTrackRevision
-        return player.audioTracks.enumerated().map { VideoAudioChoice(id: $0.offset, title: $0.element.trackName, selected: $0.element.isSelected) }
+        guard movie != nil else { return [] }
+        let tracks = player.audioTracks
+        let selected = selectedTrack(in: tracks)?.index
+        return tracks.enumerated().map { VideoAudioChoice(id: $0.offset, title: $0.element.trackName, selected: $0.offset == selected) }
     }
     func setAudioTrack(_ index: Int) {
+        guard let movie, let store, let choice = VideoSentenceTrack(tracks: player.audioTracks, index: index) else { return }
         recordVideoEvent(.audioTrack, value: Double(index))
         Diagnostics.record("playback.audio_track_selected", ["index": .count(index)])
-        #if SEIUN_MAC_BUILD
-        lastStudyTrack = VideoSentenceTrack(tracks: player.audioTracks, index: index)
-        #endif
+        chosenAudioTrack = choice
+        audioSelectionApplied = true
         player.selectTrack(at: index, type: .audio)
         audioTrackRevision &+= 1
-        guard let movie, let store else { return }
         store.update(movie.id) { $0.audioTrack = store.stamp(String(index)) }
     }
     /// Periodic saves wait for a seek to land; leaving, pausing, or backgrounding must save the
@@ -1850,7 +1869,8 @@ final class VideoPlaybackController: NSObject {
         if movie != nil { logStatus("playback.close_requested") }
         openingTask?.cancel(); openingTask = nil
         subtitleLoading?.cancel(); subtitleLoading = nil
-        pictureDetection?.cancel(); pictureDetection = nil
+        let retiringScan = pictureDetection.cancel()
+        pictureDetection = VideoPictureDetection()
         saveProgress(force: true); timer?.invalidate(); timer = nil
         let retiringPlayer = player
         retiringPlayer.stop(); retiringPlayer.drawable = nil
@@ -1865,12 +1885,14 @@ final class VideoPlaybackController: NSObject {
         Task { @MainActor in
             await Self.waitForStop(retiringPlayer)
             if Self.isStopped(retiringPlayer) { retiringPlayer.media = nil }
+            await retiringScan?.value
             retiringAccess?.close()
             if retiringScope { retiringURL?.stopAccessingSecurityScopedResource() }
             while !Self.isStopped(retiringPlayer) { try? await Task.sleep(for: .seconds(1)) }
             retiringPlayer.media = nil
         }
         externalAccess = nil
+        chosenAudioTrack = nil
         scopedURL = nil; hasScope = false; isPlaying = false; hasVideo = false; isOpening = false
         externalUnavailable = false; lastExternalCheck = 0; sessionID = UUID()
         geometry = VideoDisplayGeometry(pixels: .zero); measuredVideoPixels = nil

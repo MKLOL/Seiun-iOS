@@ -1037,13 +1037,28 @@ final class VideoLibraryStore {
         return try SubtitleTrack(data: Data(contentsOf: root.appendingPathComponent("Subtitles").appendingPathComponent(name)), filename: name)
     }
 
-    func remove(_ movie: LocalMovie) {
-        if let file = movie.localVideoFile {
+    func remove(_ requested: LocalMovie) {
+        guard !writesBlocked, let index = movies.firstIndex(where: { $0.id == requested.id && $0.addedAt == requested.addedAt }) else { return }
+        let movie = movies[index]
+        // Never unlink an owned copy or subtitle while the durable index still needs it.
+        do { try commitImport { movies.remove(at: index) } }
+        catch {
+            Diagnostics.failure("library.save_failed", error)
+            self.error = "Could not save your library: \(error.localizedDescription)"
+            return
+        }
+        if let file = movie.localVideoFile, !movies.contains(where: { $0.localVideoFile == file }) {
             do { try FileManager.default.removeItem(at: root.appendingPathComponent("Media").appendingPathComponent(file)) }
             catch CocoaError.fileNoSuchFile { /* Already absent after a restore or external cleanup. */ }
-            catch { Diagnostics.failure("library.operation_failed", error); self.error = "Could not remove the imported video: \(error.localizedDescription)"; return }
+            catch {
+                Diagnostics.failure("library.operation_failed", error)
+                self.error = "Could not remove the imported video: \(error.localizedDescription)"
+                // Leave the row available for another attempt when the file is busy.
+                do { try commitImport { movies.insert(movie, at: index) } }
+                catch { Diagnostics.failure("library.save_failed", error) }
+                return
+            }
         }
-        movies.removeAll { $0.id == movie.id }; persist()
         pendingSubtitleOffers.removeAll { $0.id == movie.id }
         cancelTranscription(movie.id)
         // Synced state and translations stay so the video reconnects later; the subtitle copy does not.

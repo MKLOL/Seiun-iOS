@@ -87,7 +87,7 @@ import ViewerCore
     private(set) var error: String?
     var speed: Float = 1 {
         didSet {
-            if playing { player?.rate = speed }; updateNowPlaying()
+            if playing, !awaitingStart, pendingRestore == nil, player?.rate != 0 { player?.rate = speed }; updateNowPlaying()
             if let speedKey, speed != oldValue { UserDefaults.standard.set(speed, forKey: speedKey) }
             if speed != oldValue { recordStudyEvent(.speed, source: "controls", value: Double(speed)) }
         }
@@ -107,6 +107,9 @@ import ViewerCore
     private var routeChanged: NSObjectProtocol?
     private var resumeAfterInterruption = false
     private var commands: [(MPRemoteCommand, Any)] = []
+    // Do not seek a stale bookmark to EOF before the real duration is known.
+    @ObservationIgnored private var pendingRestore: Double?
+    @ObservationIgnored private var awaitingStart = false
     private var seekGeneration = 0
     private var playbackGeneration = 0
 
@@ -168,13 +171,13 @@ import ViewerCore
         } else if duration > 0, position >= duration - 1 {
             position = 0
         }
-        let restoredPosition = position
-        let initialSeek = seekGeneration + 1
+        pendingRestore = original && position > 0 ? position : nil
         observer = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
             Task { @MainActor in
                 guard let self, self.player?.currentItem === item else { return }
                 if item.status == .failed {
                     self.error = PodcastRules.display(item.error?.localizedDescription) ?? "Playback failed."
+                    self.seeking = false; self.awaitingStart = false; self.pendingRestore = nil
                     self.playing = false
                     self.study.finish(self, reason: .playbackError)
                     LongFormAudioCoordinator.deactivateAudioIfInactive()
@@ -182,10 +185,9 @@ import ViewerCore
                 if item.duration.seconds.isFinite { self.duration = max(0, item.duration.seconds) }
                 // Only correct the initial restore. A tap or scrub made while
                 // the file was opening must take precedence over its old bookmark.
-                if original, item.status == .readyToPlay, self.seekGeneration == initialSeek,
-                   item.duration.seconds.isFinite, item.duration.seconds > 0,
-                   restoredPosition >= item.duration.seconds {
-                    self.seek(to: 0, restoring: true)
+                if item.status == .readyToPlay, let saved = self.pendingRestore {
+                    let measured = item.duration.seconds
+                    self.seek(to: measured.isFinite && measured > 0 && saved >= measured ? 0 : saved, restoring: true)
                 }
                 self.updateNowPlaying()
             }
@@ -258,7 +260,8 @@ import ViewerCore
         nowPlayingSession = MPNowPlayingSession(players: [player])
         if autoplay { nowPlayingSession?.becomeActiveIfPossible() }
         installCommands()
-        seek(to: position, restoring: true)
+        if pendingRestore == nil { seek(to: position, restoring: true) }
+        else { seeking = true }
         playing = autoplay
         study.sample(self)
         if autoplay {
@@ -271,7 +274,8 @@ import ViewerCore
                     self.pause()
                     return
                 }
-                player.playImmediately(atRate: self.speed)
+                self.awaitingStart = true
+                self.startIfReady()
                 self.updateNowPlaying()
             }
         }
@@ -301,16 +305,24 @@ import ViewerCore
                     self.pause()
                     return
                 }
-                player.playImmediately(atRate: self.speed)
+                self.awaitingStart = true
+                self.startIfReady()
                 self.updateNowPlaying()
             }
         }
     }
+    private func startIfReady() {
+        guard awaitingStart, playing, error == nil, !seeking, let player else { return }
+        awaitingStart = false
+        player.playImmediately(atRate: speed)
+    }
+
     func pause() { pause(source: "transport") }
     func pauseForTranscript() { pause(source: "transcript") }
     private func pause(source: String) {
         playbackGeneration &+= 1
         if playing && error == nil { recordStudyEvent(.pauseRequest, source: source) }
+        awaitingStart = false
         resumeAfterInterruption = false; player?.pause(); playing = false
         if error != nil { study.finish(self, reason: .playbackError) }
         else { study.sample(self) }
@@ -327,6 +339,7 @@ import ViewerCore
         // line, leaving its highlight and saved position behind on a paused seek.
         let time = CMTime(seconds: target, preferredTimescale: 1_000_000_000)
         guard time.isNumeric else { return }
+        pendingRestore = nil
         if !restoring { recordStudyEvent(.seek, source: target < position ? "backward" : "forward", value: target) }
         seekGeneration += 1; let generation = seekGeneration
         position = target; seeking = true; holdsPausedSeek = false; ended = false
@@ -336,6 +349,7 @@ import ViewerCore
             Task { @MainActor in
                 guard let self, self.player === player, self.seekGeneration == generation else { return }
                 self.seeking = false
+                self.startIfReady()
                 guard landed else { return }
                 let actual = player.currentTime().seconds
                 // A sample boundary such as 16,000/48,000 s cannot be expressed
@@ -361,6 +375,7 @@ import ViewerCore
         studyTimingLoad?.cancel()
         studyTimingLoad = nil
         studyTimings = []
+        pendingRestore = nil; awaitingStart = false
         savePosition(); player?.pause()
         if let ticker { player?.removeTimeObserver(ticker) }; ticker = nil
         observer = nil
