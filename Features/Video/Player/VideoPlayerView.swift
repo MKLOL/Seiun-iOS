@@ -165,7 +165,7 @@ struct VideoPlayerView: View {
             }
             #if SEIUN_MAC_BUILD
             .onChange(of: canOpenTranslationWindow && keyboardControlsEnabled && !lookupActive, initial: true) { _, enabled in
-                if canOpenTranslationWindow { playback.allowsTranslationWindowControls = enabled }
+                if canOpenTranslationWindow { playback.translationWindowCommandsEnabled = enabled }
             }
             #endif
     }

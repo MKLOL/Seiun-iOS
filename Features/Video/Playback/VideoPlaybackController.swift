@@ -535,7 +535,12 @@ final class VideoPlaybackController: NSObject {
     /// Both windows read the same merged track. Nil means it hasn't loaded yet.
     var subtitleTranslations: [String: String]?
     var subtitleTranslationError: String?
-    var allowsTranslationWindowControls = false
+    var translationWindowCommandsEnabled = false
+    // macOS may hide the movie in another full-screen tab. Reading can
+    // continue, but Play and seek require the movie's foreground renderer.
+    var allowsTranslationWindowControls: Bool {
+        translationWindowCommandsEnabled && !isBackgroundSuspended
+    }
     // The window can stay open across movies. Its own scene owns this lifetime.
     var translationWindowOpen = false {
         didSet { syncStudyFrame() }

@@ -62,7 +62,10 @@ reader already has one.
 
 Click **Live Translation** at the top of the player or choose **Player options → Live
 Translation Window**. Move the window to another display and put the movie in full screen.
-Opening or closing the window leaves playback alone.
+Keep the movie visible. If you open the window after entering full screen,
+macOS can hide the movie in a background tab. Seiun pauses hidden movies.
+You can still browse lessons. Show the movie window again to enable playback
+controls, then press Play when ready.
 
 - The window follows the movie and keeps the last study line available between subtitles.
   It uses the same translation panel, including Japanese readings, saved notes, vocabulary,

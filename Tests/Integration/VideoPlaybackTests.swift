@@ -1293,10 +1293,31 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
                 && (source == nil || playback.playedAudioBuffers > buffers)
         }
         XCTAssertEqual(playback.playbackSessionID, session, "Resuming must keep the live decoder.")
+        let initial = try XCTUnwrap(playback.player.drawable as? UIView)
+        #if SEIUN_MAC_BUILD
+        playback.translationWindowCommandsEnabled = true
+        XCTAssertTrue(playback.allowsTranslationWindowControls)
+        #endif
         playback.suspendForBackground()
         XCTAssertNil(playback.pollingInterval)
+        #if SEIUN_MAC_BUILD
+        XCTAssertFalse(playback.allowsTranslationWindowControls)
+        XCTAssertTrue(playback.translationWindowCommandsEnabled, "Reading shortcuts stay available")
+        let hiddenTime = playback.time
+        playback.seek(hiddenTime + 5)
+        playback.play()
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertEqual(playback.time, hiddenTime)
+        #endif
         playback.restoreAfterBackground()
+        _ = try replaceSurface(initial, for: playback)
         try await Self.wait(15, "paused foreground preview") { playback.pollingInterval == 1 && playback.hasVideo }
+        #if SEIUN_MAC_BUILD
+        XCTAssertTrue(playback.allowsTranslationWindowControls)
+        XCTAssertFalse(playback.intendsToPlay, "Making the movie visible must not start it")
+        playback.translationWindowCommandsEnabled = false
+        XCTAssertFalse(playback.allowsTranslationWindowControls)
+        #endif
         playback.close()
         XCTAssertNil(playback.pollingInterval)
     }

@@ -224,7 +224,8 @@ struct VideoTranslationPanel: View {
         let enabled = lesson == nil && !BugReportPresenter.shared.presented
         #if SEIUN_MAC_BUILD
         if inWindow {
-            return VideoPlayerKeyCommands(enabled: enabled && transportEnabled,
+            // Keep history navigation and Escape available when the movie is hidden.
+            return VideoPlayerKeyCommands(enabled: enabled && playback.translationWindowCommandsEnabled,
                 seek: seek, previousSubtitle: playback.playPreviousSubtitle,
                 translationClose: escape, translationPlay: replay, windowStep: step)
         }

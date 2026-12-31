@@ -140,6 +140,18 @@ struct VideoTranslationWindow: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if playback.movie != nil && playback.isBackgroundSuspended {
+                Label("Show the movie window to play. For full screen, move Live Translation to the other display first.",
+                      systemImage: "rectangle.on.rectangle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.bar)
+                    .accessibilityIdentifier("study-window-movie-hidden")
+            }
+        }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .tint(Color.seiunAccent)
