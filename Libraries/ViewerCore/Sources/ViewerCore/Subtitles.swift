@@ -112,17 +112,28 @@ public struct SubtitleTrack: Sendable {
         return nearest.nextUp.nextUp
     }
 
+    /// The history boundary also includes short lines that ended under a longer sign.
+    public func startedCueCount(at videoTime: Double, delay: Double = 0) -> Int {
+        guard videoTime.isFinite, delay.isFinite else { return 0 }
+        return startedCueCount(through: Self.subtitleTime(at: videoTime, delay: delay))
+    }
+
+    private func startedCueCount(through time: Double) -> Int {
+        var low = 0, high = cues.count
+        while low < high {
+            let middle = (low + high) / 2
+            if cues[middle].start <= time { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
     /// A display limit keeps the newest matching cues in playback order, including
     /// ties when filling a gap. Other consumers can still retrieve the full set.
     public func active(at videoTime: Double, delay: Double = 0, keepLast: Bool = false,
                        limit: Int = .max) -> [SubtitleCue] {
         guard videoTime.isFinite, delay.isFinite, limit > 0 else { return [] }
         let time = Self.subtitleTime(at: videoTime, delay: delay)
-        var low = 0, high = cues.count
-        while low < high {
-            let middle = (low + high) / 2
-            if cues[middle].start <= time { low = middle + 1 } else { high = middle }
-        }
+        let low = startedCueCount(through: time)
         var index = low - 1, found: [SubtitleCue] = []
         while index >= 0, found.count < limit, maxEnds[index] > time {
             if cues[index].end > time { found.append(cues[index]) }

@@ -2,6 +2,48 @@ import XCTest
 @testable import ViewerCore
 
 final class SubtitleTests: XCTestCase {
+    func testStartedCueCountChangesUnderALingeringSignAndReverses() throws {
+        let t = try track("""
+        1
+        00:00:00,500 --> 00:00:20,000
+        看板
+
+        2
+        00:00:03,400 --> 00:00:04,000
+        会話
+
+        3
+        00:00:03,400 --> 00:00:05,000
+        返事
+        """)
+        XCTAssertEqual(t.active(at: 1), t.active(at: 6))
+        XCTAssertEqual(t.startedCueCount(at: 1), 1)
+        XCTAssertEqual(t.startedCueCount(at: 6), 3)
+        XCTAssertEqual(t.startedCueCount(at: 3.6, delay: 0.2), 3)
+        XCTAssertEqual(t.startedCueCount(at: 3.599, delay: 0.2), 1)
+        XCTAssertEqual(t.startedCueCount(at: 1, delay: 0.6), 0)
+        XCTAssertEqual(t.startedCueCount(at: 21), 3)
+        XCTAssertEqual(t.startedCueCount(at: .nan), 0)
+        XCTAssertEqual(t.startedCueCount(at: 1, delay: .infinity), 0)
+    }
+
+    func testStartedCueCountMatchesChronologicalPrefixAcrossOverlaps() throws {
+        let lines = (0..<60).map { n in
+            String(format: "%d\n00:00:%02d,100 --> 00:00:%02d,900\n行%d", n + 1, n / 2, n / 2 + 4, n)
+        }
+        let t = try track(lines.joined(separator: "\n\n"))
+        XCTAssertEqual(t.cues.count, 60)
+        for step in -20...320 {
+            let videoTime = Double(step) / 10
+            for offset in [-0.25, 0.0, 0.4] {
+                let time = SubtitleTrack.subtitleTime(at: videoTime, delay: offset)
+                let started = t.cues.prefix { $0.start <= time }
+                XCTAssertEqual(t.startedCueCount(at: videoTime, delay: offset), started.count)
+                XCTAssertEqual(t.active(at: videoTime, delay: offset), started.filter { $0.end > time })
+            }
+        }
+    }
+
     func testDisplayLimitBoundsOverlappingCuesAndTiedEndingsWithoutTruncatingHistory() throws {
         let simultaneous = (1...500).map { "\($0)\n00:00:01,000 --> 00:00:10,000\n字幕\($0)" }
         let t = try track((simultaneous + [
