@@ -128,3 +128,68 @@ nonisolated struct VideoGrammarNotes: Sendable {
         }
     }
 }
+
+#if SEIUN_MAC_BUILD
+/// Private offline companions are added to the signed Mac wrapper only.
+actor MacStudyGrammar {
+    static let shared = MacStudyGrammar(folder: Bundle.main.bundleURL.appending(path: "SeiunMacGrammar"))
+    nonisolated let available: Bool
+    private let folder: URL
+    private var library: VideoGrammarNotes.Library?
+    private var last: (file: URL, notes: [VideoGrammarNotes])?
+
+    // A Japanese track can have multiple published translations. The package
+    // indexes the original signed-off pairs by the app's normalized fingerprint.
+    private struct Record: Decodable {
+        let japanese: String?
+        let translated: String?
+        let data: Data
+    }
+
+    init(folder: URL) {
+        self.folder = folder
+        available = FileManager.default.fileExists(atPath: folder.path)
+    }
+
+    private func load(_ file: URL, manga: String?) throws -> [VideoGrammarNotes] {
+        let records = try PropertyListDecoder().decode([Record].self, from: Data(contentsOf: file))
+        return try records.map { record in
+            let episode: VideoGrammarNotes.Episode
+            if let manga {
+                episode = try .init(record.data, syncID: manga)
+            } else if let japanese = record.japanese, let translated = record.translated {
+                episode = try .init(record.data, japanese: japanese, translated: translated)
+            } else {
+                throw VideoGrammarNotes.Failure.invalid
+            }
+            if library == nil {
+                library = try .init(Data(contentsOf: folder.appending(path: "lessons.json")), digest: episode.library)
+            }
+            guard let library else { throw VideoGrammarNotes.Failure.invalid }
+            return try VideoGrammarNotes(episode, library: library)
+        }
+    }
+
+    func matches(for subject: VideoGrammarCache.Subject, translation: String, source: String) async -> [VideoGrammarNotes.Match] {
+        let file: URL
+        let manga: String?
+        switch subject {
+        case let .video(_, fingerprint, _):
+            guard PodcastRules.validID(fingerprint) else { return [] }
+            file = folder.appending(path: "video/" + fingerprint + ".plist")
+            manga = nil
+        case .manga(let syncID):
+            guard StatisticsHistory.validID(syncID) else { return [] }
+            file = folder.appending(path: "manga/" + ContentHash.text(syncID) + ".plist")
+            manga = syncID
+        }
+        // Retain only one title and the shared library. Do not decode every title on launch.
+        if last?.file != file { last = (file, (try? load(file, manga: manga)) ?? []) }
+        for notes in last?.notes ?? [] {
+            let matches = await notes.matches(translation: translation, source: source)
+            if !matches.isEmpty { return matches }
+        }
+        return []
+    }
+}
+#endif

@@ -21,5 +21,8 @@ stage="$(mktemp -d "$PWD/build/Mac.XXXXXX")/Seiun Mac.app"
 mkdir -p "$stage/Wrapper"
 ditto --norsrc --noextattr --noacl "$app" "$stage/Wrapper/Seiun.app"
 ln -s Wrapper/Seiun.app "$stage/WrappedBundle"
+if [[ -n "${SEIUN_MAC_GRAMMAR:-}" ]]; then
+    python3 tools/bundle_mac_grammar.py "$stage" "$SEIUN_MAC_GRAMMAR"
+fi
 codesign --verify --strict --deep "$stage/WrappedBundle"
 printf 'Built %s\n' "$stage"

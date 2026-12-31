@@ -71,6 +71,16 @@ struct SavedStudyView: View {
             .navigationTitle("Saved study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if let index = MacLessonReader.index {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink {
+                            MacLessonReader(page: index)
+                        } label: {
+                            Label("Migaku", systemImage: "books.vertical").labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityIdentifier("study-migaku-library")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .onAppear { if count > 0 && count == marks.items.count { showWords = true } }

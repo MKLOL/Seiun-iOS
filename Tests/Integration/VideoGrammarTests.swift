@@ -215,6 +215,56 @@ nonisolated final class VideoGrammarTests: XCTestCase {
         ])
     }
 
+    #if SEIUN_MAC_BUILD
+    private func writeBundle(_ records: [[String: Any]], at path: String, root: URL, library: Data) throws {
+        let file = root.appending(path: path + ".plist")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try library.write(to: root.appending(path: "lessons.json"))
+        try PropertyListSerialization.data(fromPropertyList: records, format: .binary, options: 0).write(to: file)
+    }
+
+    func testMacGrammarMatchesManualImportsAndAlternateTranslationsWithoutSync() async throws {
+        let a = movie("original"), b = movie("revised"), root = try root(), bytes = try library()
+        let revised = translation + " New translation."
+        try writeBundle([
+            ["japanese": b.japanese, "translated": b.translated,
+             "data": try episode(b, library: bytes, key: VideoGrammarNotes.lineKey(revised))],
+            ["japanese": a.japanese, "translated": a.translated, "data": try episode(a, library: bytes)]
+        ], at: "video/" + a.japanese, root: root, library: bytes)
+        let bundled = MacStudyGrammar(folder: root)
+        for text in [translation, revised] {
+            let hits = await bundled.matches(for: .video(movieID: ContentHash.text("other container"),
+                                                          fingerprint: SubtitleTrack.fingerprint(source)),
+                                             translation: text, source: "Example")
+            XCTAssertEqual(hits.map(\.id), [42])
+            XCTAssertEqual(hits.first?.source, "Example")
+        }
+        let changed = await bundled.matches(for: subject(a), translation: "Edited", source: "Example")
+        let other = await bundled.matches(for: .video(movieID: a.id, fingerprint: a.digest),
+                                          translation: translation, source: "Example")
+        XCTAssertTrue(changed.isEmpty)
+        XCTAssertTrue(other.isEmpty)
+    }
+
+    func testMacGrammarValidatesVolumeAndRejectsDamagedLibrary() async throws {
+        let root = try root(), bytes = try library(), volume = "book_02"
+        let record = try manga(volume, library: bytes, reply: translation)
+        for id in [volume, "book_01"] {
+            try writeBundle([["data": record]], at: "manga/" + ContentHash.text(id), root: root, library: bytes)
+        }
+        let bundled = MacStudyGrammar(folder: root)
+        let hits = await bundled.matches(for: .manga(syncID: volume), translation: translation, source: "Example")
+        let other = await bundled.matches(for: .manga(syncID: "book_01"), translation: translation, source: "Example")
+        XCTAssertEqual(hits.map(\.id), [42])
+        XCTAssertTrue(other.isEmpty)
+        try Data().write(to: root.appending(path: "lessons.json"))
+        let reopened = MacStudyGrammar(folder: root)
+        let broken = await reopened.matches(for: .manga(syncID: volume), translation: translation, source: "Example")
+        XCTAssertTrue(broken.isEmpty)
+        XCTAssertFalse(MacStudyGrammar(folder: root.appending(path: "absent")).available)
+    }
+    #endif
+
     func testMangaMatchesFullPretranslationSharesVideoLibraryAndStaysOffline() async throws {
         let kv = MemoryVideoKV(), root = try root(), cache = VideoGrammarCache(root: root, current: { _ in true })
         let config = self.config

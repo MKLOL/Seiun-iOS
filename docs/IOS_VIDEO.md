@@ -95,6 +95,11 @@ controls, then press Play when ready.
 - Open **Saved study** (books icon) from Live Translation or the Video library.
   Open **Lessons** to read saved subtitles and their grammar links after the movie.
   Bookmarks and queued words are independent and stay local to this Mac.
+- With the private library installed, choose **Saved study → Migaku** to search the
+  full course, even without a movie open. Under **Grammar lessons**, choose a
+  matching lesson and then **Open full Migaku lesson** for its Academy page.
+  Offline links use the Japanese subtitle fingerprint or manga sync ID and the
+  exact study translation. Edited lines can lose their links. Book Sync is optional.
 - Pause or close the movie, open desktop Anki with the intended profile, and choose
   **Add all to Anki**. Set up AnkiConnect, the deck and the note type under
   **Settings → Anki**. Custom mappings need both `{sasayaki-audio}` and
@@ -132,6 +137,19 @@ Run `bash tools/build-seiun-mac.sh` on a registered Apple silicon Mac with devel
 signing set up. The script builds the iPad target for this Mac and packages a
 local app. It passes `SEIUN_MAC_BUILD` only to this invocation. Keep that condition out of
 the normal iPhone and iPad configurations, simulator runs and App Store archives.
+
+To include a trusted, locally prepared course in the private Mac copy, set
+`SEIUN_MAC_GRAMMAR` to its absolute directory before running the script.
+Keep the archive outside the checkout. Only the staged wrapper is re-signed.
+The archive contains the offline reader under `Course/` (including `Start Here.html`
+and an `academy.json` map of lesson numbers to relative paths), the original
+`lessons.json` library, and binary property lists under `video/` and `manga/`.
+Name each property list by the normalized subtitle fingerprint or the SHA-256
+of the UTF-8 manga sync ID. Each stores an array of revisions, newest first.
+A revision has the original notes JSON as `data` bytes and, for video, the
+original `japanese` and `translated` file hashes. Include `manifest.json` mapping
+every other relative file path to its SHA-256 hex digest so the build can reject
+an incomplete copy. Never distribute the private copy.
 
 ## Episode statistics
 

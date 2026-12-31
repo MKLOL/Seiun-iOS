@@ -43,6 +43,10 @@ struct VideoGrammarLinks: View {
     @Binding var selected: VideoGrammarNotes.Match?
     var session: () -> HttpSyncConfig = { HttpSyncSettingsStore.shared.currentConfig() }
 
+    #if SEIUN_MAC_BUILD
+    var bundled: MacStudyGrammar = .shared
+    #endif
+
     private struct Request: Equatable {
         let subject: VideoGrammarCache.Subject
         let generation: UInt64
@@ -55,28 +59,43 @@ struct VideoGrammarLinks: View {
         let config = session()
         let request = Request(subject: subject, generation: config.generation,
                               source: source, translation: translation)
-        if config.isConfigured {
+        #if SEIUN_MAC_BUILD
+        let available = config.isConfigured || bundled.available
+        #else
+        let available = config.isConfigured
+        #endif
+        if available {
             VStack(spacing: 0) {
                 if let result, result.request == request { links(result.matches) }
             }
             .task(id: request) {
+                var fallback: [VideoGrammarNotes.Match] = []
+                #if SEIUN_MAC_BUILD
+                if bundled.available {
+                    fallback = await bundled.matches(for: subject, translation: translation, source: source)
+                    guard !Task.isCancelled, session().generation == request.generation else { return }
+                    if !fallback.isEmpty { result = (request, fallback) }
+                }
+                guard config.isConfigured else { return }
+                #endif
                 if let notes = await cache.cached(config, for: subject) {
-                    await show(notes, for: request)
+                    await show(notes, for: request, fallback: fallback)
                 }
                 // History may include hundreds of videos. Scrolling it only reads cached notes.
                 guard refresh, !Task.isCancelled else { return }
                 let client = HttpSyncKvClient(baseURL: config.baseURL, bearerToken: config.token)
                 if let notes = await cache.refresh(config, for: subject, client: client) {
-                    await show(notes, for: request)
+                    await show(notes, for: request, fallback: fallback)
                 }
             }
         }
     }
 
-    private func show(_ notes: VideoGrammarNotes, for request: Request) async {
+    private func show(_ notes: VideoGrammarNotes, for request: Request, fallback: [VideoGrammarNotes.Match]) async {
         let matches = await notes.matches(translation: translation, source: source)
         guard !Task.isCancelled, session().generation == request.generation else { return }
-        result = (request, matches)
+        // A sync revision may describe a different translation of the same line.
+        result = (request, matches.isEmpty ? fallback : matches)
     }
 
     @ViewBuilder private func links(_ matches: [VideoGrammarNotes.Match]) -> some View {
@@ -139,6 +158,16 @@ struct VideoGrammarLesson: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
                     .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                    #if SEIUN_MAC_BUILD
+                    if let page = MacLessonReader.academy[match.id] {
+                        NavigationLink {
+                            MacLessonReader(page: page)
+                        } label: {
+                            Label("Open full Migaku lesson", systemImage: "book")
+                        }
+                        .accessibilityIdentifier("study-migaku-lesson")
+                    }
+                    #endif
                     // The translation parser strips all links and image URLs before layout.
                     StructuredText(match.markdown, parser: TranslationMarkdownParser())
                         .textual.tableStyle(.overflow(relativeWidth: 3))
