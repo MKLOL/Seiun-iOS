@@ -68,6 +68,45 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertEqual(store.readyCount, 1)
     }
 
+    @MainActor func testSelectionSurvivesInFlightUploadFailureButExcludesUncertainSubmission() async throws {
+        let root = try makeRoot()
+        let store = StudyMarks(root: root)
+        store.enqueue(today, for: subtitle())
+        let id = try XCTUnwrap(store.readyIDs.first)
+        var checked = store.readyIDs
+        var reachable = true
+        await store.runBatch(only: checked, while: { reachable }) { _, _ in
+            {
+                XCTAssertFalse(store.readyIDs.contains(id), "Pending sends must never be resubmitted")
+                XCTAssertEqual(store.sendingID, id)
+                checked.formIntersection(store.selectionIDs)
+                XCTAssertTrue(checked.contains(id))
+                reachable = false
+                return MinedCard(pictureFailed: true, studyMediaFailed: true)
+            }
+        }
+        checked.formIntersection(store.selectionIDs)
+        XCTAssertNil(store.sendingID)
+        XCTAssertEqual(checked, [id])
+        XCTAssertEqual(StudyMarks(root: root).readyIDs, [id])
+        XCTAssertNotNil(store.problems[id])
+
+        reachable = true
+        await store.runBatch(only: checked, while: { reachable }) { _, _ in
+            {
+                checked.formIntersection(store.selectionIDs)
+                return MinedCard(studySubmissionUncertain: true)
+            }
+        }
+        checked.formIntersection(store.selectionIDs)
+        XCTAssertNil(store.sendingID)
+        XCTAssertTrue(checked.isEmpty)
+        XCTAssertTrue(StudyMarks(root: root).selectionIDs.isEmpty)
+        store.allowRetry(try XCTUnwrap(store.items.first))
+        XCTAssertEqual(store.selectionIDs, [id])
+        XCTAssertTrue(checked.isEmpty, "An uncertain submission needs an explicit new selection")
+    }
+
     @MainActor func testChangedDestinationDuringSendLeavesWordWithoutFalseFailure() async throws {
         let store = StudyMarks(root: try makeRoot())
         store.enqueue(today, for: subtitle())

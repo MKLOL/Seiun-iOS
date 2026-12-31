@@ -230,6 +230,15 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     var readyIDs: Set<UUID> { Set(items.lazy.filter { $0.word != nil && !$0.needsReview }.map(\.id)) }
     var readyCount: Int { readyIDs.count }
 
+    // The durable review flag prevents duplicate sends after a crash. While a
+    // request is pending, its checkbox must survive redraws in both windows.
+    private(set) var sendingID: UUID?
+    var selectionIDs: Set<UUID> {
+        var ids = readyIDs
+        if let sendingID { ids.insert(sendingID) }
+        return ids
+    }
+
     @ObservationIgnored private var preparation: Task<SendCard, Error>?
 
     func stop() {
@@ -276,6 +285,8 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
                 guard !stopping, !Task.isCancelled, allowed() else { break }
                 // A lesson may have finished translating during media extraction.
                 guard var item = items.first(where: { $0.id == id }) else { continue }
+                sendingID = id
+                defer { sendingID = nil }
                 item.needsReview = true
                 guard save(item) else { break }
                 let result = await send()
@@ -288,7 +299,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
                     guard var item = items.first(where: { $0.id == id }) else { continue }
                     item.needsReview = false
                     guard save(item) else { break }
-                    if !stopping, !Task.isCancelled, allowed() {
+                    if !stopping, !Task.isCancelled, result.studyMediaFailed || allowed() {
                         problems[item.id] = result.pictureFailed ? "Anki couldn’t store the screenshot."
                             : "Card not added. Check the connection, media fields and duplicates."
                     }

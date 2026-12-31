@@ -114,6 +114,8 @@ struct MinedCard {
     var pictureFailed = false
     #if SEIUN_MAC_BUILD
     var studySubmissionUncertain = false
+    /// Upload failed while this exact export was current, before addNote.
+    var studyMediaFailed = false
     #endif
 }
 

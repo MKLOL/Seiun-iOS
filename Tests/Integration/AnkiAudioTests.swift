@@ -88,6 +88,26 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testMacStudyMediaDisconnectReportsDefiniteFailureBeforeAddNote() async throws {
+        let server = try await StandIn.start(.ankiHangsUp)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Sound": "{sasayaki-audio}",
+                            "Picture": "{video-screenshot}"], server: server) {
+            let video = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: Data([1, 2]))
+            let context = MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil,
+                sasayakiAudioData: Data([3, 4]), video: video, requiresStudyMedia: true)
+            let manager = AnkiManager.shared
+            let destination = manager.popupSettings
+            let failed = await manager.addNote(content: ["expression": "猫"], context: context,
+                isSourceCurrent: { manager.popupSettings == destination })
+            XCTAssertFalse(manager.isAnkiConnectReachable)
+            XCTAssertTrue(failed.pictureFailed)
+            XCTAssertTrue(failed.studyMediaFailed)
+            XCTAssertFalse(failed.studySubmissionUncertain)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
+        }
+    }
+
     @MainActor func testMacStudyUploadFailureAndLostNoteReplyHaveDifferentRetryRules() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }

@@ -50,6 +50,33 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertFalse(MacLessonReader.contains(try XCTUnwrap(remote.url), under: root))
     }
 
+    @MainActor func testLessonProcessRecoveryUsesLastAllowedPageOncePerOpen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = directory.appendingPathComponent("Start Here.html")
+        let lesson = directory.appendingPathComponent("Lesson.html")
+        try Data().write(to: index)
+        try Data().write(to: lesson)
+
+        var navigation = MacLessonReader.Navigation()
+        XCTAssertTrue(navigation.open(index))
+        navigation.committed(index, under: directory)
+        navigation.committed(lesson, under: directory)
+        navigation.committed(directory.appendingPathComponent("Missing.html"), under: directory)
+        XCTAssertFalse(navigation.open(index), "A SwiftUI redraw must not reset an internal navigation")
+        XCTAssertEqual(navigation.retry(under: directory), lesson)
+        navigation.committed(lesson, under: directory)
+        XCTAssertNil(navigation.retry(under: directory), "A repeatedly crashing page must stop reloading")
+
+        XCTAssertTrue(navigation.open(lesson))
+        XCTAssertEqual(navigation.retry(under: directory), lesson)
+        XCTAssertTrue(navigation.open(index))
+        navigation.committed(lesson, under: directory)
+        try FileManager.default.removeItem(at: lesson)
+        XCTAssertNil(navigation.retry(under: directory), "Validate the committed page again before reloading")
+    }
+
     @MainActor func testMacStudyClickUsesRubyGlyphAndSkipsTrailingSpace() throws {
         let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る"), fontSize: 26)
             .environment(\.studyWordAction, StudyWordAction(highlights: [NSRange(location: 4, length: 1)], select: { _ in }))

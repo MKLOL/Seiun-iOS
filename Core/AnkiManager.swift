@@ -772,6 +772,17 @@ class AnkiManager {
             if error is URLError { isAnkiConnectReachable = false }
             connectionMessage = Self.connectionError(error)
         }
+        func mediaFailure(_ error: Error, picture: Bool = false) -> MinedCard {
+            // Marking the endpoint unreachable can invalidate isSourceCurrent.
+            // Check the original destination and playback state first.
+            defer { reportFailure(error) }
+            #if SEIUN_MAC_BUILD
+            let failed = context.requiresStudyMedia && isSourceCurrent() && !Task.isCancelled
+            return MinedCard(pictureFailed: picture, studyMediaFailed: failed)
+            #else
+            return MinedCard(pictureFailed: picture)
+            #endif
+        }
         let options = duplicateOptions(deck: deck, allowDuplicate: allowDupes)
         let forceSync = ankiConnectConfig?.forceSync == true
         let tagList = tags.split(separator: " ").map(String.init)
@@ -803,8 +814,7 @@ class AnkiManager {
                 try AnkiConnectResponse.storedFilename(stored, expected: filename)
                 pictureHTML = "<img src=\"\(filename)\">"
             } catch {
-                reportFailure(error)
-                return MinedCard(pictureFailed: true)
+                return mediaFailure(error, picture: true)
             }
         }
         // A paused subtitle can change while a media request is in flight.
@@ -822,8 +832,7 @@ class AnkiManager {
                 sentenceSound = try await storeSound(data, at: endpoint, filename: "seiun_sasayaki_\(data.sha1).m4a")
             }
         } catch {
-            reportFailure(error)
-            return MinedCard()
+            return mediaFailure(error)
         }
         #if SEIUN_MAC_BUILD
         // Batch mining promises both media fields. Never commit a silent card
@@ -874,8 +883,7 @@ class AnkiManager {
                     ])
                     try AnkiConnectResponse.storedFilename(stored, expected: filename)
                 } catch {
-                    reportFailure(error)
-                    return MinedCard()
+                    return mediaFailure(error)
                 }
             }
             note["fields"] = fields

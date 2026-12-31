@@ -30,7 +30,7 @@ struct SavedStudyView: View {
 
     var body: some View {
         let count = marks.items.filter { $0.word != nil }.count
-        let eligible = marks.readyIDs
+        let eligible = marks.selectionIDs
         NavigationStack {
             list(count: count, eligible: eligible)
             .navigationTitle("Saved study")
@@ -210,10 +210,12 @@ struct SavedStudyView: View {
         .buttonStyle(.borderless)
         .disabled(marks.running || item.needsReview)
         .accessibilityLabel("Include \(word.expression) at \(TimeLabel.format(item.subtitle.start)) in export")
-        .accessibilityValue(item.needsReview ? "Check Anki first" : (selected ? "Checked" : "Unchecked"))
+        .accessibilityValue(marks.sendingID == item.id ? "Sending" :
+                            (item.needsReview ? "Check Anki first" : (selected ? "Checked" : "Unchecked")))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("study-export-check-\(item.id)")
-        .help(item.needsReview ? "Check Anki before retrying this word" : "Include this word in the next export")
+        .help(marks.sendingID == item.id ? "Sending" :
+              (item.needsReview ? "Check Anki before retrying this word" : "Include this word in the next export"))
     }
 
     private func exportBar(count: Int) -> some View {

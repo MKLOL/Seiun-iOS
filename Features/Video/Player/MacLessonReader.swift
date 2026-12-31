@@ -32,6 +32,33 @@ struct MacLessonReader: View {
         return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
+    /// SwiftUI supplies the entry page. Links inside WebKit change the visible
+    /// lesson without changing that entry page. Retry once per explicit open.
+    struct Navigation {
+        private var entry: URL?
+        private(set) var current: URL?
+        private var retried = false
+
+        mutating func open(_ url: URL) -> Bool {
+            guard entry != url else { return false }
+            entry = url
+            current = url
+            retried = false
+            return true
+        }
+
+        mutating func committed(_ url: URL, under directory: URL) {
+            guard entry != nil, MacLessonReader.contains(url, under: directory) else { return }
+            current = url
+        }
+
+        mutating func retry(under directory: URL) -> URL? {
+            guard !retried, let current, MacLessonReader.contains(current, under: directory) else { return nil }
+            retried = true
+            return current
+        }
+    }
+
     let page: URL
 
     var body: some View {
@@ -61,15 +88,28 @@ struct MacLessonReader: View {
         }
 
         static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-            coordinator.request = nil
+            coordinator.navigation = Navigation()
             uiView.pauseAllMediaPlayback()
             uiView.stopLoading()
             uiView.navigationDelegate = nil
         }
 
         @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
-            var request: URL?
+            var navigation = Navigation()
             private var ready = false
+            private weak var errorLabel: UILabel?
+
+            private func showError(in web: WKWebView) {
+                guard errorLabel == nil else { return }
+                let message = UILabel(frame: web.bounds)
+                message.text = "Couldn’t open the offline lesson. Close it and try again."
+                message.textAlignment = .center
+                message.numberOfLines = 0
+                message.backgroundColor = .systemBackground
+                message.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                web.addSubview(message)
+                errorLabel = message
+            }
 
             // Navigation policy alone does not cover images, stylesheets, scripts
             // or fetches. Never start a lesson until the offline rules are installed.
@@ -84,13 +124,7 @@ struct MacLessonReader: View {
                     guard let self, let web else { return }
                     guard let list else {
                         MacStudyLog.action("lesson.offlineRules.failed")
-                        let message = UILabel()
-                        message.text = "Couldn’t open the offline lesson. Close it and try again."
-                        message.textAlignment = .center
-                        message.numberOfLines = 0
-                        message.frame = web.bounds
-                        message.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                        web.addSubview(message)
+                        self.showError(in: web)
                         return
                     }
                     web.configuration.userContentController.add(list)
@@ -100,18 +134,28 @@ struct MacLessonReader: View {
             }
 
             func show(_ page: URL, in web: WKWebView) {
-                guard request != page else { return }
-                request = page
+                guard navigation.open(page) else { return }
                 loadRequest(in: web)
             }
 
             private func loadRequest(in web: WKWebView) {
-                guard ready, let request, MacLessonReader.contains(request) else { return }
-                web.loadFileURL(request, allowingReadAccessTo: MacLessonReader.root)
+                guard ready, let page = navigation.current, MacLessonReader.contains(page) else { return }
+                errorLabel?.removeFromSuperview()
+                web.loadFileURL(page, allowingReadAccessTo: MacLessonReader.root)
+            }
+
+            func webView(_ webView: WKWebView, didCommit _: WKNavigation!) {
+                if let url = webView.url { navigation.committed(url, under: MacLessonReader.root) }
             }
 
             func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-                loadRequest(in: webView)
+                guard ready, navigation.current != nil else { return }
+                guard let page = navigation.retry(under: MacLessonReader.root) else {
+                    MacStudyLog.action("lesson.reload.exhausted")
+                    showError(in: webView)
+                    return
+                }
+                webView.loadFileURL(page, allowingReadAccessTo: MacLessonReader.root)
             }
 
             func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
