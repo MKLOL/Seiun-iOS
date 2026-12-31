@@ -2184,6 +2184,76 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
+    @MainActor func testStaleLinkRemovalCannotDeleteAReimportedCopy() async throws {
+        let fm = FileManager.default, folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Library"), source = folder.appendingPathComponent("Clip.mp4")
+        let bytes = Data([1, 2, 3, 4])
+        try bytes.write(to: source)
+        var cancelled = [String]()
+        let library = VideoLibraryStore(directory: root, cancelTranscription: { cancelled.append($0) })
+        let linked = await library.importURLs([source], storage: .external)
+        let requested = try XCTUnwrap(linked)
+        XCTAssertTrue(requested.isExternal)
+
+        // A file open completes while “Remove from the list” is awaiting confirmation.
+        let imported = await library.importURLs([source], openForPlayback: true)
+        let copy = try XCTUnwrap(imported)
+        XCTAssertEqual(copy.id, requested.id)
+        XCTAssertEqual(copy.addedAt, requested.addedAt)
+        XCTAssertNotNil(copy.localVideoFile)
+        let path = try library.resolve(copy)
+        library.remove(requested)
+        XCTAssertNotNil(library.error)
+        XCTAssertTrue(cancelled.isEmpty)
+        XCTAssertEqual(library.movies.first?.localVideoFile, copy.localVideoFile)
+        XCTAssertEqual(library.requestedPlayback?.movie.localVideoFile, copy.localVideoFile)
+        XCTAssertEqual(VideoLibraryStore(directory: root).movies.first?.localVideoFile, copy.localVideoFile)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+
+        // An attachment alone still allows removal, including the current subtitle.
+        library.error = nil
+        library.requestedPlayback = nil
+        let subtitle = folder.appendingPathComponent("Clip.srt")
+        try Self.subtitles.write(to: subtitle, atomically: true, encoding: .utf8)
+        try await library.attachSubtitle(subtitle, to: copy.id)
+        let track = try XCTUnwrap(library.movies.first?.subtitleFile)
+        cancelled.removeAll()
+        library.remove(copy)
+        XCTAssertNil(library.error)
+        XCTAssertEqual(cancelled, [copy.id])
+        XCTAssertTrue(VideoLibraryStore(directory: root).movies.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: path.path))
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("Subtitles").appendingPathComponent(track).path))
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    @MainActor func testStaleLinkRemovalCannotRemoveAReplacementBookmark() async throws {
+        let fm = FileManager.default, folder = try Self.folder()
+        defer { try? fm.removeItem(at: folder) }
+        let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"))
+        let first = folder.appendingPathComponent("First.mp4"), second = folder.appendingPathComponent("Second.mp4")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: first)
+        try bytes.write(to: second)
+        let linked = await library.importURLs([first], storage: .external)
+        let requested = try XCTUnwrap(linked)
+        let relinked = await library.importURLs([second], storage: .external)
+        let current = try XCTUnwrap(relinked)
+        XCTAssertEqual(current.id, requested.id)
+        XCTAssertEqual(current.addedAt, requested.addedAt)
+        XCTAssertNotEqual(current.bookmark, requested.bookmark)
+        library.remove(requested)
+        XCTAssertNotNil(library.error)
+        XCTAssertEqual(library.movies.first?.bookmark, current.bookmark)
+        library.error = nil
+        library.remove(current)
+        XCTAssertNil(library.error)
+        XCTAssertTrue(VideoLibraryStore(directory: library.root).movies.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+    }
+
     /// Simulate a quit immediately after the row and cleanup intent reached disk.
     private func writeRemovalSnapshot(_ root: URL, movies: [LocalMovie] = [], video: [String],
                                       subtitles: [String] = [], damaged: Bool = false) throws {

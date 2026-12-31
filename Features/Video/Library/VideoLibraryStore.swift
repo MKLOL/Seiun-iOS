@@ -1130,6 +1130,12 @@ final class VideoLibraryStore {
         }
         guard let index = movies.firstIndex(where: { $0.id == requested.id && $0.addedAt == requested.addedAt }) else { return }
         let movie = movies[index]
+        // An import can change a link into an owned copy while the removal
+        // dialog is open, retaining both the content ID and the original date.
+        guard movie.localVideoFile == requested.localVideoFile, movie.bookmark == requested.bookmark else {
+            if error == nil { error = "This video’s location changed. Review it in the library before removing it." }
+            return
+        }
         let video = movie.localVideoFile.map { Removal(folder: .media, name: $0) }
         let subtitle = movie.subtitleFile.map { Removal(folder: .subtitles, name: $0) }
         // Commit the row removal and cleanup intent together. A failed write
