@@ -273,6 +273,60 @@ final class BookshelfNavigationUITests: XCTestCase {
         goBack(to: "Private settings", in: app)
     }
 
+    @MainActor func testEPUBSlidersAnnounceDisplayedValues() throws {
+        let app = launch()
+        app.hoshiTabButton("Settings").tap()
+        openRow("settings-epub", title: "EPUB", in: app)
+        let list = app.collectionViews.firstMatch
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<10 {
+                if element.exists && element.isHittable { return }
+                list.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(element.exists && element.isHittable, element.description)
+        }
+        func check(_ name: String) throws {
+            let slider = app.sliders[name].firstMatch
+            reveal(slider)
+            let value = try XCTUnwrap(slider.value as? String)
+            XCTAssertFalse(value.isEmpty)
+            let row = list.cells.containing(.slider, identifier: name).firstMatch
+            XCTAssertTrue(row.staticTexts[value].firstMatch.exists, "\(name) should display \(value)")
+        }
+        let mode = list.descendants(matching: .any).matching(
+            NSPredicate(format: "label == 'Mode' OR label == 'Paginated' OR label == 'Continuous'")
+        ).firstMatch
+        reveal(mode)
+        let continuous = app.buttons["Continuous"].firstMatch
+        let paginated = app.buttons["Paginated"].firstMatch
+        let menu = list.buttons["Mode"].firstMatch
+        let segmented = continuous.exists && paginated.exists
+        let changed = segmented ? !continuous.isSelected : paginated.exists || menu.value as? String == "Paginated"
+        if changed {
+            if !segmented { (menu.exists ? menu : paginated).tap() }
+            continuous.tap()
+        }
+        try check("Chapter Swipe Distance")
+        if changed {
+            if !segmented { (menu.exists ? menu : continuous).tap() }
+            paginated.tap()
+        }
+        let advanced = app.switches["Advanced"].firstMatch
+        reveal(advanced)
+        let expand = advanced.value as? String == "0"
+        if expand { advanced.tap() }
+        for label in ["Line Height", "Character Spacing", "Paragraph Spacing"] {
+            try check(label)
+        }
+        if expand {
+            for _ in 0..<6 {
+                if advanced.exists && advanced.isHittable { break }
+                list.swipeDown(velocity: .slow)
+            }
+            advanced.tap()
+        }
+    }
+
     @MainActor func testAdvancedDestinationsAndShelfManagement() {
         let app = launch()
         app.buttons["bookshelf-options"].tap()

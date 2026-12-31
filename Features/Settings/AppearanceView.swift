@@ -145,10 +145,11 @@ struct AppearanceView: View {
 
                     if userConfig.continuousMode {
                         VStack {
+                            let value = Text("\(userConfig.chapterSwipeDistance)")
                             HStack {
                                 Text("Chapter Swipe Distance")
                                 Spacer()
-                                Text("\(userConfig.chapterSwipeDistance)")
+                                value
                                     .fontWeight(.semibold)
                             }
                             Slider(value: .init(
@@ -156,6 +157,7 @@ struct AppearanceView: View {
                                 set: { userConfig.chapterSwipeDistance = Int($0) }
                             ), in: 10...60, step: 5)
                                 .accessibilityLabel("Chapter Swipe Distance")
+                                .accessibilityValue(value)
                         }
                     }
 
@@ -188,34 +190,40 @@ struct AppearanceView: View {
                     Toggle("Advanced", isOn: $userConfig.layoutAdvanced)
                     if userConfig.layoutAdvanced {
                         VStack {
+                            let value = Text("\(userConfig.lineHeight, specifier: "%.2f")")
                             HStack {
                                 Text("Line Height")
                                 Spacer()
-                                Text("\(userConfig.lineHeight, specifier: "%.2f")")
+                                value
                                     .fontWeight(.semibold)
                             }
                             Slider(value: $userConfig.lineHeight, in: 1.0...2.5, step: 0.05)
                                 .accessibilityLabel("Line Height")
+                                .accessibilityValue(value)
                         }
                         VStack {
+                            let value = Text("\(Int(userConfig.characterSpacing))%")
                             HStack {
                                 Text("Character Spacing")
                                 Spacer()
-                                Text("\(Int(userConfig.characterSpacing))%")
+                                value
                                     .fontWeight(.semibold)
                             }
                             Slider(value: $userConfig.characterSpacing, in: -10...10, step: 1)
                                 .accessibilityLabel("Character Spacing")
+                                .accessibilityValue(value)
                         }
                         VStack {
+                            let value = Text("\(userConfig.paragraphSpacing, specifier: "%.1f")em")
                             HStack {
                                 Text("Paragraph Spacing")
                                 Spacer()
-                                Text("\(userConfig.paragraphSpacing, specifier: "%.1f")em")
+                                value
                                     .fontWeight(.semibold)
                             }
                             Slider(value: $userConfig.paragraphSpacing, in: 0...3, step: 0.1)
                                 .accessibilityLabel("Paragraph Spacing")
+                                .accessibilityValue(value)
                         }
                     }
                 }
