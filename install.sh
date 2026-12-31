@@ -87,6 +87,7 @@ for d in "${DEVICES[@]}"; do
   echo "  building ($CONFIG)…"
   if ! xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration "$CONFIG" \
         -destination "platform=iOS,id=$UDID" -derivedDataPath "$DERIVED" \
+        -onlyUsePackageVersionsFromResolvedFile -IDEPackageEnablePrebuilts=NO \
         -allowProvisioningUpdates -skipMacroValidation build \
         >"$BUILD_LOG" 2>&1; then
     err "  ✗ build failed — see $BUILD_LOG (last lines):"

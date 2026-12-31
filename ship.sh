@@ -154,6 +154,7 @@ xcodebuild archive \
 	-scheme "$SCHEME" \
 	-configuration Release \
 	-destination 'generic/platform=iOS' \
+	-onlyUsePackageVersionsFromResolvedFile -IDEPackageEnablePrebuilts=NO \
 	-archivePath "$ARCHIVE" \
 	-allowProvisioningUpdates \
 	${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
@@ -178,6 +179,12 @@ done
 # The simulator and Release build copy resources independently. Check the
 # compiled tutorial catalog even on a local build without the welcome media.
 app_path=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:ApplicationPath" "$ARCHIVE_INFO")
+app="$ARCHIVE/Products/$app_path"
+if [[ ! -s "$app/Seiun" || -e "$app/SeiunMacGrammar" ]] ||
+    LC_ALL=C grep -aEq 'study-window-reading-options|study-add-selected-anki|SeiunMacGrammar' "$app/Seiun"; then
+    echo "error: iOS archive is missing its executable or contains private Mac study code or resources" >&2
+    exit 1
+fi
 "$GATE_PYTHON" tools/test_ios_parity.py --verify-welcome-assets "$ARCHIVE/Products/$app_path/Assets.car"
 # Xcode can resolve a missing dynamic package from its build directory in simulator tests.
 # The installed app must contain both binaries even when the archive's signature is valid.

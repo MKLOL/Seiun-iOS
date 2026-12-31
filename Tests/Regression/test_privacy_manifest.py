@@ -24,7 +24,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
             policy = plistlib.load(stream)
         categories = {row["NSPrivacyCollectedDataType"]: row for row in policy["NSPrivacyCollectedDataTypes"]}
         flows = {
-            "AppFunctionality": ["EmailAddress", "UserID", "DeviceID", "OtherUserContent", "AudioData", "PhotosorVideos",
+            "AppFunctionality": ["EmailAddress", "UserID", "DeviceID", "CustomerSupport", "OtherUserContent", "AudioData", "PhotosorVideos",
                                  "SearchHistory", "ProductInteraction", "OtherUsageData"],
             "Analytics": ["DeviceID", "ProductInteraction", "OtherUsageData", "OtherDiagnosticData"],
         }

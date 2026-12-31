@@ -42,6 +42,8 @@ class ShippingTests(unittest.TestCase):
         self.executable("xcodebuild", """#!/bin/bash
 set -eu
 if [[ "$1" == archive ]]; then
+    [[ " $* " == *" -onlyUsePackageVersionsFromResolvedFile "* ]]
+    [[ " $* " == *" -IDEPackageEnablePrebuilts=NO "* ]]
     while (( $# )); do
         case "$1" in
             -archivePath) archive=$2; shift ;;
@@ -51,6 +53,9 @@ if [[ "$1" == archive ]]; then
     done
     app="$archive/Products/Applications/Seiun.app"
     mkdir -p "$app"
+    echo device > "$app/Seiun"
+    if [[ "$FAIL_STAGE" == private-code ]]; then echo study-add-selected-anki >> "$app/Seiun"; fi
+    if [[ "$FAIL_STAGE" == private-pack ]]; then mkdir "$app/SeiunMacGrammar"; fi
     for framework in VideoSnapshot VLCKit; do
         [[ "$FAIL_STAGE" != "omit:$framework" ]] || continue
         mkdir -p "$app/Frameworks/$framework.framework"
@@ -142,6 +147,14 @@ echo "$2" >> calls
                 self.assertEqual(profile["com.apple.developer.icloud-container-identifiers"],
                                  ["iCloud.com.ristache.seiun"])
                 self.assertEqual(profile["com.apple.developer.icloud-services"], ["CloudKit"])
+
+    def test_mac_study_code_or_resources_block_ios_export(self):
+        for stage in ("private-code", "private-pack"):
+            with self.subTest(stage=stage):
+                result = self.run_ship("--build-only", fail=stage)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("private Mac study", result.stdout)
+                self.assertNotIn("export", self.calls())
 
     def test_build_only_exports_current_version(self):
         result = self.run_ship("--build-only")

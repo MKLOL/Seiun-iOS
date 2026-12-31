@@ -178,7 +178,8 @@ at `http://127.0.0.1:8765/`. If you already use a different address, check it in
 To report a bug privately, shake your iPhone or iPad or take a screenshot, then tap **Report a Bug**
 at the top of the screen. You can also use **Settings → Report a Bug** or the options menu in a book
 or video. Describe the problem and optionally capture the app screen or choose a saved screenshot.
-Tap the preview to check it. Open the email draft or share the report through your email app and
+Tap the preview to check it. With a connected library, you can confirm **Send to Book Sync** in the app.
+You can also open the email draft or share the report through your email app and
 send it to ristachedragos@gmail.com. You can also [open a public issue](https://github.com/MKLOL/Seiun-iOS/issues).
 Leave out library tokens, API keys, passwords and private reading material.
 
@@ -260,6 +261,7 @@ The screenshots show works by other people that may be shared. See
 | [EPUBKit](https://github.com/witekbobrowski/EPUBKit) | MIT |
 | [SwiftUI Introspect](https://github.com/siteline/swiftui-introspect) | MIT |
 | [Textual](https://github.com/gonzalezreal/textual) ([swiftui-math](https://github.com/gonzalezreal/swiftui-math), [swift-concurrency-extras](https://github.com/pointfreeco/swift-concurrency-extras)) | MIT |
+| [zstd](https://github.com/facebook/zstd) | BSD-3 |
 | [VLCKit](https://code.videolan.org/videolan/VLCKit) | LGPLv2.1 |
 
 ### Attribution

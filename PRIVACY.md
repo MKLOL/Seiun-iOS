@@ -1,6 +1,6 @@
 # Seiun – Japanese Immersion privacy policy
 
-Updated December 30, 2026. Contact ristachedragos@gmail.com for support, privacy questions or data removal requests.
+Updated December 31, 2026. Contact ristachedragos@gmail.com for support, privacy questions or data removal requests.
 
 Dragos Ristache, based in the United States, operates Seiun and Book Sync and is the controller for the personal data described here. You can read locally without an account. The device sections below describe the iPhone and iPad app. The Book Sync, usage reporting and support sections also apply to other Seiun clients that use these services.
 
@@ -14,9 +14,13 @@ Dragos Ristache, based in the United States, operates Seiun and Book Sync and is
 
 **Back up** in a recording’s menu sends that recording’s audio, title, length and transcript to your private library at dragos.games if you have connected a library token, and otherwise to your own private iCloud database, where it counts against your iCloud storage. Nothing is backed up until you choose it for a recording, and **Remove backup** deletes that copy.
 
-**Video.** Seiun plays your videos and subtitle files from your device or drive. Adding a card to Anki can share the selected subtitle and an audio clip of the line.
+**Video.** Seiun plays your videos and subtitle files from your device or drive. Adding a card to Anki can share the selected subtitle, a frame from the video and an audio clip of the line.
 
 Choosing **Upload** in Video → Book Sync sends the video, title, Japanese subtitles and translated SRT to your private library at dragos.games. Anyone using that library can download the three files. Removing a local video leaves the library copy intact. When connected, Seiun automatically syncs playback positions for matching videos, including local and linked files. These small records include a movie fingerprint, a device identifier, position, duration and save time. Other devices connected to the same library can resume from that position. Imported SRT translations work offline without a provider key. Seiun does not send the video, subtitle files or their translations to a translation provider. Optional Japanese speech recognition runs on device.
+
+When you choose Upload artwork and confirm, Seiun sends the show artwork to your connected Book Sync library. Apple Vision recognizes text in video frames on your device. Optional subtitle translation with Apple Translation runs on your device and may require a language download.
+
+**Episode history.** Video and podcast histories include titles, times, playback positions, pauses, taps and study actions. They stay on this device unless you share an export. To stop recording, export or clear either history, open the chart in Video or Podcasts, then Episodes → History Options.
 
 **iCloud reading statistics.** If you enable iCloud in Statistics, Seiun uses your private iCloud database to merge daily and hourly reading counts and durations across devices. Records carry a hashed book identifier, dates, time zones and per-installation device identifiers. Book files, titles, device names, API keys, prompts, images and looked-up words are excluded. Turning off the feature stops future sync and removes its local cloud view. Turning it off does not delete your local reading history or records already in iCloud.
 
