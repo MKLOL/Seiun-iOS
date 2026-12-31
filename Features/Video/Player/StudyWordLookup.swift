@@ -12,6 +12,20 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
     let matched: String
     /// Start of the surface in the displayed Japanese text, in UTF-16.
     let offset: Int
+
+    /// Lookup folds inline readings away. Highlights and exported sentences use
+    /// the displayed text, so a match can cover more than its lookup length.
+    func displayRange(in text: String) -> NSRange? {
+        let source = text as NSString
+        guard !matched.isEmpty, offset >= 0, offset < source.length,
+              source.rangeOfComposedCharacterSequence(at: offset).location == offset else { return nil }
+        let suffix = source.substring(from: offset)
+        let length = Furigana.originalExtent(matchedUTF16: matched.utf16.count, in: suffix)
+        let range = NSRange(location: offset, length: length)
+        guard let span = Range(range, in: text),
+              Furigana.stripInlineReadings(String(text[span])) == matched else { return nil }
+        return range
+    }
 }
 
 @MainActor enum StudyWordLookup {
@@ -139,8 +153,11 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
     static func content(for word: StudyWordMatch, in text: String, config: UserConfig) async throws -> [String: String] {
         let (hit, styles) = try await resolve(word, in: text, config: config)
         var entry = DictionaryEntry.entryDict(from: hit)
+        guard let range = word.displayRange(in: text) else { throw Failure.wordChanged }
         entry["matched"] = word.matched
-        return try await format(entry: entry, styles: styles, flags: AnkiManager.shared.popupSettings.flags)
+        var content = try await format(entry: entry, styles: styles, flags: AnkiManager.shared.popupSettings.flags)
+        content["matched"] = (text as NSString).substring(with: range)
+        return content
     }
 
     nonisolated private enum Failure: LocalizedError {
@@ -155,11 +172,27 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
 
     /// Reuse a private blank document for the popup's own export formatter. No popup
     /// rendering, playback, URL handlers, network pronunciation or native Anki bridge.
-    private static let formatter: WKWebView = {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        return WKWebView(frame: .zero, configuration: configuration)
-    }()
+    private static let cache = FormatterCache()
+    private static var formatter: WKWebView { cache.view }
+
+    /// A memory-pressure termination must not leave the next batch with a dead
+    /// document. Recreate on demand, without repeating any in-flight submission.
+    @MainActor private final class FormatterCache: NSObject, WKNavigationDelegate {
+        private var current: WKWebView?
+        var view: WKWebView {
+            if let current { return current }
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            let web = WKWebView(frame: .zero, configuration: configuration)
+            web.navigationDelegate = self
+            current = web
+            return web
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if current === webView { current = nil }
+        }
+    }
 
     private static let formatterScript: String? = {
         guard let url = Bundle.main.url(forResource: "furigana", withExtension: "js"),

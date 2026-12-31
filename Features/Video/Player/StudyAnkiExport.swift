@@ -56,7 +56,7 @@ import ViewerCore
             guard allowed() else { throw CancellationError() }
             guard let picture = await StudyFrameCapture.jpeg(movie: movie, root: library.root, time: time,
                 crop: subtitle.crop, geometry: subtitle.geometry) else { throw Failure.picture }
-            let sentence = Furigana.stripInlineReadings(subtitle.cue.text)
+            let sentence = subtitle.text
             let translation = subtitle.markdown ?? store.items.first { $0.id == item.id }?.subtitle.markdown
             let video = VideoAnkiFields(sentence: sentence, tokens: subtitle.tokens, translation: translation, picture: picture)
             let title = "\(subtitle.title) · \(TimeLabel.format(subtitle.start))"

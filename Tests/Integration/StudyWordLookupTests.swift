@@ -30,6 +30,26 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertNil(playback.movie)
     }
 
+    @MainActor func testCourseOnlyOpensExistingLocalHTMLInsideResolvedRoot() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = directory.appendingPathComponent("Course")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let page = root.appendingPathComponent("Lesson.html")
+        let outside = directory.appendingPathComponent("Outside.html")
+        try Data().write(to: page)
+        try Data().write(to: outside)
+        let link = root.appendingPathComponent("Link.html")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        XCTAssertTrue(MacLessonReader.contains(page, under: root))
+        XCTAssertFalse(MacLessonReader.contains(root.appendingPathComponent("Missing.html"), under: root))
+        XCTAssertFalse(MacLessonReader.contains(link, under: root))
+        XCTAssertFalse(MacLessonReader.contains(outside, under: root))
+        var remote = try XCTUnwrap(URLComponents(url: page, resolvingAgainstBaseURL: false))
+        remote.host = "example.invalid"
+        XCTAssertFalse(MacLessonReader.contains(try XCTUnwrap(remote.url), under: root))
+    }
+
     @MainActor func testMacStudyClickUsesRubyGlyphAndSkipsTrailingSpace() throws {
         let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る"), fontSize: 26)
             .environment(\.studyWordAction, StudyWordAction(highlights: [NSRange(location: 4, length: 1)], select: { _ in }))
@@ -72,6 +92,13 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertTrue(StudyWordLookup.starts(in: "走った", at: 2).contains(0))
         XCTAssertTrue(StudyWordLookup.starts(in: "読みました", at: 4).contains(0))
         XCTAssertTrue(StudyWordLookup.starts(in: "食べないで", at: 4).contains(0))
+
+        let verb = StudyWordMatch(expression: "食べる", reading: "たべる", matched: "食べる", offset: 2)
+        let displayedVerb = "𠮷食べ（たべ）る！"
+        XCTAssertEqual(verb.displayRange(in: displayedVerb), NSRange(location: 2, length: 7))
+        XCTAssertEqual(verb.displayRange(in: "𠮷食べる！"), NSRange(location: 2, length: 3))
+        XCTAssertTrue(verb.displayRange(in: "𠮷食べ（たべ）た！") == nil)
+        XCTAssertTrue(verb.displayRange(in: "食べ") == nil)
     }
 
     @MainActor func testSavedReadingIsResolvedAgainWithoutChangingHomophones() async throws {

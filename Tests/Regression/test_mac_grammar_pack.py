@@ -54,6 +54,14 @@ class MacGrammarPackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_pack(self.pack)
 
+    def test_invalid_academy_ids_cannot_disable_the_whole_index(self):
+        for key in ("１", "١", "01", "-1", "9" * 40):
+            with self.subTest(key=key):
+                self.index.write_text(json.dumps({key: self.page}))
+                self.inventory()
+                with self.assertRaises(ValueError):
+                    check_pack(self.pack)
+
     def test_index_must_point_into_bundled_academy(self):
         self.index.write_text(json.dumps({"1": "../Other.html"}))
         self.inventory()

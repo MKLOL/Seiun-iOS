@@ -168,11 +168,7 @@ struct StudyWordLine: View {
 
     var body: some View {
         let text = tokens.map(\.surface).joined()
-        let highlights = saved.compactMap { item -> NSRange? in
-            guard let word = item.word, word.offset >= 0, word.offset <= text.utf16.count,
-                  word.matched.utf16.count <= text.utf16.count - word.offset else { return nil }
-            return NSRange(location: word.offset, length: word.matched.utf16.count)
-        }
+        let highlights = saved.compactMap { $0.word?.displayRange(in: text) }
         VideoFuriganaText(tokens: tokens, fontSize: fontSize, showFurigana: showFurigana)
             .environment(\.studyWordAction, StudyWordAction(highlights: highlights) { offset in
                 guard let review, let subtitle = snapshot() else { return }

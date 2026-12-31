@@ -86,6 +86,8 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     // Persist before sending. A lost connection or a crash after addNote must
     // not leave a possibly committed note in the next one-click batch.
     var needsReview = false
+    // Legacy files inherit their original file date the first time they load.
+    var createdAt: Date? = Date()
 }
 
 /// One local file per mark. An atomic write never rewrites a film's worth of
@@ -93,7 +95,9 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
 @MainActor @Observable final class StudyMarks {
     private let directory: URL
     private(set) var items: [StudyMark] = []
-    private(set) var storageError: String?
+    private var readError: String?
+    private var writeError: String?
+    var storageError: String? { writeError ?? readError }
     private(set) var notice: String?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
@@ -108,19 +112,24 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         do {
             if !FileManager.default.fileExists(atPath: directory.path) { return }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey])
-            var records: [(Date, StudyMark)] = []
+            var records: [StudyMark] = []
             for file in files where file.pathExtension == "json" {
                 guard let data = try? Data(contentsOf: file),
-                      let item = try? JSONDecoder().decode(StudyMark.self, from: data),
+                      var item = try? JSONDecoder().decode(StudyMark.self, from: data),
                       file.lastPathComponent == filename(item.id) else {
-                    storageError = "Some saved study items couldn’t be read."
+                    readError = "Some saved study items couldn’t be read."
                     continue
                 }
-                let date = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
-                records.append((date ?? .distantPast, item))
+                if item.createdAt == nil {
+                    item.createdAt = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+                }
+                records.append(item)
             }
-            items = records.sorted { $0.0 > $1.0 }.map(\.1)
-        } catch { storageError = "Couldn’t open saved study items." }
+            items = records.sorted {
+                let lhs = $0.createdAt ?? .distantPast, rhs = $1.createdAt ?? .distantPast
+                return lhs == rhs ? $0.id.uuidString < $1.id.uuidString : lhs > rhs
+            }
+        } catch { readError = "Couldn’t open saved study items." }
     }
 
     func marks(movieID: String, fingerprint: String, cueID: String) -> [StudyMark] {
@@ -182,11 +191,12 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent(filename(item.id))
             try JSONEncoder().encode(item).write(to: file, options: .atomic)
+            writeError = nil
             if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = item }
             else { items.insert(item, at: 0) }
             return true
         } catch {
-            storageError = "Couldn’t save a study item. Check available storage."
+            writeError = "Couldn’t save a study item. Check available storage."
             notify("Couldn’t save this study item")
             return false
         }
@@ -200,11 +210,12 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     private func erase(_ item: StudyMark) -> Bool {
         do {
             try FileManager.default.removeItem(at: directory.appendingPathComponent(filename(item.id)))
+            writeError = nil
             items.removeAll { $0.id == item.id }
             problems[item.id] = nil
             return true
         } catch {
-            storageError = "Couldn’t remove a saved study item."
+            writeError = "Couldn’t remove a saved study item."
             notify("Couldn’t remove this study item")
             return false
         }
@@ -257,7 +268,11 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
                 let task = Task { try await prepare(current, word) }
                 preparation = task
                 defer { preparation = nil }
-                let send = try await task.value
+                let send = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
                 guard !stopping, !Task.isCancelled, allowed() else { break }
                 // A lesson may have finished translating during media extraction.
                 guard var item = items.first(where: { $0.id == id }) else { continue }
@@ -273,7 +288,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
                     guard var item = items.first(where: { $0.id == id }) else { continue }
                     item.needsReview = false
                     guard save(item) else { break }
-                    if !stopping {
+                    if !stopping, !Task.isCancelled, allowed() {
                         problems[item.id] = result.pictureFailed ? "Anki couldn’t store the screenshot."
                             : "Card not added. Check the connection, media fields and duplicates."
                     }
@@ -281,7 +296,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
                     problems[item.id] = "Anki didn’t confirm this card. Check your deck before retrying."
                 }
             } catch {
-                if !stopping, !Task.isCancelled, !(error is CancellationError) { problems[id] = error.localizedDescription }
+                if !stopping, !Task.isCancelled, allowed(), !(error is CancellationError) { problems[id] = error.localizedDescription }
             }
         }
     }

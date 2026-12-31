@@ -27,6 +27,58 @@ nonisolated final class StudyMarksTests: XCTestCase {
     private var today: StudyWordMatch { .init(expression: "今日", reading: "きょう", matched: "今日", offset: 0) }
     private var school: StudyWordMatch { .init(expression: "学校", reading: "がっこう", matched: "学校", offset: 3) }
 
+    @MainActor func testRewritesKeepOrderAndLaterSuccessfulWriteClearsTransientError() throws {
+        let root = try makeRoot()
+        let store = StudyMarks(root: root)
+        var first = subtitle()
+        first.markdown = nil
+        store.enqueue(today, for: first)
+        store.enqueue(school, for: subtitle(ordinal: 1))
+        let original = store.items.map(\.id)
+        let folder = root.appendingPathComponent("StudyMarks")
+        let moved = root.appendingPathComponent("Moved")
+        try FileManager.default.moveItem(at: folder, to: moved)
+        try Data().write(to: folder)
+        store.fillTranslations(movieID: first.movieID, fingerprint: first.fingerprint, lines: [first.cue.id: "Later"])
+        XCTAssertNotNil(store.storageError)
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: moved, to: folder)
+        store.fillTranslations(movieID: first.movieID, fingerprint: first.fingerprint, lines: [first.cue.id: "Later"])
+        XCTAssertNil(store.storageError)
+        XCTAssertEqual(StudyMarks(root: root).items.map(\.id), original)
+    }
+
+    @MainActor func testParentCancellationStopsPreparationAndRetainsSelection() async throws {
+        let store = StudyMarks(root: try makeRoot())
+        store.enqueue(today, for: subtitle())
+        var preparing = false
+        let task = Task {
+            await store.runBatch(only: store.readyIDs, while: { true }) { _, _ in
+                preparing = true
+                try await Task.sleep(for: .seconds(2))
+                XCTFail("Parent cancellation must cancel preparation")
+                return { MinedCard() }
+            }
+        }
+        while !preparing { await Task.yield() }
+        task.cancel()
+        await task.value
+        XCTAssertFalse(store.running)
+        XCTAssertTrue(store.problems.isEmpty)
+        XCTAssertEqual(store.readyCount, 1)
+    }
+
+    @MainActor func testChangedDestinationDuringSendLeavesWordWithoutFalseFailure() async throws {
+        let store = StudyMarks(root: try makeRoot())
+        store.enqueue(today, for: subtitle())
+        var current = true
+        await store.runBatch(only: store.readyIDs, while: { current }) { _, _ in
+            { current = false; return MinedCard() }
+        }
+        XCTAssertTrue(store.problems.isEmpty)
+        XCTAssertEqual(store.readyCount, 1)
+    }
+
     @MainActor func testReviewIsReadOnlyUntilConfirmedAndDeduplicates() async throws {
         let root = try makeRoot()
         let store = StudyMarks(root: root), review = StudyWordReview()

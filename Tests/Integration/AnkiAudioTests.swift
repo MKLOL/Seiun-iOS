@@ -1026,6 +1026,13 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         XCTAssertEqual(hits, ["犬"])
     }
 
+    func testMediaExtensionsAreShortASCIIComponents() {
+        XCTAssertEqual(AnkiManager.mediaExtension("image/a.PNG"), "png")
+        for path in ["image", "x.\"bad", "x.日本語", "file.jpg?<", "file.thisiswaytoolong"] {
+            XCTAssertEqual(AnkiManager.mediaExtension(path), "")
+        }
+    }
+
     @MainActor func testAnkiMobileWarnsWhenASentenceWouldBeDropped() {
         let saved = Settings(); defer { saved.restore() }
         let anki = AnkiManager.shared

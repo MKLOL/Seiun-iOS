@@ -9,7 +9,7 @@ struct MacLessonReader: View {
     private static let root = Bundle.main.bundleURL.appending(path: "SeiunMacGrammar/Course")
     static let index: URL? = {
         let file = root.appending(path: "Start Here.html")
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        return contains(file) ? file : nil
     }()
     static let academy: [Int: URL] = {
         guard index != nil, let data = try? Data(contentsOf: root.appending(path: "academy.json")),
@@ -21,7 +21,15 @@ struct MacLessonReader: View {
     }()
 
     static func contains(_ url: URL) -> Bool {
-        url.isFileURL && url.pathExtension == "html" && url.standardizedFileURL.path.hasPrefix(root.path + "/")
+        contains(url, under: root)
+    }
+
+    static func contains(_ url: URL, under directory: URL) -> Bool {
+        guard url.isFileURL, (url.host ?? "").isEmpty, url.pathExtension == "html" else { return false }
+        let folder = directory.resolvingSymlinksInPath().standardizedFileURL
+        let file = url.resolvingSymlinksInPath().standardizedFileURL
+        guard file.path.hasPrefix(folder.path + "/"), file.pathExtension == "html" else { return false }
+        return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
     let page: URL
@@ -44,21 +52,68 @@ struct MacLessonReader: View {
             let web = WKWebView(frame: .zero, configuration: configuration)
             web.navigationDelegate = context.coordinator
             web.allowsBackForwardNavigationGestures = true
-            if MacLessonReader.contains(page) {
-                web.loadFileURL(page, allowingReadAccessTo: MacLessonReader.root)
-            }
+            context.coordinator.prepare(web)
             return web
         }
 
-        func updateUIView(_ uiView: WKWebView, context: Context) {}
+        func updateUIView(_ uiView: WKWebView, context: Context) {
+            context.coordinator.show(page, in: uiView)
+        }
 
         static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+            coordinator.request = nil
             uiView.pauseAllMediaPlayback()
             uiView.stopLoading()
             uiView.navigationDelegate = nil
         }
 
-        final class Coordinator: NSObject, WKNavigationDelegate {
+        @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+            var request: URL?
+            private var ready = false
+
+            // Navigation policy alone does not cover images, stylesheets, scripts
+            // or fetches. Never start a lesson until the offline rules are installed.
+            func prepare(_ web: WKWebView) {
+                let rules = #"""
+                    [{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+                     {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}}]
+                    """#
+                WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: "SeiunOfflineLessons", encodedContentRuleList: rules
+                ) { [weak self, weak web] list, _ in
+                    guard let self, let web else { return }
+                    guard let list else {
+                        MacStudyLog.action("lesson.offlineRules.failed")
+                        let message = UILabel()
+                        message.text = "Couldn’t open the offline lesson. Close it and try again."
+                        message.textAlignment = .center
+                        message.numberOfLines = 0
+                        message.frame = web.bounds
+                        message.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                        web.addSubview(message)
+                        return
+                    }
+                    web.configuration.userContentController.add(list)
+                    self.ready = true
+                    self.loadRequest(in: web)
+                }
+            }
+
+            func show(_ page: URL, in web: WKWebView) {
+                guard request != page else { return }
+                request = page
+                loadRequest(in: web)
+            }
+
+            private func loadRequest(in web: WKWebView) {
+                guard ready, let request, MacLessonReader.contains(request) else { return }
+                web.loadFileURL(request, allowingReadAccessTo: MacLessonReader.root)
+            }
+
+            func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+                loadRequest(in: webView)
+            }
+
             func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                          decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
                 guard let url = navigationAction.request.url, MacLessonReader.contains(url) else {

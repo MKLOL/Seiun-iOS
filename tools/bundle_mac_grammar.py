@@ -35,8 +35,11 @@ def check_pack(pack):
     if not required <= found.keys():
         raise ValueError("Missing required files in lesson archive")
     pages = json.loads((pack / "Course/academy.json").read_bytes())
-    if not pages or any(not key.isdecimal() or not path.startswith("01 ") or
-                        "Course/" + path not in found for key, path in pages.items()):
+    if not isinstance(pages, dict) or not pages or any(
+        not re.fullmatch(r"[1-9][0-9]{0,17}", key) or not isinstance(path, str)
+        or not path.startswith("01 ") or "Course/" + path not in found
+        for key, path in pages.items()
+    ):
         raise ValueError("Invalid Academy lesson index")
 
 

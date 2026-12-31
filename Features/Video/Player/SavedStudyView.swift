@@ -191,7 +191,7 @@ struct SavedStudyView: View {
                 SavedWordMeaning(word: word, subtitle: line, config: config)
                     .id(item.id)
             }
-            Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
+            Text(verbatim: line.text)
                 .font(item.word == nil ? .headline : .callout).lineLimit(3)
         }
         .padding(.vertical, 6)

@@ -17,7 +17,9 @@ env CARGO_BUILD_JOBS=1 taskpolicy -b nice -n 17 xcodebuild \
 app="$derived/Build/Products/Release-iphoneos/Seiun.app"
 codesign --verify --strict --deep "$app"
 mkdir -p build
-stage="$(mktemp -d "$PWD/build/Mac.XXXXXX")/Seiun Mac.app"
+stage_dir="$(mktemp -d "$PWD/build/Mac.XXXXXX")"
+trap 'rm -rf -- "$stage_dir"' EXIT
+stage="$stage_dir/Seiun Mac.app"
 mkdir -p "$stage/Wrapper"
 ditto --norsrc --noextattr --noacl "$app" "$stage/Wrapper/Seiun.app"
 ln -s Wrapper/Seiun.app "$stage/WrappedBundle"
@@ -25,4 +27,5 @@ if [[ -n "${SEIUN_MAC_GRAMMAR:-}" ]]; then
     python3 tools/bundle_mac_grammar.py "$stage" "$SEIUN_MAC_GRAMMAR"
 fi
 codesign --verify --strict --deep "$stage/WrappedBundle"
+trap - EXIT
 printf 'Built %s\n' "$stage"

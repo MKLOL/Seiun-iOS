@@ -579,7 +579,6 @@ class AnkiManager {
               fields == mappings(for: noteType) else { return MinedCard() }
         let sentence = context.sasayakiAudioData != nil
         let lacksAudio = ankiMobileLacksAudio(wordLink: content["audio"], hasSentence: sentence)
-            || !needsAudio || (sentence && !needsSasayakiAudio)
         // Rendering the fields synchronously registers sentence and cover URLs.
         // A missing cover creates no URL and must not block a text-only card.
         let previousMedia = server.latestMediaPath
@@ -864,7 +863,7 @@ class AnkiManager {
                 guard !media.filename.isEmpty, fields.values.contains(where: { $0.contains(media.filename) }) else { continue }
                 guard isSourceCurrent() else { return MinedCard() }
                 let mediaData = LookupEngine.shared.getMediaFile(dictName: media.dictionary, mediaPath: media.path)
-                let ext = URL(fileURLWithPath: media.path).pathExtension
+                let ext = Self.mediaExtension(media.path)
                 let filename = ext.isEmpty ? "seiun_dict_\(mediaData.sha1)" : "seiun_dict_\(mediaData.sha1).\(ext)"
                 fields = fields.mapValues { $0.replacingOccurrences(of: media.filename, with: filename) }
                 guard !mediaData.isEmpty else { return MinedCard() }
@@ -1100,7 +1099,9 @@ class AnkiManager {
                 }
                 guard handlebar == Handlebars.bookCover.rawValue,
                       let file = context.coverURL, let bytes = try? Data(contentsOf: file), !bytes.isEmpty else { return "" }
-                return LocalFileServer.shared.serveMedia(bytes, extension: file.pathExtension, type: mimeType(for: file.path))
+                let ext = Self.mediaExtension(file.path)
+                let suffix = ext.isEmpty ? "jpg" : ext
+                return LocalFileServer.shared.serveMedia(bytes, extension: suffix, type: mimeType(for: "cover." + suffix))
             case .audio:
                 return Self.ankiMobileAudioLink(content["audio"] ?? "")
             case .sasayakiAudio:
@@ -1335,6 +1336,14 @@ class AnkiManager {
         return try AnkiConnectResponse.result(data: data, response: response)
     }
     
+    nonisolated static func mediaExtension(_ path: String) -> String {
+        let suffix = URL(fileURLWithPath: path).pathExtension.lowercased()
+        guard (1...12).contains(suffix.utf8.count), suffix.utf8.allSatisfy({
+            (97...122).contains($0) || (48...57).contains($0)
+        }) else { return "" }
+        return suffix
+    }
+
     private func mimeType(for path: String) -> String {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
         case "png": return "image/png"
