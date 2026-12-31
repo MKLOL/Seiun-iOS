@@ -1117,6 +1117,7 @@ nonisolated final class SeiunAppearanceTests: XCTestCase {
             ("About", AnyView(NavigationStack { AboutView() })),
             ("Advanced", AnyView(NavigationStack { AdvancedView() })),
             ("Manga", AnyView(NavigationStack { MangaReaderSettingsView() })),
+            ("EPUB", AnyView(NavigationStack { AppearanceView(userConfig: config, showDismiss: false) })),
             ("Popup", AnyView(NavigationStack { PopupCardsView(userConfig: config) }))
         ]
         let sizes = [CGSize(width: 320, height: 640), CGSize(width: 1024, height: 800),

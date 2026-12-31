@@ -190,7 +190,7 @@ struct AnkiView: View {
                                 }
                                 
                                 Menu {
-                                    Button("-") {
+                                    Button("Clear mapping") {
                                         ankiManager.editField(field, value: "")
                                         ankiManager.save()
                                     }
@@ -204,6 +204,7 @@ struct AnkiView: View {
                                 } label: {
                                     Image(systemName: "chevron.up.chevron.down")
                                 }
+                                .accessibilityLabel("Choose mapping for \(field)")
                                 .foregroundStyle(.secondary)
                             }
                         }

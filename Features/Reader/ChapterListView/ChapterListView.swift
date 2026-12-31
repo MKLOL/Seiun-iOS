@@ -61,6 +61,7 @@ struct ChapterListView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("Close chapters")
                 }
             }
             .onAppear {
@@ -132,6 +133,7 @@ struct HeaderView: View {
                     } label: {
                         Image(systemName: "arrow.right.to.line")
                     }
+                    .accessibilityLabel("Jump to character")
                     .foregroundStyle(.secondary)
                 }
             }
@@ -163,6 +165,6 @@ struct ChapterView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(row.isCurrent ? Color(uiColor: .systemGray5) : nil)
+        .listRowBackground(row.isCurrent ? Color(uiColor: .systemGray5) : .clear)
     }
 }

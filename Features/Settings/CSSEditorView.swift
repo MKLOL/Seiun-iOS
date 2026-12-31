@@ -38,6 +38,7 @@ struct CSSEditorView: View {
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive())
                     }
+                    .accessibilityLabel("Dismiss keyboard")
                     .buttonStyle(.plain)
                 }
             }
@@ -56,6 +57,7 @@ struct CSSEditorView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 44, height: 44)
                     }
+                    .accessibilityLabel("Dismiss keyboard")
                     .buttonStyle(.plain)
                 }
             }

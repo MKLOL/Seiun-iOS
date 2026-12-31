@@ -751,6 +751,12 @@ final class ZoomPopupUITests: XCTestCase {
             }
             XCTAssertTrue(element.exists && element.isHittable, "Could not reveal \(element.identifier)")
         }
+        let dictionaryBehavior = app.switches["card-dictionary-full-width"].firstMatch
+        XCTAssertTrue(dictionaryBehavior.waitForExistence(timeout: 5))
+        translation.tap()
+        XCTAssertTrue(dictionaryBehavior.waitForNonExistence(timeout: 3))
+        dictionary.tap()
+        XCTAssertTrue(dictionaryBehavior.waitForExistence(timeout: 3))
         reveal(reset); reset.tap()
         let word = app.webViews.staticTexts["本"].firstMatch
         XCTAssertTrue(app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "book; volume")).firstMatch.waitForExistence(timeout: 10))

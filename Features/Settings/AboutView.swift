@@ -177,9 +177,9 @@ struct AboutView: View {
                     chrono-tz: Copyright (c) 2016-2024 Benjamin Sago & the chronotope maintainers
                     memchr: Copyright (c) 2015 Andrew Gallant
                     num-traits: Copyright (c) 2014 The Rust Project Developers
-                    phf: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+                    phf, phf_shared: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
                     siphasher: Copyright 2012-2016 The Rust Project Developers, Copyright 2016-2026 Frank Denis
-                    serde, serde_json, itoa, zmij: by David Tolnay and Erick Tryzelaar
+                    serde, serde_core, serde_json, itoa, zmij: by David Tolnay and Erick Tryzelaar
                     Rust standard library: Copyright (c) The Rust Project Contributors
                     """)
                 )
@@ -221,18 +221,6 @@ struct AboutView: View {
                     url: "https://jiten.moe/frequency-dictionaries",
                     text: "Frequency rankings by Jiten.",
                     licenseURL: "https://creativecommons.org/licenses/by-sa/4.0/"
-                )
-                LicenseRow(
-                    name: "Kanji alive",
-                    license: "CC-BY-4.0",
-                    url: "https://github.com/kanjialive/kanji-data-media",
-                    text: nil
-                )
-                LicenseRow(
-                    name: "Tofugu/WaniKani Audio",
-                    license: "CC-BY-SA-4.0",
-                    url: "https://github.com/tofugu/japanese-vocabulary-pronunciation-audio",
-                    text: nil
                 )
             }
         }

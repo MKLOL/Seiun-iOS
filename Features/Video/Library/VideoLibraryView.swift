@@ -159,6 +159,7 @@ struct VideoLibraryView: View {
                             }
                             ToolbarItem(placement: .primaryAction) {
                                 Button("Book Sync", systemImage: "icloud") { showingBookSync = true }
+                                    .labelStyle(.iconOnly)
                                     .accessibilityIdentifier("video-book-sync")
                             }
                         }
@@ -199,6 +200,7 @@ struct VideoLibraryView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Book Sync", systemImage: "icloud") { showingBookSync = true }
+                        .labelStyle(.iconOnly)
                         .accessibilityIdentifier("video-book-sync")
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -211,7 +213,7 @@ struct VideoLibraryView: View {
                             Button("Play from a drive…", systemImage: "externaldrive") { beginImport(storage: .external) }
                             Button("Add a drive folder…", systemImage: "externaldrive.badge.plus") { beginImport(folder: true, storage: .external) }
                         }
-                    } label: { Label("Add", systemImage: "plus") }
+                    } label: { Label("Add", systemImage: "plus").labelStyle(.iconOnly) }
                     .seiunAddButton()
                     .accessibilityIdentifier("video-add-menu")
                 }

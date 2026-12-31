@@ -72,6 +72,7 @@ struct ReaderLoader: View {
                     .seiunScreen()
             }
         }
+        .preferredColorScheme(userConfig.appColorScheme)
         .task {
             if !isMokuro { await viewModel.loadBook(userConfig: userConfig) }
         }
@@ -148,13 +149,7 @@ struct ReaderView: View {
     }
     
     private var readerTheme: ColorScheme {
-        if userConfig.theme == .custom {
-            return userConfig.uiTheme.colorScheme ?? systemColorScheme
-        }
-        if userConfig.theme == .sepia && userConfig.sepiaInvertInDark {
-            return systemColorScheme
-        }
-        return userConfig.theme.colorScheme ?? systemColorScheme
+        userConfig.appColorScheme ?? systemColorScheme
     }
     
     private var sasayakiTextColor: Color {

@@ -88,6 +88,13 @@ class UserConfig {
         didSet { UserDefaults.standard.set(compactPitchAccents, forKey: "compactPitchAccents") }
     }
     
+    /// SwiftUI environments do not propagate into independently hosted UIKit presentations.
+    var appColorScheme: ColorScheme? {
+        if theme == .custom { return uiTheme.colorScheme }
+        if theme == .sepia && sepiaInvertInDark { return nil }
+        return theme.colorScheme
+    }
+
     var theme: Themes {
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme"); ReaderPreferencesStore.shared.localDidChange(self) }
     }

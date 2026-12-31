@@ -125,6 +125,7 @@ def main():
             "-derivedDataPath", env.get("HOSHI_DERIVED_DATA", str(ROOT / "build/DD-sim")),
         ] + shlex.split(env["HOSHI_XCODEBUILD_ARGS"])
         manga_cases = (
+            ("ZoomPopupUITests", "testPopupCardsLivePreview"),
             ("ZoomPopupUITests", "testUltraThinActionButtonsStayVisibleAndTappable"),
             ("ZoomPopupUITests", "testSelectionRectStaysNearZoomedMangaTap"),
             ("ZoomPopupUITests", "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide"),
@@ -207,6 +208,8 @@ def main():
             ("BookshelfNavigationUITests", "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden"),
             ("BookshelfNavigationUITests", "testBooksOpensThreePageWelcomeWithoutSetup"),
             ("BookshelfNavigationUITests", "testCreditsAndBookSyncAccountLinks"),
+            ("BookshelfNavigationUITests", "testSettingsDestinationsRemainReachable"),
+            ("BookshelfNavigationUITests", "testAdvancedDestinationsAndShelfManagement"),
         ) + manga_cases
         if bundled:
             required += (

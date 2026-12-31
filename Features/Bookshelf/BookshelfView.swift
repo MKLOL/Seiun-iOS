@@ -54,7 +54,8 @@ struct BookshelfView: View {
     private var readyImportURL: URL? {
         guard let first = pendingImportURLs.first,
               !FirstLaunchSetup.shared.isBlockingPresentation, !FirstLaunchSetup.shared.isOpening,
-              pendingTutorialBook == nil,
+              pendingTutorialBook == nil, !viewModel.isImporting, !viewModel.isImportingEpub,
+              !showMangaURL, downloadedManga == nil,
               !readerWindow.isPresenting, viewModel.importBooksProgress == nil,
               !viewModel.shouldShowError, !viewModel.shouldShowSuccess else { return nil }
         return first
@@ -76,17 +77,17 @@ struct BookshelfView: View {
         })) {
             Tab("Books", systemImage: "books.vertical", value: 0) {
                 NavigationStack(path: $navigationPath) {
+                    let showEmptyShelf = viewModel.books.isEmpty && !(privateLibrary.isConfigured && HttpSyncCloudBooks.shared.hasRecords)
                     ScrollView {
                         VStack(spacing: contentSizeClass == .regular ? 24 : 20) {
                             let sections = viewModel.shelfSections(sortedBy: userConfig.bookshelfSortOption, showReading: userConfig.bookshelfShowReading)
-                            if viewModel.books.isEmpty && !(privateLibrary.isConfigured && HttpSyncCloudBooks.shared.hasRecords) {
+                            if showEmptyShelf {
                                 ContentUnavailableView {
                                     Label("No Books", systemImage: "books.vertical")
                                 } description: {
                                     Text("Use the \(Image(systemName: "plus")) button to import a manga ZIP, CBZ or folder from Files, or paste a link to a ZIP or CBZ.")
                                 }
                                 .frame(maxWidth: .infinity)
-                                .padding(.top, 160)
                             } else {
                                 ForEach(sections) { section in
                                     if section.books.count > 0 {
@@ -109,6 +110,7 @@ struct BookshelfView: View {
                         .padding(.horizontal, contentSizeClass == .regular ? 30 : 20)
                         .padding(.vertical, 10)
                     }
+                    .defaultScrollAnchor(showEmptyShelf ? .center : .top, for: .alignment)
                     // iPadOS looks for something to give the keyboard focus after every change on the
                     // screen. Books are not offered for it, so it went through every one of them in
                     // vain, for 40 ms at a time while scrolling. It stops at a shelf that can take
@@ -392,9 +394,6 @@ struct BookshelfView: View {
             Text(viewModel.successMessage)
         }
         .overlay {
-            if viewModel.isDownloading {
-                LoadingOverlay("Downloading EPUB...")
-            }
             if let importBooksProgress = viewModel.importBooksProgress {
                 LoadingOverlay(importBooksProgress)
                     .safeAreaInset(edge: .bottom) {

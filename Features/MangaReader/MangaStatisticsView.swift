@@ -66,6 +66,7 @@ struct MangaStatisticsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close manga statistics")
                 }
             }
         }
@@ -109,6 +110,7 @@ struct MangaStatisticsView: View {
                     } label: {
                         Image(systemName: isTracking ? "pause.fill" : "play.fill")
                     }
+                    .accessibilityLabel(isTracking ? "Pause reading statistics" : "Start reading statistics")
                     .foregroundStyle(.primary)
                 }
             }

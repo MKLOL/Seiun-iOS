@@ -143,7 +143,8 @@ struct SeiunApp: App {
         }
         .environment(userConfig)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
-        .preferredColorScheme(userConfig.theme == .custom ? userConfig.uiTheme.colorScheme : (userConfig.theme == .sepia && userConfig.sepiaInvertInDark ? nil : userConfig.theme.colorScheme))
+        .preferredColorScheme(userConfig.appColorScheme)
+        .onAppear { BugReportPresenter.shared.userConfig = userConfig }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active:

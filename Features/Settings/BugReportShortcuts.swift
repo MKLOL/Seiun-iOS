@@ -147,6 +147,7 @@ private final class BugReportHostingController: UIHostingController<AnyView> {
 @Observable
 final class BugReportPresenter {
     static let shared = BugReportPresenter()
+    @ObservationIgnored weak var userConfig: UserConfig?
     private var presentationID: UUID?
     var presented: Bool { presentationID != nil }
     var inSettings = false
@@ -173,7 +174,7 @@ final class BugReportPresenter {
         let id = UUID()
         let controller = BugReportHostingController(rootView: AnyView(NavigationStack {
             BugReportView(area: area, source: source)
-        }))
+        }.preferredColorScheme(userConfig?.appColorScheme)))
         controller.onEnd = { [weak self] in self?.finish(id) }
         // Keep the reader/player mounted. A full-screen replacement can end a session.
         controller.modalPresentationStyle = .overFullScreen

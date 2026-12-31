@@ -71,7 +71,7 @@ struct HighlightListView: View {
                     }
                 }
             }
-            .listStyle(.grouped)
+            .listStyle(.insetGrouped)
             .seiunSettingsScreen()
             .overlay {
                 if highlights.isEmpty {
@@ -88,6 +88,7 @@ struct HighlightListView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("Close highlights")
                 }
             }
         }

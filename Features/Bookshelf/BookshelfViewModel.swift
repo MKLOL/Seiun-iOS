@@ -36,8 +36,7 @@ class BookshelfViewModel {
     var errorMessage: String = ""
     var shouldShowSuccess: Bool = false
     var successMessage: String = ""
-    var isDownloading: Bool = false
-    var importBooksProgress: String?
+    private(set) var importBooksProgress: String?
     
     private var bookProgress: [UUID: Double] = [:]
     /// "p. X / Y" page labels for mokuro books, keyed by book id. EPUB books are absent.
@@ -45,8 +44,19 @@ class BookshelfViewModel {
     private(set) var pretranslatedBookIds: Set<UUID> = []
     private var translationsTask: Task<Void, Never>?
     @ObservationIgnored private let mangaImporter: MokuroImportWorker
-    @ObservationIgnored private var mangaImportTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingMangaImports: [URL] = []
+    private enum ShelfImport {
+        case manga(URL)
+        case epubs([URL], inbox: URL?)
+
+        func uses(_ file: URL) -> Bool {
+            switch self {
+            case .manga(let url): url.standardizedFileURL == file
+            case .epubs(let urls, _): urls.contains { $0.standardizedFileURL == file }
+            }
+        }
+    }
+    @ObservationIgnored private var pendingImports: [ShelfImport] = []
+    @ObservationIgnored private var importingManga = false
     @ObservationIgnored private var activeMangaTask: Task<BookMetadata, Error>?
     @ObservationIgnored private var ocrChoice: CheckedContinuation<MangaOCR.Mode, Error>?
     private(set) var pendingOCRConfirmation: URL?
@@ -404,7 +414,7 @@ class BookshelfViewModel {
     func importInboxBook(_ url: URL) {
         // The Open In handler's SwiftUI task can end while we still need
         // the source in Documents/Inbox. Only clear it after publication.
-        beginEPUBImport([url], inbox: url)
+        enqueue([.epubs([url], inbox: url)])
     }
 
     func importInboxAnkiBackup(_ url: URL) async throws {
@@ -426,8 +436,10 @@ class BookshelfViewModel {
     }
 
     func importBooks(result: Result<[URL], Error>) {
-        do { beginEPUBImport(try result.get()) }
-        catch { showError(message: error.localizedDescription) }
+        do {
+            let urls = try result.get()
+            if !urls.isEmpty { enqueue([.epubs(urls, inbox: nil)]) }
+        } catch { showError(message: error.localizedDescription) }
     }
 
     @concurrent nonisolated private static func expandEPUBs(_ picked: [URL]) async -> (urls: [URL], folders: [URL]) {
@@ -442,102 +454,113 @@ class BookshelfViewModel {
         return (epubs(in: picked), folders)
     }
 
-    private func beginEPUBImport(_ picked: [URL], inbox: URL? = nil) {
-        guard !picked.isEmpty else { return }
-        // Claim this batch synchronously so the next Open In callback waits.
-        importBooksProgress = "Preparing EPUBs…"
-        Task {
-            let (urls, folders) = await Self.expandEPUBs(picked)
-            defer {
-                folders.forEach { $0.stopAccessingSecurityScopedResource() }
-                importBooksProgress = nil
-            }
-            guard !urls.isEmpty else {
-                showError(message: "No EPUB files found.")
-                return
-            }
-
-            var failed: [String] = [], skipped: [String] = []
-            for (index, url) in urls.enumerated() {
-                importBooksProgress = "Importing \(index + 1) / \(urls.count)..."
-                do {
-                    try await processImport(sourceURL: url)
-                    if url == inbox { clearConsumedInboxFile(url) }
-                } catch {
-                    if urls.count == 1 {
-                        showError(message: error.localizedDescription)
-                        return
-                    }
-                    if case BookshelfActionError.alreadyInLibrary = error {
-                        skipped.append(url.lastPathComponent)
-                    } else {
-                        failed.append(url.lastPathComponent)
-                    }
-                }
-            }
-            loadBooks()
-
-            var problems: [String] = []
-            if !failed.isEmpty { problems.append("Failed to import:\n\(failed.joined(separator: "\n"))") }
-            if !skipped.isEmpty { problems.append("Already in your library:\n\(skipped.joined(separator: "\n"))") }
-            if !problems.isEmpty { showError(message: problems.joined(separator: "\n\n")) }
-        }
-    }
-
     func importMangaBundles(result: Result<[URL], Error>) {
         do {
             let urls = try result.get()
             guard !urls.isEmpty else { return }
-            pendingMangaImports.append(contentsOf: urls)
             mangaImportTotal += urls.count
-            updateMangaImportProgress()
-            guard mangaImportTask == nil else { return }
-            mangaImportTask = Task {
-                defer {
-                    mangaImportTask = nil
-                    importBooksProgress = nil
-                    mangaImportsCompleted = 0
-                    mangaImportTotal = 0
-                }
-                var failed: [String] = []
-                while !pendingMangaImports.isEmpty {
-                    let url = pendingMangaImports.removeFirst()
+            enqueue(urls.map(ShelfImport.manga))
+        } catch { showError(message: error.localizedDescription) }
+    }
+
+    /// Open In can arrive between a file picker's dismissal and its completion.
+    /// One main-actor drain owns the overlay, including while OCR waits for consent.
+    private func enqueue(_ jobs: [ShelfImport]) {
+        guard let first = jobs.first else { return }
+        pendingImports.append(contentsOf: jobs)
+        guard importBooksProgress == nil else {
+            if importingManga && !isRecognizingManga { updateMangaImportProgress() }
+            return
+        }
+        // Claim the first request before returning to the calling UI.
+        showProgress(for: first)
+        Task {
+            var problems: [String] = []
+            while !pendingImports.isEmpty {
+                let job = pendingImports.removeFirst()
+                showProgress(for: job)
+                switch job {
+                case .epubs(let urls, let inbox):
+                    problems += await importEPUBBatch(urls, inbox: inbox)
+                case .manga(let url):
                     do {
-                        let directory = try BookStorage.getBooksDirectory()
-                        let work = Task {
-                            try await mangaImporter.importForShelf(from: url, booksDirectory: directory, consent: {
-                                try await self.chooseOCR(for: url)
-                            }, progress: { page, total in
-                                let action = self.isRecognizingManga ? "Recognizing Japanese" : "Preparing images"
-                                self.importBooksProgress = "\(action) · \(page) / \(total)"
-                            })
-                        }
-                        activeMangaTask = work
-                        let metadata = try await work.value
-                        // UI state and sync publication stay on the main actor; extraction,
-                        // OCR decoding, image copies and cover generation run on the worker.
-                        HttpSyncManager.shared.onBookImported(book: metadata)
-                        clearConsumedInboxFile(url)
+                        try await importManga(url)
                     } catch is CancellationError {
                         // Cancelling this volume leaves the remaining queue intact.
                     } catch {
-                        failed.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+                        problems.append("Failed to import \(url.lastPathComponent) — \(error.localizedDescription)")
                     }
-                    activeMangaTask = nil
-                    isRecognizingManga = false
-                    ScreenAwake.set(.mangaOCR, false)
-                    MokuroLinkDownload.removeConsumedFile(url)
+                    if !pendingImports.contains(where: { $0.uses(url.standardizedFileURL) }) {
+                        MokuroLinkDownload.removeConsumedFile(url)
+                    }
                     mangaImportsCompleted += 1
-                    if !pendingMangaImports.isEmpty { updateMangaImportProgress() }
-                }
-                loadBooks()
-                if !failed.isEmpty {
-                    showError(message: "Failed to import:\n\(failed.joined(separator: "\n"))")
                 }
             }
-        } catch {
-            showError(message: error.localizedDescription)
+            importingManga = false
+            mangaImportsCompleted = 0
+            mangaImportTotal = 0
+            loadBooks()
+            if !problems.isEmpty { showError(message: problems.joined(separator: "\n\n")) }
+            importBooksProgress = nil
         }
+    }
+
+    private func showProgress(for job: ShelfImport) {
+        switch job {
+        case .manga:
+            importingManga = true
+            updateMangaImportProgress()
+        case .epubs:
+            importingManga = false
+            importBooksProgress = "Preparing EPUBs…"
+        }
+    }
+
+    private func importEPUBBatch(_ picked: [URL], inbox: URL?) async -> [String] {
+        let (urls, folders) = await Self.expandEPUBs(picked)
+        defer { folders.forEach { $0.stopAccessingSecurityScopedResource() } }
+        guard !urls.isEmpty else { return ["No EPUB files found."] }
+
+        var failed: [String] = [], skipped: [String] = []
+        for (index, url) in urls.enumerated() {
+            importBooksProgress = "Importing \(index + 1) / \(urls.count)..."
+            do {
+                try await processImport(sourceURL: url)
+                if url == inbox { clearConsumedInboxFile(url) }
+            } catch {
+                if urls.count == 1 { return [error.localizedDescription] }
+                if case BookshelfActionError.alreadyInLibrary = error {
+                    skipped.append(url.lastPathComponent)
+                } else {
+                    failed.append(url.lastPathComponent)
+                }
+            }
+        }
+        var problems: [String] = []
+        if !failed.isEmpty { problems.append("Failed to import:\n\(failed.joined(separator: "\n"))") }
+        if !skipped.isEmpty { problems.append("Already in your library:\n\(skipped.joined(separator: "\n"))") }
+        return problems
+    }
+
+    private func importManga(_ url: URL) async throws {
+        let directory = try BookStorage.getBooksDirectory()
+        let work = Task {
+            try await mangaImporter.importForShelf(from: url, booksDirectory: directory, consent: {
+                try await self.chooseOCR(for: url)
+            }, progress: { page, total in
+                let action = self.isRecognizingManga ? "Recognizing Japanese" : "Preparing images"
+                self.importBooksProgress = "\(action) · \(page) / \(total)"
+            })
+        }
+        activeMangaTask = work
+        defer {
+            activeMangaTask = nil
+            isRecognizingManga = false
+            ScreenAwake.set(.mangaOCR, false)
+        }
+        let metadata = try await work.value
+        HttpSyncManager.shared.onBookImported(book: metadata)
+        clearConsumedInboxFile(url)
     }
 
     private func chooseOCR(for source: URL) async throws -> MangaOCR.Mode {
@@ -584,28 +607,10 @@ class BookshelfViewModel {
         let file = source.standardizedFileURL
         guard file.deletingLastPathComponent().resolvingSymlinksInPath() == inbox,
               (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-              !pendingMangaImports.contains(where: { $0.standardizedFileURL == file }) else { return }
+              !pendingImports.contains(where: { $0.uses(file) }) else { return }
         try? FileManager.default.removeItem(at: file)
     }
 
-    func importRemoteBook(from url: URL) {
-        isDownloading = true
-        Task {
-            defer {
-                isDownloading = false
-            }
-            do {
-                let (tempURL, _) = try await URLSession.shared.download(from: url)
-                try await processImport(sourceURL: tempURL)
-                loadBooks()
-            } catch let error as BookshelfActionError {
-                showError(message: error.localizedDescription)
-            } catch {
-                showError(message: "Download failed: \(error.localizedDescription)")
-            }
-        }
-    }
-    
     func markRead(book: BookMetadata) {
         guard let (book, url) = confirmedBook(book) else { return }
         guard let bookInfo = BookStorage.loadBookInfo(root: url) else { return }

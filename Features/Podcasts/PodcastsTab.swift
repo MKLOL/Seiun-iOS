@@ -24,8 +24,8 @@ struct PodcastSourcePicker: ToolbarContent {
     @AppStorage(PodcastSource.key) private var source = PodcastSource.device.rawValue
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            if PodcastStore.shared.enabled {
+        if PodcastStore.shared.enabled {
+            ToolbarItem(placement: .principal) {
                 Picker("Podcast source", selection: $source) {
                     Text("My audio").tag(PodcastSource.device.rawValue)
                     Text("Lessons").tag(PodcastSource.library.rawValue)

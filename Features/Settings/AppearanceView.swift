@@ -22,6 +22,15 @@ struct AppearanceView: View {
     @State private var fontToDelete: String? = nil
     
     var body: some View {
+        if showDismiss {
+            NavigationStack { settings }
+        } else {
+            settings
+        }
+    }
+
+    /// Keep related destinations on the presenting stack when Settings pushed us.
+    private var settings: some View {
         @Bindable var userConfig = userConfig
         let fontSelection = Binding<String>(
             get: { userConfig.selectedFont },
@@ -44,113 +53,96 @@ struct AppearanceView: View {
                 }
             }
         )
-        NavigationStack {
-            List {
-                Section("Text") {
-                    if !textOnly {
-                    HStack {
-                        Text("Text Orientation")
-                        Spacer()
-                        Picker("", selection: $userConfig.verticalWriting) {
-                            Text("縦").tag(true)
-                            Text("横").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 100)
-                    }
-                    }
+        return List {
+            Section("Text") {
+                if !textOnly {
+                    choice("Text Orientation", selection: $userConfig.verticalWriting,
+                           first: "Vertical", second: "Horizontal")
+                }
 
-                    HStack {
-                        Picker("Font", selection: fontSelection) {
-                            ForEach(FontManager.defaultFonts, id: \.self) { font in
-                                Text(font).tag(font)
-                            }
-                            ForEach(FontManager.downloadableFonts, id: \.self) { font in
-                                Text(font).tag(font)
-                            }
-                            ForEach(importedFonts, id: \.self) { font in
-                                Text(font).tag(font)
-                            }
+                HStack {
+                    Picker("Font", selection: fontSelection) {
+                        ForEach(FontManager.defaultFonts, id: \.self) { font in
+                            Text(font).tag(font)
                         }
-                        .disabled(downloadingFont != nil)
-                        
-                        if !FontManager.shared.isDefaultFont(name: userConfig.selectedFont) {
-                            Button {
-                                fontToDelete = userConfig.selectedFont
-                                showingDeleteConfirmation = true
-                            } label: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(.red)
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Delete this font")
-                            .confirmationDialog("", isPresented: $showingDeleteConfirmation, titleVisibility: .hidden) {
-                                Button("Delete", role: .destructive) {
-                                    if let fontName = fontToDelete {
-                                        try? FontManager.shared.deleteFont(name: fontName)
-                                        userConfig.selectedFont = FontManager.defaultFonts[0]
-                                        importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
-                                    }
-                                }
-                            } message: {
+                        ForEach(FontManager.downloadableFonts, id: \.self) { font in
+                            Text(font).tag(font)
+                        }
+                        ForEach(importedFonts, id: \.self) { font in
+                            Text(font).tag(font)
+                        }
+                    }
+                    .disabled(downloadingFont != nil)
+
+                    if !FontManager.shared.isDefaultFont(name: userConfig.selectedFont) {
+                        Button {
+                            fontToDelete = userConfig.selectedFont
+                            showingDeleteConfirmation = true
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.red)
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Delete this font")
+                        .confirmationDialog("", isPresented: $showingDeleteConfirmation, titleVisibility: .hidden) {
+                            Button("Delete", role: .destructive) {
                                 if let fontName = fontToDelete {
-                                    Text("Delete \"\(fontName)\"?")
+                                    try? FontManager.shared.deleteFont(name: fontName)
+                                    userConfig.selectedFont = FontManager.defaultFonts[0]
+                                    importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
                                 }
                             }
-                        }
-                        
-                        if downloadingFont != nil {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                    
-                    Button {
-                        isImportingFont = true
-                    } label: {
-                        Text("Import Font")
-                    }
-                    .fileImporter(
-                        isPresented: $isImportingFont,
-                        allowedContentTypes: [.font],
-                        onCompletion: { result in
-                            if case .success(let url) = result {
-                                FontManager.shared.importFont(from: url)
-                                importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
+                        } message: {
+                            if let fontName = fontToDelete {
+                                Text("Delete \"\(fontName)\"?")
                             }
                         }
-                    )
-                    
-                    HStack {
-                        Text("Font Size")
-                        Spacer()
-                        Text("\(userConfig.fontSize)")
-                            .fontWeight(.semibold)
-                        Stepper("", value: $userConfig.fontSize, in: 16...40)
-                            .labelsHidden()
                     }
 
-                    Toggle("Hide Furigana", isOn: $userConfig.readerHideFurigana)
-
-                    if !textOnly {
-                        Toggle("Sentence translations", isOn: $userConfig.readerShowSentenceTranslations)
+                    if downloadingFont != nil {
+                        ProgressView()
+                            .controlSize(.small)
                     }
                 }
-                
-                if !textOnly {
-                Section("Layout") {
-                    HStack {
-                        Text("Mode")
-                        Spacer()
-                        Picker("", selection: $userConfig.continuousMode) {
-                            Text("Paginated").tag(false)
-                            Text("Continuous").tag(true)
+
+                Button {
+                    isImportingFont = true
+                } label: {
+                    Text("Import Font")
+                }
+                .fileImporter(
+                    isPresented: $isImportingFont,
+                    allowedContentTypes: [.font],
+                    onCompletion: { result in
+                        if case .success(let url) = result {
+                            FontManager.shared.importFont(from: url)
+                            importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
                         }
-                        .pickerStyle(.segmented)
-                        .frame(width: 180)
                     }
-                    
+                )
+
+                HStack {
+                    Text("Font Size")
+                    Spacer()
+                    Text("\(userConfig.fontSize)")
+                        .fontWeight(.semibold)
+                    Stepper("Font Size", value: $userConfig.fontSize, in: 16...40)
+                        .labelsHidden()
+                        .accessibilityValue("\(userConfig.fontSize)")
+                }
+
+                Toggle("Hide Furigana", isOn: $userConfig.readerHideFurigana)
+
+                if !textOnly {
+                    Toggle("Sentence translations", isOn: $userConfig.readerShowSentenceTranslations)
+                }
+            }
+
+            if !textOnly {
+                Section("Layout") {
+                    choice("Mode", selection: $userConfig.continuousMode, first: "Paginated", second: "Continuous", firstIsOn: false)
+
                     if userConfig.continuousMode {
                         VStack {
                             HStack {
@@ -163,33 +155,36 @@ struct AppearanceView: View {
                                 get: { Double(userConfig.chapterSwipeDistance) },
                                 set: { userConfig.chapterSwipeDistance = Int($0) }
                             ), in: 10...60, step: 5)
+                                .accessibilityLabel("Chapter Swipe Distance")
                         }
                     }
-                    
+
                     HStack {
                         Text("Horizontal Padding")
                         Spacer()
                         Text("\(userConfig.horizontalPadding)%")
                             .fontWeight(.semibold)
-                        Stepper("", value: $userConfig.horizontalPadding, in: 0...50, step: 1)
+                        Stepper("Horizontal Padding", value: $userConfig.horizontalPadding, in: 0...50, step: 1)
                             .labelsHidden()
+                            .accessibilityValue("\(userConfig.horizontalPadding)%")
                     }
-                    
+
                     HStack {
                         Text("Vertical Padding")
                         Spacer()
                         Text("\(userConfig.verticalPadding)%")
                             .fontWeight(.semibold)
-                        Stepper("", value: $userConfig.verticalPadding, in: 0...50, step: 1)
+                        Stepper("Vertical Padding", value: $userConfig.verticalPadding, in: 0...50, step: 1)
                             .labelsHidden()
+                            .accessibilityValue("\(userConfig.verticalPadding)%")
                     }
-                    
+
                     Toggle("Avoid Page Break", isOn: $userConfig.avoidPageBreak)
-                    
+
                     Toggle("Justify Text", isOn: $userConfig.justifyText)
-                    
+
                     Toggle("Blur Images", isOn: $userConfig.blurImages)
-                    
+
                     Toggle("Advanced", isOn: $userConfig.layoutAdvanced)
                     if userConfig.layoutAdvanced {
                         VStack {
@@ -200,6 +195,7 @@ struct AppearanceView: View {
                                     .fontWeight(.semibold)
                             }
                             Slider(value: $userConfig.lineHeight, in: 1.0...2.5, step: 0.05)
+                                .accessibilityLabel("Line Height")
                         }
                         VStack {
                             HStack {
@@ -209,6 +205,7 @@ struct AppearanceView: View {
                                     .fontWeight(.semibold)
                             }
                             Slider(value: $userConfig.characterSpacing, in: -10...10, step: 1)
+                                .accessibilityLabel("Character Spacing")
                         }
                         VStack {
                             HStack {
@@ -218,43 +215,35 @@ struct AppearanceView: View {
                                     .fontWeight(.semibold)
                             }
                             Slider(value: $userConfig.paragraphSpacing, in: 0...3, step: 0.1)
+                                .accessibilityLabel("Paragraph Spacing")
                         }
                     }
                 }
-                
+
                 Section("Display") {
                     Toggle("Show Title", isOn: $userConfig.readerShowTitle)
                     Toggle("Show Character Count", isOn: $userConfig.readerShowCharacters)
                     Toggle("Show Percentage", isOn: $userConfig.readerShowPercentage)
-                    
+
                     if userConfig.readerShowCharacters || userConfig.readerShowPercentage {
                         Toggle("Always Show Progress", isOn: $userConfig.readerAlwaysShowProgress)
                     }
-                    
+
                     if (userConfig.readerShowCharacters || userConfig.readerShowPercentage) && !userConfig.readerAlwaysShowProgress {
-                        HStack {
-                            Text("Progress Position")
-                            Spacer()
-                            Picker("", selection: $userConfig.readerShowProgressTop) {
-                                Text("Top").tag(true)
-                                Text("Bottom").tag(false)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 120)
-                        }
+                        choice("Progress Position", selection: $userConfig.readerShowProgressTop, first: "Top", second: "Bottom")
                     }
-                    
+
                     if userConfig.enableStatistics {
                         Toggle("Show Statistics Toggle", isOn: $userConfig.readerShowStatisticsToggle)
                         Toggle("Show Reading Speed", isOn: $userConfig.readerShowReadingSpeed)
                         Toggle("Show Reading Time", isOn: $userConfig.readerShowReadingTime)
                     }
-                    
+
                     if userConfig.enableSasayaki {
                         Toggle("Show Sasayaki Toggle", isOn: $userConfig.readerShowSasayakiToggle)
                     }
                 }
-                
+
                 Section("Page turning") {
                     Toggle("Disable page-turn animation", isOn: $userConfig.disablePageTurnAnimation)
                 }
@@ -264,27 +253,43 @@ struct AppearanceView: View {
                     NavigationLink("Popup Cards") { PopupCardsView(userConfig: userConfig) }
                     NavigationLink("Sasayaki") { SasayakiSettingsView() }
                 }
-                }
             }
-            .seiunSettingsScreen()
-            .navigationTitle(textOnly ? "Transcript text" : "EPUB")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if showDismiss {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button {
-                            dismiss()
-                        } label: {
-                            Image(systemName: "xmark")
-                        }
-                        .accessibilityLabel(textOnly ? "Close transcript text settings" : "Close EPUB settings")
-                        .accessibilityIdentifier("close-reader-settings")
+        }
+        .seiunSettingsScreen()
+        .navigationTitle(textOnly ? "Transcript text" : "EPUB")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if showDismiss {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .accessibilityLabel(textOnly ? "Close transcript text settings" : "Close EPUB settings")
+                    .accessibilityIdentifier("close-reader-settings")
                 }
             }
-            .onAppear {
-                importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
+        }
+        .onAppear {
+            importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
+        }
+    }
+
+    /// Use a native menu if both segment labels and the row title cannot fit.
+    private func choice(_ title: LocalizedStringKey, selection: Binding<Bool>,
+                        first: LocalizedStringKey, second: LocalizedStringKey, firstIsOn: Bool = true) -> some View {
+        let picker = Picker(title, selection: selection) {
+            Text(first).tag(firstIsOn)
+            Text(second).tag(!firstIsOn)
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(title).fixedSize()
+                Spacer()
+                picker.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
+            picker.pickerStyle(.menu)
         }
     }
 }

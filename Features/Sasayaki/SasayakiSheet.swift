@@ -28,18 +28,21 @@ struct SasayakiSheet: View {
                             } label: {
                                 Image(systemName: "backward.fill")
                             }
+                            .accessibilityLabel("Previous cue")
                             
                             Button {
                                 player.togglePlayback()
                             } label: {
                                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             }
+                            .accessibilityLabel(player.isPlaying ? "Pause audio" : "Play audio")
                             
                             Button {
                                 player.nextCue()
                             } label: {
                                 Image(systemName: "forward.fill")
                             }
+                            .accessibilityLabel("Next cue")
                         }
                         .buttonStyle(.borderless)
                         .font(.title2)
@@ -72,6 +75,8 @@ struct SasayakiSheet: View {
                                 .fontWeight(.semibold)
                         }
                         Slider(value: Bindable(player).delay, in: -2...2, step: 0.05)
+                            .accessibilityLabel("Audio delay")
+                            .accessibilityValue(String(format: "%+.2fs", player.delay))
                     }
                     VStack {
                         HStack {
@@ -82,6 +87,8 @@ struct SasayakiSheet: View {
                                 .fontWeight(.semibold)
                         }
                         Slider(value: Bindable(player).rate, in: 0.5...1.5, step: 0.05)
+                            .accessibilityLabel("Playback speed")
+                            .accessibilityValue(String(format: "%.2fx", player.rate))
                     }
                 }
                 
@@ -111,6 +118,7 @@ struct SasayakiSheet: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("Close Sasayaki")
                 }
             }
             .fileImporter(

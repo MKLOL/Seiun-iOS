@@ -524,6 +524,41 @@ nonisolated final class BookshelfUsabilityTests: XCTestCase {
         catch { XCTFail("Wrong failure: \(error)") }
     }
 
+    @MainActor func testOpenInEPUBWaitsForTheCurrentMangaAndKeepsRemainingImports() async throws {
+        let started = expectation(description: "Manga is still being read")
+        let finished = expectation(description: "The second manga follows the failed EPUB")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = root.appendingPathComponent("first.cbz")
+        let last = root.appendingPathComponent("last.cbz")
+        let shelf = BookshelfViewModel(mangaImporter: MokuroImportWorker { source, _ in
+            if source == first {
+                started.fulfill()
+                guard release.wait(timeout: .now() + 5) == .success else { throw CancellationError() }
+            } else {
+                XCTAssertEqual(source, last)
+                finished.fulfill()
+            }
+            return BookMetadata(title: nil, cover: nil, folder: nil, lastAccess: .now, contentType: .mokuro)
+        })
+        shelf.importMangaBundles(result: .success([first]))
+        await fulfillment(of: [started], timeout: 2)
+        shelf.importInboxBook(root.appendingPathComponent("missing.epub"))
+        XCTAssertEqual(shelf.importBooksProgress, "Importing 1 / 1...")
+        shelf.importMangaBundles(result: .success([last]))
+        XCTAssertEqual(shelf.importBooksProgress, "Importing 1 / 2...")
+        XCTAssertFalse(shelf.shouldShowError)
+        release.signal()
+        await fulfillment(of: [finished], timeout: 3)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while shelf.importBooksProgress != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(shelf.importBooksProgress)
+        XCTAssertTrue(shelf.shouldShowError)
+    }
+
     @MainActor func testSingleMangaImportShowsProgressWithoutBlockingMainActorAndQueuesLaterImports() async throws {
         let started = expectation(description: "Background import started")
         let imported = expectation(description: "All queued manga imported")

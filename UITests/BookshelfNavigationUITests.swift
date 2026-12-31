@@ -226,9 +226,9 @@ final class BookshelfNavigationUITests: XCTestCase {
     #if targetEnvironment(simulator)
     /// Check both kinds of Settings rows (NavigationLink and programmatic push)
     /// with a signed-out library. Target the list so a swipe has a window in visionOS.
-    @MainActor private func openRow(_ name: String, title: String, in app: XCUIApplication) {
+    @MainActor private func openRow(_ name: String, title: String, in app: XCUIApplication, scrolls: Int = 3) {
         let row = app.buttons[name].firstMatch
-        for _ in 0..<3 {
+        for _ in 0..<scrolls {
             if row.exists && row.isHittable { break }
             app.collectionViews.firstMatch.swipeUp()
         }
@@ -257,6 +257,12 @@ final class BookshelfNavigationUITests: XCTestCase {
             ("settings-diagnostics", "Diagnostics")
         ] {
             openRow(row, title: title, in: app)
+            if row == "settings-epub" {
+                openRow("Popup Cards", title: "Popup Cards", in: app, scrolls: 10)
+                XCTAssertTrue(app.navigationBars["EPUB"].waitForNonExistence(timeout: 3),
+                              "Related settings should replace the EPUB bar, not stack a second one below it.")
+                goBack(to: "EPUB", in: app)
+            }
             goBack(to: "Settings", in: app)
         }
         openRow("About", title: "About", in: app)

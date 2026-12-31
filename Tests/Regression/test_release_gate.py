@@ -178,6 +178,8 @@ class ReleaseGateTests(unittest.TestCase):
                 "testFirstLaunchOpensRealTutorialAndKeepsPrivateControlsHidden",
                 "testBooksOpensThreePageWelcomeWithoutSetup",
                 "testCreditsAndBookSyncAccountLinks",
+                "testSettingsDestinationsRemainReachable",
+                "testAdvancedDestinationsAndShelfManagement",
             ],
             "VideoPlayerUITests": [
                 "testVideoPlaysAndASubtitleWordOpensTheDictionary",
@@ -195,6 +197,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "testReportingFromThePlayerPausesAndAllowsManualResume",
             ],
             "ZoomPopupUITests": [
+                "testPopupCardsLivePreview",
                 "testUltraThinActionButtonsStayVisibleAndTappable",
                 "testSelectionRectStaysNearZoomedMangaTap",
                 "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide",

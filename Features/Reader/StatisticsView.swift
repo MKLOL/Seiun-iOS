@@ -52,6 +52,7 @@ struct StatisticsView: View {
                             } label: {
                                 Image(systemName: "play.fill")
                             }
+                            .accessibilityLabel("Start reading statistics")
                             .foregroundStyle(.primary)
                         } else {
                             Button {
@@ -59,6 +60,7 @@ struct StatisticsView: View {
                             } label: {
                                 Image(systemName: "pause.fill")
                             }
+                            .accessibilityLabel("Pause reading statistics")
                             .foregroundStyle(.primary)
                         }
                     }
@@ -118,6 +120,7 @@ struct StatisticsView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("Close statistics")
                 }
             }
         }

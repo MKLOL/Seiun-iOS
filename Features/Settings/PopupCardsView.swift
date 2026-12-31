@@ -52,11 +52,14 @@ struct PopupCardsView: View {
                     .background(.secondary.opacity(0.08))
                     .accessibilityIdentifier("card-preview")
                 Form {
-                    Section("Dictionary behavior") {
-                        Toggle("Full-width dictionary", isOn: Bindable(userConfig).popupFullWidth)
-                        Toggle("Swipe to Dismiss", isOn: Bindable(userConfig).popupSwipeToDismiss)
-                        if userConfig.popupSwipeToDismiss {
-                            Stepper("Swipe Threshold: \(userConfig.popupSwipeThreshold)", value: Bindable(userConfig).popupSwipeThreshold, in: 20...60, step: 5)
+                    if dictionary {
+                        Section("Dictionary behavior") {
+                            Toggle("Full-width dictionary", isOn: Bindable(userConfig).popupFullWidth)
+                                .accessibilityIdentifier("card-dictionary-full-width")
+                            Toggle("Swipe to Dismiss", isOn: Bindable(userConfig).popupSwipeToDismiss)
+                            if userConfig.popupSwipeToDismiss {
+                                Stepper("Swipe Threshold: \(userConfig.popupSwipeThreshold)", value: Bindable(userConfig).popupSwipeThreshold, in: 20...60, step: 5)
+                            }
                         }
                     }
                     Section {
