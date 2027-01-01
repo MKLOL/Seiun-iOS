@@ -565,6 +565,24 @@ still highlighted and clicking the second changes the lesson. Then return to liv
 with a full history and confirm the latest row scrolls into view.
 Window placement and native full screen still need a Mac.
 
+The Mac-only simulator UI test
+`VideoPlayerUITests/testSavedStudyBothEntrancesWordReviewAndFilteredSelection`
+runs under the HoshiReaderUITests scheme with
+`SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG SEIUN_MAC_BUILD'`.
+It uses a temporary library, the test dictionary, and the real library and
+Live Translation views in one scene. It never sends a card to Anki. The hosted
+export tests use a generated movie and a local stand-in for Anki. Only the
+export fixture contains a measurable signal. Playback fixtures remain silent.
+
+For Mac playback problems, open Settings → Diagnostics → Share Playback Log.
+The log is separate from crash reports. It keeps up to 8 MB on the Mac,
+including recent playback times, seeks, audio and video counters, timestamps
+and temporary session IDs. It excludes movie IDs, titles, paths, subtitle
+text and dictionary lookups. It leaves the Mac only when shared. The
+renderer tests require the video layer to remain readable across a long
+pause when it was readable before playback was interrupted. An advancing
+clock and audio alone cannot satisfy the synthetic motion check.
+
 Set `TEST_RUNNER_SEIUN_EXTERNAL_CLIPS_ONLY=1` together with
 `TEST_RUNNER_HOSHI_VIDEO_PLAYBACK_DIRECTORY` for a playback run using only the specified
 test files. The tests check rendered frames and played audio buffers after seeking and

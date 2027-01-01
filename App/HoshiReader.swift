@@ -423,10 +423,17 @@ class WebViewPreloader {
             try JSONSerialization.data(withJSONObject: ["entries": entries])
                 .write(to: root.appendingPathComponent(FileNames.aiChatLog))
         }
-        if lookup { try seedLookupDictionary() }
+        if lookup {
+            let dictionaries = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries/Term", isDirectory: true)
+            _ = try UITestLookupDictionary.install(in: dictionaries)
+            DictionaryManager.shared.loadDictionaries()
+            DictionaryManager.shared.rebuildLookupQuery()
+        }
     }
+}
 
-    private static func seedLookupDictionary() throws {
+@MainActor enum UITestLookupDictionary {
+    static func install(in dictionaries: URL) throws -> URL {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
@@ -436,10 +443,8 @@ class WebViewPreloader {
             UEsDBBQAAAAIALgSbl2je7jNYwAAAHgAAAAKAAAAaW5kZXguanNvbjWMQQrDMAwEv2J07iX01j/0mAcoWC4iimVsuQ2U/D1WIMednd0/GJsQvAK8MX8wiOraS0i8W68EjwBJ64Y2jOcIlb7cWLMPJm+5zSWi4XKdJJRGTnOkfa7imltRf1kU442OE1BLAwQUAAAACAC4Em5dThMcqE0AAABzAAAAEAAAAHRlcm1fYmFua18xLmpzb26LjlZ63rNaSUfpcePax42TgQwwMtCJVnLLrCgpLUpVSE4sUUhJTcvMyyzJzM9TitUxBKqIBSp43rUGrLHlceMabBpT8tNRNRqBNMYCAFBLAQIUAxQAAAAIALgSbl2je7jNYwAAAHgAAAAKAAAAAAAAAAAAAACAAQAAAABpbmRleC5qc29uUEsBAhQDFAAAAAgAuBJuXU4THKhNAAAAcwAAABAAAAAAAAAAAAAAAIABiwAAAHRlcm1fYmFua18xLmpzb25QSwUGAAAAAAIAAgB2AAAABgEAAAAA
             """)!
         try fixture.write(to: archive)
-        let dictionaries = try BookStorage.getAppDirectory().appendingPathComponent("Dictionaries/Term", isDirectory: true)
-        _ = try DictionaryDownloads.importArchive(at: archive, to: dictionaries)
-        DictionaryManager.shared.loadDictionaries()
-        DictionaryManager.shared.rebuildLookupQuery()
+        let name = try DictionaryDownloads.importArchive(at: archive, to: dictionaries)
+        return dictionaries.appendingPathComponent(name)
     }
 }
 #endif

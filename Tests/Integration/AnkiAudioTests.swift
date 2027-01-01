@@ -27,7 +27,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                                                           subdirectory: "dictionary-ranking"))
         let name = try DictionaryDownloads.importArchive(at: terms, to: root)
         LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(name)], freqPaths: [], pitchPaths: [])
-        let sample = try XCTUnwrap(Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4"))
+        let sample = try await VideoPlaybackTests.exportMovie(in: root)
         let library = VideoLibraryStore(directory: root.appendingPathComponent("Library"))
         let imported = await library.importURLs([sample])
         let movie = try XCTUnwrap(imported)

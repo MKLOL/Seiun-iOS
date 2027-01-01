@@ -56,6 +56,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(private), len(runner.MAC_STUDY_TESTS))
         self.assertTrue(shared.isdisjoint(private))
         self.assertTrue({
+            "VideoPlaybackTests/testAnUnknownVideoDurationDoesNotTurnAnInterruptionIntoCompletion",
+            "VideoPlaybackTests/testFrozenOrMissingPictureFailsDespiteMovingAudioAndClock",
             "VideoPlaybackTests/testRapidSeekBurstsKeepLastTargetAndMotion",
             "VideoPlaybackTests/testPauseRightAfterReplayingFromTheEndStopsTheDecoder",
             "VideoPlaybackTests/testUnexpectedLocalStopKeepsPositionUntilExplicitPlay",
@@ -64,6 +66,11 @@ class SelectionTests(unittest.TestCase):
             "VideoPlaybackTests/testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek",
         }.issubset(shared))
         self.assertTrue({
+            "RuntimeRegressionTests/testPlaybackTraceStartsWithTheHostAndPersistsOnlyDecoderDiagnostics",
+            "StudyMarksTests/testAnkiTimingRejectsOutsideAndOverlongCuesButKeepsPartialLines",
+            "StudyMarksTests/testInvalidTimingAllowsBookmarksButNoReviewOrQueue",
+            "StudyMarksTests/testTimingRepairRequiresConfirmationAndPreservesUncertainEntries",
+            "StudyMarksTests/testSavedLessonRepairsTimingOnlyForTheMatchingMovieAndTrack",
             "StudyWordLookupTests/testShortStudyHistoryStaysVisibleWhenWindowExpands",
             "VideoPlaybackTests/testSavedLessonHoldNeverDisplacesAUserSeekOrSendsAPausedPreview",
             "VideoPlaybackTests/testPlayAfterLongSavedLessonPauseKeepsMovieAndSoundMoving",

@@ -292,6 +292,18 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             return nil
         }
         private let context = CIContext(options: [.cacheIntermediates: false])
+
+        /// Decide before seeking or pausing. Losing the display layer later must fail the test.
+        func canReadPixels(in decoder: VLCMediaPlayer) throws -> Bool {
+            let first = gray(in: decoder)
+            if Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader" {
+                _ = try XCTUnwrap(first, "Expected rendered video in the QA bundle.")
+            } else if first == nil {
+                print("Synthetic movie: renderer readback unavailable, checking VLC clocks and A/V output.")
+            }
+            return first != nil
+        }
+
         func gray(in decoder: VLCMediaPlayer) -> UInt8? {
             guard let view = decoder.drawable as? UIView, let layer = displayLayer(in: view.layer),
                   let buffer = layer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
@@ -302,6 +314,47 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
                            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
             return pixel[0]
         }
+    }
+
+    /// Only generated ramps have a known changing picture. Keep this check out of
+    /// the real player, where a still scene is perfectly valid.
+    private struct SyntheticMotionInterval {
+        let readPixels: Bool
+        let after: Double
+        let frames: Int
+        let audio: Int
+        var lastGray: UInt8?
+        var changes = 0
+
+        mutating func advanced(time: Double, displayed: Int, buffers: Int, gray: UInt8?) -> Bool {
+            if readPixels {
+                guard let gray else {
+                    lastGray = nil
+                    changes = 0
+                    return false
+                }
+                guard lastGray != gray else { return false }
+                if lastGray != nil { changes += 1 }
+                lastGray = gray
+                guard changes >= 2 else { return false }
+            }
+            return time > after && displayed > frames + 4 && buffers > audio + 4
+        }
+    }
+
+    func testFrozenOrMissingPictureFailsDespiteMovingAudioAndClock() {
+        var interval = SyntheticMotionInterval(readPixels: true, after: 11, frames: 100, audio: 10)
+        for i in 1...12 {
+            XCTAssertFalse(interval.advanced(time: 10 + Double(i), displayed: 100 + 24 * i,
+                                              buffers: 10 + 50 * i, gray: 100))
+        }
+        XCTAssertFalse(interval.advanced(time: 23, displayed: 410, buffers: 650, gray: 110))
+        XCTAssertFalse(interval.advanced(time: 24, displayed: 430, buffers: 700, gray: nil))
+        // Old changes cannot carry over when the layer comes back.
+        XCTAssertFalse(interval.advanced(time: 25, displayed: 450, buffers: 750, gray: 120))
+        XCTAssertFalse(interval.advanced(time: 26, displayed: 470, buffers: 800, gray: 130))
+        XCTAssertTrue(interval.advanced(time: 27, displayed: 490, buffers: 850, gray: 140))
+        XCTAssertFalse(interval.advanced(time: 28, displayed: 510, buffers: 900, gray: 140))
     }
 
     @MainActor func testRapidSeekBurstsKeepLastTargetAndMotion() async throws {
@@ -322,15 +375,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             decoder.isSeekable && playback.duration > 45 && playback.hasVideo &&
                 playback.displayedPictures > 4 && playback.playedAudioBuffers > 4
         }
-        // Some simulator outputs don't expose a display layer. Decide once
-        // before any seeks so a missing picture after a jump cannot opt out.
         let probe = SyntheticMotionProbe()
-        let readPixels = probe.gray(in: decoder) != nil
-        if Bundle.main.bundleIdentifier == "com.ristache.seiun.qa.Hoshi-Reader" {
-            guard readPixels else { return XCTFail("Expected rendered video in the QA bundle.") }
-        } else if !readPixels {
-            print("Synthetic seek bursts: renderer readback unavailable, checking VLC clocks and A/V output.")
-        }
+        let readPixels = try probe.canReadPixels(in: decoder)
 
         func burst(_ positions: [Double], waitForPreview: Bool = false) async throws {
             let revision = try XCTUnwrap(playback.settledSeekRevision)
@@ -371,32 +417,21 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             // Measure progress from landing so preroll does not count as playback.
             let landed = ProcessInfo.processInfo.systemUptime
             for interval in 1...2 {
-                let frames = playback.displayedPictures, decoded = playback.decodedPictures
-                let audio = playback.playedAudioBuffers, position = clock()
+                let decoded = playback.decodedPictures
+                var motion = SyntheticMotionInterval(readPixels: readPixels, after: clock() + 0.75,
+                    frames: playback.displayedPictures, audio: playback.playedAudioBuffers)
                 var nextSample = 0.0
-                var lastGray: UInt8?
-                var changes = 0
                 let stage = "target \(target), interval \(interval)"
                 try await Self.wait(5, "fresh picture, sound and clock at " + stage) {
                     let now = ProcessInfo.processInfo.systemUptime
-                    if readPixels, now >= nextSample {
-                        nextSample = now + 0.2
-                        guard let gray = probe.gray(in: decoder) else {
-                            // If the layer disappears after the preview, earlier
-                            // samples must not count as evidence of new motion.
-                            lastGray = nil
-                            changes = 0
-                            return false
-                        }
-                        if let lastGray, gray != lastGray { changes += 1 }
-                        lastGray = gray
-                    }
-                    return playback.displayedPictures > frames + 4 && playback.decodedPictures > decoded + 4 &&
-                        playback.playedAudioBuffers > audio + 4 && clock() > position + 0.75 &&
-                        (!readPixels || changes >= 2)
+                    guard now >= nextSample else { return false }
+                    nextSample = now + 0.2
+                    return motion.advanced(time: clock(), displayed: playback.displayedPictures,
+                        buffers: playback.playedAudioBuffers, gray: readPixels ? probe.gray(in: decoder) : nil)
+                        && playback.decodedPictures > decoded + 4
                 }
                 let now = ProcessInfo.processInfo.systemUptime
-                if readPixels { print("Synthetic seek burst \(stage), \(changes) rendered changes") }
+                if readPixels { print("Synthetic seek burst \(stage), \(motion.changes) rendered changes") }
                 XCTAssertGreaterThanOrEqual(clock(), target + (now - landed) - 1.5, stage)
                 XCTAssertLessThanOrEqual(clock(), target + (now - started) + 1.5, stage)
                 XCTAssertEqual(playback.time, clock(), accuracy: 1, stage)
@@ -452,6 +487,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
                 playback.displayedPictures > 2 && playback.playedAudioBuffers > 2
         }
         guard playback.duration >= 60 else { return XCTFail("SEIUN_REPORT_MOVIE requires at least a minute for the five-second jumps.") }
+        // Never inspect pixels from a user-supplied movie.
+        let probe = SyntheticMotionProbe()
+        let rendered = (hostMovie ?? "").isEmpty ? try probe.canReadPixels(in: decoder) : false
         // Start at the reported 11:09 position when the fixture is long enough.
         let start = playback.duration > 700 ? 669 : playback.duration / 2
         playback.seek(start)
@@ -472,10 +510,6 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             playback.play()
             return requested
         }
-        // Never read pixels from a user-supplied movie. Require the rendered
-        // ramp on the phone and exercise it on simulators exposing the layer.
-        let probe = SyntheticMotionProbe()
-        let rendered = deviceQA || ((hostMovie ?? "").isEmpty && probe.gray(in: decoder) != nil)
         func checkMotion(from target: Double, rate: Double = 1) async throws {
             let started = ProcessInfo.processInfo.systemUptime
             try await Self.wait(3, "seek to \(target) at \(rate)×") {
@@ -1277,11 +1311,15 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(LongFormAudioCoordinator.shared.isActive)
     }
 
-    /// Both players consume real local tracks. The AAC samples are zeroes even if a test
-    /// host uses the system audio output. A silent video alone cannot exercise VLC audio.
+    /// Make an export-only fixture with measurable audio. Never send it to a player.
+    @nonobjc static func exportMovie(in folder: URL) async throws -> URL {
+        try await handoffMedia(in: folder, seconds: 12, exportSignal: true).movie
+    }
+
+    /// Playback tests always get silent AAC, even on a host using system audio.
     private static func handoffMedia(in folder: URL, seconds: Int = 30,
-                                     animateBrightness: Bool = false,
-                                     keyframeIntervalSeconds: Int = 1) async throws -> (recording: URL, movie: URL) {
+                                     animateBrightness: Bool = false, keyframeIntervalSeconds: Int = 1,
+                                     exportSignal: Bool = false) async throws -> (recording: URL, movie: URL) {
         let recording = folder.appendingPathComponent("Recording.m4a")
         let output = try AVAudioFile(forWriting: recording, settings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
@@ -1292,6 +1330,11 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let channels = try XCTUnwrap(second.floatChannelData)
         for index in 0..<Int(second.format.channelCount) {
             channels[index].update(repeating: 0, count: Int(second.frameLength))
+            if exportSignal {
+                for i in 0..<Int(second.frameLength) {
+                    channels[index][i] = 0.03 * sin(Float(i) * .pi / 48)
+                }
+            }
         }
         for _ in 0...seconds { try output.write(from: second) }
         output.close()
@@ -1543,6 +1586,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             decoder.isSeekable && playback.duration > 35 && playback.hasVideo &&
                 playback.playedAudioBuffers > 4 && playback.displayedPictures > 4
         }
+        let probe = SyntheticMotionProbe()
+        let readPixels = try probe.canReadPixels(in: decoder)
         playback.translationWindowCommandsEnabled = true
         playback.pauseForStudy()
         try await Self.wait(5, "first study pause") { decoder.state == .paused }
@@ -1555,6 +1600,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         ReplayCommandsPlayer.targets = []
         object_setClass(decoder, ReplayCommandsPlayer.self)
         defer { object_setClass(decoder, originalClass) }
+        if readPixels { _ = try XCTUnwrap(probe.gray(in: decoder), "Saved replay lost its picture") }
         playback.pauseSavedLesson()
         let held = playback.time
         playback.translationWindowCommandsEnabled = false
@@ -1563,24 +1609,23 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(playback.intendsToPlay)
         XCTAssertEqual(decoder.state, .paused)
         XCTAssertTrue(ReplayCommandsPlayer.targets.isEmpty, "Pausing must leave the current frame alone")
-        let probe = SyntheticMotionProbe()
-        let readPixels = probe.gray(in: decoder) != nil
+        if readPixels { _ = try XCTUnwrap(probe.gray(in: decoder), "The paused frame disappeared") }
         playback.toggle()
         XCTAssertEqual(ReplayCommandsPlayer.targets, [PlaybackSeek.milliseconds(held)])
         // The broken path advanced a single frame and then stalled after 2.5 s.
         for interval in 1...2 {
-            let frames = playback.displayedPictures, buffers = playback.playedAudioBuffers
-            var last = probe.gray(in: decoder)
-            var changes = 0
+            var motion = SyntheticMotionInterval(readPixels: readPixels, after: max(playback.time + 0.75, held + Double(interval) * 1.7),
+                frames: playback.displayedPictures, audio: playback.playedAudioBuffers)
+            var nextSample = 0.0
             try await Self.wait(6, "sustained output after saved replay, interval \(interval)") {
-                if readPixels, let gray = probe.gray(in: decoder), gray != last {
-                    changes += 1
-                    last = gray
-                }
-                return playback.time > held + Double(interval) * 1.7 && playback.isPlaying &&
-                    playback.displayedPictures > frames + 4 && playback.playedAudioBuffers > buffers + 4 &&
-                    (!readPixels || changes >= 2)
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now >= nextSample else { return false }
+                nextSample = now + 0.2
+                return motion.advanced(time: playback.time, displayed: playback.displayedPictures,
+                    buffers: playback.playedAudioBuffers, gray: readPixels ? probe.gray(in: decoder) : nil)
+                    && playback.isPlaying
             }
+            if readPixels { print("Saved replay interval \(interval), \(motion.changes) rendered changes") }
             XCTAssertNil(playback.error)
             XCTAssertEqual(playback.time, Double(decoder.time.intValue) / 1000, accuracy: 1)
             XCTAssertEqual(playback.playbackSessionID, session)

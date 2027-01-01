@@ -3,6 +3,67 @@ import UIKit
 
 final class VideoPlayerUITests: XCTestCase {
     #if targetEnvironment(simulator)
+    #if SEIUN_MAC_BUILD
+    /// The simulator mounts the real window content in the active scene. Only the
+    /// library, dictionary and subtitle metadata are fixtures. No Anki request.
+    @MainActor func testSavedStudyBothEntrancesWordReviewAndFilteredSelection() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for key in ["HOSHI_UI_TESTING", "HOSHI_UI_TESTING_VIDEO", "HOSHI_UI_TESTING_SAVED_STUDY"] {
+            app.launchEnvironment[key] = "1"
+        }
+        app.launch()
+        let saved = app.buttons["study-saved"]
+        func openSaved(_ count: Int) {
+            XCTAssertTrue(wait(15) { saved.exists && saved.isHittable && saved.value as? String == "\(count) saved" })
+            saved.tap()
+            XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
+        }
+
+        openSaved(2)
+        XCTAssertTrue(app.buttons["Anki (1)"].exists)
+        app.buttons["Done"].tap()
+        app.buttons["Show study window"].tap()
+        XCTAssertTrue(app.staticTexts["Waiting for a video"].waitForExistence(timeout: 5))
+        openSaved(2)
+        let cat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "猫")).firstMatch
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        cat.tap()
+        let japanese = app.descendants(matching: .any)["translation-japanese"].firstMatch
+        for confirm in [false, true] {
+            XCTAssertTrue(wait { japanese.exists && japanese.isHittable })
+            // Tap inside the first real Japanese glyph, below the ruby inset.
+            japanese.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.65))
+                .withOffset(CGVector(dx: 10, dy: 0)).tap()
+            let prompt = app.alerts["Queue this word for Anki?"]
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+            XCTAssertTrue(prompt.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Fixture cat definition")).firstMatch.exists)
+            prompt.buttons[confirm ? "study-word-confirm" : "Cancel"].firstMatch.tap()
+            XCTAssertTrue(wait { !prompt.exists })
+        }
+        app.navigationBars.buttons.firstMatch.tap()
+        let words = app.buttons["Anki (2)"]
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.tap()
+        let checks = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "study-export-check-"))
+        XCTAssertTrue(wait { checks.count == 2 })
+        checks.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 of 2 selected"].waitForExistence(timeout: 5))
+        app.buttons["study-select-all"].tap()
+        XCTAssertTrue(app.staticTexts["2 of 2 selected"].waitForExistence(timeout: 5))
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("Kitten")
+        XCTAssertTrue(app.staticTexts["1 of 1 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["study-excluded-checks"].exists)
+        XCTAssertEqual(checks.count, 1)
+        XCTAssertTrue(checks.firstMatch.label.contains("猫"))
+        app.buttons["study-select-all"].tap()
+        XCTAssertTrue(app.staticTexts["0 of 1 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["study-excluded-checks"].exists)
+    }
+    #endif
+
     /// Use a 16-second or longer local movie when provided, with synthetic aligned
     /// subtitles. Select a known line while paused so startup speed cannot affect history.
     @MainActor private func launchPausedHistoryFixture(anki: Bool = false, waitForListeningTime: Bool = false) -> XCUIApplication {

@@ -9,6 +9,9 @@
 import SwiftUI
 import CHoshiDicts
 import CxxStdlib
+#if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+import ViewerCore
+#endif
 
 /// A throwaway video library with a small deterministic dictionary. The default clip is
 /// generated. The opt-in sample uses the same installation path as the reader's Video tab.
@@ -18,6 +21,12 @@ struct VideoUITestFixture: View {
     @State private var library: VideoLibraryStore?
     @State private var playback = VideoPlaybackController()
     @State private var failure: String?
+
+    #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+    @Environment(UserConfig.self) private var config
+    @State private var showingStudy = false
+    private var studyFixture: Bool { HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_SAVED_STUDY"] == "1" }
+    #endif
 
     private static let subtitles = """
     1
@@ -55,7 +64,20 @@ struct VideoUITestFixture: View {
     var body: some View {
         Group {
             if let library {
-                VideoLibraryView(library: library, playback: playback, makeLookup: Self.lookup)
+                #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+                if showingStudy {
+                    VideoTranslationWindow(playback: playback, library: library, config: config)
+                } else {
+                    shelf(library)
+                        .safeAreaInset(edge: .bottom) {
+                            // iPhone simulators cannot request a second scene. Mount the same
+                            // window content with the same library after the shelf interaction.
+                            if studyFixture { Button("Show study window") { showingStudy = true } }
+                        }
+                }
+                #else
+                shelf(library)
+                #endif
             } else if let failure {
                 Text(failure).accessibilityIdentifier("video-fixture-failure")
             } else {
@@ -84,6 +106,29 @@ struct VideoUITestFixture: View {
         .task { await prepare() }
     }
 
+    private func shelf(_ store: VideoLibraryStore) -> some View {
+        VideoLibraryView(library: store, playback: playback, makeLookup: Self.lookup)
+    }
+
+    #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+    private func prepareSavedStudy(source: URL, store: URL) throws {
+        let dictionary = try UITestLookupDictionary.install(in: source)
+        LookupEngine.shared.buildQuery(termPaths: [dictionary], freqPaths: [], pitchPaths: [])
+        let prepared = VideoLibraryStore(directory: store)
+        let track = try JSONDecoder().decode(VideoSentenceTrack.self, from: Data(#"{"index":0,"count":1,"codec":0}"#.utf8))
+        func line(_ text: String, _ translation: String, _ start: Double) -> StudySubtitle {
+            StudySubtitle(movieID: "fixture", title: "Study clip", fingerprint: "ja",
+                cue: SubtitleCue(start: start, end: start + 2, text: text),
+                markdown: translation, delay: 0, duration: 12, audioTrack: track,
+                geometry: StudyFrameGeometry(VideoDisplayGeometry(pixels: .zero)), crop: .full)
+        }
+        prepared.studyMarks.toggleLesson(line("猫", "Kitten", 1))
+        prepared.studyMarks.enqueue(StudyWordMatch(expression: "犬", reading: "いぬ", matched: "犬", offset: 0),
+                                    for: line("犬", "Puppy", 5))
+        library = prepared
+    }
+    #endif
+
     private func prepare() async {
         guard library == nil else { return }
         do {
@@ -93,6 +138,12 @@ struct VideoUITestFixture: View {
             let store = root.appendingPathComponent("Library", isDirectory: true)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+            #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+            if studyFixture {
+                try prepareSavedStudy(source: source, store: store)
+                return
+            }
+            #endif
             if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" {
                 let prepared = VideoLibraryStore(directory: store)
                 await prepared.addWelcomeIfNeeded(BundledMedia.samples.video)

@@ -57,9 +57,8 @@ nonisolated final class StudyFrameTests: XCTestCase {
         let media = root.appendingPathComponent("Media")
         try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let sample = try XCTUnwrap(Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4"))
         let source = media.appendingPathComponent("Sample.mp4")
-        try FileManager.default.copyItem(at: sample, to: source)
+        try await VideoTestClip.write(to: source, seconds: 2)
         let geometry = StudyFrameGeometry(VideoDisplayGeometry(pixels: .zero))
         let old = LocalMovie(id: String(repeating: "0", count: 64), title: "Other", bookmark: Data(),
                              localVideoFile: source.lastPathComponent, addedAt: Date())
@@ -83,9 +82,7 @@ nonisolated final class StudyFrameTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let sample = try XCTUnwrap(Bundle.main.url(forResource: "Seiun Sample", withExtension: "mp4"))
-        let source = root.appendingPathComponent("Linked.mp4")
-        try FileManager.default.copyItem(at: sample, to: source)
+        let source = try await VideoPlaybackTests.exportMovie(in: root)
         let movie = LocalMovie(id: try ContentHash.movie(at: source), title: "Sample",
                                bookmark: try MediaImporter.bookmark(for: source), addedAt: Date())
         // Discover the language track without starting a playback session.
