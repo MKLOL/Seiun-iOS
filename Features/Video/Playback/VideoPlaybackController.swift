@@ -280,7 +280,9 @@ final class VideoPlaybackController: NSObject {
     private static let silentTestLibrary: VLCLibrary = {
         // Discard decoded audio before it reaches a device. A mute flag alone did not
         // reliably silence test playback. `none` prevents fallback to a real output.
-        VLCLibrary(options: videoOptions + ["--aout=adummy,none", "--codec=videotoolbox,avcodec,any"])
+        // Keep avcodec for DTS speed changes on the dummy audio output. Prefer
+        // dav1d for AV1 when VideoToolbox declines it.
+        VLCLibrary(options: videoOptions + ["--aout=adummy,none", "--codec=videotoolbox,dav1d,avcodec,any"])
     }()
     #endif
     /// The library the player itself uses, so auxiliary decoding stays silent in test runs.
