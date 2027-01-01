@@ -4,6 +4,93 @@
 import SwiftUI
 import ViewerCore
 
+/// Only the window height and the reader's preference determine the split.
+/// Clamping for a small window must not change the saved position on a larger display.
+nonisolated struct StudySplitLayout {
+    static let defaultFraction = 0.64
+    let divider: CGFloat
+    let available: CGFloat
+    let lesson: CGFloat
+    private let limits: ClosedRange<CGFloat>
+
+    init(height: CGFloat, fraction: Double) {
+        let height = max(0, height)
+        divider = min(24, height / 5)
+        available = height - divider
+        let ratio = fraction.isFinite && fraction > 0 && fraction < 1 ? fraction : Self.defaultFraction
+        let minimum = min(100, available / 4)
+        limits = minimum...(available - minimum)
+        lesson = min(limits.upperBound, max(limits.lowerBound, available * ratio))
+    }
+
+    func moved(by delta: CGFloat) -> CGFloat {
+        return min(limits.upperBound, max(limits.lowerBound, lesson + delta))
+    }
+}
+
+/// Keep gesture state outside the lesson's cue-specific scroll view. Both scroll
+/// views can then change content while the reader is dragging the divider.
+struct StudyLessonSplit<Lesson: View, History: View>: View {
+    @ViewBuilder let lesson: () -> Lesson
+    @ViewBuilder let history: () -> History
+    @AppStorage("videoStudyWindowLessonFraction") private var fraction = StudySplitLayout.defaultFraction
+    @GestureState private var drag: CGFloat?
+    @State private var hovering = false
+    @Namespace private var splitSpace
+
+    var body: some View {
+        GeometryReader { area in
+            let layout = StudySplitLayout(height: area.size.height, fraction: fraction)
+            let top = layout.moved(by: drag ?? 0)
+            VStack(spacing: 0) {
+                lesson().frame(height: top)
+                divider(layout)
+                history().frame(height: layout.available - top)
+            }
+            .coordinateSpace(name: splitSpace)
+        }
+    }
+
+    private func resize(_ layout: StudySplitLayout, by delta: CGFloat) {
+        guard layout.available > 0 else { return }
+        fraction = layout.moved(by: delta) / layout.available
+    }
+
+    private func divider(_ layout: StudySplitLayout) -> some View {
+        let active = hovering || drag != nil
+        return ZStack {
+            Rectangle()
+                .fill(active ? Color.seiunAccent : Color.secondary.opacity(0.4))
+                .frame(height: active ? 2 : 1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(active ? Color.seiunAccent : Color.secondary)
+                .frame(width: 44, height: 20)
+                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: layout.divider)
+        .clipped()
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        // Measure in the stationary parent, including when the card is scaled.
+        // Persist once on release rather than writing preferences on every pixel.
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(splitSpace))
+            .updating($drag) { value, state, _ in state = value.translation.height }
+            .onEnded { resize(layout, by: $0.translation.height) })
+        .onTapGesture(count: 2) { fraction = StudySplitLayout.defaultFraction }
+        .help("Drag to resize the lesson and previous translations. Double-click to reset.")
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("study-window-divider")
+        .accessibilityLabel("Lesson height")
+        .accessibilityValue(Text(Double(layout.lesson / max(1, layout.available)), format: .percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { direction in
+            resize(layout, by: layout.available * (direction == .increment ? 0.05 : -0.05))
+        }
+        .accessibilityAction(named: "Reset split") { fraction = StudySplitLayout.defaultFraction }
+    }
+}
+
 /// Keep the same controls and persisted preferences available before the first cue.
 @MainActor struct StudyWindowReadingOptions: DynamicProperty {
     @AppStorage("videoStudyWindowTextPercent") var windowTextPercent = 0

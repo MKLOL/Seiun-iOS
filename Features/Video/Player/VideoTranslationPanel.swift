@@ -306,14 +306,17 @@ struct VideoTranslationPanel: View {
         play(current.cue)
     }
 
-    @ViewBuilder private var previousTranslations: some View {
+    private var previousTranslations: some View {
         let rows = previews.previous(in: page, selection: selection, saved: newTranslations)
-        if !rows.isEmpty {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Divider()
                 Label("Previous translations", systemImage: "clock.arrow.circlepath")
                     .modifier(CardFont(style: .headline))
                     .accessibilityAddTraits(.isHeader)
+                if rows.isEmpty {
+                    Text("No earlier translations yet.")
+                        .modifier(CardFont(style: .body)).foregroundStyle(.secondary)
+                }
                 ForEach(rows) { row in
                     Button { select(row.index) } label: {
                         VStack(alignment: .leading, spacing: 5) {
@@ -334,8 +337,10 @@ struct VideoTranslationPanel: View {
                     .help("Open this lesson without seeking")
                 }
             }
-            .accessibilityIdentifier("study-window-previous")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).padding(.bottom, 18)
         }
+        .accessibilityIdentifier("study-window-previous")
     }
     #endif
 
@@ -529,7 +534,23 @@ struct VideoTranslationPanel: View {
             .accessibilityIdentifier("translation-japanese")
     }
 
-    private func detail(includingHistory: Bool = false) -> some View {
+    @ViewBuilder private func detail(includingHistory: Bool = false) -> some View {
+        #if SEIUN_MAC_BUILD
+        if inWindow, readingOptions.showPreviousTranslations {
+            StudyLessonSplit {
+                lessonScroll(includingHistory: includingHistory)
+            } history: {
+                previousTranslations
+            }
+        } else {
+            lessonScroll(includingHistory: includingHistory)
+        }
+        #else
+        lessonScroll(includingHistory: includingHistory)
+        #endif
+    }
+
+    private func lessonScroll(includingHistory: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if includingHistory { compactHistory }
@@ -577,9 +598,6 @@ struct VideoTranslationPanel: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                #if SEIUN_MAC_BUILD
-                if inWindow, readingOptions.showPreviousTranslations { previousTranslations }
-                #endif
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
         .id(lines.map(\.id))

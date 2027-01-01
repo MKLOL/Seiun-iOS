@@ -82,7 +82,10 @@ controls, then press Play when ready.
 - Open **Aa** beside **Done** to change the window's reading size from 100% to 300%
   or match the translation popup. **Translations in recent subtitles** puts saved
   translations under the Japanese lines. **Previous translations below lesson**
-  shows up to six earlier translations, newest first. Select one to open its lesson.
+  shows up to six earlier translations, newest first, in a separately scrolling pane.
+  Drag the horizontal divider up or down to resize the two panes. The window
+  remembers the split between lessons and across launches. Double-click the
+  divider to reset it. Select an earlier translation to open its lesson.
   Both options start off and can be used independently. Previews use saved
   translations. Opening a lesson can refresh its linked grammar notes.
 - **Subtitle Settings → Text size** goes up to 96 pt for movie subtitles on Mac.

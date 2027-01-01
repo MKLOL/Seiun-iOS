@@ -7,6 +7,112 @@ import ViewerCore
 @testable import Sui_Manga
 
 nonisolated final class StudyWordLookupTests: XCTestCase {
+    func testStudySplitClampsDragsWithoutLosingThePreferredRatio() {
+        let split = StudySplitLayout(height: 1024, fraction: StudySplitLayout.defaultFraction)
+        XCTAssertEqual(split.lesson, 640, accuracy: 0.01)
+        XCTAssertEqual(split.moved(by: 120), 760, accuracy: 0.01)
+        XCTAssertEqual(split.moved(by: -900), 100)
+        XCTAssertEqual(split.moved(by: 900), 900)
+        let saved = split.moved(by: -230) / split.available
+        for height: CGFloat in [0, 20, 120, 340, 1000, 2200] {
+            let resized = StudySplitLayout(height: height, fraction: saved)
+            XCTAssertEqual(resized.lesson, resized.available * 0.41, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(resized.moved(by: -9999), 0)
+            XCTAssertLessThanOrEqual(resized.moved(by: 9999) + resized.divider, height)
+        }
+        let tiny = StudySplitLayout(height: 100, fraction: 0.95)
+        XCTAssertEqual(tiny.moved(by: -10), tiny.lesson - 10)
+        for invalid in [Double.nan, .infinity, -1, 0, 1.5] {
+            XCTAssertEqual(StudySplitLayout(height: 1024, fraction: invalid).lesson, split.lesson)
+        }
+    }
+
+    @MainActor func testStudySplitKeepsLessonAndHistoryIndependent() async throws {
+        let suite = "StudySplit-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        defaults.set(true, forKey: "videoStudyWindowPreviousTranslations")
+        defaults.set(0.55, forKey: "videoStudyWindowLessonFraction")
+        let movie = LocalMovie(id: "movie", title: "Test", bookmark: Data(), addedAt: Date())
+        let library = VideoLibraryStore(directory: root)
+        let playback = VideoPlaybackController()
+        let config = UserConfig()
+        let srt = (1...9).map { i in
+            "\(i)\n00:00:0\(i),000 --> 00:00:0\(i),900\n字幕\(i)"
+        }.joined(separator: "\n\n")
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "ja.srt")
+        var translations = Dictionary(uniqueKeysWithValues: track.cues.map { ($0.id, "Short line") })
+        translations[track.cues[7].id] = "Long lesson\n\n" + String(repeating: "Grammar notes. ", count: 320)
+        func panel(_ second: Double) throws -> some View {
+            let page = try XCTUnwrap(VideoTranslationPage(movieID: movie.id, track: track, visible: track.active(at: second),
+                                                         translations: translations, pausedAt: second))
+            return VideoTranslationPanel(page: page, playback: playback, library: library, movie: movie,
+                captionFrame: .zero, close: {}, play: { _ in }, pin: .constant(nil), config: config)
+                .defaultAppStorage(defaults).dynamicTypeSize(.large)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let parent = UIViewController()
+        window.rootViewController = parent
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let host = try UIHostingController(rootView: panel(8.5))
+        parent.addChild(host)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        host.view.frame = CGRect(x: 0, y: 0, width: 960, height: 520)
+        func frame(_ scroll: UIScrollView) -> CGRect { scroll.convert(scroll.bounds, to: host.view) }
+        func panes(_ view: UIView) -> [UIScrollView] {
+            if let scroll = view as? UIScrollView, !(scroll is UITextView),
+               frame(scroll).minX > 180, frame(scroll).width > 400 { return [scroll] }
+            return view.subviews.flatMap { panes($0) }
+        }
+        func visiblePanes(_ count: Int, longLesson: Bool = false) async throws -> [UIScrollView] {
+            var previous: [CGRect] = []
+            for _ in 0..<40 {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+                let found = panes(host.view).sorted { frame($0).minY < frame($1).minY }
+                let frames = found.map { frame($0) }
+                if found.count == count, let first = found.first,
+                   found.allSatisfy({ $0.bounds.height > 0 && $0.contentSize.height > 0 }),
+                   (first.contentSize.height > first.bounds.height) == longLesson, frames == previous {
+                    return found
+                }
+                previous = frames
+            }
+            XCTFail("Expected \(count) stable panes for a \(longLesson ? "long" : "short") lesson, found \(previous)")
+            throw CocoaError(.coderInvalidValue)
+        }
+        let pair = try await visiblePanes(2, longLesson: true)
+        let top = pair[0], bottom = pair[1]
+        let start = frame(bottom).minY
+        let totalHeight = frame(bottom).maxY - frame(top).minY
+        XCTAssertEqual(top.bounds.height / (top.bounds.height + bottom.bounds.height), 0.55, accuracy: 0.01)
+        XCTAssertGreaterThan(top.contentSize.height, top.bounds.height + 60)
+        XCTAssertGreaterThan(bottom.contentSize.height, bottom.bounds.height + 60)
+        bottom.contentOffset.y = 50
+        XCTAssertEqual(top.contentOffset.y, 0, accuracy: 1)
+        top.contentOffset.y = 60
+        XCTAssertEqual(bottom.contentOffset.y, 50, accuracy: 1)
+        for time in [9.5, 1.5, 8.5] {
+            host.rootView = try panel(time)
+            let next = try await visiblePanes(2, longLesson: time == 8.5)
+            XCTAssertEqual(frame(next[1]).minY, start, accuracy: 1)
+            XCTAssertEqual(next[0].contentOffset.y, 0, accuracy: 1)
+            XCTAssertEqual(next[0].contentSize.height > next[0].bounds.height, time == 8.5)
+        }
+        defaults.set(false, forKey: "videoStudyWindowPreviousTranslations")
+        host.rootView = try panel(9.5)
+        let single = try await visiblePanes(1)
+        XCTAssertEqual(single[0].bounds.height, totalHeight, accuracy: 1)
+    }
+
     @MainActor func testShortStudyHistoryStaysVisibleWhenWindowExpands() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
