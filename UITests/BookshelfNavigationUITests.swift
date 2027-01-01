@@ -43,6 +43,106 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
     }
 
+    #if targetEnvironment(simulator)
+    @MainActor func testSettingsReportProtectsTextAndDiscard() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
+        let report = app.buttons["settings-report-bug"]
+        if !report.waitForExistence(timeout: 3) || !report.isHittable { app.swipeUp() }
+        report.tap()
+        let message = app.descendants(matching: .any)["bug-report-message"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        message.tap()
+        let contents = "x b 123"
+        message.typeText(contents)
+        let cancel = app.buttons["close-bug-report"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        // Even a swipe from the leading edge must not pop a dirty Settings form.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: 0.4))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4)))
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        let keep = app.alerts.buttons["Keep Editing"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 4))
+        keep.tap()
+        XCTAssertEqual(message.value as? String, contents)
+        cancel.tap()
+        app.alerts.buttons["Discard"].tap()
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        report.tap()
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(message.value as? String, contents)
+    }
+
+    @MainActor func testReportAnotherBugStartsWithoutPreviousScreenshotOrDescription() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_OFFLINE_REPORT"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 20))
+        fixture.tap()
+        let menu = app.buttons["manga-options-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 12))
+        menu.tap()
+        app.buttons["Report a Bug"].firstMatch.tap()
+        let capture = app.buttons["bug-report-capture"]
+        let preview = app.buttons["bug-report-preview"]
+        let close = app.buttons["close-bug-report"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        capture.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        close.tap()
+        let keep = app.alerts.buttons["Keep Editing"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 4), "Even an attachment alone is a draft")
+        keep.tap()
+        XCTAssertTrue(preview.exists)
+        let message = app.descendants(matching: .any)["bug-report-message"].firstMatch
+        message.tap()
+        message.typeText("first")
+        let send = app.buttons["bug-report-send"]
+        let copy = app.buttons["bug-report-copy-id"]
+        let another = app.buttons["bug-report-another"]
+        func submit() {
+            if !send.exists || !send.isHittable { app.swipeUp() }
+            XCTAssertTrue(send.waitForExistence(timeout: 5))
+            XCTAssertTrue(send.isEnabled)
+            send.tap()
+            let confirm = app.alerts.buttons.matching(NSPredicate(format: "label == %@", "Send")).firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+            confirm.tap()
+            XCTAssertTrue(another.waitForExistence(timeout: 5))
+            XCTAssertTrue(copy.exists)
+            XCTAssertFalse(send.exists)
+        }
+        submit()
+        copy.tap()
+        XCTAssertEqual(copy.label, "Report ID copied")
+        another.tap()
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(message.value as? String, "first")
+        XCTAssertFalse(preview.exists)
+        XCTAssertFalse(app.buttons["bug-report-video-preview"].exists)
+        XCTAssertFalse(copy.exists)
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        message.tap()
+        message.typeText("second")
+        submit()
+        XCTAssertEqual(copy.label, "Copy report ID")
+        XCTAssertEqual(close.label, "Done")
+        close.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+    }
+    #endif
+
     @MainActor func testBugReportHasEmailAndCopyOptionsWithoutAnAccount() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

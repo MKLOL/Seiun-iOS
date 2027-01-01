@@ -97,12 +97,34 @@ private struct ReportMoviePreview: View {
 }
 
 struct BugReportView: View {
+    let area: BugReportDraft.Area
+    let source: BugReportSource?
+    @State private var draftID = UUID()
+
+    init(area: BugReportDraft.Area = .general, source: BugReportSource? = nil) {
+        self.area = area
+        self.source = source
+    }
+
+    var body: some View {
+        // Give each report its own delivery ID, picker tasks, text and private
+        // media. Starting another never reuses a completed report's state.
+        BugReportEditor(area: area, source: source) { draftID = UUID() }
+            .id(draftID)
+            .onAppear { if source == nil { BugReportPresenter.shared.inSettings = true } }
+            .onDisappear { if source == nil { BugReportPresenter.shared.inSettings = false } }
+    }
+}
+
+private struct BugReportEditor: View {
     private enum CopyItem { case address, template, reportID }
     private enum Sheet: String, Identifiable {
         case mail, share, preview, videoPreview
         var id: String { rawValue }
     }
     let source: BugReportSource?
+    let initialArea: BugReportDraft.Area
+    let another: () -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var draft: BugReportDraft
     @State private var copied: CopyItem?
@@ -120,18 +142,34 @@ struct BugReportView: View {
     @State private var mailResult: MFMailComposeResult?
     @State private var delivery = BookSyncBugDelivery()
     @State private var confirming = false
+    @State private var confirmingDiscard = false
     @State private var connectionAtReview: UInt64 = 0
     @Environment(\.dismiss) private var dismiss
 
-    init(area: BugReportDraft.Area = .general, source: BugReportSource? = nil) {
+    init(area: BugReportDraft.Area, source: BugReportSource?, another: @escaping () -> Void) {
         self.source = source
+        self.initialArea = area
+        self.another = another
         var draft = BugReportDraft.current
         draft.area = area
         _draft = State(initialValue: draft)
     }
 
     private var connected: Bool {
-        BookSyncBugReport.canSend(using: HttpSyncSettingsStore.shared.currentConfig())
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.offlineReceipt { return true }
+        #endif
+        return BookSyncBugReport.canSend(using: HttpSyncSettingsStore.shared.currentConfig())
+    }
+
+    private var hasDraft: Bool {
+        delivery.receipt == nil && (draft.area != initialArea || !draft.description.isEmpty ||
+            attachment != nil || video != nil || preparing)
+    }
+
+    private func close() {
+        guard !delivery.sending else { return }
+        if source == nil { dismiss() } else { BugReportPresenter.shared.close() }
     }
 
     @ViewBuilder private var draftFields: some View {
@@ -207,11 +245,11 @@ struct BugReportView: View {
             if delivery.receipt == nil {
                 draftFields
             } else {
-                // Keep the confirmed ID visible until the user closes this report.
-                // The old form and its alternate send actions are no longer active.
                 bookSyncSection
+                Button("Report Another Bug", systemImage: "plus", action: another)
+                    .accessibilityIdentifier("bug-report-another")
                 if source == nil {
-                    Button("Done") { dismiss() }
+                    Button("Done", action: close)
                 }
             }
         }
@@ -220,19 +258,26 @@ struct BugReportView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Report a Bug")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(delivery.sending)
-        .interactiveDismissDisabled(delivery.sending)
+        // Prevent swipe-back and sheet dismissal from bypassing confirmation.
+        .navigationBarBackButtonHidden(delivery.sending || hasDraft)
+        .interactiveDismissDisabled(delivery.sending || hasDraft)
         .toolbar {
-            if source != nil {
+            if source != nil || hasDraft {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { BugReportPresenter.shared.close() }
-                        .disabled(delivery.sending)
-                        .accessibilityIdentifier("close-bug-report")
+                    Button(delivery.receipt != nil ? "Done" : (hasDraft ? "Cancel" : "Close")) {
+                        if hasDraft { confirmingDiscard = true } else { close() }
+                    }
+                    .disabled(delivery.sending)
+                    .accessibilityIdentifier("close-bug-report")
+                    .alert("Discard this report?", isPresented: $confirmingDiscard) {
+                        Button("Keep Editing", role: .cancel) {}
+                        Button("Discard", role: .destructive, action: close)
+                    } message: {
+                        Text("Your description and any attachment will be lost.")
+                    }
                 }
             }
         }
-        .onAppear { if source == nil { BugReportPresenter.shared.inSettings = true } }
-        .onDisappear { if source == nil { BugReportPresenter.shared.inSettings = false } }
         .onChange(of: draft.area) { edited() }
         .onChange(of: draft.description) { edited() }
         .onChange(of: attachment?.jpeg) { edited() }
@@ -344,6 +389,12 @@ struct BugReportView: View {
                                     notice = "Your Book Sync connection changed. Review the report and try again."
                                     return
                                 }
+                                #if DEBUG && targetEnvironment(simulator)
+                                if Self.offlineReceipt {
+                                    await submitOffline(report)
+                                    return
+                                }
+                                #endif
                                 await delivery.submit(report, config: config)
                             }
                         }
@@ -499,7 +550,22 @@ struct BugReportView: View {
     private func finishDelivery() {
         defer { mailResult = nil }
         if mailResult == .failed { notice = "Mail couldn’t send the report. Your draft is still here." }
-        guard mailResult == .sent else { return }
-        if source == nil { dismiss() } else { BugReportPresenter.shared.close() }
+        if mailResult == .sent { close() }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static let offlineReceipt = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_OFFLINE_REPORT"] == "1"
+
+    /// Exercise the real receipt path without an account or a network request.
+    private func submitOffline(_ report: BookSyncBugReport) async {
+        guard report.video == nil else { return } // Video uses a separate file transport.
+        let config = HttpSyncConfig(baseURL: HttpSyncSettingsStore.defaultBaseURL, token: "offline-fixture")
+        await delivery.submit(report, config: config) { request in
+            guard let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)
+            else { throw URLError(.badURL) }
+            return (try JSONEncoder().encode(["id": url.lastPathComponent]), response)
+        }
+    }
+    #endif
 }
