@@ -93,7 +93,8 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
               if (reveal() !== '__revealed__') throw new Error('Bubble did not open');
               const row = document.querySelector('.ocr-actions');
               if (!row) return [];
-              const buttons = [...row.querySelectorAll('button')];
+              const buttons = [...row.querySelectorAll('button')].sort((a, b) =>
+                a.getBoundingClientRect().left - b.getBoundingClientRect().left);
               if (!buttons.length) throw new Error('Empty toolbar');
               return buttons.map(button => {
                 if (!row.classList.contains('is-visible')) reveal();
@@ -102,7 +103,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
               });
             })()
             """)
-            let expected = (translate ? ["__ai__"] : []) + (copy ? ["__copied__"] : [])
+            let expected = (copy ? ["__copied__"] : []) + (translate ? ["__ai__"] : [])
             XCTAssertEqual(result as? [String], expected, "Translation \(translate), copy \(copy)")
         }
     }
@@ -111,9 +112,13 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
         defer { browser.close() }
         let cache = MangaPageRenderCache()
+        // Leave room on the left for both icons and Copy's expanded outer hit area.
+        let sample = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
+            textBoxes: [MokuroTextBox(left: 100, top: 120, width: 48, height: 180,
+                                      fontSize: 19, vertical: true, lines: ["こんにちは。"])])
         for translate in [false, true] {
             let settings = config(copy: true, translate: translate, furigana: false)
-            try await load(await cache.htmlFor(page: page, config: settings), in: browser)
+            try await load(await cache.htmlFor(page: sample, config: settings), in: browser)
             let copied = expectation(description: "Keyboard and touch each copy once")
             copied.expectedFulfillmentCount = 2
             copied.assertForOverFulfill = true
@@ -137,7 +142,7 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
               button.click(); // keyboard and accessibility activation with no pointer location
               reveal();
               const r = button.getBoundingClientRect();
-              const x = paired ? r.right + 12 : r.right - 2, y = r.y + r.height/2;
+              const x = paired ? r.left - 12 : r.left + 2, y = r.y + r.height/2;
               for (const dy of [-19, 0, 19]) {
                 const hit = document.elementFromPoint(r.x + r.width/2, y + dy);
                 if (hit?.closest('.ocr-copy-btn') !== button) throw new Error('Short vertical target');
@@ -717,15 +722,14 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
         defer { browser.close() }
         let cache = MangaPageRenderCache()
-        try await load(await cache.htmlFor(page: page, config: config(copy: true, furigana: false)), in: browser)
-        let result = try await browser.web.evaluateJavaScript("""
+        let probe = """
         (() => {
           const manga = window.hoshiManga;
           const box = document.querySelector('.ocr-box');
           const row = document.querySelector('.ocr-actions');
-          const hostFrame = () => manga.hostRectFromViewportRect(row.getBoundingClientRect());
+          const hit = (x,y) => document.elementFromPoint(x,y)?.closest('.ocr-action-btn');
           const same = (a,b) => ['x','y','width','height'].every(key => a[key] === b[key]);
-          box.style.cssText = 'left:85px;top:200px;width:48px;height:52px;font-size:14px';
+          box.style.cssText = 'left:85px;top:200px;width:48px;height:200px;font-size:14px';
           box.querySelector('p').textContent = '猫';
           box.classList.add('revealed');
           const snapshots = [];
@@ -734,32 +738,82 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
             for (const left of [85, 197]) {
               box.style.left = left + 'px';
               manga.placeActions(box);
-              const bubble = manga.lookupBubbleRect(box);
-              const dictionaryOnRight = manga.lookupOpensOnRight(bubble);
-              const home = hostFrame();
-              const buttonsTappable = ['.ocr-ai-btn', '.ocr-copy-btn'].every(selector => {
-                const button = row.querySelector(selector).getBoundingClientRect();
-                return document.elementFromPoint(button.x + button.width/2, button.y + button.height/2)?.closest(selector);
+              // The dictionary's lookup rect includes an invisible margin around the bubble.
+              const bubble = manga.renderedBoxRect(box);
+              const dictionaryOnRight = manga.lookupOpensOnRight(manga.lookupBubbleRect(box));
+              const home = row.getBoundingClientRect();
+              const gap = dictionaryOnRight ? bubble.left - home.right : home.left - bubble.right;
+              const y = home.top + home.height/2;
+              const star = row.querySelector('.ocr-ai-btn'), copy = row.querySelector('.ocr-copy-btn');
+              const outer = dictionaryOnRight && copy ? copy : star;
+              const bounds = outer.getBoundingClientRect();
+              const buttonsTappable = [star, copy].filter(Boolean).every(button => {
+                const r = button.getBoundingClientRect();
+                return [-21, 0, 21].every(dy => hit(r.x+r.width/2, y+dy) === button);
               });
               manga.placeActions(box);
               snapshots.push({
                 visible: row.classList.contains('is-visible'),
-                opposite: dictionaryOnRight ? home.x + home.width <= bubble.x : home.x >= bubble.x + bubble.width,
+                aligned: Math.abs(home.top - bubble.top) < 1 && Math.abs(gap - 3) < 1,
+                copyFirst: !copy || Math.abs(star.getBoundingClientRect().left - copy.getBoundingClientRect().right - 3) < 0.5,
+                textClear: !hit(dictionaryOnRight ? bubble.left + 1 : bubble.right - 1, y),
+                outerTappable: hit(dictionaryOnRight ? bounds.right - 40 : bounds.left + 40, y) === outer,
                 correctSide: dictionaryOnRight === (left === 85),
-                steady: same(home, hostFrame()),
+                steady: same(home, row.getBoundingClientRect()),
                 buttonsTappable
               });
             }
           }
           return snapshots;
         })()
-        """)
-        let checks = try XCTUnwrap(result as? [[String: Bool]])
-        XCTAssertEqual(checks.count, 4)
-        for snapshot in checks {
-            XCTAssertEqual(snapshot.count, 5)
-            for (name, passed) in snapshot { XCTAssertTrue(passed, name) }
+        """
+        for copy in [false, true] {
+            try await load(await cache.htmlFor(page: page, config: config(copy: copy, furigana: false)), in: browser)
+            let result = try await browser.web.evaluateJavaScript(probe)
+            let checks = try XCTUnwrap(result as? [[String: Bool]])
+            XCTAssertEqual(checks.count, 4)
+            for (index, snapshot) in checks.enumerated() {
+                XCTAssertEqual(snapshot.count, 8)
+                for (name, passed) in snapshot { XCTAssertTrue(passed, "\(name), copy \(copy), layout \(index)") }
+            }
         }
+    }
+
+    @MainActor func testTallZoomedColumnFitsBothControlsInRemainingSpace() async throws {
+        let viewport = CGSize(width: 390, height: 840)
+        let browser = try MangaTestBrowser(viewport: viewport)
+        defer { browser.close() }
+        let sample = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 390, imageHeight: 840,
+            textBoxes: [MokuroTextBox(left: 4, top: 3, width: 80, height: 250,
+                fontSize: 16, vertical: true, lines: ["日本語"])])
+        try await load(await MangaPageRenderCache().htmlFor(page: sample,
+            config: config(enlarge: false, copy: true, furigana: false, viewport: viewport)), in: browser)
+        let result = try await browser.web.evaluateJavaScript("""
+        (() => {
+          const manga = window.hoshiManga, box = document.querySelector('.ocr-box');
+          const row = document.querySelector('.ocr-actions'), scale = 3;
+          manga.setHostViewport(scale, 0, 0, 0);
+          // At 250px the largest opening is below. At 265px only the inside edge fits.
+          return [250, 265].flatMap(height => [true, false].map(leftEdge => {
+            manga.clearRevealed();
+            box.style.cssText = `box-sizing:border-box;left:${leftEdge ? 4 : 46}px;top:3px;width:80px;height:${height}px;font-size:16px`;
+            manga.prepareReveal(box);
+            box.classList.add('revealed');
+            manga.placeActions(box);
+            const r = row.getBoundingClientRect(), text = manga.renderedBoxRect(box);
+            const gap = height === 250 ? r.top - text.bottom :
+              (leftEdge ? r.left - text.right : text.left - r.right);
+            const buttons = [...row.querySelectorAll('button')];
+            return r.left >= 3.9 && r.right <= 126.1 && r.bottom <= 276.1 && Math.abs(gap - 3) < 0.1 &&
+              buttons.length === 2 && buttons.every(button => {
+                const rect = button.getBoundingClientRect();
+                return Math.min(rect.width, rect.height) * scale >= 44 &&
+                  document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2)?.closest('button') === button;
+              });
+          }));
+        })()
+        """)
+        XCTAssertEqual(result as? [Bool], [true, true, true, true])
     }
 
     @MainActor func testTallEdgeColumnsKeepSavedTranslationAndCopyReachableAtFitAndZoom() async throws {
@@ -1069,6 +1123,33 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testWelcomeLessonDoesNotInterceptCopyEdge() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 500, height: 640))
+        defer { browser.close() }
+        let sample = MokuroPage(index: 1, imagePath: "fixture.png", imageWidth: 500, imageHeight: 640,
+            textBoxes: [MokuroTextBox(left: 120, top: 120, width: 110, height: 220,
+                fontSize: 16, vertical: true, lines: WelcomeManga.lesson.bubbleText.components(separatedBy: "\n"),
+                blockIndex: 3)])
+        let html = MangaPageHtml.build(page: sample, backgroundCssColor: "#000", selectionScript: "",
+            scanNonJapaneseText: false, viewportCssWidth: 500, viewportCssHeight: 640,
+            showCopyButton: true, showTranslationButton: false, welcomeManga: true)
+        try await load(html, in: browser)
+        let result = try await browser.web.evaluateJavaScript("""
+        (() => {
+          const manga = window.hoshiManga, box = document.querySelector('.ocr-box');
+          manga.prepareReveal(box);
+          box.classList.add('revealed');
+          manga.placeActions(box);
+          const row = document.querySelector('.ocr-actions');
+          if (row.dataset.placement !== 'left' || !row.querySelector('.ocr-lesson-btn').offsetWidth)
+            throw new Error('Expected paired Copy and EN to the left');
+          const r = row.querySelector('.ocr-copy-btn').getBoundingClientRect();
+          return manga.handleTap(r.right - 2, r.top + r.height/2, 16);
+        })()
+        """)
+        XCTAssertEqual(result as? String, "__copied__")
+    }
+
     @MainActor func testWelcomeMangaLessonWorksInSpreadWithToolbarOffAndNoLiveRequest() async throws {
         let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
         defer { browser.close() }
@@ -1209,6 +1290,41 @@ nonisolated final class MangaReadabilityParityTests: XCTestCase {
         XCTAssertEqual(values["aligned"] as? Bool, true)
         XCTAssertTrue((values["right"] as? String)?.hasPrefix("校") == true)
         XCTAssertTrue((values["left"] as? String)?.hasPrefix("旅行") == true)
+    }
+
+    @MainActor func testTallSavedBubbleFitsIdenticallyOnFirstAndSubsequentReveals() async throws {
+        let browser = try MangaTestBrowser(viewport: CGSize(width: 320, height: 640))
+        defer { browser.close() }
+        let page = MokuroPage(index: 0, imagePath: "fixture.png", imageWidth: 320, imageHeight: 640,
+            textBoxes: [MokuroTextBox(left: 200, top: 5, width: 36, height: 630, fontSize: 20,
+                                      vertical: true, lines: [String(repeating: "学校に行く。", count: 8)], blockIndex: 0)])
+        for copy in [false, true] {
+            let html = MangaPageHtml.build(page: page, backgroundCssColor: "#000", selectionScript: "",
+                scanNonJapaneseText: false, viewportCssWidth: 320, viewportCssHeight: 640,
+                showCopyButton: copy, showTranslationButton: false, enlargeSmallText: false,
+                showFurigana: true, savedBlocks: ["p0b0"], hideCopyForSavedTranslation: true)
+            try await load(html, in: browser)
+            let result = try await browser.web.evaluateJavaScript("""
+            (() => {
+              const manga = window.hoshiManga, box = document.querySelector('.ocr-box');
+              if (!box.querySelector('rt')) throw new Error('Missing readings');
+              function reveal() {
+                if (manga.handleTap(218, 200, 16) !== '__revealed__') throw new Error('Reveal failed');
+                const r = box.getBoundingClientRect();
+                const star = document.querySelector('.ocr-ai-btn').getBoundingClientRect();
+                if (!star.height || document.querySelector('.ocr-copy-btn')?.offsetWidth)
+                  throw new Error('Expected only the saved star');
+                return [r.width, r.height, star.x, star.y];
+              }
+              const first = reveal();
+              manga.clearRevealed();
+              return [first, reveal()];
+            })()
+            """)
+            let opens = try XCTUnwrap(result as? [[Double]])
+            XCTAssertEqual(opens.count, 2)
+            XCTAssertEqual(opens.first, opens.last, "Stale toolbar measurements changed the plate or star, copy \(copy)")
+        }
     }
 
     @MainActor func testLongRubyBubbleScrollsWithoutShrinkingAndReopensAtBeginning() async throws {

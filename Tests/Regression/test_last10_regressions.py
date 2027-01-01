@@ -575,14 +575,8 @@ assertEqual(
         self.assertIn("uiTestSuffix", place_actions)
         self.assertIn("Ask about this bubble' + uiTestSuffix", place_actions)
         self.assertIn("Copy bubble text' + uiTestSuffix", place_actions)
-        self.assertIn("var left = box.offsetLeft + (boxWidth / 2) - (actionsWidth / 2);", place_actions)
-        self.assertIn("box.closest('.frame')", place_actions)
-        self.assertIn("var minLeft = Math.max(gap, gap - frameRect.left);", place_actions)
         self.assertIn("page.clientWidth / scale - frameRect.left", place_actions)
-        self.assertIn("var minGlobalTop = gap;", place_actions)
-        self.assertIn("var minTop = minGlobalTop;", place_actions)
         self.assertIn("page.clientHeight / scale - frameRect.top", place_actions)
-        self.assertIn("minGlobalTop = Math.max(minGlobalTop, hostMinTop + gap);", place_actions)
         self.assertIn("hostTappableTopInset", html)
         self.assertIn(".ocr-box::before", html)
         self.assertIn("inset: -20px;", html)
@@ -593,43 +587,21 @@ assertEqual(
         self.assertGreaterEqual(html.count("window.hoshiManga.clearRevealed();"), 4)
         self.assertIn("} else {\n              window.hoshiManga.placeActions(box);", html)
         self.assertIn("renderedBoxRect: function(box)", html)
-        self.assertIn("var renderedTop = box.offsetTop;", place_actions)
-        self.assertIn("var renderedBottom = box.offsetTop + boxHeight;", place_actions)
-        self.assertIn("var renderedRect = window.hoshiManga.renderedBoxRect(box);", place_actions)
+        self.assertIn("this.renderedBoxRect(box)", place_actions)
         self.assertIn("renderedTextRects: function(box)", html)
         self.assertIn("hideActions: function(actions)", html)
-        self.assertIn("var avoidGap = Math.max(gap + 10, Math.ceil(actionsHeight * 0.55));", place_actions)
-        self.assertIn("var aboveTop = renderedTop - actionsHeight - avoidGap;", place_actions)
-        self.assertIn("actions.style.display = 'flex';", place_actions)
-        self.assertIn("var actionsWidth = actions.offsetWidth;", place_actions)
-        self.assertIn("var actionsHeight = actions.offsetHeight;", place_actions)
-        self.assertNotIn("actions.offsetWidth ||", place_actions)
-        self.assertNotIn("actions.offsetHeight ||", place_actions)
-        self.assertIn("var belowClearance = Math.max(gap + 10, Math.ceil(actionsHeight * 0.65));", place_actions)
-        self.assertIn("boxFontSize", place_actions)
-        self.assertIn("var belowTop = renderedBottom + Math.max(belowClearance, avoidGap);", place_actions)
-        self.assertIn("function overlapArea(leftValue, topValue)", place_actions)
-        self.assertIn("var avoidRects = [];", place_actions)
-        self.assertIn("window.hoshiManga.renderedTextRects(box)", place_actions)
-        self.assertIn("var candidates = [", place_actions)
-        self.assertIn("makeCandidate('above', left, aboveTop)", place_actions)
-        self.assertIn("makeCandidate('below', left, belowTop)", place_actions)
-        self.assertIn("var selected = null;", place_actions)
-        self.assertIn("window.hoshiManga.hideActions(actions);", place_actions)
-        self.assertIn("actions.dataset.placement = selected.name;", place_actions)
+        self.assertIn("this.hideActions(actions)", place_actions)
+        self.assertIn("this.measureActions(box, actions)", place_actions)
         self.assertIn("width: 26px;", html)
         self.assertIn("height: 26px;", html)
-        self.assertIn("frameTop + top < minGlobalTop", place_actions)
         self.assertIn("z-index: 30;", html)
         self.assertIn("touch-action: manipulation;", html)
-        self.assertIn("left = Math.max(minLeft, Math.min(left, maxLeft));", place_actions)
-        self.assertIn("top = clampTop(top);", place_actions)
         self.assertNotIn("document.documentElement.clientWidth", place_actions)
         self.assertNotIn("window.innerWidth", place_actions)
 
         if shutil.which("node") is None:
             self.skipTest("node is required to execute the toolbar geometry regression")
-        lookup_bubble_rect = method_body(html, "lookupBubbleRect: function")
+        measure_actions = method_body(html, "measureActions: function")
         lookup_opens_on_right = method_body(html, "lookupOpensOnRight: function")
         js = textwrap.dedent(f"""
             const placeActions = function(box) {{
@@ -639,9 +611,9 @@ assertEqual(
             function run(frameWidth, offsetLeft, boxWidth, boxHeight, offsetTop, frameHeight = 300, topInset = 0, textOverflow = 0) {{
               const actions = {{
                 toggleAttribute: () => false,
-                offsetWidth: 56,
+                offsetWidth: 55,
                 offsetHeight: 26,
-                style: {{}},
+                style: {{ setProperty() {{}} }},
                 dataset: {{}},
                 visible: false,
                 classList: {{
@@ -672,8 +644,8 @@ assertEqual(
                   hostOffsetTop: () => 0,
                   hostTappableTopInset: () => topInset,
                   hostScale: () => 1,
-                  hostRectFromViewportRect: (rect) => rect,
-                  lookupBubbleRect: function(box) {{ {lookup_bubble_rect} }},
+                  hostRectFromViewportRect: (rect) => ({{ ...rect, x: rect.left, y: rect.top }}),
+                  measureActions: function(box, actions) {{ {measure_actions} }},
                   lookupOpensOnRight: function(bubble) {{ {lookup_opens_on_right} }},
                   renderedBoxRect: (box) => {{
                     const rect = box.getBoundingClientRect();
@@ -713,6 +685,7 @@ assertEqual(
                 }}),
               }};
               const box = {{
+                dataset: {{}},
                 hasAttribute: () => false,
                 clientWidth: boxWidth,
                 clientHeight: boxHeight,
@@ -745,7 +718,7 @@ assertEqual(
                 throw new Error(`${{name}} expected left ${{expectedLeft}}, got ${{result.left}}`);
               }}
               const globalLeft = result.left;
-              const globalRight = globalLeft + 56;
+              const globalRight = globalLeft + 55;
               if (globalLeft < 4 || globalRight > frameWidth - 4) {{
                 throw new Error(
                   `${{name}} escaped frame: [${{globalLeft}}, ${{globalRight}}] in ${{frameWidth}}px frame`
@@ -753,23 +726,31 @@ assertEqual(
               }}
             }}
 
-            assertInsideFrame('rightEdge', 300, 298, 1, 240);
-            assertInsideFrame('beyondRight', 300, 299, 1, 240);
+            assertInsideFrame('rightEdge', 300, 298, 1, 241);
+            assertInsideFrame('beyondRight', 300, 299, 1, 241);
             const leftEdge = run(300, 0, 10, 20, 80);
-            if (leftEdge.left !== 4) {{
+            if (leftEdge.left !== 4 || leftEdge.top !== 51 || leftEdge.placement !== 'above') {{
               throw new Error(`left-edge clamp expected 4, got ${{leftEdge.left}}`);
             }}
+            const below = run(300, 0, 28, 60, 10);
+            if (below.left !== 4 || below.top !== 73 || below.placement !== 'below') {{
+              throw new Error('expected toolbar below top-left bubble: ' + JSON.stringify(below));
+            }}
             const normal = run(300, 120, 80, 20, 80);
-            if (normal.left !== 215 || normal.placement !== 'right') {{
-              throw new Error(`normal bubble expected the right side at 215, got ${{normal.left}},${{normal.placement}}`);
+            if (normal.left !== 203 || normal.top !== 80 || normal.placement !== 'right') {{
+              throw new Error(`normal bubble expected the right side at 203, got ${{normal.left}},${{normal.placement}}`);
             }}
             const topEdge = run(300, 120, 80, 20, 10);
-            if (topEdge.left !== 215 || topEdge.top !== 7 || topEdge.placement !== 'right') {{
-              throw new Error(`top-edge expected side placement at 215,7,right, got ${{topEdge.left}},${{topEdge.top}},${{topEdge.placement}}`);
+            if (topEdge.left !== 203 || topEdge.top !== 10 || topEdge.placement !== 'right') {{
+              throw new Error(`top-edge expected side placement at 203,10,right, got ${{topEdge.left}},${{topEdge.top}},${{topEdge.placement}}`);
             }}
             const overflowedText = run(300, 120, 80, 20, 10, 300, 0, 60);
-            if (overflowedText.left !== 215 || overflowedText.top !== 37 || overflowedText.placement !== 'right') {{
-              throw new Error(`overflowed text expected side placement at 215,37,right, got ${{overflowedText.left}},${{overflowedText.top}},${{overflowedText.placement}}`);
+            if (overflowedText.left !== 203 || overflowedText.top !== 10 || overflowedText.placement !== 'right') {{
+              throw new Error(`overflowed text expected side placement at 203,10,right, got ${{overflowedText.left}},${{overflowedText.top}},${{overflowedText.placement}}`);
+            }}
+            const narrow = run(320, 8, 200, 630, 4, 640);
+            if (narrow.placement !== 'inner-right' || narrow.left !== 211 || narrow.top !== 4) {{
+              throw new Error('expected controls beside a tall narrow-screen bubble: ' + JSON.stringify(narrow));
             }}
             const impossible = run(120, 0, 120, 260, 20, 300);
             if (impossible.visible || impossible.placement !== 'hidden') {{

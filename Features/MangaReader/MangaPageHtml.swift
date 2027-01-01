@@ -431,7 +431,7 @@ nonisolated enum MangaPageHtml {
           top: 0;
           margin: 0;
           writing-mode: horizontal-tb;
-          gap: 4px;
+          gap: 3px;
           align-items: center;
           z-index: 50;
           overflow: visible;
@@ -462,23 +462,36 @@ nonisolated enum MangaPageHtml {
           -webkit-user-select: none;
           user-select: none;
         }
-        /* Expand the hit area without changing either icon's measured size, spacing
-           or anchor. Paired targets extend away from each other into unused space. */
+        /* The visible row sits 3px from the text. Expand touch targets away from it.
+           Divide the gap between adjacent buttons so neither one steals the other's taps. */
         .ocr-action-btn { position: relative; }
         .ocr-action-btn::after {
           content: "";
           position: absolute;
-          width: max(100%, var(--action-size, 26px));
-          height: max(100%, var(--action-size, 26px));
-          left: min(0px, (100% - var(--action-size, 26px)) / 2);
-          top: min(0px, (100% - var(--action-size, 26px)) / 2);
+          width: max(100%, var(--action-size));
+          height: max(100%, var(--action-size));
+          left: min(0px, (100% - var(--action-size)) / 2);
+          top: min(0px, (100% - var(--action-size)) / 2);
         }
+        .ocr-actions[data-placement$="left"]:not([data-paired]) .ocr-action-btn::after,
         .ocr-actions[data-paired] .ocr-copy-btn::after {
-          left: max(-2px, (100% - var(--action-size)) / 2);
-        }
-        .ocr-actions[data-paired] .ocr-ai-btn::after {
           left: auto;
-          right: max(-2px, (100% - var(--action-size)) / 2);
+          right: max(-1.5px, (100% - var(--action-size)) / 2);
+        }
+        .ocr-actions[data-placement$="right"]:not([data-paired]) .ocr-action-btn::after,
+        .ocr-actions[data-paired] :is(.ocr-ai-btn, .ocr-lesson-btn)::after {
+          left: max(-1.5px, (100% - var(--action-size)) / 2);
+        }
+        .ocr-actions[data-placement$="left"][data-paired] :is(.ocr-ai-btn, .ocr-lesson-btn)::after,
+        .ocr-actions[data-placement$="right"][data-paired] .ocr-copy-btn::after {
+          max-width: calc(100% + 3px);
+        }
+        .ocr-actions[data-placement="above"] .ocr-action-btn::after {
+          top: auto;
+          bottom: max(-1.5px, (100% - var(--action-size)) / 2);
+        }
+        .ocr-actions[data-placement="below"] .ocr-action-btn::after {
+          top: max(-1.5px, (100% - var(--action-size)) / 2);
         }
         .ocr-lesson-btn {
           display: none;
@@ -627,8 +640,8 @@ nonisolated enum MangaPageHtml {
         #"stroke-linecap="round" stroke-linejoin="round">"# +
         #"<rect x="9" y="9" width="11" height="11" rx="2"></rect>"# +
         #"<path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg></button>"#
-        return #"<div class="ocr-actions" aria-hidden="true">"# + (showTranslation ? translate : "") +
-            (lesson ? offline : "") + (showCopy ? copy : "") + "</div>"
+        return #"<div class="ocr-actions" aria-hidden="true">"# + (showCopy ? copy : "") +
+            (showTranslation ? translate : "") + (lesson ? offline : "") + "</div>"
     }
 
     /// The single tap entry point for the manga page. It inspects the element under the tap and
@@ -875,12 +888,7 @@ nonisolated enum MangaPageHtml {
           var viewLeft = (vv ? vv.offsetLeft : 0) + 2, viewTop = (vv ? vv.offsetTop : 0) + 2;
           var viewWidth = Math.max(1, (vv ? vv.width : window.innerWidth) - 4);
           var frame = box.closest('.frame'), actions = frame && frame.querySelector('.ocr-actions');
-          var actionHeight = 0;
-          if (actions) {
-            var previousDisplay = actions.style.display;
-            actions.style.display = 'flex'; actionHeight = actions.getBoundingClientRect().height;
-            actions.style.display = previousDisplay;
-          }
+          var actionHeight = actions ? this.measureActions(box, actions).height : 0;
           var viewHeight = Math.max(1, (vv ? vv.height : window.innerHeight) - 10 - actionHeight);
           var vertical = box.classList.contains('vertical');
           // On narrow screens WebKit rounds small ruby columns up to whole
@@ -1165,19 +1173,32 @@ nonisolated enum MangaPageHtml {
             height: unionBottom - unionTop
           };
         },
+        // The frame reuses one row. Measure the current bubble's buttons before fitting ruby
+        // as well as before placement, even after a saved translation or a zoomed page.
+        measureActions: function(box, actions) {
+          actions.dataset.blockId = box.dataset.hoshiBlock || '';
+          actions.toggleAttribute('data-offline', box.hasAttribute('data-offline'));
+          var previousDisplay = actions.style.display;
+          actions.style.display = 'flex';
+          var copy = actions.querySelector('.ocr-copy-btn');
+          var translation = actions.querySelector('.ocr-ai-btn, .ocr-lesson-btn');
+          var size = {width: actions.offsetWidth, height: actions.offsetHeight,
+                      paired: !!(copy && copy.offsetWidth && translation && translation.offsetWidth)};
+          actions.style.display = previousDisplay;
+          return size;
+        },
         placeActions: function(box) {
           var frame = box.closest('.frame');
           var actions = frame && frame.querySelector('.ocr-actions');
           if (!actions) return;
           this.actionBox = box;
           this.innerActions = null;
-          var gap = 4;
-          var bubbleText = box.querySelector('p');
           actions.dataset.bubbleText = this.bubbleText(box);
-          // Carry the bubble's mokuro address so the AI request can find its pre-computed
-          // offline translation without re-matching on text.
-          actions.dataset.blockId = (box.dataset && box.dataset.hoshiBlock) || '';
-          actions.toggleAttribute('data-offline', box.hasAttribute('data-offline'));
+          var size = this.measureActions(box, actions);
+          if (!size.width || !size.height) {
+            this.hideActions(actions);
+            return;
+          }
           var aiButton = actions.querySelector('.ocr-ai-btn');
           var copyButton = actions.querySelector('.ocr-copy-btn');
           var uiTestSuffix = box.dataset && box.dataset.hoshiUiTest ? (' ' + actions.dataset.bubbleText) : '';
@@ -1188,222 +1209,85 @@ nonisolated enum MangaPageHtml {
           if (copyButton) {
             copyButton.setAttribute('aria-label', 'Copy bubble text' + uiTestSuffix);
           }
-          if (aiButton || copyButton || actions.querySelector('.ocr-lesson-btn')) {
-            // WebKit scales CSS pixels when pinching. Keep a 44-point target without
-            // enlarging the existing icon further on a zoomed page.
-            actions.style.setProperty('--action-size', Math.max(26, 44 / this.hostScale()) + 'px');
-          }
-          // A hidden toolbar has no layout dimensions. Measure its actual buttons before
-          // choosing an anchor, so first reveal and subsequent lookup taps use the same size.
-          var previousDisplay = actions.style.display;
-          actions.style.display = 'flex';
-          actions.toggleAttribute('data-paired', !!(aiButton && aiButton.offsetWidth && copyButton && copyButton.offsetWidth));
-          var actionsWidth = actions.offsetWidth;
-          var actionsHeight = actions.offsetHeight;
-          actions.style.display = previousDisplay;
-          if (actionsWidth <= 0 || actionsHeight <= 0) return;
-          var boxWidth = box.clientWidth;
-          var boxHeight = box.clientHeight;
-          // Position in frame-local coordinates so the toolbar is not clipped by an ultra-thin box.
-          var left = box.offsetLeft + (boxWidth / 2) - (actionsWidth / 2);
-          var top = -actionsHeight - gap;
+          var scale = this.hostScale();
+          var page = document.querySelector('.page');
+          var frameRect = frame.getBoundingClientRect();
+          var rendered = this.renderedBoxRect(box);
+          var bubble = this.hostRectFromViewportRect(rendered);
+          var actionsOnLeft = this.lookupOpensOnRight(bubble);
+          var margin = 3; // Match the Android reader's gap from the rendered text, including ruby.
+          var edge = 4;
+          var minLeft = Math.max(edge, edge - frameRect.left);
+          var laneRight = Math.min(frame.clientWidth, page.clientWidth / scale - frameRect.left) - edge;
+          var frameMin = minLeft, frameRight = laneRight;
+          var tightLane = Math.max(bubble.x, page.clientWidth - bubble.x - bubble.width) < 130;
           var actionScale = 1;
-          if (frame) {
-            var page = document.querySelector('.page');
-            var frameRect = frame.getBoundingClientRect();
-            var scale = this.hostScale();
-            var bubble = this.lookupBubbleRect(box);
-            var actionsOnLeft = this.lookupOpensOnRight(bubble);
-            var minLeft = Math.max(gap, gap - frameRect.left);
-            var laneRight = Math.min(frame.clientWidth, page.clientWidth / scale - frameRect.left) - gap;
-            var tightLane = Math.max(bubble.x, page.clientWidth - bubble.x - bubble.width) < 130;
-            if (tightLane) {
-              var midpoint = page.clientWidth / (2 * scale) - frameRect.left;
-              var oppositeMin = actionsOnLeft ? minLeft : Math.max(minLeft, midpoint + gap);
-              var oppositeRight = actionsOnLeft ? Math.min(laneRight, midpoint - gap) : laneRight;
-              if (oppositeMin < oppositeRight) {
-                minLeft = oppositeMin;
-                laneRight = oppositeRight;
-                if (scale > 1) {
-                  actionScale = Math.min(1, (laneRight - minLeft) / actionsWidth);
-                  actionsWidth *= actionScale;
-                  actionsHeight *= actionScale;
-                }
-              }
+          if (tightLane) {
+            // Keep the dictionary's half of a zoomed or very wide bubble clear.
+            var midpoint = page.clientWidth / (2 * scale) - frameRect.left;
+            var oppositeMin = actionsOnLeft ? minLeft : Math.max(minLeft, midpoint + edge);
+            var oppositeRight = actionsOnLeft ? Math.min(laneRight, midpoint - edge) : laneRight;
+            if (oppositeMin < oppositeRight) {
+              minLeft = oppositeMin;
+              laneRight = oppositeRight;
+              if (scale > 1) actionScale = Math.min(1, (laneRight - minLeft) / size.width);
             }
-            var maxLeft = laneRight - actionsWidth;
-            if (isFinite(minLeft) && isFinite(maxLeft) && minLeft <= maxLeft) {
-              left = Math.max(minLeft, Math.min(left, maxLeft));
-            }
-            var minGlobalTop = gap;
-            var minTop = minGlobalTop;
-            var maxTop = Math.min(frame.clientHeight, page.clientHeight / scale - frameRect.top) - actionsHeight - gap;
-            if (minLeft > maxLeft) {
+          }
+          var hostMinTop = (this.hostOffsetTop() + this.hostTappableTopInset()) / scale;
+          var minTop = Math.max(0, hostMinTop - (frame.offsetTop || 0)) + edge;
+          var bottomLimit = Math.min(frame.clientHeight, page.clientHeight / scale - frameRect.top) - edge;
+          var leftEdge = rendered.left - frameRect.left - margin;
+          var rightEdge = rendered.right - frameRect.left + margin;
+          var top = rendered.top - frameRect.top;
+          var below = rendered.bottom - frameRect.top + margin;
+          // When zoom leaves no full-size slot, use the largest clear space.
+          // The icons remain at least as large on screen as at normal zoom.
+          if (scale > 1) {
+            var horizontal = Math.max(leftEdge - frameMin, frameRight - rightEdge) / size.width;
+            var vertical = Math.max(top - margin - minTop, bottomLimit - below) / size.height;
+            actionScale = Math.min(actionScale, Math.max(1 / scale, horizontal, vertical));
+          }
+          var width = size.width * actionScale, height = size.height * actionScale;
+          var maxLeft = laneRight - width;
+          var maxTop = bottomLimit - height;
+          if (minLeft > maxLeft || minTop > maxTop) {
+            this.hideActions(actions);
+            return;
+          }
+
+          // Start at the upper corner opposite the dictionary. At the page edge keep
+          // that same horizontal anchor and try above, then below, as Android does.
+          var left = actionsOnLeft ? leftEdge - width : rightEdge;
+          var placement = actionsOnLeft ? 'left' : 'right';
+          // Allow for fractional CSS pixels when a scaled row fits exactly.
+          var tolerance = 0.01;
+          if (left < minLeft - tolerance || left > maxLeft + tolerance) {
+            var above = top - height - margin;
+            var inner = actionsOnLeft ? rightEdge : leftEdge - width;
+            if (above >= minTop - tolerance) {
+              top = above;
+              placement = 'above';
+            } else if (below <= maxTop + tolerance) {
+              top = below;
+              placement = 'below';
+            } else if (inner >= frameMin - tolerance && inner + width <= frameRight + tolerance) {
+              // A full-height column still needs a reachable row. Reserve it during lookup.
+              minLeft = frameMin;
+              maxLeft = frameRight - width;
+              left = inner;
+              placement = actionsOnLeft ? 'inner-right' : 'inner-left';
+              this.innerActions = actions;
+            } else if (!(tightLane && scale > 1)) {
               this.hideActions(actions);
-              return;
-            }
-            var frameTop = frame.offsetTop || 0;
-            if (window.hoshiManga && window.hoshiManga.hostTappableTopInset) {
-              var hostMinTop = (
-                window.hoshiManga.hostOffsetTop() + window.hoshiManga.hostTappableTopInset()
-              ) / window.hoshiManga.hostScale();
-              if (isFinite(hostMinTop)) {
-                minGlobalTop = Math.max(minGlobalTop, hostMinTop + gap);
-                minTop = minGlobalTop - frameTop;
-              }
-            }
-            if (minTop > maxTop) {
-              this.hideActions(actions);
-              return;
-            }
-            var belowClearance = Math.max(gap + 10, Math.ceil(actionsHeight * 0.65));
-            var renderedTop = box.offsetTop;
-            var renderedBottom = box.offsetTop + boxHeight;
-            if (window.getComputedStyle) {
-              var boxStyle = window.getComputedStyle(box);
-              var boxFontSize = boxStyle ? parseFloat(boxStyle.fontSize) : NaN;
-              if (isFinite(boxFontSize)) {
-                belowClearance = Math.max(belowClearance, Math.ceil(boxFontSize * 0.35));
-              }
-            }
-            if (window.hoshiManga && window.hoshiManga.renderedBoxRect &&
-                frame.getBoundingClientRect) {
-              var frameRect = frame.getBoundingClientRect();
-              var renderedRect = window.hoshiManga.renderedBoxRect(box);
-              if (frameRect && renderedRect && isFinite(renderedRect.top) && isFinite(renderedRect.bottom)) {
-                renderedTop = renderedRect.top - frameRect.top;
-                renderedBottom = renderedRect.bottom - frameRect.top;
-              }
-            }
-            var renderedLeft = box.offsetLeft;
-            var renderedRight = box.offsetLeft + boxWidth;
-            var avoidRects = [];
-            if (frame.getBoundingClientRect && window.hoshiManga && window.hoshiManga.renderedBoxRect) {
-              var localFrameRect = frame.getBoundingClientRect();
-              var localRenderedRect = window.hoshiManga.renderedBoxRect(box);
-              if (localFrameRect && localRenderedRect &&
-                  isFinite(localRenderedRect.left) && isFinite(localRenderedRect.right)) {
-                renderedLeft = localRenderedRect.left - localFrameRect.left;
-                renderedRight = localRenderedRect.right - localFrameRect.left;
-              }
-              if (window.hoshiManga.renderedTextRects) {
-                var lineRects = window.hoshiManga.renderedTextRects(box);
-                for (var lr = 0; lr < lineRects.length; lr++) {
-                  if (lineRects[lr] && isFinite(lineRects[lr].left) && isFinite(lineRects[lr].right) &&
-                      isFinite(lineRects[lr].top) && isFinite(lineRects[lr].bottom)) {
-                    avoidRects.push({
-                      left: lineRects[lr].left - localFrameRect.left,
-                      right: lineRects[lr].right - localFrameRect.left,
-                      top: lineRects[lr].top - localFrameRect.top,
-                      bottom: lineRects[lr].bottom - localFrameRect.top
-                    });
-                  }
-                }
-              }
-            }
-            if (!avoidRects.length) {
-              avoidRects.push({
-                left: renderedLeft,
-                right: renderedRight,
-                top: renderedTop,
-                bottom: renderedBottom
-              });
-            }
-            var avoidGap = Math.max(gap + 10, Math.ceil(actionsHeight * 0.55));
-            var aboveTop = renderedTop - actionsHeight - avoidGap;
-            var belowTop = renderedBottom + Math.max(belowClearance, avoidGap);
-            var sideTop = renderedTop + ((renderedBottom - renderedTop) / 2) - (actionsHeight / 2);
-            var rightLeft = renderedRight + avoidGap;
-            var leftLeft = renderedLeft - actionsWidth - avoidGap;
-            function clampTop(value) {
-              if (isFinite(minTop) && isFinite(maxTop) && minTop <= maxTop) {
-                return Math.max(minTop, Math.min(value, maxTop));
-              }
-              return value;
-            }
-            function clampLeft(value) {
-              if (isFinite(minLeft) && isFinite(maxLeft) && minLeft <= maxLeft) {
-                return Math.max(minLeft, Math.min(value, maxLeft));
-              }
-              return value;
-            }
-            function overlapArea(leftValue, topValue) {
-              var total = 0;
-              for (var ar = 0; ar < avoidRects.length; ar++) {
-                var overlapLeft = Math.max(leftValue, avoidRects[ar].left - avoidGap);
-                var overlapRight = Math.min(leftValue + actionsWidth, avoidRects[ar].right + avoidGap);
-                var overlapTop = Math.max(topValue, avoidRects[ar].top - avoidGap);
-                var overlapBottom = Math.min(topValue + actionsHeight, avoidRects[ar].bottom + avoidGap);
-                var overlapWidth = Math.max(0, overlapRight - overlapLeft);
-                var overlapHeight = Math.max(0, overlapBottom - overlapTop);
-                total += overlapWidth * overlapHeight;
-              }
-              return total;
-            }
-            function makeCandidate(name, leftValue, topValue) {
-              var candidateLeft = clampLeft(leftValue);
-              var candidateTop = clampTop(topValue);
-              return {
-                name: name,
-                left: candidateLeft,
-                top: candidateTop,
-                overlap: overlapArea(candidateLeft, candidateTop),
-                distance: Math.abs(candidateLeft - leftValue) + Math.abs(candidateTop - topValue),
-                topClamped: Math.abs(candidateTop - topValue) > 0.5
-              };
-            }
-            // Reserve the roomier side for the dictionary before the user taps a word.
-            var oppositeSide = actionsOnLeft
-              ? makeCandidate('left', leftLeft, sideTop)
-              : makeCandidate('right', rightLeft, sideTop);
-            if (tightLane) left = actionsOnLeft ? leftLeft : rightLeft;
-            var candidates = [
-              oppositeSide,
-              makeCandidate('above', left, aboveTop),
-              makeCandidate('below', left, belowTop)
-            ];
-            var selected = null;
-            for (var c = 0; c < candidates.length; c++) {
-              var requiresFreeTop = candidates[c].name === 'above' || candidates[c].name === 'below';
-              if (candidates[c].overlap <= 0 && (!requiresFreeTop || !candidates[c].topClamped)) {
-                selected = candidates[c];
-                break;
-              }
-            }
-            // At the page edge, a full-height column can block all three
-            // preferred positions even with ample room on its inner side.
-            if (!selected && !tightLane) {
-              var inner = actionsOnLeft
-                ? makeCandidate('inner-right', rightLeft, sideTop)
-                : makeCandidate('inner-left', leftLeft, sideTop);
-              if (inner.overlap === 0) {
-                selected = inner;
-                this.innerActions = actions;
-              }
-            }
-            var useViewportEdge = !selected && tightLane && scale > 1;
-            if (useViewportEdge) {
-              selected = makeCandidate(actionsOnLeft ? 'left' : 'right', actionsOnLeft ? minLeft : maxLeft, sideTop);
-            }
-            if (!selected) {
-              window.hoshiManga.hideActions(actions);
-              return;
-            }
-            left = selected.left;
-            top = selected.top;
-            actions.dataset.placement = selected.name;
-            if (frameTop + top < minGlobalTop) {
-              top = minGlobalTop - frameTop;
-            }
-            top = clampTop(top);
-            if (!useViewportEdge && overlapArea(left, top) > 0) {
-              window.hoshiManga.hideActions(actions);
               return;
             }
           }
-          actions.style.left = Math.round(left) + 'px';
-          actions.style.top = Math.round(top) + 'px';
+          actions.dataset.placement = placement;
+          actions.style.left = Math.max(minLeft, Math.min(left, maxLeft)) + 'px';
+          actions.style.top = Math.max(minTop, Math.min(top, maxTop)) + 'px';
           actions.style.transform = actionScale < 1 ? 'scale(' + actionScale + ')' : '';
+          actions.toggleAttribute('data-paired', size.paired);
+          actions.style.setProperty('--action-size', Math.max(26, 44 / (scale * actionScale)) + 'px');
           actions.classList.add('is-visible');
           actions.setAttribute('aria-hidden', 'false');
         },
@@ -1465,8 +1349,8 @@ nonisolated enum MangaPageHtml {
             var host = window.hoshiManga;
             // DOM coordinates are unzoomed. Keep the movement allowance fixed in host
             // points, even when WebKit scrolls the page along with the finger.
-            var dx = touch.clientX - touchStart.x;
-            var dy = touch.clientY - touchStart.y;
+            var dx = touch.clientX - touchStart.clientX;
+            var dy = touch.clientY - touchStart.clientY;
             var distance = Math.hypot(dx, dy) * touchStart.scale;
             var elapsed = Date.now() - touchStart.time;
             return distance > 14 || elapsed > 900 ||
@@ -1495,8 +1379,8 @@ nonisolated enum MangaPageHtml {
             }
             var touch = event.touches[0];
             touchStart = {
-              x: touch.clientX,
-              y: touch.clientY,
+              clientX: touch.clientX,
+              clientY: touch.clientY,
               scale: window.hoshiManga.hostScale(),
               left: window.hoshiManga.hostOffsetLeft(),
               top: window.hoshiManga.hostOffsetTop(),
@@ -1521,9 +1405,10 @@ nonisolated enum MangaPageHtml {
             }
             var touch = event.changedTouches[0];
             var moved = leftTapRange(touch);
+            var point = event.target.closest?.('.ocr-action-btn') ? touchStart : touch;
             touchStart = null;
             if (moved) return;
-            dispatchTap(touch.clientX, touch.clientY, event);
+            dispatchTap(point.clientX, point.clientY, event);
           }, { capture: true, passive: false });
           document.addEventListener('touchcancel', function() {
             touchStart = null;
@@ -1582,6 +1467,15 @@ nonisolated enum MangaPageHtml {
           // Dragged, cancelled and multi-touch gestures were rejected by the listener.
           var pressed = target && target.closest && target.closest('.ocr-actions.is-visible .ocr-action-btn');
           var el = pressed || document.elementFromPoint(x, y);
+          // The visible button wins. Its extra touch area must yield to a direct
+          // tap on another bubble. Keyboard activation has no pointer coordinates.
+          var button = pressed || (el && el.closest('.ocr-action-btn'));
+          if (button && (x || y)) {
+            var rect = button.getBoundingClientRect();
+            if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) {
+              el = this.boxFromHitSlop(document.querySelectorAll('.ocr-box'), x, y, 0) || el;
+            }
+          }
           var aiBtn = el && el.closest && el.closest('.ocr-ai-btn, .ocr-lesson-btn');
           if (aiBtn) {
             var aiActions = aiBtn.closest('.ocr-actions');
