@@ -1498,6 +1498,15 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Book Sync"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Connect private library"].waitForExistence(timeout: 5)
                       || app.buttons["Refresh"].exists, app.debugDescription)
+        let positions = app.buttons["video-icloud-positions-settings"].firstMatch
+        XCTAssertTrue(positions.waitForExistence(timeout: 5))
+        positions.tap()
+        let toggle = app.switches["video-icloud-positions"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.isEnabled)
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.navigationBars["Playback positions"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Book Sync"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Book Sync"].waitForNonExistence(timeout: 5))
         chooseToolbarItem("video-add-menu", label: "Add")

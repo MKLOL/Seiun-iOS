@@ -803,6 +803,17 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
             }
         }
 
+        // WebKit finishes restoring before SwiftUI delivers allowsKeyboardPaging
+        // to updateUIView. Wait for that update on each newly shown page.
+        func pageArrow(_ input: String) async throws -> UIKeyCommand {
+            var command: UIKeyCommand?
+            try await settle("the paged reader to install its arrow commands") {
+                command = try self.page().keyCommands?.first { $0.input == input && $0.modifierFlags.isEmpty }
+                return command != nil
+            }
+            return try XCTUnwrap(command)
+        }
+
         func setSize(_ size: CGSize) { host.view.frame = CGRect(origin: .zero, size: size) }
 
         /// Folds between two steps of the reader's own work: the page is told before this returns.
@@ -974,19 +985,14 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         for vertical in [true, false] {
             let reader = try await OpenBook(chapters: [text], continuous: false, vertical: vertical, size: CGSize(width: 400, height: 640))
             defer { reader.close() }
-            let page = try reader.page()
             let before = try await reader.place()
-            let next = try XCTUnwrap(page.keyCommands?.first {
-                $0.input == (vertical ? UIKeyCommand.inputLeftArrow : UIKeyCommand.inputRightArrow) && $0.modifierFlags.isEmpty
-            })
+            let next = try await reader.pageArrow(vertical ? UIKeyCommand.inputLeftArrow : UIKeyCommand.inputRightArrow)
             XCTAssertFalse(next.allowsAutomaticMirroring)
             XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(next.action), to: nil, from: next, for: nil))
             try await reader.settle("the arrow to advance and save the page") {
                 try await reader.place() > before && reader.model.currentProgress > 0
             }
-            let previous = try XCTUnwrap(page.keyCommands?.first {
-                $0.input == (vertical ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow) && $0.modifierFlags.isEmpty
-            })
+            let previous = try await reader.pageArrow(vertical ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow)
             XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(previous.action), to: nil, from: previous, for: nil))
             try await reader.settle("the opposite arrow to return to the beginning") {
                 try await reader.place() == before && reader.model.currentProgress == 0
@@ -1003,8 +1009,7 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         defer { reader.close() }
         for target in [1, 2, 1, 0] {
             let arrow = target > reader.model.index ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow
-            let page = try reader.page()
-            let command = try XCTUnwrap(page.keyCommands?.first { $0.input == arrow && $0.modifierFlags.isEmpty })
+            let command = try await reader.pageArrow(arrow)
             XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(command.action), to: nil, from: command, for: nil))
             try await reader.settle("the next chapter to load") { reader.model.index == target }
             try await reader.shown()
@@ -1015,8 +1020,8 @@ nonisolated final class ReaderLifetimeTests: XCTestCase {
         let text = "<input type=\"text\" />" + String(repeating: "<p>日本語の本を読みます。</p>", count: 90)
         let reader = try await OpenBook(chapters: [text], continuous: false, vertical: true, size: CGSize(width: 400, height: 640))
         defer { reader.close() }
+        let next = try await reader.pageArrow(UIKeyCommand.inputLeftArrow)
         let page = try XCTUnwrap(try reader.page() as? HoshiWKWebView)
-        let next = try XCTUnwrap(page.keyCommands?.first { $0.input == UIKeyCommand.inputLeftArrow })
         @MainActor func active() -> Bool { page.keyCommands?.contains { $0.action == next.action } == true }
         // UIKit can still dispatch an action from a command it cached before the focus changed.
         _ = try await page.evaluateJavaScript("getSelection().selectAllChildren(document.querySelector('p'))")

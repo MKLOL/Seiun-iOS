@@ -75,7 +75,9 @@ private struct MediaStatisticsView: View {
                         else { trends }
                     }
                     .refreshable {
+                        let bookTask = study.book.synchronize()
                         if let task = study.cloud.synchronize() { await task.value }
+                        await bookTask?.value
                         reload += 1
                     }
                     .modifier(StatisticsReadableWidth())
@@ -93,7 +95,10 @@ private struct MediaStatisticsView: View {
             }
         }
         .onChange(of: phase, initial: true) { _, value in
-            if value == .active { study.cloud.synchronize() }
+            if value == .active {
+                study.cloud.synchronize()
+                study.book.synchronize()
+            }
         }
         .task(id: [tab, reload]) {
             if tab != 0 { spans = []; timelineFailure = nil }
@@ -125,20 +130,45 @@ private struct MediaStatisticsView: View {
         }
     }
 
-    private var syncSection: some View {
+    @ViewBuilder private var syncSection: some View {
         let cloud = study.cloud
-        return Section {
+        let book = study.book
+        let connected = HttpSyncSettingsStore.shared.isConfigured
+        Section {
             Toggle("Sync \(kind.rawValue) statistics with iCloud",
                    isOn: Binding(get: { cloud.enabled }, set: cloud.setEnabled))
                 .accessibilityIdentifier("\(kind.rawValue)-statistics-icloud")
                 .disabled(!study.canEditGoal && !cloud.enabled)
-            if cloud.enabled && !cloud.working {
-                Button("Sync now") { cloud.synchronize() }
+            if connected || book.enabled {
+                Toggle("Sync \(kind.rawValue) statistics with Book Sync",
+                       isOn: Binding(get: { book.enabled }, set: book.setEnabled))
+                    .accessibilityIdentifier("\(kind.rawValue)-statistics-book-sync")
+                    .disabled(!study.canEditGoal && !book.enabled)
             }
-            if cloud.working { ProgressView("Syncing statistics…") }
-            else if !cloud.message.isEmpty { Text(cloud.message).font(.footnote).foregroundStyle(.secondary) }
+            if cloud.working || book.working {
+                ProgressView("Syncing statistics…")
+            } else if cloud.enabled || book.enabled || book.sharing {
+                Button("Sync now") { cloud.synchronize(); book.synchronize() }
+            }
+            if !cloud.message.isEmpty { Text("iCloud · " + cloud.message).font(.footnote).foregroundStyle(.secondary) }
+            if !book.message.isEmpty { Text(book.message).font(.footnote).foregroundStyle(.secondary) }
         } footer: {
-            Text("Enable on each device using the same Apple Account to combine daily totals, goals and streaks. Episode details and the timeline stay on this device.")
+            Text("Choose the same service on each device to combine existing and new totals, goals and streaks. Book Sync shares these with your connected library. Both services count each device once. Episode details stay out of these totals.")
+        }
+        .task(id: HttpSyncSettingsStore.shared.currentConfig().generation) {
+            if connected { await book.checkAccess() }
+        }
+        if book.staffAvailable || book.sharing {
+            Section {
+                Toggle("Share new \(kind.rawValue) interactions",
+                       isOn: Binding(get: { book.sharing || book.enrolling }, set: { book.setSharing($0) }))
+                    .disabled(!book.sharing && !book.enrolling && (book.working || !study.episodes.enabled || !book.staffAvailable))
+                    .accessibilityIdentifier("\(kind.rawValue)-staff-interactions")
+                if !study.episodes.enabled { Text("Episode recording is off.").font(.footnote) }
+                if !book.staffMessage.isEmpty { Text(book.staffMessage).font(.footnote) }
+            } header: { Text("Staff and QA") } footer: {
+                Text("Send new playback, timing and study events to Book Sync for quality testing. Includes session and episode identifiers, pauses, seeks, taps and translation actions. Excludes titles, words, subtitle text and media. Stored for up to 365 days. Turning this off stops future uploads. Other devices don’t download these events.")
+            }
         }
     }
 
@@ -157,7 +187,7 @@ private struct MediaStatisticsView: View {
                 Text(timelineFailure).foregroundStyle(.secondary)
                 Button("Retry") { reload += 1 }
             } else {
-                StatisticsTimelineRows(spans: spans, resetHour: 0, label: "\(activity) timeline",
+                StatisticsTimelineRows(spans: spans, resetHour: 0, label: study.cloud.enabled || study.book.enabled ? "\(activity) timeline on this device" : "\(activity) timeline",
                                        other: "Other episodes", showSessions: false)
             }
         }

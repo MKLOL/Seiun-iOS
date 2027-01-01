@@ -33,6 +33,11 @@ import XCTest
         XCTAssertTrue(app.navigationBars[medium.rawValue.capitalized + " statistics"].waitForExistence(timeout: 8))
         XCTAssertTrue(tabs["Overview"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(tabs["Overview"].firstMatch.isSelected)
+        let sync = app.switches[prefix + "statistics-icloud"].firstMatch
+        XCTAssertTrue(sync.waitForExistence(timeout: 5))
+        XCTAssertTrue(sync.isEnabled)
+        XCTAssertEqual(sync.value as? String, "0")
+        XCTAssertFalse(app.switches[prefix + "staff-interactions"].firstMatch.exists)
         let verb = medium == .video ? "watching" : "listening"
         XCTAssertTrue(text("Today").waitForExistence(timeout: 5))
         XCTAssertTrue(text(verb + " time").waitForExistence(timeout: 5))

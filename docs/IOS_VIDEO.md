@@ -247,18 +247,41 @@ and streak records. Use **Set exact goal** to choose any value from 1 to 600 min
 
 ### Sharing statistics across devices
 
-Open **Video → Statistics → Overview** and enable **Sync video statistics with iCloud**
-on each device using the same Apple Account. Sync the device that has existing activity
-first, then use **Sync now** on the other one. Podcasts has its own switch.
-The combined overview includes previous daily totals and goals. Playback on two devices
-can contribute to the same day’s goal. Episode details, individual sessions and the timeline
-remain on the device where they were recorded. Book Sync still handles resume positions.
+Open **Video → Statistics → Overview** or **Podcasts → Statistics → Overview**.
+Enable iCloud, Book Sync or both for that medium on each device. Book Sync appears
+when a library is connected. Use the same Apple Account or the same library on both
+devices. Sync the device with previous activity first, then use **Sync now** on the other.
+Devices share totals, counts and goals. Their playback on the same day can earn a single
+streak day. Timelines and individual episodes show this device’s journal only.
+
+The two services use one installation identifier per medium. Each uploads only that
+installation’s contribution. The display merges cumulative counters by writer using
+per-field maxima before adding writers. Book Sync stores one compressed, conditionally
+written document per medium at `sync/maps/media/v1/{video,podcast}.zlib`.
+Independent updates use ETags and retry after a competing write. Turning off both
+services restores the local view without deleting the remote copies.
+
+Video resume works automatically with a connected Book Sync library. **Video → cloud
+button → iCloud playback positions** also works without a library. Use the same Apple
+Account and the same library on each device, or disconnect both libraries. Each
+matching movie uses a private record keyed by an opaque ID. Newer edits win even
+when they move the playhead backwards.
 
 ### Working with the event log
 
 **Episodes → History Options** lets you disable recording, clear history or prepare a JSON Lines export.
 Each action applies only to the current medium. Podcast and video histories remain separate.
-Recording starts enabled. The journal stays on the device, outside Book Sync and device backups.
+Recording starts enabled. The full journal stays on the device, outside device backups.
+
+**Staff and QA** appears in Overview for a verified administrator library. Sharing starts
+off. Opt in separately for each medium and device. Only subsequent actions and timings
+are sent to the Book Sync staff archive. Session and episode identifiers are scoped to
+that enrollment. No words, titles, images, transcripts or media are sent. A failed
+request keeps one frozen batch for retry. The server deduplicates it by its digest,
+compresses accepted batches and removes them in daily cleanup after 365 days.
+The archive has no client download path. Switching libraries or disabling recording
+stops future uploads. Clearing local history does not delete previously sent batches.
+
 History Options shows the size of the episode database. Clearing it preserves watch positions and
 Overview totals. Copies you share are independent.
 
@@ -426,8 +449,7 @@ Use both trees when checking for missing changes.
 
 - Video translation uses Apple Translate and Vision. It does not forward media to a cloud chat
   model or recreate a provider's custom explanatory notes. Imported Markdown notes remain available.
-- Book Sync shares playback positions. Local video settings and the listening streak stay on this
-  device. Older viewing sessions without records cannot be reconstructed.
+- Book Sync and iCloud can share playback positions and streaks. Video settings stay local. Older viewing sessions without records cannot be reconstructed.
 - The reader supplies the dictionary and its settings. Rotating during a lookup clears the
   selection and keeps playback paused. The translation panel adapts in place.
 - UHD auto-crop samples the playing decoder to avoid competing for video memory. The player

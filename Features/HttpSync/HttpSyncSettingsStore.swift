@@ -125,7 +125,11 @@ final class HttpSyncSettingsStore {
                 defaults.set(!trimmed.isEmpty, forKey: connectedKey)
                 cachedToken = trimmed
                 tokenRevision &+= 1
-                if changed { connectionGeneration &+= 1; lastSyncedAt = nil }
+                if changed {
+                    connectionGeneration &+= 1
+                    lastSyncedAt = nil
+                    BookSyncMediaStatistics.disconnect(defaults)
+                }
             }
         }
     }

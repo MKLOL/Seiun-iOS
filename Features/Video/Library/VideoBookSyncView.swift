@@ -74,6 +74,14 @@ struct VideoBookSyncView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                Section {
+                    NavigationLink {
+                        VideoPositionSettings(library: library)
+                    } label: {
+                        Label("iCloud playback positions", systemImage: "icloud")
+                    }
+                    .accessibilityIdentifier("video-icloud-positions-settings")
+                }
                 if !settings.isConfigured {
                     Section {
                         NavigationLink("Connect private library") { HttpSyncSettingsView() }
@@ -300,5 +308,39 @@ struct VideoBookSyncView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Download \(item.title)")
         }
+    }
+}
+
+private struct VideoPositionSettings: View {
+    let library: VideoLibraryStore
+
+    var body: some View {
+        let sync = library.progressSync.iCloud
+        List {
+            Section {
+                Toggle("Sync positions with iCloud", isOn: Binding(get: { sync.enabled }, set: { enabled in
+                    if enabled { sync.enable(library) } else { sync.disable() }
+                }))
+                .disabled(library.writesBlocked && !sync.enabled)
+                .accessibilityIdentifier("video-icloud-positions")
+                if sync.enabled {
+                    Button("Sync now") { sync.sync(library) }
+                        .disabled(library.writesBlocked || sync.working)
+                }
+                if sync.working {
+                    ProgressView("Syncing playback positions…")
+                } else if !sync.message.isEmpty {
+                    Text(sync.message).font(.footnote).foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Enable on each device using the same Apple Account. Connect both devices to the same Book Sync library or leave both disconnected. Your private iCloud stores a movie fingerprint, position, duration and edit time. Videos and subtitles stay on your device.")
+            }
+            Section {
+                Text("Book Sync is optional. For a linked library, use the same library on both devices. The most recent position is shared between enabled services, even after rewinding. Disconnecting keeps those positions separate from other libraries.")
+            }
+        }
+        .seiunGroupedScreen()
+        .navigationTitle("Playback positions")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

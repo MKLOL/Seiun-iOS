@@ -201,7 +201,26 @@ class IosSyncIntegration(unittest.TestCase):
             # Require the exact critical scenarios across the entire hosted bundle. A missing
             # target member or an unrelated test with a similar name must not pass the gate.
             required = {
+                "BookSyncMediaTests": [
+                    "testCombinedServicesCountOnceAndDontForwardOtherLibraries",
+                    "testConcurrentFirstWriteAndUnchangedRetry",
+                    "testOrdinaryAccountAndCancelledEnrollmentCannotUpload",
+                    "testStaffOnlyAfterConsentLostReceiptAndRevocation",
+                    "testArchivedAndReplayedDetailForOneWriterCountOnce",
+                ],
+                "MediaInteractionUploadTests": [
+                    "testStartsAfterOptInAndDoesNotSendPriorClocksOrContent",
+                    "testLostReceiptReplaysExactlyAndStaleAcknowledgementCannotLoseNewActivity",
+                    "testClearAfterOfflineRelaunchPreservesOnlyActiveScope",
+                    "testBoundedPagesDrainOnceWithoutRemovingLocalHistory",
+                ],
+                "ICloudVideoPositionTests": [
+                    "testPrivatePositionOptInRewindAndOfflineRestartWithoutBookSync",
+                    "testBookAndAppleAccountsCannotReadOtherLibrariesOrSilentlyReauthorize",
+                    "testBookRewindReachesCloudOnFirstRefreshAndSurvivesLaterOfflineEdits",
+                ],
                 "SyncIntegrationTests": [
+                    "testVideoAndPodcastTotalsSurviveLibraryReconciliationOverHTTP",
                     "testConditionalBookDeletionPreservesAConcurrentImportOverHTTP",
                     "testFreshInstallSyncsEverythingAndroidPublished",
                     "testBookSyncVideoRequiresThreeFilesAndRestoresAcrossDevices",

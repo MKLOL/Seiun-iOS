@@ -27,6 +27,7 @@ nonisolated struct VideoProgressJournal: Codable {
 }
 
 @MainActor final class VideoProgressSync {
+    let iCloud: ICloudVideoPositions
     private let connection: @MainActor () -> HttpSyncConfig?
     private let transport: @MainActor (HttpSyncConfig) -> any HttpSyncKvTransport
     private let onUnauthorized: @MainActor (HttpSyncConfig) -> Void
@@ -35,13 +36,15 @@ nonisolated struct VideoProgressJournal: Codable {
     private var cached: [String: (etag: String, point: VideoProgress?)] = [:]
     private var cacheAccount: String?
 
-    init(connection: @escaping @MainActor () -> HttpSyncConfig? = { nil },
+    init(iCloud: ICloudVideoPositions = ICloudVideoPositions(),
+         connection: @escaping @MainActor () -> HttpSyncConfig? = { nil },
          transport: @escaping @MainActor (HttpSyncConfig) -> any HttpSyncKvTransport = {
              HttpSyncKvClient(baseURL: $0.baseURL, bearerToken: $0.token)
          },
          onUnauthorized: @escaping @MainActor (HttpSyncConfig) -> Void = {
              HttpSyncSettingsStore.shared.rejectIfUnauthorized(401, for: $0)
          }) {
+        self.iCloud = iCloud
         self.connection = connection
         self.transport = transport
         self.onUnauthorized = onUnauthorized
@@ -72,12 +75,17 @@ nonisolated struct VideoProgressJournal: Codable {
     /// Never hold offline playback hostage to a network request that ignores cancellation.
     /// The pull can only update the durable library. No callback seeks a running player.
     func beforeOpening(_ library: VideoLibraryStore, id: String, budget: Duration = .milliseconds(1500)) async {
-        guard let config else { return }
+        let config = self.config
+        let cloud = iCloud.sync(library, id: id)
+        guard config != nil || cloud != nil else { return }
         let gate = OpenGate()
         await withCheckedContinuation { continuation in
             gate.continuation = continuation
             let pull = Task {
-                _ = await reconcile(library, id: id, config: config, waitForUpload: false)
+                if let config { _ = await reconcile(library, id: id, config: config, waitForUpload: false) }
+                // Both providers share one playback-start budget. A slow iCloud
+                // response may update the shelf later, never a running player.
+                await cloud?.value
                 gate.finish()
             }
             Task {
@@ -89,8 +97,11 @@ nonisolated struct VideoProgressJournal: Codable {
     }
 
     func refresh(_ library: VideoLibraryStore, id: String? = nil) async {
-        guard let config else { return }
-        _ = await reconcile(library, id: id, config: config)
+        // Explicit background refresh can wait for Book Sync first. This
+        // includes a newer Book Sync rewind in the same iCloud pass. Opening
+        // the player instead starts both requests concurrently under its cap.
+        if let config { _ = await reconcile(library, id: id, config: config) }
+        await iCloud.sync(library, id: id)?.value
     }
 
     func reconcile(_ library: VideoLibraryStore, id: String? = nil,
@@ -102,6 +113,14 @@ nonisolated struct VideoProgressJournal: Codable {
         guard !ids.isEmpty else { return [] }
         if cacheAccount != account { cached = [:]; cacheAccount = account }
         let client = transport(config)
+        var newBookPosition = false
+        defer {
+            // Metadata polls also pass here. Never trigger iCloud for an
+            // unchanged listing, and never wait for Apple from a Book Sync job.
+            if waitForUpload, newBookPosition, self.config == config, !Task.isCancelled {
+                iCloud.sync(library, id: id)
+            }
+        }
         var failed = false
         do {
             var grouped: [String: [HttpSyncKvKeyMeta]] = [:]
@@ -134,7 +153,9 @@ nonisolated struct VideoProgressJournal: Codable {
                         if let point, point.valid(), latest.map({ $0 < point }) ?? true { latest = point }
                     }
                     guard self.config == config, !Task.isCancelled else { return [] }
+                    let previous = iCloud.enabled ? library.positionForCloud(movie, book: account) : nil
                     try library.mergeProgress(latest, id: movie, account: account)
+                    if iCloud.enabled, previous != library.positionForCloud(movie, book: account) { newBookPosition = true }
                     if waitForUpload { try await upload(library, id: movie, config: config) }
                     else { flush(library, id: movie) }
                 } catch {
@@ -152,8 +173,10 @@ nonisolated struct VideoProgressJournal: Codable {
         return failed ? ["Could not sync video playback positions."] : []
     }
 
-    @discardableResult func flush(_ library: VideoLibraryStore, id: String) -> Task<Void, Never>? {
-        guard let config, library.progressJournal.pending[config.account]?[id] != nil else { return nil }
+    @discardableResult func flush(_ library: VideoLibraryStore, id: String, includeCloud: Bool = true) -> Task<Void, Never>? {
+        let cloud = includeCloud ? iCloud.sync(library, id: id, flush: true) : nil
+        let uploadConfig = config.flatMap { library.progressJournal.pending[$0.account]?[id] != nil ? $0 : nil }
+        guard uploadConfig != nil || cloud != nil else { return nil }
         var lease = UIBackgroundTaskIdentifier.invalid
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save video position") {
             if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
@@ -161,7 +184,8 @@ nonisolated struct VideoProgressJournal: Codable {
         return Task {
             defer { if lease != .invalid { UIApplication.shared.endBackgroundTask(lease) } }
             // Failed uploads remain in the library snapshot for a later foreground sync.
-            try? await upload(library, id: id, config: config)
+            if let uploadConfig { try? await upload(library, id: id, config: uploadConfig) }
+            await cloud?.value
         }
     }
 

@@ -127,12 +127,16 @@ nonisolated enum MediaStudyKind: String, Sendable {
     private var cachedStreak: (today: Date, zone: TimeZone, progress: ReadingStreakProgress)?
     private var totals = Totals()
     let cloud: ICloudMediaStatistics
+    let book: BookSyncMediaStatistics
     var localTotals: Totals { totals }
     private var cachedProjection: Totals?
     private var projected: Totals {
-        guard !cloud.snapshot.sources.isEmpty else { return totals }
+        // Observe both providers even when we can return the cached projection.
+        let cloudEmpty = cloud.snapshot.sources.isEmpty
+        let bookEmpty = book.snapshot.sources.isEmpty
+        guard !cloudEmpty || !bookEmpty else { return totals }
         if let cachedProjection { return cachedProjection }
-        let result = cloud.projected(totals)
+        let result = cloud.projected(totals, book: book.snapshot)
         cachedProjection = result
         return result
     }
@@ -159,12 +163,16 @@ nonisolated enum MediaStudyKind: String, Sendable {
     var canEditGoal: Bool { !blocked }
 
     init(kind: MediaStudyKind = .video, defaults: UserDefaults = .standard, cloud: ICloudMediaStatistics? = nil,
-         wallClock: @escaping () -> Date = { .now }) {
+         book: BookSyncMediaStatistics? = nil, wallClock: @escaping () -> Date = { .now }) {
         self.kind = kind
         episodes = MediaEpisodeHistory(kind: kind, defaults: defaults, wallClock: wallClock)
         self.wallClock = wallClock
         self.cloud = cloud ?? ICloudMediaStatistics(kind: kind, defaults: defaults)
+        self.book = book ?? BookSyncMediaStatistics(kind: kind, defaults: defaults)
         self.cloud.study = self
+        self.book.study = self
+        episodes.recordingStopped = { [weak self] in self?.book.setSharing(false) }
+        episodes.interactionsChanged = { [weak self] in self?.book.changed(flush: false, events: true) }
     }
 
     func load(from file: URL?) {
@@ -179,7 +187,12 @@ nonisolated enum MediaStudyKind: String, Sendable {
         dirty = false
         lastSave = ProcessInfo.processInfo.systemUptime
         guard let file else { return }
-        defer { if !blocked { cloud.loaded(totals) } }
+        defer {
+            if !blocked {
+                cloud.loaded(totals)
+                book.synchronize()
+            }
+        }
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             let values = try JSONDecoder().decode(Totals.self, from: Data(contentsOf: file))
@@ -214,10 +227,10 @@ nonisolated enum MediaStudyKind: String, Sendable {
     func streak() -> ReadingStreakProgress {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: wallClock())
+        let visible = projected
         if let cachedStreak, cachedStreak.today == today, cachedStreak.zone == calendar.timeZone {
             return cachedStreak.progress
         }
-        let visible = projected
         var history = dailyCounts.map { DailyReading(date: $0.key, seconds: $0.value.watched) }
         for (day, seconds) in visible.earlierPlayback ?? [:] {
             if let date = ReadingDay.parse(day, calendar: calendar) {
@@ -367,8 +380,10 @@ nonisolated enum MediaStudyKind: String, Sendable {
                 }
             }
             cloud.localChanged(flush: flush)
+            book.changed(flush: flush)
         } else if flush {
             cloud.flushPending()
+            book.flushPending()
         }
         if flush { writer.sync {} }
     }

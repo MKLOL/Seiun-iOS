@@ -1,8 +1,84 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import Compression
+import CryptoKit
 import Foundation
 import SQLite3
+
+/// Body bytes are also the idempotency key. A lost HTTP response must replay
+/// exactly these bytes, even after an OS upgrade or further journal writes.
+nonisolated struct MediaInteractionBatch: Sendable {
+    let data: Data
+    let more: Bool
+    var id: String { SHA256.hash(data: data).lowercaseHex }
+    fileprivate static let limit = 128 * 1024
+}
+
+/// Stored only inside the journal. One cursor per medium and at most one
+/// unconfirmed request. A new opt-in starts AFTER the previous journal tail.
+nonisolated private struct InteractionCursor: Codable {
+    let scope: String
+    var through: Int64
+    var pending: Data?
+    let session: String?
+    let watched: Double
+    let paused: Double
+    let focused: Double
+
+    init(scope: String, through: Int64, baseline: MediaSessionSummary?) {
+        self.scope = scope
+        self.through = through
+        session = baseline?.id
+        watched = baseline?.metrics.watched ?? 0
+        paused = baseline?.metrics.paused ?? 0
+        focused = baseline?.metrics.focused ?? 0
+    }
+
+    // Only stable application codes. A future arbitrary source string must
+    // not silently become a new way to forward text to the staff journal.
+    private static let sources: Set<String> = [
+        "accessibilityToggle", "archive", "autoDetectBars", "automatic", "autoplay", "background",
+        "backward", "batch", "button", "cancelled", "close", "connect", "controls", "decoder",
+        "definition", "detectBars", "dictionary", "doubleTap", "english", "failed", "follow",
+        "forward", "frame", "fullScreen", "generated", "hidden", "history", "inactive", "interruption",
+        "invalidated", "key", "keyboard", "keyboardPrevious", "keyboardSeek", "keyboardToggle",
+        "line", "list", "menu", "mobile", "next", "open", "opening", "otherMedia", "panel",
+        "picture", "pictureTap", "preparation", "prepare", "previous", "redirect", "region",
+        "remote", "return", "routeLoss", "saved", "savedLesson", "scrub", "seekInterval",
+        "skipIntro", "statistics", "study", "subtitle", "subtitles", "system", "touch",
+        "transcribe", "transcript", "transcriptReplay", "translation", "transport",
+        "transportSeek", "transportToggle", "unfollow", "whole"
+    ]
+
+    func opaqueID(_ category: String, _ value: String) -> String {
+        SHA256.hash(data: Data("\(scope):\(category):\(value)".utf8)).prefix(16).lowercaseHex
+    }
+
+    /// Wire v1 uses positional values, not a dictionary per interaction. No
+    /// titles, subtitles, filenames, cue IDs, account keys or raw media IDs.
+    func row(_ event: MediaEpisodeAction, sessionID: String, movie: String) throws -> [Any] {
+        func ms(_ seconds: Double, signed: Bool = false) throws -> Int64 {
+            guard ((signed ? -1e12 : 0)...1e12).contains(seconds) else { throw CocoaError(.fileReadCorruptFile) }
+            return Int64((seconds * 1000).rounded())
+        }
+        func cue(_ value: Double?) -> Any {
+            guard let value, let stamp = try? ms(value) else { return NSNull() }
+            return stamp
+        }
+        let same = session == event.sessionID
+        let source = event.source.flatMap { Self.sources.contains($0) ? $0 : nil }
+        let value = event.value.flatMap { abs($0) <= 1e15 ? $0 : nil }
+        guard (0...100).contains(event.rate) else { throw CocoaError(.fileReadCorruptFile) }
+        return [
+            sessionID, movie, try ms(event.at.timeIntervalSince1970, signed: true), event.kind.rawValue,
+            try ms(event.position), event.rate,
+            try ms(max(0, event.watched - (same ? watched : 0))),
+            try ms(max(0, event.paused - (same ? paused : 0))),
+            try ms(max(0, event.focused - (same ? focused : 0))),
+            source as Any? ?? NSNull(), value as Any? ?? NSNull(), cue(event.cueStart), cue(event.cueEnd)
+        ]
+    }
+}
 
 /// One queue per library. The player submits immutable batches and never opens SQLite,
 /// encodes a record, or reads history on the main thread. Searches only read sessions.
@@ -75,6 +151,37 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
         }
     }
 
+    // One connection runs each operation to completion on the journal queue.
+    // A caller must supply a fresh scope after consent or account changes.
+    private var uploadScope: String?
+
+    func beginInteractionUpload(scope: String, baseline: MediaSessionSummary?) async throws {
+        guard !scope.isEmpty else { throw Failure.database }
+        let hash = SHA256.hash(data: Data(scope.utf8)).lowercaseHex
+        try await read { [self] db in
+            try db.beginUpload(hash, baseline: baseline)
+            uploadScope = hash
+        }
+    }
+
+    func nextInteractionBatch(scope: String) async throws -> MediaInteractionBatch? {
+        let hash = SHA256.hash(data: Data(scope.utf8)).lowercaseHex
+        return try await read { db in try db.nextUpload(hash) }
+    }
+
+    func acknowledgeInteractionBatch(_ batch: MediaInteractionBatch, scope: String) async throws {
+        let hash = SHA256.hash(data: Data(scope.utf8)).lowercaseHex
+        try await read { db in try db.acknowledge(batch, scope: hash) }
+    }
+
+    func endInteractionUpload(scope: String) async throws {
+        let hash = SHA256.hash(data: Data(scope.utf8)).lowercaseHex
+        try await read { [self] db in
+            try db.endUpload(hash)
+            if uploadScope == hash { uploadScope = nil }
+        }
+    }
+
     func summaries() async throws -> [MediaEpisodeSummary] { try await summaryReport().rows }
 
     func summaryReport() async throws -> (rows: [MediaEpisodeSummary], skipped: Int) {
@@ -143,10 +250,18 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
                     // This folder is owned solely by this journal. Explicit deletion also
                     // lets the user recover from a damaged file without touching old goals.
                     if FileManager.default.fileExists(atPath: folder.path) {
+                        // After an offline relaunch the journal may be cleared
+                        // before the first staff verification. Keep just the
+                        // scope, never the pending body or pre-clear counters.
+                        do { uploadScope = try Connection(folder).storedCursor()?.scope }
+                        catch { /* A missing or damaged cursor must never block erasure. */ }
                         try FileManager.default.removeItem(at: folder)
                     }
                     backlog.removeAll()
                     dropped = false
+                    if let uploadScope {
+                        try Connection(folder).beginUpload(uploadScope, baseline: nil)
+                    }
                     continuation.resume()
                 } catch { continuation.resume(throwing: error) }
             }
@@ -216,6 +331,136 @@ nonisolated final class MediaEpisodeDatabase: @unchecked Sendable {
                 }
             }
             guard try version() == 1 else { throw Failure.database }
+        }
+
+        func storedCursor() throws -> InteractionCursor? {
+            var stored: InteractionCursor?
+            try rows("SELECT state FROM interaction_upload WHERE id = 1") { bytes, _ in
+                stored = try PropertyListDecoder().decode(InteractionCursor.self, from: bytes)
+            }
+            guard skipped == 0 else { throw Failure.incomplete }
+            return stored
+        }
+
+        // The default app never creates this table. Keeping it beside actions
+        // prevents an old high-water mark from skipping rows after a reset.
+        private func cursor<T>(_ perform: (InteractionCursor?) throws -> T) throws -> T {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                try execute("CREATE TABLE IF NOT EXISTS interaction_upload (id INTEGER PRIMARY KEY, state BLOB NOT NULL)")
+                let result = try perform(storedCursor())
+                try execute("COMMIT")
+                return result
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+
+        private func save(_ cursor: InteractionCursor) throws {
+            let stmt = try statement("INSERT OR REPLACE INTO interaction_upload(id, state) VALUES (1, ?)")
+            defer { sqlite3_finalize(stmt) }
+            try insertBytes(PropertyListEncoder().encode(cursor), with: stmt, at: 1)
+        }
+
+        private func latestRow() throws -> Int64 {
+            let stmt = try statement("SELECT COALESCE(MAX(rowid),0) FROM actions")
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { throw Failure.database }
+            return sqlite3_column_int64(stmt, 0)
+        }
+
+        func beginUpload(_ scope: String, baseline: MediaSessionSummary?) throws {
+            try cursor { current in
+                guard current?.scope != scope else { return }
+                try save(InteractionCursor(scope: scope, through: latestRow(), baseline: baseline))
+            }
+        }
+
+        func endUpload(_ scope: String) throws {
+            try cursor { current in
+                if current?.scope == scope { try execute("DELETE FROM interaction_upload") }
+            }
+        }
+
+        func acknowledge(_ batch: MediaInteractionBatch, scope: String) throws {
+            try cursor { current in
+                guard var current, current.scope == scope, current.pending == batch.data else { return }
+                current.pending = nil
+                try save(current)
+            }
+        }
+
+        func nextUpload(_ scope: String) throws -> MediaInteractionBatch? {
+            try cursor { stored in
+                guard var current = stored, current.scope == scope else { return nil }
+                let last = try latestRow()
+                if let pending = current.pending {
+                    return MediaInteractionBatch(data: pending, more: current.through < last)
+                }
+                guard current.through < last else { return nil }
+                let payload = try uploadBody(after: &current)
+                current.pending = payload
+                try save(current)
+                return MediaInteractionBatch(data: payload, more: current.through < last)
+            }
+        }
+
+        private struct RecordedEvent: Decodable {
+            let data: MediaEpisodeAction
+        }
+
+        // An action block is immutable after INSERT. Step over the next few
+        // blocks using the rowid index. Never export or read an entire journal.
+        private func uploadBody(after cursor: inout InteractionCursor) throws -> Data {
+            let stmt = try statement("SELECT rowid,data,expandedBytes FROM actions WHERE rowid > ? ORDER BY rowid LIMIT 64")
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_bind_int64(stmt, 1, cursor.through) == SQLITE_OK else { throw Failure.database }
+            var events: [[Any]] = []
+            var prior = "", session = "", movie = ""
+            var budget = 0
+            while true {
+                let status = sqlite3_step(stmt)
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else { throw Failure.database }
+                let count = Int(sqlite3_column_bytes(stmt, 1))
+                let expanded = Int(sqlite3_column_int64(stmt, 2))
+                guard (1...Self.blockLimit).contains(count), (0...Self.blockLimit).contains(expanded),
+                      let bytes = sqlite3_column_blob(stmt, 1) else { throw Failure.incomplete }
+                let size = max(count, expanded)
+                // The source envelope and full field names exceed wire overhead.
+                // Still measure the serialized body exactly before reserving it.
+                if budget + size > MediaInteractionBatch.limit { break }
+                budget += size
+                let raw = Data(bytes: bytes, count: count)
+                let block = expanded == 0 ? raw : try expand(raw, to: expanded)
+                let rows = block.split(separator: 10)
+                guard !rows.isEmpty else { throw Failure.incomplete }
+                if rows.count + events.count > 1024 { break }
+                var additions: [[Any]] = []
+                for line in rows {
+                    let event = try decoder.decode(RecordedEvent.self, from: line).data
+                    guard !event.sessionID.isEmpty else { throw Failure.incomplete }
+                    if prior != event.sessionID {
+                        let query = try statement("SELECT movie FROM sessions WHERE id=?")
+                        defer { sqlite3_finalize(query) }
+                        try bind(event.sessionID, to: query, at: 1)
+                        guard sqlite3_step(query) == SQLITE_ROW, let key = sqlite3_column_text(query, 0) else {
+                            throw Failure.incomplete
+                        }
+                        prior = event.sessionID
+                        session = cursor.opaqueID("session", prior)
+                        movie = cursor.opaqueID("movie", String(cString: key))
+                    }
+                    additions.append(try cursor.row(event, sessionID: session, movie: movie))
+                }
+                events += additions
+                cursor.through = sqlite3_column_int64(stmt, 0)
+            }
+            guard !events.isEmpty else { throw Failure.incomplete }
+            let data = try JSONSerialization.data(withJSONObject: ["v": 1, "events": events], options: .sortedKeys)
+            guard data.count <= MediaInteractionBatch.limit else { throw Failure.incomplete }
+            return data
         }
 
         private func version() throws -> Int32 {

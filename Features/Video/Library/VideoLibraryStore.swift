@@ -127,7 +127,7 @@ final class VideoLibraryStore {
     private static let pendingPositionsKey = "videoHasPendingPositions"
     private static var loaded: VideoLibraryStore?
     static let shared: VideoLibraryStore = {
-        let library = VideoLibraryStore(progressSync: VideoProgressSync(connection: {
+        let library = VideoLibraryStore(progressSync: VideoProgressSync(iCloud: ICloudVideoPositions(defaults: .standard), connection: {
             HttpSyncSettingsStore.shared.currentConfig()
         }))
         loaded = library
@@ -514,6 +514,49 @@ final class VideoLibraryStore {
         progressJournal.activate(account, id: id, replacing: stored)
         states[id] = state
         try persistForSync()
+    }
+
+    func positionForCloud(_ id: String, book: String?) -> VideoProgress? {
+        states[id].flatMap { VideoProgress.saved(scoped($0, account: book)) }
+    }
+
+    /// Use the same edit clock for both providers. A later rewind beats a
+    /// higher position. Re-read every point after network waits, preserving
+    /// local playback changes. Write once per batch, never touch player time.
+    func mergeCloudPositions(_ updates: [String: VideoProgress], book: String?) throws {
+        guard !writesBlocked, !updates.isEmpty, book == progressSync.config?.account else { return }
+        let previous = states, journal = progressJournal
+        var changed: [String] = []
+        for (id, point) in updates {
+            guard let stored = states[id], point.valid(),
+                  positionForCloud(id, book: book).map({ $0 < point }) ?? true else { continue }
+            var state = scoped(stored, account: book)
+            point.apply(to: &state)
+            if let owner = book ?? progressJournal.owners[id] {
+                progressJournal.activate(owner, id: id, replacing: stored)
+                progressJournal.pending[owner, default: [:]][id] = point
+            }
+            states[id] = state
+            changed.append(id)
+        }
+        guard !changed.isEmpty else { return }
+        do { try writeSnapshot() }
+        catch {
+            states = previous
+            progressJournal = journal
+            throw error
+        }
+        // A restore can touch a hundred movies at once. Keep the Book
+        // Sync queue serial and leave failures in the existing journal.
+        if let book {
+            Task {
+                for id in changed {
+                    guard progressSync.config?.account == book else { return }
+                    await progressSync.flush(self, id: id, includeCloud: false)?.value
+                    if progressJournal.pending[book]?[id] != nil { return }
+                }
+            }
+        }
     }
 
     func acknowledgeProgress(_ point: VideoProgress, id: String, account: String) throws {

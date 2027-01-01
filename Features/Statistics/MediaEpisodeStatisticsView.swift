@@ -137,7 +137,7 @@ struct MediaEpisodeStatisticsView: View {
             if !matches.isEmpty {
                 Text(study.kind == .podcast
                      ? "Total time includes background listening. Pauses count only while the player is visible. Use History Options to export or clear the history on this device."
-                     : "Total time includes playback and pauses while the player is open in the foreground. Episode history stays on this device. Use History Options to export or clear it.")
+                     : "Total time includes playback and pauses while the player is open in the foreground. Use History Options to export or clear the history on this device.")
                     .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
         }
@@ -364,7 +364,7 @@ private struct MediaHistoryOptions: View {
                         .accessibilityIdentifier("\(study.kind.rawValue)-episode-storage")
                 }
             } footer: {
-                Text("Seiun stores \(study.kind.rawValue) episode titles, timestamps, playback positions and study actions on this device. Turning recording off preserves existing history. Overview totals and streaks continue separately.")
+                Text("Seiun stores \(study.kind.rawValue) episode titles, timestamps, playback positions and study actions on this device. Turning recording off preserves existing history and stops any staff uploads. Overview totals and streaks continue separately.")
             }
             Section {
                 if let exportURL {

@@ -44,6 +44,40 @@ nonisolated final class SyncIntegrationTests: XCTestCase {
 
     // MARK: - Scenarios
 
+    /// Exercise the production bounded GET, conditional PUT and byte-for-byte
+    /// receipts. A full shelf pass must leave both private maps alone.
+    @MainActor
+    func testVideoAndPodcastTotalsSurviveLibraryReconciliationOverHTTP() async throws {
+        try await prepare()
+        let client = HttpSyncKvClient(baseURL: baseURL, bearerToken: token)
+        let first = UUID().uuidString, second = UUID().uuidString
+        for kind in [MediaStudyKind.video, .podcast] {
+            var a = MediaStatisticsSnapshot(), b = MediaStatisticsSnapshot()
+            var activity = MediaStudy.Totals()
+            activity.lifetime.watched = kind == .video ? 125 : 235
+            a.include(activity, source: first)
+            activity.lifetime.watched = 10
+            b.include(activity, source: second)
+            let initial = try await MediaTotalsExchange.exchange(a, kind: kind, via: client)
+            XCTAssertEqual(initial, a)
+            let both = try await MediaTotalsExchange.exchange(b, kind: kind, via: client)
+            XCTAssertEqual(both.combined(with: .init()).lifetime.watched, kind == .video ? 135 : 245)
+        }
+        let before = try await etags()
+        try await clearServerRequests()
+        await syncNow()
+        let requests = try await serverRequests()
+        XCTAssertFalse(requests.contains { $0.path.contains("sync/maps/media/") })
+        let after = try await etags()
+        for kind in [MediaStudyKind.video, .podcast] {
+            let key = MediaTotalsExchange.key(kind)
+            XCTAssertNotNil(before[key])
+            XCTAssertEqual(before[key], after[key])
+            let fresh = try await MediaTotalsExchange.exchange(.init(), kind: kind, via: client)
+            XCTAssertEqual(fresh.combined(with: .init()).lifetime.watched, kind == .video ? 135 : 245)
+        }
+    }
+
     @MainActor
     func testConditionalBookDeletionPreservesAConcurrentImportOverHTTP() async throws {
         try await prepare()

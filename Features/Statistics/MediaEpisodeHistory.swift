@@ -162,12 +162,14 @@ nonisolated struct MediaEpisodeAction: Codable, Sendable {
         didSet {
             guard oldValue != enabled else { return }
             defaults.set(enabled, forKey: kind.trackingPreference)
-            if !enabled { finish() }
+            if !enabled { recordingStopped?(); finish() }
         }
     }
 
     private let wallClock: () -> Date
     private let clock: () -> TimeInterval
+    var recordingStopped: (() -> Void)?
+    var interactionsChanged: (() -> Void)?
     private var database: MediaEpisodeDatabase?
     private var session: MediaSessionSummary?
     var hasSession: Bool { session != nil }
@@ -342,7 +344,7 @@ nonisolated struct MediaEpisodeAction: Codable, Sendable {
         dirty = true
     }
 
-    private func checkpoint() {
+    private func checkpoint(notify: Bool = true) {
         guard dirty, var snapshot = session, let database else { return }
         snapshot.ended = wallClock()
         // Give the last batch and any delayed Anki callback a chance to reach disk
@@ -358,16 +360,38 @@ nonisolated struct MediaEpisodeAction: Codable, Sendable {
         } else {
             database.enqueue(snapshot, events: pending)
         }
+        let hasEvents = !pending.isEmpty
         pending = []
         lastWrite = clock()
         dirty = false
+        if notify && hasEvents { interactionsChanged?() }
     }
 
     private func snapshot() throws -> MediaEpisodeDatabase {
         guard let database else { throw CocoaError(.fileNoSuchFile) }
         settle(clock())
-        checkpoint()
+        checkpoint(notify: false)
         return database
+    }
+
+    /// Only a verified Book Sync staff opt-in requests these batches. Establish
+    /// a fresh lower bound after saving any activity queued before consent.
+    func beginInteractionUpload(scope: String) async throws {
+        let db = try snapshot()
+        try await db.beginInteractionUpload(scope: scope, baseline: session)
+    }
+
+    func nextInteractionBatch(scope: String) async throws -> MediaInteractionBatch? {
+        guard enabled else { return nil }
+        return try await snapshot().nextInteractionBatch(scope: scope)
+    }
+
+    func acknowledgeInteractionBatch(_ batch: MediaInteractionBatch, scope: String) async throws {
+        try await database?.acknowledgeInteractionBatch(batch, scope: scope)
+    }
+
+    func endInteractionUpload(scope: String) async throws {
+        try await database?.endInteractionUpload(scope: scope)
     }
 
     func playbackSpans(on date: Date = .now, calendar: Calendar = .current) async throws -> [UsageSpan] {

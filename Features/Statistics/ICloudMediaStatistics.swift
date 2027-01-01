@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import CloudKit
+import CryptoKit
 import Foundation
 import UIKit
 
@@ -36,6 +37,13 @@ nonisolated struct MediaStatisticsSnapshot: Codable, Equatable, Sendable {
             old.days[day, default: MediaStudyCounts()].keepMaximum(counts)
         }
         for (day, watched) in local.earlierPlayback ?? [:] { old.archive(watched, day: day) }
+        // An archived day can race an older detailed copy after a restore
+        // or time-zone change. Count each writer's playback just once.
+        if let archived = old.earlierPlayback {
+            for day in old.days.keys.filter({ archived[$0] != nil }) {
+                if let detail = old.days.removeValue(forKey: day) { old.archive(detail.watched, day: day) }
+            }
+        }
         if old.days.count > MediaStudy.retainedDays {
             for day in old.days.keys.sorted().dropLast(MediaStudy.retainedDays) {
                 if let removed = old.days.removeValue(forKey: day) { old.archive(removed.watched, day: day) }
@@ -85,9 +93,20 @@ nonisolated struct MediaStatisticsWriter: Codable {
     private var vendor: String?
     private var inherited = MediaStatisticsSnapshot()
 
-    mutating func attach(vendor id: String, local: MediaStudy.Totals) -> Bool {
+    /// A legacy backup copied to two devices before media sync shipped has
+    /// no media writer ID. Give identical inherited snapshots the same source
+    /// only when an earlier installation identifier was also restored.
+    mutating func attach(vendor id: String, local: MediaStudy.Totals, legacyID: String? = nil) -> Bool {
         guard vendor != id else { return false }
-        if vendor != nil {
+        if vendor == nil, local != .init(), let legacyID, UUID(uuidString: legacyID) != nil {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(local) {
+                let digest = SHA256.hash(data: Data(legacyID.utf8) + data)
+                let key = digest.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)).uuidString }
+                inherited.include(local, source: key)
+            }
+        } else if vendor != nil {
             inherited = contribution(local)
             source = UUID().uuidString
         }
@@ -216,6 +235,7 @@ extension ICloudStatisticsDatabase: MediaStatisticsTransport {
     private let makeCloud: () -> any MediaStatisticsTransport
     private var accountKey: String { "privateMediaStatistics." + kind.rawValue + ".account" }
     @ObservationIgnored private var writer: MediaStatisticsWriter
+    @ObservationIgnored private var freshWriter: Bool
     @ObservationIgnored private var needsRetry = false
     private(set) var working = false
     private(set) var enabled: Bool
@@ -236,6 +256,7 @@ extension ICloudStatisticsDatabase: MediaStatisticsTransport {
         self.makeCloud = makeCloud
         let prefix = "privateMediaStatistics." + kind.rawValue
         enabled = defaults.string(forKey: prefix + ".account") != nil
+        freshWriter = defaults.data(forKey: prefix + ".writer") == nil
         writer = defaults.data(forKey: prefix + ".writer")
             .flatMap { try? PropertyListDecoder().decode(MediaStatisticsWriter.self, from: $0) } ?? MediaStatisticsWriter()
         if defaults.data(forKey: prefix + ".writer") == nil,
@@ -251,15 +272,27 @@ extension ICloudStatisticsDatabase: MediaStatisticsTransport {
     }
 
     func loaded(_ local: MediaStudy.Totals) {
-        if let id = UIDevice.current.identifierForVendor?.uuidString, writer.attach(vendor: id, local: local),
+        // Never remap counters a previous launch may already have shared,
+        // including a first launch before the vendor identifier was available.
+        let oldID = freshWriter ? (defaults.string(forKey: VideoDefaults.writerKey) ?? defaults.string(forKey: "statistics.deviceId")) : nil
+        freshWriter = false
+        if let id = UIDevice.current.identifierForVendor?.uuidString, writer.attach(vendor: id, local: local, legacyID: oldID),
            let encoded = try? PropertyListEncoder().encode(writer) {
             defaults.set(encoded, forKey: "privateMediaStatistics." + kind.rawValue + ".writer")
         }
         if enabled { synchronize() }
     }
 
-    func projected(_ local: MediaStudy.Totals) -> MediaStudy.Totals {
-        snapshot.combined(with: writer.contribution(local))
+    /// Both transports use one installation identity. Publish only the local
+    /// contribution and merge independent provider results only for display.
+    func contribution(_ local: MediaStudy.Totals) -> MediaStatisticsSnapshot {
+        writer.contribution(local)
+    }
+
+    func projected(_ local: MediaStudy.Totals, book: MediaStatisticsSnapshot = .init()) -> MediaStudy.Totals {
+        var merged = snapshot
+        merged.include(book)
+        return merged.combined(with: contribution(local))
     }
 
     private func cancel() {

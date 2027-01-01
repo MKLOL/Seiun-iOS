@@ -62,6 +62,9 @@
 		FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */; };
 		FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000108 /* MangaReadabilityParityTests.swift */; };
 		5E10A1400000000000000008 /* MediaStatisticsSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1400000000000000108 /* MediaStatisticsSyncTests.swift */; };
+		5F5900200000000000000008 /* BookSyncMediaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5900200000000000000108 /* BookSyncMediaTests.swift */; };
+		5F5900100000000000000008 /* MediaInteractionUploadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5900100000000000000108 /* MediaInteractionUploadTests.swift */; };
+		5F5900000000000000000008 /* ICloudVideoPositionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5900000000000000000108 /* ICloudVideoPositionTests.swift */; };
 		5E10A1300000000000000008 /* VideoShowArtworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1300000000000000108 /* VideoShowArtworkTests.swift */; };
 		5E10A1200000000000000008 /* LocalVideoInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */; };
 		5E10A1100000000000000008 /* WelcomeMangaInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */; };
@@ -169,6 +172,9 @@
 		FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptHTTPTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000108 /* MangaReadabilityParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaReadabilityParityTests.swift; sourceTree = "<group>"; };
 		5E10A1400000000000000108 /* MediaStatisticsSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStatisticsSyncTests.swift; sourceTree = "<group>"; };
+		5F5900200000000000000108 /* BookSyncMediaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookSyncMediaTests.swift; sourceTree = "<group>"; };
+		5F5900100000000000000108 /* MediaInteractionUploadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaInteractionUploadTests.swift; sourceTree = "<group>"; };
+		5F5900000000000000000108 /* ICloudVideoPositionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudVideoPositionTests.swift; sourceTree = "<group>"; };
 		5E10A1300000000000000108 /* VideoShowArtworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoShowArtworkTests.swift; sourceTree = "<group>"; };
 		5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVideoInteractionTests.swift; sourceTree = "<group>"; };
 		5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeMangaInteractionTests.swift; sourceTree = "<group>"; };
@@ -388,6 +394,9 @@
 				FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */,
 				FACE00000000000000000108 /* MangaReadabilityParityTests.swift */,
 				5E10A1400000000000000108 /* MediaStatisticsSyncTests.swift */,
+				5F5900200000000000000108 /* BookSyncMediaTests.swift */,
+				5F5900100000000000000108 /* MediaInteractionUploadTests.swift */,
+				5F5900000000000000000108 /* ICloudVideoPositionTests.swift */,
 				5E10A1300000000000000108 /* VideoShowArtworkTests.swift */,
 				5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */,
 				5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */,
@@ -686,6 +695,9 @@
 				FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */,
 				FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */,
 				5E10A1400000000000000008 /* MediaStatisticsSyncTests.swift in Sources */,
+				5F5900200000000000000008 /* BookSyncMediaTests.swift in Sources */,
+				5F5900100000000000000008 /* MediaInteractionUploadTests.swift in Sources */,
+				5F5900000000000000000008 /* ICloudVideoPositionTests.swift in Sources */,
 				5E10A1300000000000000008 /* VideoShowArtworkTests.swift in Sources */,
 				5E10A1200000000000000008 /* LocalVideoInteractionTests.swift in Sources */,
 				5E10A1100000000000000008 /* WelcomeMangaInteractionTests.swift in Sources */,
