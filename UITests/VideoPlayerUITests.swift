@@ -150,12 +150,16 @@ final class VideoPlayerUITests: XCTestCase {
     /// Use a 16-second or longer local movie when provided, with synthetic aligned
     /// subtitles. Select a known line while paused so startup speed cannot affect history.
     @MainActor private func launchPausedHistoryFixture(anki: Bool = false, waitForListeningTime: Bool = false,
-                                                       liveStudy: Bool = false) -> XCUIApplication {
+                                                       liveStudy: Bool = false, resetDictionary: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = liveStudy ? "liveStudy" : "history"
+        if resetDictionary {
+            app.launchArguments += ["-popupFullWidth", "<false/>", "-dictionaryCardStyle", "none",
+                                    "-popupWidth", "240", "-popupHeight", "170"]
+        }
         if anki { app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_ANKI"] = "1" }
         if let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] {
             app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"] = path
@@ -771,7 +775,7 @@ final class VideoPlayerUITests: XCTestCase {
     /// full-screen preview, the transcript and a translation. Each return has
     /// to restore usable controls and the same manually paused decoder.
     @MainActor func testJourneyVideoNestedSettingsAndRecentSubtitles() throws {
-        let app = launchPausedHistoryFixture()
+        let app = launchPausedHistoryFixture(resetDictionary: true)
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         let surface = app.otherElements["video-surface"]
         let session = try XCTUnwrap(output(for: surface)?.session)
@@ -803,6 +807,12 @@ final class VideoPlayerUITests: XCTestCase {
         app.buttons["card-full-preview"].tap()
         let preview = app.navigationBars["Card preview"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        // The video reader has a larger default card on an expanded canvas.
+        if min(app.frame.width, app.frame.height) >= 600 {
+            let sample = app.webViews.containing(.staticText, identifier: "本").firstMatch
+            XCTAssertTrue(sample.waitForExistence(timeout: 6))
+            XCTAssertEqual(sample.frame.width, min(580, app.frame.width * 0.58), accuracy: 1)
+        }
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(wait { app.frame.width > app.frame.height && preview.buttons["Done"].isHittable })
         preview.buttons["Done"].tap()
@@ -908,6 +918,86 @@ final class VideoPlayerUITests: XCTestCase {
         play.tap()
         XCTAssertTrue(wait { play.label == "Play" })
         XCTAssertEqual(output(for: surface)?.session, session)
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(app.buttons["video-library-statistics"].waitForExistence(timeout: 10))
+    }
+
+    /// Follow a word lookup into history, replay a different line, then switch
+    /// apps. Returning from Home is a normal interruption, not an Anki handoff.
+    @MainActor func testSessionVideoLookupToRotatedReplayAndInterruptedPlayback() throws {
+        let app = launchPausedHistoryFixture()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let surface = app.otherElements["video-surface"]
+        let clock = app.staticTexts["video-time"]
+        let play = app.buttons["video-play-pause"]
+        let realClip = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] != nil
+        func requireOutput(_ session: UUID) throws {
+            XCTAssertTrue(wait { play.exists && play.label == "Pause" })
+            let before = try XCTUnwrap(output(for: surface))
+            let position = clock.label
+            XCTAssertTrue(wait(8) {
+                guard let now = output(for: surface) else { return false }
+                return now.session == session && now.frames >= before.frames + 8 &&
+                    (!realClip || now.buffers >= before.buffers + 8) && clock.label != position
+            }, "Expected fresh video and audio from the same decoder. \(String(describing: surface.value))")
+        }
+
+        let original = try XCTUnwrap(output(for: surface)).session
+        app.buttons["Next subtitle"].tap()
+        XCTAssertTrue(wait { play.label == "Play" && clock.label == "0:12" })
+        openClipDictionary(in: app)
+        let translate = app.buttons["video-translation"]
+        XCTAssertTrue(wait { translate.isHittable && app.frame.contains(translate.frame) })
+        translate.tap()
+        let detail = app.scrollViews["translation-detail"]
+        XCTAssertTrue(detail.staticTexts["I kept reading until we reached the station."].waitForExistence(timeout: 5))
+        let earlier = app.buttons["translation-previous"]
+        let replay = app.buttons["play-translation-subtitle"]
+        earlier.tap()
+        XCTAssertTrue(detail.staticTexts["Time to leave."].waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { app.frame.width > app.frame.height && earlier.isHittable && replay.isHittable })
+        XCTAssertTrue(app.frame.contains(replay.frame) && !earlier.frame.intersects(replay.frame))
+        earlier.tap()
+        let ticket = detail.staticTexts["I have my ticket."]
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(wait { app.frame.width < app.frame.height && ticket.exists && replay.isHittable })
+        replay.tap()
+        XCTAssertTrue(wait { !detail.exists && play.exists && ["0:03", "0:04", "0:05"].contains(clock.label) })
+        XCTAssertFalse(app.otherElements["video-dismiss-popup"].exists)
+        try requireOutput(original)
+        let picture = app.buttons["video-tap-toggle"]
+        picture.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.35)).tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        let paused = clock.label
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(wait { app.state == .runningBackground || app.state == .runningBackgroundSuspended })
+        app.activate()
+        XCTAssertTrue(wait(20) {
+            play.exists && play.label == "Play" && clock.label == paused && surface.exists &&
+                (surface.value as? String)?.hasPrefix("Video rendered") == true
+        }, "An ordinary interruption must restore a paused frame at \(paused)")
+        let recovered = try XCTUnwrap(output(for: surface)).session
+        // A track is loaded but no line has started after rewinding. Settings
+        // must remain available while the empty history action is disabled.
+        app.buttons["Back 10 seconds"].tap()
+        XCTAssertTrue(wait { clock.label == "0:00" && play.label == "Play" })
+        app.buttons["video-player-options"].tap()
+        let recent = app.buttons["video-recent"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        XCTAssertFalse(recent.isEnabled)
+        app.buttons["video-subtitle-options"].tap()
+        let settings = app.navigationBars["Subtitle Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.buttons["Done"].tap()
+        XCTAssertTrue(wait { play.isHittable && play.label == "Play" && clock.label == "0:00" })
+        XCTAssertFalse(app.otherElements["video-dismiss-popup"].exists)
+        play.tap()
+        try requireOutput(recovered)
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Play" })
         app.buttons["video-back"].tap()
         XCTAssertTrue(app.buttons["video-library-statistics"].waitForExistence(timeout: 10))
     }
@@ -1533,6 +1623,102 @@ final class VideoPlayerUITests: XCTestCase {
         }
     }
 
+    /// A single ordinary library session. In particular, avoid relaunching in a
+    /// player fixture, which would hide stale sheets and tab navigation state.
+    @MainActor func testSessionReadWatchAndReturnToBook() throws {
+        continueAfterFailure = false
+        let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] ?? ""
+        try XCTSkipIf(path.isEmpty, "Supply a local video with audio via --ui-journeys.")
+        let files = FileManager.default
+        let source = URL(fileURLWithPath: path)
+        let name = "Study-" + UUID().uuidString
+        let clip = files.temporaryDirectory.appendingPathComponent(name).appendingPathExtension(source.pathExtension)
+        try files.copyItem(at: source, to: clip)
+        defer { try? files.removeItem(at: clip) }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_OUTPUT"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_LIBRARY_MOVIE"] = clip.path
+        app.launchEnvironment["HOSHI_MANGA_STARTUP_TRACE"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_MANGA_LOOKUP"] = "1"
+        app.launchArguments += ["-mangaSingleTapLookup", "NO", "-mangaShowCopyButton", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        XCUIDevice.shared.orientation = .portrait
+        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let back = app.buttons["manga-back"]
+        XCTAssertTrue(book.waitForExistence(timeout: 15))
+        book.tap()
+        XCTAssertTrue(wait(10) { viewport.exists && viewport.label.contains("page=1;") })
+        app.buttons["manga-options-menu"].tap()
+        app.buttons["Go to page"].tap()
+        let page = app.textFields["manga-go-to-page-field"]
+        XCTAssertTrue(page.waitForExistence(timeout: 4))
+        page.tap()
+        page.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (page.value as? String)?.count ?? 0) + "2")
+        app.buttons["manga-go-to-page-confirm"].tap()
+        XCTAssertTrue(wait { viewport.label.contains("page=2;") })
+        back.tap()
+        XCTAssertTrue(wait { !viewport.exists && book.isHittable })
+
+        app.hoshiTabButton("Video").tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "video-row-", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        let surface = app.otherElements["video-surface"]
+        let playback = app.buttons["video-play-pause"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 30))
+        if #available(iOS 26, *) {
+            let later = app.buttons["Not now"]
+            XCTAssertTrue(later.waitForExistence(timeout: 8))
+            later.tap()
+            XCTAssertTrue(wait { !later.exists })
+        }
+        XCTAssertTrue(wait { playback.label == "Pause" })
+        playback.tap()
+        XCTAssertTrue(wait { playback.label == "Play" })
+        let stopped = try XCTUnwrap(output(for: surface))
+        app.buttons["video-subtitle-delay"].tap()
+        let settings = app.navigationBars["Subtitle Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(wait { !settings.exists && playback.label == "Play" })
+        playback.tap()
+        XCTAssertTrue(wait(8) {
+            guard let resumed = output(for: surface) else { return false }
+            return resumed.session == stopped.session && resumed.frames >= stopped.frames + 8
+                && resumed.buffers >= stopped.buffers + 8
+        }, "Resuming after the settings sheet must deliver both frames and sound.")
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(wait { app.hoshiTabButton("Video").isSelected })
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 1)
+        app.buttons["Remove…"].tap()
+        app.buttons["Delete the copy in this app"].tap()
+        XCTAssertTrue(wait { !row.exists })
+        XCTAssertTrue(files.fileExists(atPath: clip.path))
+
+        app.hoshiTabButton("Books").tap()
+        XCTAssertTrue(book.waitForExistence(timeout: 8))
+        book.tap()
+        XCTAssertTrue(wait(10) { viewport.exists && viewport.label.contains("page=2;") })
+        let image = app.descendants(matching: .any)["manga-first-image-probe"].firstMatch
+        XCTAssertTrue(wait { image.exists && image.label.contains("painted_pages=1;") }, image.label)
+        app.webViews.firstMatch.swipeLeft()
+        XCTAssertTrue(wait { viewport.label.contains("page=1;") })
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        bubble.tap()
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        bubble.tap()
+        XCTAssertTrue(app.staticTexts["Fixture dog definition"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(surface.exists)
+    }
+
     /// A video handed over by Files opens in the Video tab and plays, in the ordinary app and its
     /// real library. Removing it again leaves that library as it was found.
     @MainActor func testAVideoOpenedFromFilesPlaysInTheVideoTab() throws {
@@ -1542,17 +1728,54 @@ final class VideoPlayerUITests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
-        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_OPEN"] = folder.path
-        app.launch()
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_OUTPUT"] = "1"
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(app.waitForHoshiTab("Books", timeout: 30).exists, app.debugDescription)
-        let clip = folder.appendingPathComponent("Opened Clip.mp4")
-        XCTAssertTrue(wait(60) { FileManager.default.fileExists(atPath: clip.path) }, "The app writes the clip this test opens.")
-
+        let clip: URL
+        let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] ?? ""
+        if !path.isEmpty {
+            let original = URL(fileURLWithPath: path)
+            clip = folder.appendingPathComponent("Opened Clip").appendingPathExtension(original.pathExtension)
+            try FileManager.default.copyItem(at: original, to: clip)
+        } else {
+            app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_OPEN"] = folder.path
+            app.launch()
+            XCTAssertTrue(app.waitForHoshiTab("Books", timeout: 30).exists, app.debugDescription)
+            clip = folder.appendingPathComponent("Opened Clip.mp4")
+            XCTAssertTrue(wait(60) { FileManager.default.fileExists(atPath: clip.path) })
+            app.launchEnvironment.removeValue(forKey: "HOSHI_UI_TESTING_VIDEO_OPEN")
+        }
+        // A Files URL is its own launch. Don't leave a second automation session
+        // waiting on the previous window's animations underneath the player.
+        if app.state != .notRunning { app.terminate() }
         app.open(clip)
         let surface = app.otherElements["video-surface"]
         XCTAssertTrue(surface.waitForExistence(timeout: 30), "An opened video starts in the player: \(app.debugDescription)")
-        assertPictureFillsItsPlace(surface, in: app, "after opening a file")
+        func checkVideo(_ when: String) throws {
+            if path.isEmpty {
+                assertPictureFillsItsPlace(surface, in: app, when)
+                return
+            }
+            // Real footage can have black borders or cuts. Require live output
+            // instead of relying on the generated fixture's edge colors.
+            XCTAssertTrue(wait(15) { (surface.value as? String)?.hasPrefix("Video rendered") == true })
+            let start = try XCTUnwrap(output(for: surface))
+            XCTAssertTrue(wait(8) {
+                guard let next = output(for: surface) else { return false }
+                return next.session == start.session && next.frames >= start.frames + 5
+                    && next.buffers >= start.buffers + 5
+            }, "Expected fresh frames and audio \(when), from \(start) to \(String(describing: surface.value))")
+        }
+        try checkVideo("after opening a file")
+        if min(app.frame.width, app.frame.height) >= 600 {
+            // Files can start the tablet in either orientation. Verify the
+            // presented player and its transcription offer survive a turn.
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(wait(10) { app.frame.width > app.frame.height && surface.exists })
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(wait(10) { app.frame.width < app.frame.height && surface.exists })
+            try checkVideo("after rotating the opened clip")
+        }
         XCTAssertTrue(wait { app.buttons["video-play-pause"].label == "Pause" }, "An opened video plays.")
         XCTAssertTrue(app.buttons["video-add-subtitles"].waitForExistence(timeout: 10), "With no subtitle file yet, the player offers to add one.")
         capture(app, "video-opened-file")
@@ -1562,7 +1785,7 @@ final class VideoPlayerUITests: XCTestCase {
             app.buttons["Not now"].tap()
             XCTAssertTrue(wait { !generate.exists && !app.buttons["video-add-subtitles"].exists },
                           "Declining must dismiss the panel and leave playback unobstructed.")
-            assertPictureFillsItsPlace(surface, in: app, "after declining transcription")
+            try checkVideo("after declining transcription")
             app.buttons["video-subtitle-delay"].tap()
             XCTAssertTrue(app.buttons["video-settings-generate-subtitles"].waitForExistence(timeout: 5))
             app.buttons["Done"].tap()

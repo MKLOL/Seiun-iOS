@@ -720,6 +720,7 @@ struct VideoPlayerView: View {
                 .disabled(playback.track == nil)
             }
             VideoPlayerOptionsMenu(hasSubtitles: playback.track != nil,
+                recentEnabled: playback.canBrowseRecentSubtitles(loadedTrack: loadedTranslationTrack),
                 audio: playback.audioChoices) { action in
                     switch action {
                     case .picture: showingOptions = .picture
@@ -1145,12 +1146,13 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     #endif
     let hasSubtitles: Bool
+    let recentEnabled: Bool
     let audio: [VideoAudioChoice]
     let action: (VideoPlayerMenuAction) -> Void
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         // The player subtree is replaced per video; its captured State bindings stay current.
         // Closure identity must not invalidate an open menu.
-        lhs.hasSubtitles == rhs.hasSubtitles && lhs.audio == rhs.audio
+        lhs.hasSubtitles == rhs.hasSubtitles && lhs.recentEnabled == rhs.recentEnabled && lhs.audio == rhs.audio
     }
     var body: some View {
         Menu {
@@ -1167,6 +1169,7 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
             if hasSubtitles {
                 Button("Recent subtitles", systemImage: "text.line.first.and.arrowtriangle.forward") { action(.recent) }
                     .accessibilityIdentifier("video-recent")
+                    .disabled(!recentEnabled)
                 Button("Prepare translations", systemImage: "sparkles") { action(.study(.prepare)) }
                     .accessibilityIdentifier("video-prepare")
                 Button("Translation history", systemImage: "clock.arrow.circlepath") { action(.study(.history)) }

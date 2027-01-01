@@ -5715,6 +5715,25 @@ extension VideoPlaybackTests {
 }
 
 extension VideoPlaybackTests {
+    @MainActor func testRecentSubtitlesMenuRequiresReadyHistoryAndRetainsCompletedCues() throws {
+        let track = try SubtitleTrack(data: Data("1\n00:00:00,317 --> 00:00:00,634\n前".utf8), filename: "Menu.srt")
+        let player = VideoPlaybackController()
+        player.keepLastSubtitle = false
+        player.track = track
+        defer { player.track = nil }
+        XCTAssertFalse(player.canBrowseRecentSubtitles(loadedTrack: track.fingerprint))
+        player.delay = -0.317
+        XCTAssertEqual(player.displayedCues.map(\.text), ["前"])
+        XCTAssertFalse(player.canBrowseRecentSubtitles(loadedTrack: nil))
+        XCTAssertFalse(player.canBrowseRecentSubtitles(loadedTrack: "stale"))
+        XCTAssertTrue(player.canBrowseRecentSubtitles(loadedTrack: track.fingerprint))
+        player.delay = -0.7
+        XCTAssertTrue(player.displayedCues.isEmpty)
+        XCTAssertTrue(player.canBrowseRecentSubtitles(loadedTrack: track.fingerprint))
+        player.delay = 0
+        XCTAssertFalse(player.canBrowseRecentSubtitles(loadedTrack: track.fingerprint))
+    }
+
     @MainActor func testTranslationHistoryOpensOnExactDelayedCueTransition() throws {
         let text = "1\n00:00:00,317 --> 00:00:00,634\n前\n\n2\n00:00:00,634 --> 00:00:00,951\n次"
         let track = try SubtitleTrack(data: Data(text.utf8), filename: "Timing.srt")

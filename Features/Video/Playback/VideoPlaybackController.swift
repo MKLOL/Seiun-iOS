@@ -443,7 +443,8 @@ final class VideoPlaybackController: NSObject {
             // Counters are deliberately unobserved in production. Refresh this test probe with the clock.
             let env = HoshiAutomation.fixtureEnvironment
             if env["HOSHI_UI_TESTING_VIDEO_SAMPLE"] == "1" || env["HOSHI_UI_TESTING_VIDEO_ANKI"] == "1"
-                || env["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] == "history" { _ = time }
+                || env["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] == "history"
+                || env["HOSHI_UI_TESTING_VIDEO_OUTPUT"] == "1" { _ = time }
             return ", decoded:\(decodedPictures) displayed:\(displayedPictures) lost:\(lostPictures) late:\(latePictures) audio:\(decodedAudioBlocks) played:\(playedAudioBuffers) session:\(sessionID.uuidString)"
         }
         #endif
@@ -594,6 +595,13 @@ final class VideoPlaybackController: NSObject {
     static let maximumDisplayedCues = 8
     /// Stored so SwiftUI only re-renders when the active cue set actually changes, not at 10 Hz.
     private(set) var displayedCues: [SubtitleCue] = []
+
+    // The menu can browse completed lines even when lingering captions are off.
+    // Track the first boundary separately so it does not observe every clock tick.
+    private var hasStartedSubtitle = false
+    func canBrowseRecentSubtitles(loadedTrack: String?) -> Bool {
+        hasStartedSubtitle && loadedTrack == track?.fingerprint
+    }
     #if SEIUN_MAC_BUILD
     /// Both windows read the same merged track. Nil means it hasn't loaded yet.
     var subtitleTranslations: [String: String]?
@@ -635,6 +643,8 @@ final class VideoPlaybackController: NSObject {
         let next = track?.active(at: time, delay: delay, keepLast: keepLastSubtitle,
                                  limit: Self.maximumDisplayedCues) ?? []
         if displayedCues != next { displayedCues = next }
+        let started = track?.cues.first.map { $0.start <= SubtitleTrack.subtitleTime(at: time, delay: delay) } ?? false
+        if started != hasStartedSubtitle { hasStartedSubtitle = started }
         #if SEIUN_MAC_BUILD
         if translationWindowOpen { syncStudyFrame() }
         #endif

@@ -61,6 +61,12 @@ struct SeiunApp: App {
             do { try ZoomUITestFixture.seed(lookup: fixtures["HOSHI_UI_TESTING_MANGA_LOOKUP"] == "1") }
             catch { assertionFailure("Could not prepare the zoom fixture: \(error)") }
         }
+        // Seed the ordinary library. Opening an external URL during a UI
+        // test can start another automation session and lose the reader's state.
+        if fixtures["HOSHI_UI_TESTING_ZOOM"] == "1",
+           let clip = fixtures["HOSHI_UI_TESTING_LIBRARY_MOVIE"] {
+            Task { await VideoLibraryStore.shared.importURLs([URL(fileURLWithPath: clip)]) }
+        }
         if fixtures["HOSHI_UI_TESTING_STATISTICS"] == "1" {
             HttpSyncSettingsStore.shared.token = ""
             UserDefaults.standard.set(3, forKey: ReadingDay.resetKey)
