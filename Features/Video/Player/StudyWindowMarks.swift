@@ -84,20 +84,20 @@ struct StudyWordReviewPresenter: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.studyWordReview, review)
-            .alert("Queue this word for Anki?", isPresented: Binding(
+            .alert(review.candidate?.repairID == nil ? "Queue this word for Anki?" : "Update the saved clip for this word?", isPresented: Binding(
                 get: { review.candidate != nil },
                 set: { if !$0 { review.cancel() } }
             ), presenting: review.candidate) { choice in
                 Button("Cancel", role: .cancel) { MacStudyLog.action("word.cancel") }
                     .keyboardShortcut(.defaultAction)
-                Button("Queue for Anki") {
+                Button(choice.repairID == nil ? "Queue for Anki" : "Update clip") {
                     var line = choice.subtitle
                     if line.markdown == nil, playback.movie?.id == line.movieID,
                        playback.track?.fingerprint == line.fingerprint {
                         line.markdown = playback.subtitleTranslations?[line.cue.id]
                     }
                     MacStudyLog.action("word.confirm")
-                    marks.enqueue(choice.word, for: line)
+                    marks.enqueue(choice.word, for: line, repairID: choice.repairID)
                 }
                 .accessibilityIdentifier("study-word-confirm")
             } message: { choice in
@@ -105,7 +105,9 @@ struct StudyWordReviewPresenter: ViewModifier {
                 let reading = word.reading.isEmpty || word.reading == word.expression ? "" : " (\(word.reading))"
                 let line = choice.subtitle
                 let meaning = choice.meaning ?? "No definition available"
-                Text(verbatim: "\(word.expression)\(reading)\n\(meaning)\n\n\(TimeLabel.format(line.start)) · \(line.text)\n\nQueue locally and send later from Saved study.")
+                let action = choice.repairID == nil ? "Queue locally and send later from Saved study."
+                    : "Use this time for the audio and screenshot. The word will stay in Saved study."
+                Text(verbatim: "\(word.expression)\(reading)\n\(meaning)\n\n\(TimeLabel.format(line.start)) · \(line.text)\n\n\(action)")
             }
             .studyRemoval(Binding(get: { review.removing }, set: { review.removing = $0 }), marks: marks)
             .onChange(of: blocked) { _, value in if value { review.cancel() } }

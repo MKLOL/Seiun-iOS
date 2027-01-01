@@ -19,6 +19,7 @@ enum MacStudyLog {
         let word: StudyWordMatch
         let meaning: String?
         let subtitle: StudySubtitle
+        let repairID: UUID?
     }
 
     private(set) var candidate: Candidate?
@@ -37,18 +38,25 @@ enum MacStudyLog {
     func begin(_ subtitle: StudySubtitle, marks: StudyMarks,
                resolve: @escaping @MainActor () async -> (word: StudyWordMatch, meaning: String?)?) -> Task<Void, Never> {
         cancel()
-        MacStudyLog.action("word.lookup")
         let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            if let issue = subtitle.timingIssue {
+                self?.lookup = nil
+                marks.notify(issue)
+                return
+            }
+            MacStudyLog.action("word.lookup")
             let choice = await resolve()
             guard let self, !Task.isCancelled else { return }
             self.lookup = nil
             guard let (word, meaning) = choice else { marks.notify("No matching dictionary entry"); return }
-            if marks.contains(word, for: subtitle) {
+            let existing = marks.queued(word, for: subtitle)
+            if let existing, !existing.canRepair(using: subtitle) || marks.running {
                 marks.notify("\(word.expression) is already in Saved study → Anki")
                 return
             }
             MacStudyLog.action("word.review")
-            self.candidate = Candidate(word: word, meaning: meaning, subtitle: subtitle)
+            self.candidate = Candidate(word: word, meaning: meaning, subtitle: subtitle, repairID: existing?.id)
         }
         lookup = task
         return task
@@ -64,7 +72,7 @@ nonisolated struct StudySubtitle: Codable, Sendable {
     let cue: SubtitleCue
     var markdown: String?
     let delay: Double
-    let duration: Double?
+    var duration: Double?
     var audioTrack: VideoSentenceTrack?
     let geometry: StudyFrameGeometry
     let crop: PictureCrop
@@ -77,6 +85,21 @@ nonisolated struct StudySubtitle: Codable, Sendable {
         guard start.isFinite, end.isFinite, end > start, end < 36_000_000 else { return nil }
         return (start + end) / 2
     }
+
+    /// Use exactly the same clipped, padded interval for review and export.
+    /// A partially visible cue can be valid even if it starts before zero.
+    var exportTiming: (frame: Double, clip: SentenceAudioClip)? {
+        guard let frameTime, let clip = SentenceAudioClip(videoCue: cue, delay: delay, duration: duration)
+        else { return nil }
+        return (frameTime, clip)
+    }
+
+    var timingIssue: String? {
+        guard exportTiming == nil else { return nil }
+        return frameTime == nil
+            ? "Outside the movie. Adjust the subtitle delay and click the word again."
+            : "Anki needs a playable clip up to 60 seconds including padding. You can still bookmark the lesson."
+    }
 }
 
 nonisolated struct StudyMark: Identifiable, Codable, Sendable {
@@ -88,6 +111,17 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     var needsReview = false
     // Legacy files inherit their original file date the first time they load.
     var createdAt: Date? = Date()
+
+    // Never offer to rewrite a mark that may already have reached Anki.
+    var timingIssue: String? { word != nil && !needsReview ? subtitle.timingIssue : nil }
+
+    /// An early snapshot may predate the decoder reporting the duration.
+    func canRepair(using replacement: StudySubtitle) -> Bool {
+        guard word != nil, !needsReview else { return false }
+        var original = subtitle
+        if original.duration == nil { original.duration = replacement.duration }
+        return original.timingIssue != nil
+    }
 }
 
 /// One local file per mark. An atomic write never rewrites a film's worth of
@@ -138,6 +172,15 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         }
     }
 
+    func fillMissingDurations(_ duration: (String) -> Double?) {
+        guard !running else { return }
+        for var mark in items where mark.subtitle.duration == nil && !mark.needsReview {
+            guard let length = duration(mark.subtitle.movieID), length.isFinite, length > 0 else { continue }
+            mark.subtitle.duration = length
+            save(mark)
+        }
+    }
+
     func fillTranslations(movieID: String, fingerprint: String, lines: [String: String]) {
         for var mark in items where mark.subtitle.movieID == movieID && mark.subtitle.fingerprint == fingerprint
             && mark.subtitle.markdown == nil {
@@ -165,18 +208,42 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         }
     }
 
-    func contains(_ word: StudyWordMatch, for subtitle: StudySubtitle) -> Bool {
+    fileprivate func queued(_ word: StudyWordMatch, for subtitle: StudySubtitle) -> StudyMark? {
         marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
-            .contains { $0.word?.expression == word.expression && $0.word?.reading == word.reading }
+            .first { $0.word?.expression == word.expression && $0.word?.reading == word.reading }
     }
 
-    func enqueue(_ word: StudyWordMatch, for subtitle: StudySubtitle) {
+    func contains(_ word: StudyWordMatch, for subtitle: StudySubtitle) -> Bool {
+        queued(word, for: subtitle) != nil
+    }
+
+    func enqueue(_ word: StudyWordMatch, for subtitle: StudySubtitle, repairID: UUID? = nil) {
+        if let issue = subtitle.timingIssue { notify(issue); return }
         var subtitle = subtitle
         if subtitle.markdown == nil {
             subtitle.markdown = marks(movieID: subtitle.movieID, fingerprint: subtitle.fingerprint, cueID: subtitle.cue.id)
                 .compactMap(\.subtitle.markdown).first
         }
-        if contains(word, for: subtitle) {
+        if let repairID {
+            // Another window may have removed or corrected this entry since review.
+            guard !running, var existing = queued(word, for: subtitle), existing.id == repairID,
+                  existing.canRepair(using: subtitle) else {
+                notify("The queue changed. Review the word again.")
+                return
+            }
+            let prior = existing.subtitle
+            let updated = StudySubtitle(movieID: prior.movieID, title: prior.title, fingerprint: prior.fingerprint,
+                cue: prior.cue, markdown: prior.markdown ?? subtitle.markdown, delay: subtitle.delay,
+                duration: subtitle.duration ?? prior.duration, audioTrack: prior.audioTrack ?? subtitle.audioTrack,
+                geometry: prior.geometry, crop: prior.crop)
+            if let issue = updated.timingIssue { notify(issue); return }
+            existing.subtitle = updated
+            if save(existing) {
+                problems[repairID] = nil
+                summary = nil
+                notify("Updated the timing for \(word.expression)")
+            }
+        } else if contains(word, for: subtitle) {
             notify("\(word.expression) is already queued")
         } else if save(StudyMark(id: UUID(), subtitle: subtitle, word: word)) {
             summary = nil
@@ -227,7 +294,9 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         if save(mark) { problems[item.id] = nil; summary = nil }
     }
 
-    var readyIDs: Set<UUID> { Set(items.lazy.filter { $0.word != nil && !$0.needsReview }.map(\.id)) }
+    var readyIDs: Set<UUID> {
+        Set(items.lazy.filter { $0.word != nil && !$0.needsReview && $0.subtitle.exportTiming != nil }.map(\.id))
+    }
     var readyCount: Int { readyIDs.count }
 
     // The durable review flag prevents duplicate sends after a crash. While a

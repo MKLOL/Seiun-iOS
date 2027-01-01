@@ -326,6 +326,111 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertNil(subtitle(delay: 5, duration: 7).frameTime)
     }
 
+    func testAnkiTimingRejectsOutsideAndOverlongCuesButKeepsPartialLines() throws {
+        XCTAssertNil(subtitle(delay: -5).exportTiming)
+        XCTAssertNil(subtitle(delay: 98).exportTiming)
+        XCTAssertEqual(subtitle(delay: -3).exportTiming?.frame, 0.5)
+        XCTAssertEqual(subtitle(delay: 97).exportTiming?.frame, 99.5)
+        XCTAssertEqual(subtitle(delay: 5, duration: nil).exportTiming?.frame, 8)
+        let line = subtitle()
+        let long = StudySubtitle(movieID: line.movieID, title: line.title, fingerprint: line.fingerprint,
+            cue: SubtitleCue(start: 5, end: 66, text: "学校"), markdown: nil, delay: 0, duration: 100,
+            audioTrack: nil, geometry: line.geometry, crop: line.crop)
+        XCTAssertNotNil(long.frameTime)
+        XCTAssertNil(long.exportTiming)
+        XCTAssertTrue(try XCTUnwrap(long.timingIssue).contains("60"))
+    }
+
+    @MainActor func testInvalidTimingAllowsBookmarksButNoReviewOrQueue() async throws {
+        let store = StudyMarks(root: try makeRoot()), review = StudyWordReview()
+        let line = subtitle(delay: -5), word = today
+        store.toggleLesson(line)
+        await review.begin(line, marks: store) {
+            XCTFail("Invalid audio must be rejected before lookup")
+            return (word, "today")
+        }.value
+        XCTAssertNil(review.candidate)
+        XCTAssertNotNil(store.notice)
+        store.enqueue(word, for: line)
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertNil(store.items.first?.word)
+        XCTAssertTrue(store.readyIDs.isEmpty)
+        store.enqueue(word, for: subtitle(delay: -3))
+        XCTAssertEqual(store.readyCount, 1)
+    }
+
+    @MainActor func testTimingRepairRequiresConfirmationAndPreservesUncertainEntries() async throws {
+        let root = try makeRoot(), folder = root.appendingPathComponent("StudyMarks")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let word = today, heldWord = school
+        let invalid = subtitle(delay: -5), fixed = subtitle(delay: -3)
+        let old = StudyMark(id: UUID(), subtitle: invalid, word: word)
+        let held = StudyMark(id: UUID(), subtitle: invalid, word: heldWord, needsReview: true)
+        for mark in [old, held] {
+            try JSONEncoder().encode(mark).write(to: folder.appendingPathComponent(mark.id.uuidString + ".json"))
+        }
+        let store = StudyMarks(root: root), review = StudyWordReview()
+        XCTAssertTrue(store.selectionIDs.isEmpty)
+        await store.runBatch(only: [old.id, held.id], while: { true }) { _, _ in
+            XCTFail("A stale checkbox cannot export an invalid clip")
+            return { MinedCard() }
+        }
+        await review.begin(fixed, marks: store) { (word, "today") }.value
+        XCTAssertEqual(review.candidate?.repairID, old.id)
+        review.cancel()
+        XCTAssertTrue(StudyMarks(root: root).readyIDs.isEmpty)
+        await review.begin(fixed, marks: store) { (heldWord, "school") }.value
+        XCTAssertNil(review.candidate)
+        store.enqueue(heldWord, for: fixed, repairID: held.id)
+        store.enqueue(word, for: fixed, repairID: UUID())
+        XCTAssertTrue(store.readyIDs.isEmpty)
+        await review.begin(fixed, marks: store) { (word, "today") }.value
+        let choice = try XCTUnwrap(review.candidate)
+        store.enqueue(choice.word, for: choice.subtitle, repairID: choice.repairID)
+        store.enqueue(word, for: subtitle(delay: 2), repairID: old.id)
+        let saved = StudyMarks(root: root)
+        XCTAssertEqual(saved.items.count, 2)
+        XCTAssertEqual(saved.readyIDs, [old.id])
+        XCTAssertEqual(saved.items.first { $0.id == old.id }?.subtitle.delay, -3)
+        XCTAssertTrue(saved.items.contains { $0.id == held.id && $0.needsReview && $0.subtitle.delay == -5 })
+    }
+
+    @MainActor func testLateMovieDurationRevalidatesWithoutChangingSavedAudioOrTranslation() async throws {
+        let root = try makeRoot(), store = StudyMarks(root: root), review = StudyWordReview()
+        let track = try JSONDecoder().decode(VideoSentenceTrack.self, from: Data(#"{"index":1,"count":3,"codec":42}"#.utf8))
+        let original = subtitle(delay: 100, duration: nil, audio: track), word = today
+        store.enqueue(word, for: original)
+        let id = try XCTUnwrap(store.readyIDs.first)
+        var current = subtitle(delay: 0, duration: 60)
+        current.markdown = "Changed translation"
+        await review.begin(current, marks: store) { (word, "today") }.value
+        XCTAssertEqual(review.candidate?.repairID, id)
+        store.fillMissingDurations { $0 == "film" ? 60 : nil }
+        XCTAssertTrue(StudyMarks(root: root).readyIDs.isEmpty)
+        store.enqueue(word, for: current, repairID: id)
+        let saved = try XCTUnwrap(StudyMarks(root: root).items.first)
+        XCTAssertEqual(saved.id, id)
+        XCTAssertEqual(saved.subtitle.markdown, original.markdown)
+        XCTAssertEqual(saved.subtitle.audioTrack, track)
+        XCTAssertEqual(saved.subtitle.delay, 0)
+        XCTAssertEqual(saved.subtitle.duration, 60)
+    }
+
+    func testSavedLessonRepairsTimingOnlyForTheMatchingMovieAndTrack() throws {
+        let track = try SubtitleTrack(data: Data("1\n00:00:02,000 --> 00:00:04,000\n学校\n".utf8), filename: "ja.srt")
+        let other = try SubtitleTrack(data: Data("1\n00:00:02,000 --> 00:00:04,000\n駅\n".utf8), filename: "ja.srt")
+        let line = subtitle()
+        let invalid = StudySubtitle(movieID: line.movieID, title: line.title, fingerprint: track.fingerprint,
+            cue: try XCTUnwrap(track.cues.first), markdown: line.markdown, delay: -5, duration: 100,
+            audioTrack: nil, geometry: line.geometry, crop: line.crop)
+        XCTAssertNil(invalid.repairingTiming(movie: "other", track: track, delay: 0, duration: 100).exportTiming)
+        XCTAssertNil(invalid.repairingTiming(movie: "film", track: other, delay: 0, duration: 100).exportTiming)
+        let fixed = invalid.repairingTiming(movie: "film", track: track, delay: -3, duration: 100)
+        XCTAssertEqual(fixed.exportTiming?.frame, 0.5)
+        XCTAssertEqual(fixed.markdown, invalid.markdown)
+        XCTAssertEqual(fixed.repairingTiming(movie: "film", track: track, delay: 0, duration: 100).delay, -3)
+    }
+
     @MainActor func testDedupeIsScopedToMovieTrackCueAndReading() throws {
         let store = StudyMarks(root: try makeRoot())
         let line = subtitle()

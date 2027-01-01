@@ -50,6 +50,18 @@ extension StudySubtitle {
               current.studyReplayTime(delay: delay, duration: duration) != nil else { return nil }
         return current
     }
+
+    /// Keep the original snapshot unless an older build saved unusable timing.
+    /// Only the open movie and exact subtitle track can supply a correction.
+    nonisolated func repairingTiming(movie: String?, track: SubtitleTrack?, delay: Double, duration: Double) -> Self {
+        var original = self
+        if original.duration == nil, duration.isFinite, duration > 0 { original.duration = duration }
+        guard original.exportTiming == nil,
+              let current = replayCue(movie: movie, track: track, delay: delay, duration: duration) else { return self }
+        return Self(movieID: movieID, title: title, fingerprint: fingerprint, cue: current,
+                    markdown: markdown, delay: delay, duration: duration > 0 ? duration : self.duration,
+                    audioTrack: audioTrack, geometry: geometry, crop: crop)
+    }
 }
 
 /// Available with the movie closed as well as in Live Translation.
@@ -112,6 +124,12 @@ struct SavedStudyView: View {
             .onAppear {
                 MacStudyLog.action("saved.visible")
                 if marks.running || (count > 0 && count == marks.items.count) { showWords = true }
+            }
+        }
+        .onChange(of: playback.duration, initial: true) { _, length in
+            marks.fillMissingDurations { id in
+                if id == playback.movie?.id, length > 0 { return length }
+                return library.states[id]?.duration.value
             }
         }
         .interactiveDismissDisabled(marks.running)
@@ -235,7 +253,7 @@ struct SavedStudyView: View {
                     label(item)
                 }
                 .disabled(marks.running)
-                if let message = marks.problems[item.id] {
+                if let message = item.timingIssue ?? marks.problems[item.id] {
                     Text(verbatim: message).foregroundStyle(.orange).font(.callout)
                 }
                 if item.needsReview && !marks.running {
@@ -273,8 +291,9 @@ struct SavedStudyView: View {
     }
 
     private func checkBox(for item: StudyMark, word: StudyWordMatch, selected: Bool) -> some View {
-        Button {
-            guard !marks.running, !item.needsReview else { return }
+        let issue = item.timingIssue
+        return Button {
+            guard !marks.running, !item.needsReview, issue == nil else { return }
             if selected { checked.remove(item.id) } else { checked.insert(item.id) }
             MacStudyLog.action(selected ? "anki.selection.off" : "anki.selection.on")
         } label: {
@@ -283,14 +302,14 @@ struct SavedStudyView: View {
                 .videoTouchTarget()
         }
         .buttonStyle(.borderless)
-        .disabled(marks.running || item.needsReview)
+        .disabled(marks.running || item.needsReview || issue != nil)
         .accessibilityLabel("Include \(word.expression) at \(TimeLabel.format(item.subtitle.start)) in export")
-        .accessibilityValue(marks.sendingID == item.id ? "Sending" :
-                            (item.needsReview ? "Check Anki first" : (selected ? "Checked" : "Unchecked")))
+        .accessibilityValue(issue ?? (marks.sendingID == item.id ? "Sending" :
+                            (item.needsReview ? "Check Anki first" : (selected ? "Checked" : "Unchecked"))))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("study-export-check-\(item.id)")
-        .help(marks.sendingID == item.id ? "Sending" :
-              (item.needsReview ? "Check Anki before retrying this word" : "Include this word in the next export"))
+        .help(issue ?? (marks.sendingID == item.id ? "Sending" :
+              (item.needsReview ? "Check Anki before retrying this word" : "Include this word in the next export")))
     }
 
     private func exportBar(count: Int) -> some View {
@@ -428,7 +447,8 @@ private struct SavedStudyLesson: View {
                 StudyWordLine(config: config, tokens: line.tokens, fontSize: 22 * scale,
                               showFurigana: library.states[line.movieID]?.furigana?.value ?? true,
                               marks: library.studyMarks, saved: saved) {
-                    var copy = line
+                    var copy = line.repairingTiming(movie: playback.movie?.id, track: playback.track,
+                                                    delay: playback.delay, duration: playback.duration)
                     if copy.audioTrack == nil, playback.movie?.id == line.movieID {
                         copy.audioTrack = playback.studyAudioTrack
                     }

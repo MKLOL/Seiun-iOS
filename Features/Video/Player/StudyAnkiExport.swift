@@ -49,12 +49,11 @@ import ViewerCore
             guard allowed() else { throw CancellationError() }
             let content = try await StudyWordLookup.content(for: word, in: subtitle.text, config: config)
             guard allowed() else { throw CancellationError() }
-            guard let time = subtitle.frameTime, let track = subtitle.audioTrack,
-                  let clip = SentenceAudioClip(videoCue: subtitle.cue, delay: subtitle.delay, duration: subtitle.duration),
-                  let audio = await clip.record(movie: movie, root: library.root, track: track), !audio.isEmpty
+            guard let timing = subtitle.exportTiming, let track = subtitle.audioTrack,
+                  let audio = await timing.clip.record(movie: movie, root: library.root, track: track), !audio.isEmpty
             else { throw Failure.audio }
             guard allowed() else { throw CancellationError() }
-            guard let picture = await StudyFrameCapture.jpeg(movie: movie, root: library.root, time: time,
+            guard let picture = await StudyFrameCapture.jpeg(movie: movie, root: library.root, time: timing.frame,
                 crop: subtitle.crop, geometry: subtitle.geometry) else { throw Failure.picture }
             let sentence = subtitle.text
             let translation = subtitle.markdown ?? store.items.first { $0.id == item.id }?.subtitle.markdown
