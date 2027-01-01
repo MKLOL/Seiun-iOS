@@ -107,13 +107,172 @@ final class PodcastTranscriptUITests: XCTestCase {
                       "Dismissing statistics must preserve the transcript pause")
     }
 
-    @MainActor private func tapFixtureWord(in app: XCUIApplication, transcript: XCUIElement, player: XCUIElement) {
+    // One four-minute silent WAV, a WebKit transcript and an offline dictionary.
+    // Keep the same player alive across all the menus in each test.
+    @MainActor private func startTranscriptJourney() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING_PODCAST"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(app.webViews["podcast-transcript-lines"].buttons["Play from 0m 10s"].waitForExistence(timeout: 15))
+        XCTAssertTrue(wait { app.buttons["podcast-play-pause"].isHittable })
+        XCTAssertEqual(app.buttons["podcast-play-pause"].label, "Play")
+        return app
+    }
+
+    @MainActor func testJourneyPodcastTransportAcrossSpeedAppearanceAndRotation() throws {
+        let app = startTranscriptJourney()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let player = app.buttons["podcast-play-pause"]
+        let speed = app.buttons["Playback speed"].firstMatch
+        let appearance = app.buttons["podcast-appearance"]
+        let forward = app.buttons["Forward 15 seconds"]
+        let back = app.buttons["Back 15 seconds"]
+        func chooseSpeed(_ label: String) {
+            XCTAssertTrue(wait { speed.isHittable && speed.isEnabled })
+            speed.tap()
+            let choice = app.buttons[label].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 4), app.debugDescription)
+            choice.tap()
+            XCTAssertTrue(wait { !choice.exists && player.isHittable })
+        }
+
+        // A visible Play button can belong to an unprepared player. Require
+        // the recording duration and check both the clock and the scrubber.
+        XCTAssertTrue(app.staticTexts["4m 0s"].waitForExistence(timeout: 6), app.debugDescription)
+        let slider = app.sliders["Playback position"].firstMatch
+        func seconds() -> Double { Double(slider.normalizedSliderPosition) * 240 }
+        XCTAssertTrue(wait { slider.exists && seconds() == 0 }, app.debugDescription)
+        let freeRotation = min(app.frame.width, app.frame.height) >= 600
+        for (index, orientation) in [UIDeviceOrientation.portrait, .landscapeLeft, .portrait].enumerated() {
+            XCUIDevice.shared.orientation = orientation
+            let landscape = freeRotation && orientation.isLandscape
+            XCTAssertTrue(wait { (app.frame.width > app.frame.height) == landscape })
+            XCTAssertTrue(wait { forward.isHittable && back.isHittable && player.isHittable })
+            XCTAssertFalse(speed.frame.intersects(forward.frame), "Speed and skip must have distinct touch targets")
+            forward.tap()
+            XCTAssertTrue(wait { abs(seconds() - 15) <= 1.3 && app.staticTexts["0m 15s"].exists }, app.debugDescription)
+            chooseSpeed(index == 1 ? "1×" : "2×")
+            XCTAssertTrue(wait { appearance.isHittable })
+            appearance.tap()
+            let close = app.buttons["close-reader-settings"]
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            close.tap()
+            XCTAssertTrue(wait { back.isHittable && player.label == "Play" && abs(seconds() - 15) <= 1.3 })
+            back.tap()
+            XCTAssertTrue(wait { seconds() == 0 }, app.debugDescription)
+        }
+
+        // Measure actual speed against elapsed wall time. A 1× player cannot
+        // gain 35% over an eight-second interval, even on a rounded slider.
+        let started = ProcessInfo.processInfo.systemUptime
+        player.tap()
+        XCTAssertTrue(wait { player.label == "Pause" })
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        let advanced = seconds()
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        XCTAssertGreaterThan(advanced, elapsed * 1.35, "The 2× menu choice must advance playback faster than real time")
+        chooseSpeed("1×")
+        XCTAssertEqual(player.label, "Pause", "Changing rate during playback must not pause it")
+        player.tap()
+        XCTAssertTrue(wait { player.label == "Play" && speed.isHittable })
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    @MainActor func testJourneyPodcastLookupAndCancelHistoryAcrossRepeatedSheets() throws {
+        let app = startTranscriptJourney()
+        let player = app.buttons["podcast-play-pause"]
+        let transcript = app.webViews["podcast-transcript-lines"]
+        let english = app.buttons["podcast-toggle-english"]
+        let stats = app.buttons["podcast-statistics"]
+        let screen = MediaStatisticsScreen(app: app, medium: .podcast)
+        let translation = app.staticTexts["I read books. I study Japanese."].firstMatch
+        transcript.buttons["Play from 0m 10s"].tap()
+        XCTAssertTrue(wait { player.label == "Pause" })
+        tapFixtureWord(in: app, transcript: transcript, player: player)
+        english.tap()
+        XCTAssertTrue(translation.waitForExistence(timeout: 5))
+        XCTAssertEqual(english.label, "Hide English")
+        stats.tap()
+        screen.showEpisodes()
+        let options = app.buttons["podcast-episode-history-options"]
+        XCTAssertTrue(wait { options.exists && options.isEnabled && options.isHittable })
+        options.tap()
+        let clear = app.buttons["podcast-episode-clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        if !clear.isHittable { app.swipeUp() }
+        XCTAssertTrue(clear.isHittable)
+        clear.tap()
+        let destructive = app.buttons["Clear history"].firstMatch
+        XCTAssertTrue(destructive.waitForExistence(timeout: 5))
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap() }
+        else {
+            // Regular-width confirmation popovers dismiss when tapped outside.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
+        }
+        XCTAssertTrue(wait { !destructive.exists && clear.isHittable && screen.done.isHittable })
+        screen.done.tap()
+        XCTAssertTrue(wait { stats.isHittable && player.label == "Play" && translation.exists })
+        english.tap()
+        XCTAssertTrue(translation.waitForNonExistence(timeout: 5))
+        stats.tap()
+        screen.openEpisode(current: true, titled: "Podcast transcript")
+        let taps = try screen.value("word-taps")
+        XCTAssertGreaterThan(try XCTUnwrap(Int(taps)), 0, "Cancel must preserve the lookup")
+        screen.done.tap()
+        XCTAssertTrue(wait { player.isHittable && player.label == "Play" && english.label == "Show English" })
+        player.tap()
+        XCTAssertTrue(wait { player.label == "Pause" })
+        player.tap()
+        XCTAssertTrue(wait { player.label == "Play" && stats.isHittable })
+    }
+
+    @MainActor func testMissingPodcastRecordingKeepsTranscriptWithoutUnrelatedControls() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING_PODCAST"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_PODCAST_MISSING_AUDIO"] = "1"
+        app.launch()
+        let transcript = app.webViews["podcast-transcript-lines"]
+        let timestamp = transcript.buttons["Play from 0m 10s"]
+        let restore = app.buttons["Restore test recording"]
+        let missing = app.staticTexts["This recording is no longer on the device. Add it again."]
+        let player = app.buttons["podcast-play-pause"]
+        func assertOtherStillPlaying() {
+            XCTAssertTrue(wait { restore.value as? String == "Other playing" }, app.debugDescription)
+            XCTAssertTrue(missing.exists)
+            XCTAssertFalse(player.exists)
+            XCTAssertFalse(app.sliders["Playback position"].exists)
+            XCTAssertFalse(app.buttons["Forward 15 seconds"].exists)
+        }
+        XCTAssertTrue(timestamp.waitForExistence(timeout: 15))
+        assertOtherStillPlaying()
+        timestamp.tap()
+        assertOtherStillPlaying()
+        tapFixtureWord(in: app, transcript: transcript, player: nil)
+        assertOtherStillPlaying()
+        app.buttons["podcast-toggle-english"].tap()
+        XCTAssertTrue(app.staticTexts["I read books. I study Japanese."].firstMatch.waitForExistence(timeout: 5))
+        assertOtherStillPlaying()
+        restore.tap()
+        timestamp.tap()
+        XCTAssertTrue(wait { player.exists && player.label == "Pause" && !missing.exists }, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["4m 0s"].exists)
+        player.tap()
+        XCTAssertTrue(wait { player.label == "Play" })
+        XCTAssertGreaterThan(app.sliders["Playback position"].normalizedSliderPosition, 0.03)
+    }
+
+    @MainActor private func tapFixtureWord(in app: XCUIApplication, transcript: XCUIElement, player: XCUIElement?) {
         let sentence = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本")).firstMatch
         XCTAssertTrue(sentence.waitForExistence(timeout: 5))
         // WebKit exposes the ruby plus following kana as one accessibility text element
         // ("本ほんを"). Its upper third is the reading; the lower left is the 本 base glyph.
         sentence.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)).tap()
-        XCTAssertTrue(wait { player.label == "Play" }, "A word tap must pause audio.")
+        if let player { XCTAssertTrue(wait { player.label == "Play" }, "A word tap must pause audio.") }
         // A WKWebView exposes nested WebViews without identifiers. Exclude the entire
         // transcript viewport, not just its named outer node, when checking the dictionary card.
         XCTAssertTrue(wait {
@@ -134,10 +293,10 @@ final class PodcastTranscriptUITests: XCTestCase {
 }
 
 #if targetEnvironment(simulator)
-/// Run only on a disposable simulator with "Seiun Tests" under On My iPad.
+/// Use a disposable simulator. The two Files tests also need "Seiun Tests" under On My iPad.
 final class PodcastFilesUITests: XCTestCase {
-    @MainActor private func launchLibrary() throws -> XCUIApplication {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["SEIUN_PODCAST_FILES"] == "1")
+    @MainActor private func launchLibrary(requiresFiles: Bool = true) throws -> XCUIApplication {
+        if requiresFiles { try XCTSkipUnless(ProcessInfo.processInfo.environment["SEIUN_PODCAST_FILES"] == "1") }
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
@@ -146,6 +305,50 @@ final class PodcastFilesUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Welcome to Seiun"].firstMatch.waitForExistence(timeout: 20))
         return app
+    }
+
+    /// Device acceptance launches an isolated local library containing a new
+    /// temporary copy of the welcome audio. Never play, share or delete it.
+    @MainActor func testJourneyPodcastRenameSaveAndCancelledDeletion() throws {
+        let app = try launchLibrary(requiresFiles: false)
+        XCTAssertTrue(app.navigationBars["Seiun device test"].exists)
+        let more = app.buttons.matching(identifier: "local-podcast-more")
+        XCTAssertEqual(more.count, 1)
+        let rename = app.alerts["Rename recording"]
+        let field = rename.textFields.firstMatch
+        func openRename() {
+            more.element.tap()
+            let action = app.buttons["Rename"].firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            action.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+        }
+        openRename()
+        field.tap()
+        field.typeText("42")
+        let changed = try XCTUnwrap(field.value as? String)
+        XCTAssertTrue(changed.contains("42"))
+        rename.buttons["Save"].tap()
+        let title = app.staticTexts[changed].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "Saving must update the visible recording")
+        more.element.tap()
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        let prompt = app.alerts["Delete this recording and its transcript?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.buttons["Cancel"].tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(title.exists)
+        XCTAssertEqual(more.count, 1)
+        openRename()
+        XCTAssertEqual(field.value as? String, changed)
+        field.tap()
+        field.typeText("73")
+        rename.buttons["Cancel"].tap()
+        XCTAssertTrue(rename.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(title.exists)
+        XCTAssertTrue(more.element.isHittable)
     }
 
     @MainActor private func file(_ name: String, in app: XCUIApplication) -> XCUIElement {

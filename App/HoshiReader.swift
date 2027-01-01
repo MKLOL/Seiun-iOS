@@ -134,7 +134,7 @@ struct SeiunApp: App {
         Group {
             #if DEBUG
             if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_PODCAST"] == "1" {
-                PodcastTranscriptUITestFixture()
+                PodcastTranscriptUITestFixture.shared
             } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_STATISTICS"] == "1" {
                 StatisticsUITestFixture()
             } else if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO"] == "1" {

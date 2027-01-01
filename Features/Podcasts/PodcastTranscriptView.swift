@@ -8,6 +8,7 @@ struct PodcastTranscriptView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var transcript: PodcastTranscript?
     @State private var loaded = false
+    @State private var recordingMissing = false
     @State private var hasEnglish = false
     @State private var showEnglish = false
     @State private var following = true
@@ -31,9 +32,11 @@ struct PodcastTranscriptView: View {
         let revision: Int
     }
 
-    private var current: Int? {
-        playback.isCurrent(episode, account: store.account, original: true) ? transcript?.line(at: playback.position) : nil
+    private var ownsPlayback: Bool {
+        !recordingMissing && playback.isCurrent(episode, account: store.account, original: true)
     }
+
+    private var current: Int? { ownsPlayback ? transcript?.line(at: playback.position) : nil }
 
     var body: some View {
         GeometryReader { geometry in
@@ -48,9 +51,13 @@ struct PodcastTranscriptView: View {
                             Text(DictionaryManager.shared.noMatchMessage)
                                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                         }
-                        if let error = playback.error { Text(error).foregroundStyle(.red).font(.caption).padding(.horizontal) }
-                        PodcastPlaybackControls(playback: playback)
-                            .padding(.horizontal).padding(.vertical, 10).background(.bar)
+                        if recordingMissing {
+                            Text(store.missingMediaMessage(original: true)).foregroundStyle(.red).font(.caption).padding()
+                        } else if ownsPlayback {
+                            if let error = playback.error { Text(error).foregroundStyle(.red).font(.caption).padding(.horizontal) }
+                            PodcastPlaybackControls(playback: playback)
+                                .padding(.horizontal).padding(.vertical, 10).background(.bar)
+                        }
                     }
                 } else if loaded {
                     ContentUnavailableView("Transcript unavailable", systemImage: "text.alignleft", description: Text("Download the transcript and original recording again from Podcasts."))
@@ -133,14 +140,18 @@ struct PodcastTranscriptView: View {
     }
 
     private func preparePlayback(_ transcript: PodcastTranscript, refresh: Bool = false) {
+        // A local transcript can outlive its recording. Keep the error on this
+        // screen, without setting an error on another episode's player.
+        recordingMissing = !store.hasMedia(episode.id, original: true)
+        guard !recordingMissing else { return }
         playback.prepareOriginal(episode, transcriptDuration: transcript.duration)
-        if playback.isCurrent(episode, account: store.account, original: true) {
+        if ownsPlayback {
             playback.setStudyTranscript(transcript, refresh: refresh)
         }
     }
 
     private func record(_ event: MediaEpisodeEvent, source: String, line: Int? = nil, value: Double? = nil) {
-        guard playback.isCurrent(episode, account: store.account, original: true) else { return }
+        guard ownsPlayback else { return }
         playback.recordStudyEvent(event, cue: line.flatMap { transcript?.studyCue($0) }, source: source, value: value)
     }
 
@@ -153,8 +164,7 @@ struct PodcastTranscriptView: View {
     }
 
     private var selectedStudyEvent: PodcastPopupStudy? {
-        guard let line = lookup.line, let cue = transcript?.studyCue(line),
-              playback.isCurrent(episode, account: store.account, original: true) else { return nil }
+        guard ownsPlayback, let line = lookup.line, let cue = transcript?.studyCue(line) else { return nil }
         return PodcastPopupStudy(playback: playback, cue: cue)
     }
 
@@ -187,6 +197,7 @@ struct PodcastTranscriptView: View {
                 dismissLookup(); following = true
                 // The audio owner may have changed while the transcript remained onscreen.
                 preparePlayback(transcript)
+                guard ownsPlayback else { return }
                 let replay = transcript.lines[index].start < playback.position
                 record(.subtitleJump, source: replay ? "transcriptReplay" : "transcript", line: index)
                 playback.playOriginal(episode, from: transcript.lines[index].start)
@@ -196,7 +207,9 @@ struct PodcastTranscriptView: View {
                 let positioned = SelectionData(text: selection.text, sentence: selection.sentence,
                     rect: selection.rect.offsetBy(dx: transcriptFrame.minX, dy: transcriptFrame.minY),
                     precedingText: selection.precedingText)
-                let result = await lookup.select(positioned, line: index, config: config, pause: playback.pauseForTranscript)
+                let result = await lookup.select(positioned, line: index, config: config) {
+                    if ownsPlayback { playback.pauseForTranscript() }
+                }
                 if !Task.isCancelled && (result != nil || lookup.missingWord) {
                     record(.lookupResult, source: "transcript", line: index, value: result == nil ? 0 : 1)
                 }
@@ -208,7 +221,7 @@ struct PodcastTranscriptView: View {
             }, onTapOutside: dismissLookup)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.coordinateSpace)) } action: { transcriptFrame = $0 }
             .overlay(alignment: .bottomTrailing) {
-                if !following {
+                if !following && ownsPlayback {
                     Button {
                         dismissLookup()
                         following = true
