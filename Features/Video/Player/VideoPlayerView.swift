@@ -17,7 +17,7 @@ private enum VideoPlayerOptions: String, Identifiable {
 }
 
 private enum VideoStudySheet: String, Identifiable {
-    case history, statistics, prepare, frame
+    case history, statistics, prepare, frame, saved
     var id: String { rawValue }
 }
 
@@ -127,6 +127,7 @@ struct VideoPlayerView: View {
                         playback.seek(row.start + playback.delay + 0.02)
                     }
                 case .statistics: VideoStudyView(playback: playback, library: library)
+                case .saved: SavedStudyView(library: library, playback: playback, config: config)
                 case .frame: VideoFrameTranslation(playback: playback)
                 case .prepare:
                     if let track = playback.track {
@@ -146,6 +147,9 @@ struct VideoPlayerView: View {
                         captionFrame: captionFrame,
                         close: { finishTranslation(page) },
                         play: { finishTranslation(page, replay: $0) }, config: config)
+                        #if !SEIUN_MAC_BUILD
+                        .modifier(VideoStudyActions(playback: playback, library: library, config: config))
+                        #endif
                         .id(page.id)
                         .transaction { $0.disablesAnimations = true }
                         .transition(.identity)
@@ -432,14 +436,14 @@ struct VideoPlayerView: View {
         } catch {
             if !Task.isCancelled { translationError = error.localizedDescription }
         }
-        #if SEIUN_MAC_BUILD
         guard !Task.isCancelled, playback.movie?.id == movie.id, playback.track?.fingerprint == track.fingerprint else { return }
+        #if SEIUN_MAC_BUILD
         playback.subtitleTranslations = translationError == nil ? translatedLines : nil
         playback.subtitleTranslationError = translationError
+        #endif
         if translationError == nil {
             library.studyMarks.fillTranslations(movieID: movie.id, fingerprint: track.fingerprint, lines: translatedLines)
         }
-        #endif
     }
 
     #if SEIUN_MAC_BUILD
@@ -1160,6 +1164,10 @@ private struct VideoPlayerOptionsMenu: View, Equatable {
             }
             Button("Translate video frame", systemImage: "text.viewfinder") { action(.study(.frame)) }
                 .accessibilityIdentifier("video-translate-frame")
+            #if !SEIUN_MAC_BUILD
+            Button("Saved study & Anki", systemImage: "books.vertical") { action(.study(.saved)) }
+                .accessibilityIdentifier("video-saved-study")
+            #endif
             Button("Video statistics", systemImage: "chart.bar") { action(.study(.statistics)) }
                 .accessibilityIdentifier("video-study")
             Menu("Audio Track", systemImage: "speaker.wave.2") {

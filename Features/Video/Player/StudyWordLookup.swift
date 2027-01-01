@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import CHoshiDicts
 import CxxStdlib
 import Foundation
@@ -36,11 +35,13 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
         let revision: Int
         let scanLength: Int
         let maxResults: Int
+        let audioSources: [String]
 
         init(_ config: UserConfig) {
             revision = DictionaryManager.shared.lookupRevision
             scanLength = config.scanLength
             maxResults = max(16, config.maxResults)
+            audioSources = config.enabledAudioSources
         }
     }
 
@@ -265,8 +266,8 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
         }
     }
 
-    /// Reuse a private blank document for the popup's own export formatter. No popup
-    /// rendering, playback, URL handlers, network pronunciation or native Anki bridge.
+    /// Blank nonpersistent document, with the popup's audio handler but no native Anki bridge.
+    /// Previews and card formatting stay offline. Only confirmed exports ask for pronunciation.
     private static let cache = FormatterCache()
     private static var formatter: WKWebView { cache.view }
 
@@ -278,6 +279,7 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
             if let current { return current }
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
+            configuration.setURLSchemeHandler(AudioHandler(), forURLScheme: "audio")
             let web = WKWebView(frame: .zero, configuration: configuration)
             web.navigationDelegate = self
             current = web
@@ -304,6 +306,26 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
                 window.webkit = {messageHandlers: {mineEntry: {postMessage: content => content}}};
             }
             """
+
+    /// Each request reuses the popup's URL expansion and response validation, but gives
+    /// JavaScript only one provider. Stop and settings changes can prevent the next request.
+    static func pronunciationURL(for word: StudyWordMatch, sources: [String],
+                                 while allowed: () -> Bool) async throws -> String? {
+        guard let formatterScript else { throw Failure.formatting }
+        for provider in sources {
+            guard !Task.isCancelled, allowed() else { throw CancellationError() }
+            let value = try await formatter.callAsyncJavaScript(bootstrap + """
+                window.audioSources = [provider];
+                try { return await fetchAudioUrl(expression, reading); }
+                finally { window.audioSources = []; }
+                """, arguments: ["source": formatterScript, "provider": provider,
+                                 "expression": word.expression, "reading": word.reading],
+                in: nil, contentWorld: .page)
+            guard !Task.isCancelled, allowed() else { throw CancellationError() }
+            if let url = value as? String, !url.isEmpty { return url }
+        }
+        return nil
+    }
 
     static func format(entry: [String: Any], styles: [String: String], flags: [String: Bool]) async throws -> [String: String] {
         guard let formatterScript else { throw Failure.formatting }
@@ -333,4 +355,3 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
 private extension RubyToken {
     var isKana: Bool { surface.unicodeScalars.allSatisfy { (0x3041...0x3096).contains($0.value) } }
 }
-#endif

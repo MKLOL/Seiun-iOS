@@ -9,7 +9,7 @@
 import SwiftUI
 import CHoshiDicts
 import CxxStdlib
-#if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+#if targetEnvironment(simulator)
 import ViewerCore
 #endif
 
@@ -19,12 +19,15 @@ struct VideoUITestFixture: View {
     @Environment(\.scenePhase) private var phase
     @State private var draft: String?
     @State private var library: VideoLibraryStore?
-    @State private var playback = VideoPlaybackController()
+    // Match VideoLibraryView's controller so reporting captures the actual video plane.
+    @State private var playback = VideoPlaybackController.shared
     @State private var failure: String?
 
     #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
     @Environment(UserConfig.self) private var config
     @State private var showingStudy = false
+    #endif
+    #if targetEnvironment(simulator)
     private var studyFixture: Bool { HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_SAVED_STUDY"] == "1" }
     #endif
 
@@ -58,7 +61,7 @@ struct VideoUITestFixture: View {
 
     /// Reuse the same timing for the Japanese and translated sidecars. The player
     /// opens the third cue for these tests, so the fourth must stay out of Recents.
-    private static func historySRT(english: Bool) -> String {
+    private static func historySRT(english: Bool, liveStudy: Bool) -> String {
         let arrival = """
         The train is here.
         | Word | Reading | Romaji | Meaning |
@@ -71,7 +74,8 @@ struct VideoUITestFixture: View {
         let lines = [
             ("00:00:00,100 --> 00:00:03,000", "電車が来た。", arrival),
             ("00:00:03,000 --> 00:00:08,000", "切符がある。", "I have my ticket."),
-            ("00:00:08,000 --> 00:00:12,000", "出発の時間だ。", "Time to leave."),
+            ("00:00:08,000 --> 00:00:12,000", liveStudy ? "猫がいる。" : "出発の時間だ。",
+             liveStudy ? "There is a cat." : "Time to leave."),
             ("00:00:12,000 --> 00:00:15,000", "私も 本を読み続けていたら\n駅に着いた。", "I kept reading until we reached the station.")
         ]
         return lines.enumerated().map { index, line in
@@ -128,7 +132,7 @@ struct VideoUITestFixture: View {
         VideoLibraryView(library: store, playback: playback, makeLookup: Self.lookup)
     }
 
-    #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+    #if targetEnvironment(simulator)
     private func prepareSavedStudy(source: URL, store: URL) throws {
         let dictionary = try UITestLookupDictionary.install(in: source)
         LookupEngine.shared.buildQuery(termPaths: [dictionary], freqPaths: [], pitchPaths: [])
@@ -156,7 +160,7 @@ struct VideoUITestFixture: View {
             let store = root.appendingPathComponent("Library", isDirectory: true)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
-            #if SEIUN_MAC_BUILD && targetEnvironment(simulator)
+            #if targetEnvironment(simulator)
             if studyFixture {
                 try prepareSavedStudy(source: source, store: store)
                 return
@@ -180,7 +184,8 @@ struct VideoUITestFixture: View {
                 return
             }
             let translationMode = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"]
-            let history = translationMode == "history"
+            let liveStudy = translationMode == "liveStudy"
+            let history = translationMode == "history" || liveStudy
             let intro = translationMode == "intro"
             let realClip = history || intro ? HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"]
                 .map { URL(fileURLWithPath: $0) } : nil
@@ -195,6 +200,12 @@ struct VideoUITestFixture: View {
                 anki.savedWords = []
                 anki.allowDupes = false
             }
+            #if targetEnvironment(simulator)
+            if liveStudy {
+                let dictionary = try UITestLookupDictionary.install(in: source)
+                LookupEngine.shared.buildQuery(termPaths: [dictionary], freqPaths: [], pitchPaths: [])
+            }
+            #endif
             let stem = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SHOW"] == "1"
                 ? "Test Series S01E01" : "Test Clip"
             let video = source.appendingPathComponent(stem).appendingPathExtension(realClip?.pathExtension ?? "mp4")
@@ -219,7 +230,7 @@ struct VideoUITestFixture: View {
             let second = "\n\n2\n00:00:00,400 --> 00:00:50,000\n"
             let captions = intro ? Self.introCaptions : overlap
                 ? "1\n00:00:00,300 --> 00:00:50,000\n本を読みます。" + second + String(repeating: "学校の図書館で日本語を勉強します。", count: 5)
-                : (history ? Self.historySRT(english: false) : Self.subtitles)
+                : (history ? Self.historySRT(english: false, liveStudy: liveStudy) : Self.subtitles)
             try captions.write(to: subtitle, atomically: true, encoding: .utf8)
             let suite = "video-ui-fixture"
             UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -227,7 +238,7 @@ struct VideoUITestFixture: View {
             var files = [video, subtitle]
             if translationMode == "1" || overlap || history {
                 let translation = source.appendingPathComponent(stem + ".translated.srt")
-                let text = history ? Self.historySRT(english: true) : "1\n00:00:00,300 --> 00:00:50,000\nI read a book."
+                let text = history ? Self.historySRT(english: true, liveStudy: liveStudy) : "1\n00:00:00,300 --> 00:00:50,000\nI read a book."
                     + (overlap ? second + "I study Japanese in the school library." : "")
                 try text.write(to: translation, atomically: true, encoding: .utf8)
                 files.append(translation)

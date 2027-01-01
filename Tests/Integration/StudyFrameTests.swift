@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if DEBUG && SEIUN_MAC_BUILD
+#if DEBUG
 import AVFoundation
 import ImageIO
 import ViewerCore

@@ -541,13 +541,9 @@ final class VideoPlaybackController: NSObject {
         _ = audioTrackRevision
         return selectedTrack(in: player.audioTracks)
     }
-    #if SEIUN_MAC_BUILD
     private var wantsPlayback = false {
         didSet { if wantsPlayback && !oldValue { store?.studyMarks.stop() } }
     }
-    #else
-    private var wantsPlayback = false
-    #endif
     private var awaitingPlaybackStart = false
     private var hasStarted = false
     @ObservationIgnored private var stoppedWhileStartingAt: TimeInterval?
@@ -670,10 +666,8 @@ final class VideoPlaybackController: NSObject {
         hadAttachedSurface = hadSurface
         if !reuseDrawable { attachedSurfaceID = nil; attachedMovieID = nil }
         self.movie = movie; self.store = store
-        #if SEIUN_MAC_BUILD
         // A paused open still starts a decoder that competes with media extraction.
         store.studyMarks.stop()
-        #endif
         prepareVideoStatistics(in: store)
         sessionID = UUID()
         lastDiagnosticState = ""; lastDiagnosticTick = 0

@@ -549,7 +549,10 @@ class AnkiManager {
     func addNote(content: [String: String], context: MiningContext,
                  isSourceCurrent: @MainActor () -> Bool = { true },
                  openAnkiMobile: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }) async -> MinedCard {
-        guard canAddNotes, let deck = selectedDeck,
+        // A successful AnkiMobile URL handoff opens a single editable draft.
+        // A batch needs a confirmed result for each note, never a draft.
+        guard !context.requiresStudyMedia || useAnkiConnect,
+              canAddNotes, let deck = selectedDeck,
               let noteType = selectedNoteType else {
             return MinedCard()
         }
@@ -776,12 +779,8 @@ class AnkiManager {
             // Marking the endpoint unreachable can invalidate isSourceCurrent.
             // Check the original destination and playback state first.
             defer { reportFailure(error) }
-            #if SEIUN_MAC_BUILD
             let failed = context.requiresStudyMedia && isSourceCurrent() && !Task.isCancelled
             return MinedCard(pictureFailed: picture, studyMediaFailed: failed)
-            #else
-            return MinedCard(pictureFailed: picture)
-            #endif
         }
         let options = duplicateOptions(deck: deck, allowDuplicate: allowDupes)
         let forceSync = ankiConnectConfig?.forceSync == true
@@ -825,7 +824,11 @@ class AnkiManager {
             if needsAudio, let audio = await Self.wordRecording(content) {
                 try Task.checkCancellation()
                 guard isSourceCurrent() else { return MinedCard() }
-                wordSound = try await storeSound(audio.data, at: endpoint, filename: "seiun_audio_\(audio.data.sha1).\(audio.fileExtension)")
+                let filename = "seiun_audio_\(audio.data.sha1).\(audio.fileExtension)"
+                wordSound = try await storeSound(audio.data, at: endpoint, filename: filename)
+                if context.requiresStudyMedia && wordSound != "[sound:\(filename)]" {
+                    return MinedCard(studyMediaFailed: true)
+                }
             }
             if needsSasayakiAudio, let data = context.sasayakiAudioData {
                 guard isSourceCurrent() else { return MinedCard() }
@@ -834,14 +837,14 @@ class AnkiManager {
         } catch {
             return mediaFailure(error)
         }
-        #if SEIUN_MAC_BUILD
-        // Batch mining promises both media fields. Never commit a silent card
-        // if AnkiConnect rejected or renamed the sentence recording.
+        // A queued word must stay retryable if any promised media was unavailable.
         if context.requiresStudyMedia {
-            guard !pictureHTML.isEmpty, let clip = context.sasayakiAudioData,
-                  sentenceSound == "[sound:seiun_sasayaki_\(clip.sha1).m4a]" else { return MinedCard() }
+            guard !pictureHTML.isEmpty, !needsAudio || wordSound != nil,
+                  let clip = context.sasayakiAudioData,
+                  sentenceSound == "[sound:seiun_sasayaki_\(clip.sha1).m4a]" else {
+                return MinedCard(studyMediaFailed: true)
+            }
         }
-        #endif
         let lacksAudio = (needsAudio && wordSound == nil)
             || (needsSasayakiAudio && context.sasayakiAudioData != nil && sentenceSound == nil)
 
@@ -906,14 +909,12 @@ class AnkiManager {
             return MinedCard(status: .added, lacksAudio: lacksAudio)
         } catch {
             reportFailure(error)
-            #if SEIUN_MAC_BUILD
             if context.requiresStudyMedia {
                 // A server rejection is definitive. A transport error or a
                 // malformed success reply might have followed a committed note.
                 if case AnkiConnectResponse.Failure.rejected = error { return MinedCard() }
                 return MinedCard(studySubmissionUncertain: true)
             }
-            #endif
             return MinedCard()
         }
     }
@@ -1091,7 +1092,8 @@ class AnkiManager {
             case .pitchCategories:
                 return content["pitchCategories"] ?? ""
             case .sentence:
-                return MiningContext.highlighted(content["matched"], in: context.video?.sentence ?? context.sentence)
+                return MiningContext.highlighted(content["matched"], in: context.video?.sentence ?? context.sentence,
+                                                 at: context.studyRange)
             case .sentenceFurigana:
                 return context.video?.readings ?? MiningContext.highlighted(nil, in: context.sentence)
             case .sentenceTranslation:

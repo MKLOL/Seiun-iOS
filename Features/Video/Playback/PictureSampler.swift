@@ -8,9 +8,7 @@
 
 import Foundation
 import CoreGraphics
-#if SEIUN_MAC_BUILD
 import ImageIO
-#endif
 import VLCKit
 import ViewerCore
 
@@ -38,7 +36,6 @@ actor PictureSampler {
         return image.flatMap { PictureBounds.scan(image: $0) }
     }
 
-    #if SEIUN_MAC_BUILD
     fileprivate func frame(at milliseconds: Int64) async -> CGImage? {
         await thumbnail(timeout: .seconds(15)) { thumbnailer in
             thumbnailer.snapshotTime = VLCTime(number: NSNumber(value: milliseconds))
@@ -48,7 +45,6 @@ actor PictureSampler {
             thumbnailer.thumbnailHeight = 1280
         }
     }
-    #endif
 
     private func thumbnail(timeout: Duration, configure: (VLCMediaThumbnailer) -> Void) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
@@ -146,7 +142,6 @@ nonisolated private final class ThumbnailRequest: NSObject, VLCMediaThumbnailerD
     }
 }
 
-#if SEIUN_MAC_BUILD
 /// VLC thumbnails are encoded pixels. Keep the display size (including pixel aspect)
 /// and the encoded-to-display transform even after the original movie is closed.
 nonisolated struct StudyFrameGeometry: Codable, Sendable {
@@ -189,4 +184,3 @@ nonisolated enum StudyFrameCapture {
                                           orientation: geometry.orientation)
     }
 }
-#endif

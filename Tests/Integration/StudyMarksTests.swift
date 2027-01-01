@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import Foundation
 import ViewerCore
 import XCTest
@@ -26,6 +25,30 @@ nonisolated final class StudyMarksTests: XCTestCase {
 
     private var today: StudyWordMatch { .init(expression: "今日", reading: "きょう", matched: "今日", offset: 0) }
     private var school: StudyWordMatch { .init(expression: "学校", reading: "がっこう", matched: "学校", offset: 3) }
+
+    @MainActor func testUnavailableDurableRootCannotPromiseBookmarksOrPendingSubmissions() async {
+        let store = StudyMarks(root: nil)
+        store.enqueue(today, for: subtitle())
+        store.toggleLesson(subtitle())
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertNotNil(store.storageError)
+        XCTAssertEqual(store.notice, store.storageError)
+        await store.runBatch(only: [UUID()], while: { true }) { _, _ in
+            XCTFail("Never prepare or send without durable storage")
+            return { MinedCard() }
+        }
+        XCTAssertNil(store.summary)
+    }
+
+    @MainActor func testSavedWordHighlightsOnlyTheReviewedOccurrenceAndEscapesSurroundingHTML() throws {
+        let sentence = "🐈<生&生>"
+        let word = StudyWordMatch(expression: "生", reading: "せい", matched: "生", offset: 5)
+        let range = try XCTUnwrap(word.displayRange(in: sentence))
+        XCTAssertEqual(MiningContext.highlighted("生", in: sentence, at: range), "🐈&lt;生&amp;<b>生</b>&gt;")
+        XCTAssertEqual(MiningContext.highlighted("生", in: sentence), "🐈&lt;<b>生</b>&amp;<b>生</b>&gt;")
+        XCTAssertEqual(MiningContext.highlighted("生", in: sentence, at: NSRange(location: 0, length: 1)),
+                       "🐈&lt;生&amp;生&gt;")
+    }
 
     func testSavedStudySearchMatchesLocalFieldsAndPreservesTheTabAndOrder() {
         let lesson = StudyMark(id: UUID(), subtitle: subtitle(), word: nil)
@@ -600,6 +623,7 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertTrue(StudyMarks(root: root).items.isEmpty)
     }
 
+    #if SEIUN_MAC_BUILD
     @MainActor func testPinnedStudyLineSurvivesReopeningAndRefreshesTranslationsAndDelay() throws {
         let srt = """
         1
@@ -643,6 +667,8 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertNil(StudyWindowPin(page: page, index: page.openingIndex + 1))
     }
 
+    #endif
+
     @MainActor func testUnconfirmedCardIsHeldAcrossRelaunchUntilExplicitRetry() async throws {
         let root = try makeRoot()
         let store = StudyMarks(root: root)
@@ -669,4 +695,3 @@ nonisolated final class StudyMarksTests: XCTestCase {
         XCTAssertTrue(StudyMarks(root: root).items.isEmpty)
     }
 }
-#endif

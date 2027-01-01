@@ -72,6 +72,24 @@ reader already has one.
 - Turn an iPhone sideways and the picture takes the whole screen; the button in the corner brings
   the controls back. The rest of the app stays upright on an iPhone, as before.
 
+## Saved study on iPhone and iPad
+
+1. Open the translation panel beside a subtitle. Tap a word in the Japanese line or the
+   first column of its vocabulary table. Check the reading, meaning and sentence, then tap
+   **Queue for Anki**. The bookmark saves a whole lesson separately. Neither sends a card.
+2. Open **Saved study** using the books icon in Translation or the video library, or
+   **Saved study & Anki** in the player menu. The list stays on this device. Under **Anki**,
+   check individual words or select all matches. Only visible checked matches are sent.
+3. Keep the original video and dictionary available. Pause or close the player. Open
+   desktop Anki with AnkiConnect, then choose the connection, deck and note type under
+   **Settings → Anki**. Map word pronunciation (`{audio}`), sentence audio
+   (`{sasayaki-audio}`) and a video frame (`{video-screenshot}` or compatible cover field).
+   The single-card dictionary flow still supports AnkiMobile.
+4. Choose **Add selected to Anki** and check the destination before confirming.
+   Enabled pronunciation providers may receive a word and reading. Failed cards stay
+   queued. If the reply was lost, check the deck before choosing to retry that word.
+   Stopping the batch lets a request already in flight finish.
+
 ## Live Translation on Mac
 
 Click **Live Translation** at the top of the player or choose **Player options → Live

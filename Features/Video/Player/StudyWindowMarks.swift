@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import SwiftUI
 import ViewerCore
 
@@ -10,7 +9,7 @@ extension EnvironmentValues {
     @Entry var studyWordAction: StudyWordAction? = nil
 }
 
-/// Attached only to a Japanese line in the separate window or a bookmarked lesson.
+/// Attached only to a Japanese line in Translation or a bookmarked lesson.
 struct StudyWordAction {
     let highlights: [NSRange]
     var tableRange: NSRange?
@@ -97,6 +96,26 @@ struct StudyMarkNotice: View {
     }
 }
 
+#if !SEIUN_MAC_BUILD
+/// Keep the reviewed queue available in the paused translation panel and after closing the movie.
+struct VideoStudyActions: ViewModifier {
+    let playback: VideoPlaybackController
+    let library: VideoLibraryStore
+    let config: UserConfig
+    @State private var showingSaved = false
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(StudyWordReviewPresenter(playback: playback, marks: library.studyMarks, blocked: showingSaved))
+            .environment(\.studySavedSheet, $showingSaved)
+            .overlay(alignment: .bottom) { StudyMarkNotice(marks: library.studyMarks) }
+            .sheet(isPresented: $showingSaved) {
+                SavedStudyView(library: library, playback: playback, config: config)
+            }
+    }
+}
+#endif
+
 struct StudyWordReviewPresenter: ViewModifier {
     let playback: VideoPlaybackController
     let marks: StudyMarks
@@ -112,16 +131,25 @@ struct StudyWordReviewPresenter: ViewModifier {
                 set: { if !$0, review.showingWord { review.cancel() } }
             ), attachmentAnchor: .point(.center)) {
                 StudyWordCard(review: review) { choice in
+                    #if SEIUN_MAC_BUILD
                     var line = choice.subtitle
                     if line.markdown == nil, playback.movie?.id == line.movieID,
                        playback.track?.fingerprint == line.fingerprint {
                         line.markdown = playback.subtitleTranslations?[line.cue.id]
                     }
+                    #else
+                    let line = choice.subtitle
+                    #endif
                     MacStudyLog.action("word.confirm")
                     review.cancel()
                     marks.enqueue(choice.word, for: line, repairID: choice.repairID)
                 }
+                #if SEIUN_MAC_BUILD
                 .presentationCompactAdaptation(.popover)
+                #else
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents([.medium, .large])
+                #endif
             }
             .studyRemoval(Binding(get: { review.removing }, set: { review.removing = $0 }), marks: marks)
             .onChange(of: blocked) { _, value in if value { review.cancel() } }
@@ -231,7 +259,7 @@ struct StudyLineHeader: View {
                 .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
-                Text("Click a word in the subtitle or table").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text("Select a word to queue for Anki").font(.caption).foregroundStyle(.secondary).fixedSize()
                 EmptyView()
             }
             Button {
@@ -247,7 +275,7 @@ struct StudyLineHeader: View {
             }
             .accessibilityLabel(bookmarked ? "Remove bookmark" : "Bookmark lesson")
             .accessibilityIdentifier("study-bookmark-\(line.id)")
-            .help(bookmarked ? "Remove bookmark" : "Save this lesson without pausing")
+            .help(bookmarked ? "Remove bookmark" : "Save this lesson")
         }
         StudyWordLesson(config: config, markdown: markdown, tokens: playback.subtitleTokens(for: line.cue), fontSize: fontSize,
                       showFurigana: playback.showFurigana, marks: marks, saved: saved, snapshot: snapshot)
@@ -301,7 +329,7 @@ struct StudyWordLesson: View {
                 }))
             .accessibilityLabel(text)
             .accessibilityIdentifier("translation-japanese")
-            .help("Click a Japanese word to review it before queueing")
+            .help("Select a Japanese word to review it before queueing")
         Divider()
         if let markdown {
             VideoStudyNotes(markdown: markdown)
@@ -320,4 +348,3 @@ struct StudyWordLesson: View {
         }
     }
 }
-#endif

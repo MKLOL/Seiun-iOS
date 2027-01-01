@@ -90,13 +90,23 @@ struct MiningContext {
     let coverURL: URL?
     var sasayakiAudioData: Data? = nil
     var video: VideoAnkiFields? = nil
-    #if SEIUN_MAC_BUILD
     var requiresStudyMedia = false
-    #endif
+    /// The reviewed occurrence, in UTF-16. Ordinary dictionary cards still match the full sentence.
+    var studyRange: NSRange? = nil
 
     /// Anki fields are HTML. In a book, on a page or in a subtitle, `<` and `&` are only characters.
-    static func highlighted(_ matched: String?, in sentence: String) -> String {
+    static func highlighted(_ matched: String?, in sentence: String, at range: NSRange? = nil) -> String {
         guard let matched, !matched.isEmpty else { return Furigana.escape(sentence) }
+        if let range {
+            guard range.location >= 0, range.length > 0,
+                  range.location <= sentence.utf16.count, range.length <= sentence.utf16.count - range.location,
+                  let span = Range(range, in: sentence), sentence[span] == matched else {
+                return Furigana.escape(sentence)
+            }
+            return Furigana.escape(String(sentence[..<span.lowerBound]))
+                + "<b>\(Furigana.escape(String(sentence[span])))</b>"
+                + Furigana.escape(String(sentence[span.upperBound...]))
+        }
         return sentence.components(separatedBy: matched).map(Furigana.escape)
             .joined(separator: "<b>\(Furigana.escape(matched))</b>")
     }
@@ -112,11 +122,9 @@ struct MinedCard {
     var lacksAudio = false
     /// A requested video frame failed before the note was sent. The user can retry.
     var pictureFailed = false
-    #if SEIUN_MAC_BUILD
     var studySubmissionUncertain = false
     /// Upload failed while this exact export was current, before addNote.
     var studyMediaFailed = false
-    #endif
 }
 
 struct DictionaryMedia: Decodable {

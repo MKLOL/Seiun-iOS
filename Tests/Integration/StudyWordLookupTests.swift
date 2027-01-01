@@ -54,8 +54,8 @@ nonisolated final class VideoTranslationPopupTests: XCTestCase {
     }
 }
 
-#if SEIUN_MAC_BUILD
 nonisolated final class StudyWordLookupTests: XCTestCase {
+    #if SEIUN_MAC_BUILD
     func testStudySplitClampsDragsWithoutLosingThePreferredRatio() {
         let split = StudySplitLayout(height: 1024, fraction: StudySplitLayout.defaultFraction)
         XCTAssertEqual(split.lesson, 640, accuracy: 0.01)
@@ -314,6 +314,8 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertEqual(transport, [-1, 1, -2, 0, 0, 0])
     }
 
+    #endif
+
     /// A detached scene does not inherit the main library's SwiftUI environment.
     /// An environment-only UserConfig here used to terminate the entire player.
     @MainActor func testSavedStudyMountsWithoutMainWindowEnvironment() async throws {
@@ -337,6 +339,7 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertNil(playback.movie)
     }
 
+    #if SEIUN_MAC_BUILD
     @MainActor func testCourseOnlyOpensExistingLocalHTMLInsideResolvedRoot() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let root = directory.appendingPathComponent("Course")
@@ -383,6 +386,8 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         try FileManager.default.removeItem(at: lesson)
         XCTAssertNil(navigation.retry(under: directory), "Validate the committed page again before reloading")
     }
+
+    #endif
 
     @MainActor func testMacStudyClickUsesRubyGlyphAndSkipsTrailingSpace() throws {
         let content = VideoFuriganaText(tokens: Furigana.tokens("学校(がっこう)へ\n橋(はし)を渡る\n𠮷 田"), fontSize: 26)
@@ -626,4 +631,3 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(next["glossary"]).contains("to recite"))
     }
 }
-#endif

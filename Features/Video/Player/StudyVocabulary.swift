@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import Foundation
 
 @MainActor enum StudyVocabulary {
@@ -71,4 +70,3 @@ import Foundation
         return rows
     }
 }
-#endif

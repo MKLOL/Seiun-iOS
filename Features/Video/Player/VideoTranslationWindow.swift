@@ -174,16 +174,6 @@ extension VideoPlaybackController {
     }
 }
 
-extension SubtitleCue {
-    /// A saved or pinned subtitle can move completely off the timeline when
-    /// the viewer changes the offset. Never offer a replay of unrelated frames.
-    nonisolated func studyReplayTime(delay: Double, duration: Double) -> Double? {
-        let target = start + delay
-        guard target.isFinite, end + delay > 0, duration <= 0 || target < duration else { return nil }
-        return duration > 0 ? PlaybackSeek.clamp(target, duration: duration) : max(0, target)
-    }
-}
-
 /// A chosen row belongs to its fixed history snapshot. A decoder replacement
 /// temporarily unloads the track, but must not move the reader to a newer line.
 struct StudyWindowPin {

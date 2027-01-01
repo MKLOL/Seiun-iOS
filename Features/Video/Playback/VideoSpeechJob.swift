@@ -71,10 +71,8 @@ nonisolated struct VideoSentenceTrack: Sendable, Equatable {
     }
 }
 
-#if SEIUN_MAC_BUILD
 // Saved words retain the original language and codec across playback sessions.
 extension VideoSentenceTrack: Codable {}
-#endif
 
 /// A single timed line for a card. Reject invalid times and bound even an
 /// accidentally chapter-long subtitle before it reaches either decoder.

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import Foundation
 import Observation
 import OSLog
@@ -118,7 +117,7 @@ nonisolated struct StudySubtitle: Codable, Sendable {
     var timingIssue: String? {
         guard exportTiming == nil else { return nil }
         return frameTime == nil
-            ? "Outside the movie. Adjust the subtitle delay and click the word again."
+            ? "Outside the movie. Adjust the subtitle delay and select the word again."
             : "Anki needs a playable clip up to 60 seconds including padding. You can still bookmark the lesson."
     }
 }
@@ -148,7 +147,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
 /// One local file per mark. An atomic write never rewrites a film's worth of
 /// lessons during playback, and a damaged file cannot erase any other marks.
 @MainActor @Observable final class StudyMarks {
-    private let directory: URL
+    private let directory: URL?
     private(set) var items: [StudyMark] = []
     private var readError: String?
     private var writeError: String?
@@ -162,8 +161,13 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     private(set) var stopping = false
     var running: Bool { progress != nil }
 
-    init(root: URL) {
-        directory = root.appendingPathComponent("StudyMarks", isDirectory: true)
+    init(root: URL?) {
+        directory = root?.appendingPathComponent("StudyMarks", isDirectory: true)
+        // A temporary library cannot protect queued words or pending Anki submissions across launches.
+        guard let directory else {
+            readError = "Saved study is unavailable. Check device storage and restart Seiun."
+            return
+        }
         do {
             if !FileManager.default.fileExists(atPath: directory.path) { return }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey])
@@ -275,6 +279,10 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     private func filename(_ id: UUID) -> String { id.uuidString + ".json" }
 
     @discardableResult private func save(_ item: StudyMark) -> Bool {
+        guard let directory else {
+            if let readError { notify(readError) }
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent(filename(item.id))
@@ -296,6 +304,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     }
 
     private func erase(_ item: StudyMark) -> Bool {
+        guard let directory else { return false }
         do {
             try FileManager.default.removeItem(at: directory.appendingPathComponent(filename(item.id)))
             writeError = nil
@@ -342,7 +351,7 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
     typealias SendCard = @MainActor () async -> MinedCard
     func runBatch(only selected: Set<UUID>, while allowed: () -> Bool,
                   prepare: @escaping @MainActor (StudyMark, StudyWordMatch) async throws -> SendCard) async {
-        guard !running, allowed() else { return }
+        guard directory != nil, !running, allowed() else { return }
         let included = selected.intersection(readyIDs)
         let pending = items.reversed().map(\.id).filter(included.contains)
         guard !pending.isEmpty else { return }
@@ -402,4 +411,3 @@ nonisolated struct StudyMark: Identifiable, Codable, Sendable {
         }
     }
 }
-#endif

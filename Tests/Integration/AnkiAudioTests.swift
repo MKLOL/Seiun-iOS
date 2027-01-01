@@ -11,7 +11,6 @@ import ZipArchive
 /// A word added from the popup takes its pronunciation along. Stands in for the audio source and for Anki
 /// on a computer; nothing here plays a sound or reaches a real Anki.
 nonisolated final class AnkiAudioTests: XCTestCase {
-    #if SEIUN_MAC_BUILD
     @MainActor func testMacStudyBatchExportsTwoTimedCardsWithoutOpeningPlayer() async throws {
         let server = try await StandIn.start()
         defer { server.stop() }
@@ -34,16 +33,21 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         let track = try JSONDecoder().decode(VideoSentenceTrack.self, from: Data(#"{"index":0,"count":1,"codec":0}"#.utf8))
         let config = UserConfig()
         let previous = config.maxResults
-        defer { config.maxResults = previous }
+        let sources = config.audioSources
+        defer {
+            config.maxResults = previous
+            config.audioSources = sources
+        }
+        config.audioSources = [AudioSource(url: "\(server.base)/source?word={term}&reading={reading}")]
         config.maxResults = 1 // A popup limit cannot suppress an exact ruby reading.
         var selected: Set<UUID> = []
         for (i, reading) in ["はし", "きょう", "はし"].enumerated() {
             let start = 2.0 + Double(i) * 3
-            let cue = SubtitleCue(start: start, end: start + 1.5, text: "橋(\(reading))を渡る")
+            let cue = SubtitleCue(start: start, end: start + 1.5, text: "橋と橋(\(reading))を渡る")
             let line = StudySubtitle(movieID: movie.id, title: "Film", fingerprint: "ja", cue: cue,
                 markdown: "**Bridge**", delay: 0.25, duration: nil, audioTrack: track,
                 geometry: StudyFrameGeometry(VideoDisplayGeometry(pixels: .zero)), crop: .full)
-            let found = await StudyWordLookup.choice(in: line.text, at: 0, config: config, tokens: line.tokens)
+            let found = await StudyWordLookup.choice(in: line.text, at: 2, config: config, tokens: line.tokens)
             let word = try XCTUnwrap(found?.word)
             XCTAssertEqual(word.reading, reading)
             library.studyMarks.enqueue(word, for: line)
@@ -54,7 +58,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
         XCTAssertTrue(server.requests("addNote").isEmpty)
         let mappings = ["Expression": "{expression}", "Reading": "{reading}", "Meaning": "{glossary}",
                         "Text": "{sentence}", "Translation": "{sentence-translation}", "Picture": "{video-screenshot}",
-                        "Audio": "{sasayaki-audio}", "Source": "{document-title}"]
+                        "Audio": "{sasayaki-audio}", "Word": "{audio}", "Source": "{document-title}"]
         try await withAnki(mappings, server: server) {
             AnkiManager.shared.allowDupes = true
             let playback = VideoPlaybackController()
@@ -76,17 +80,20 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             let notes = server.requests("addNote")
             let media = server.requests("storeMediaFile")
             XCTAssertEqual(notes.count, 2)
-            XCTAssertEqual(media.count, 4)
+            XCTAssertEqual(media.count, 6)
+            let requests = server.paths.filter { $0.hasPrefix("/source") }
+            XCTAssertEqual(requests.count, 2, "Each reading must resolve its own pronunciation")
+            XCTAssertEqual(Set(requests).count, 2)
             for (i, request) in notes.enumerated() {
                 let note = try XCTUnwrap(request["note"] as? [String: Any])
                 let fields = try XCTUnwrap(note["fields"] as? [String: String])
                 XCTAssertEqual(fields["Expression"], "橋")
                 XCTAssertEqual(fields["Reading"], i == 0 ? "はし" : "きょう")
-                XCTAssertEqual(fields["Text"], "<b>橋</b>を渡る")
+                XCTAssertEqual(fields["Text"], "橋と<b>橋</b>を渡る")
                 XCTAssertTrue(try XCTUnwrap(fields["Translation"]).contains("Bridge"))
                 XCTAssertTrue(try XCTUnwrap(fields["Meaning"]).contains("bridge"))
                 XCTAssertTrue(try XCTUnwrap(fields["Source"]).contains(i == 0 ? "0:02" : "0:05"))
-                for (key, suffix) in [("Audio", ".m4a"), ("Picture", ".jpg")] {
+                for (key, suffix) in [("Audio", ".m4a"), ("Picture", ".jpg"), ("Word", ".wav")] {
                     let field = try XCTUnwrap(fields[key])
                     let upload = try XCTUnwrap(media.first {
                         guard let name = $0["filename"] as? String else { return false }
@@ -95,9 +102,88 @@ nonisolated final class AnkiAudioTests: XCTestCase {
                     let encoded = try XCTUnwrap(upload["data"] as? String)
                     let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
                     if key == "Audio" { XCTAssertGreaterThan(try AVAudioPlayer(data: bytes).duration, 2) }
+                    else if key == "Word" { XCTAssertEqual(bytes, Self.recording) }
                     else { XCTAssertNotNil(UIImage(data: bytes)) }
                 }
             }
+        }
+    }
+
+    @MainActor func testStudyBatchRechecksPermissionBetweenPronunciationSources() async throws {
+        let first = try await StandIn.start(.noRecording)
+        defer { first.stop() }
+        let next = try await StandIn.start()
+        defer { next.stop() }
+        let sources = ["\(first.base)/source?word={term}", "\(next.base)/source?word={term}"]
+        let word = StudyWordMatch(expression: "猫", reading: "ねこ", matched: "猫", offset: 0)
+        var permitted = true
+        first.beforeNextReply = { permitted = false }
+        do {
+            _ = try await StudyWordLookup.pronunciationURL(for: word, sources: sources, while: { permitted })
+            XCTFail("A stopped batch cannot advance to the next provider")
+        } catch is CancellationError {}
+        XCTAssertEqual(first.paths.count, 1)
+        XCTAssertTrue(next.paths.isEmpty)
+    }
+
+    @MainActor func testStudyBatchNeverOpensMobileDraftOrChangesSettings() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let mapping = ["Expression": "{expression}", "Sound": "{sasayaki-audio}",
+                       "Word": "{audio}", "Picture": "{video-screenshot}"]
+        try await withAnki(mapping, server: server) {
+            let manager = AnkiManager.shared
+            XCTAssertNil(StudyAnkiExport.setupMessage(manager))
+            manager.useAnkiConnect = false
+            manager.selectedDeck = "Japanese"
+            manager.selectedNoteType = "Lapis"
+            manager.fieldMappings = mapping
+            manager.availableNoteTypes = [AnkiNoteType(name: "Lapis", fields: ["Expression", "Sound", "Word", "Picture"])]
+            XCTAssertTrue(manager.canAddNotes)
+            let settings = manager.popupSettings
+            XCTAssertTrue(StudyAnkiExport.setupMessage(manager)?.contains("AnkiMobile") == true)
+            let video = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: Data([1, 2]))
+            let context = MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil,
+                sasayakiAudioData: Data([3, 4]), video: video, requiresStudyMedia: true)
+            let result = await manager.addNote(content: ["expression": "猫"], context: context,
+                openAnkiMobile: { _ in XCTFail("Must not open a draft"); return true })
+            XCTAssertFalse(result.added)
+            XCTAssertFalse(result.studySubmissionUncertain)
+            XCTAssertEqual(settings, manager.popupSettings)
+            XCTAssertTrue(server.paths.isEmpty)
+        }
+    }
+
+    #if !SEIUN_MAC_BUILD
+    @MainActor func testStudyBatchRequiresMappedPronunciationWithoutChangingCustomFields() async throws {
+        let server = try await StandIn.start()
+        defer { server.stop() }
+        let mapping = ["Expression": "{expression}", "Sound": "{sasayaki-audio}", "Picture": "{video-screenshot}"]
+        try await withAnki(mapping, server: server) {
+            let manager = AnkiManager.shared
+            let settings = manager.popupSettings
+            XCTAssertTrue(StudyAnkiExport.setupMessage(manager)?.contains("{audio}") == true)
+            XCTAssertEqual(settings, manager.popupSettings)
+            XCTAssertEqual(manager.fieldMappings, mapping)
+            XCTAssertTrue(server.paths.isEmpty)
+        }
+    }
+    #endif
+
+    @MainActor func testStudyBatchRejectsRenamedWordPronunciationBeforeCreatingNote() async throws {
+        let server = try await StandIn.start(.renameWordAudio)
+        defer { server.stop() }
+        try await withAnki(["Expression": "{expression}", "Sound": "{sasayaki-audio}",
+                            "Word": "{audio}", "Picture": "{video-screenshot}"], server: server) {
+            let video = VideoAnkiFields(sentence: "猫", tokens: [], translation: nil, picture: Data([1, 2]))
+            let context = MiningContext(sentence: "猫", documentTitle: nil, coverURL: nil,
+                sasayakiAudioData: Data([3, 4]), video: video, requiresStudyMedia: true)
+            let failed = await AnkiManager.shared.addNote(
+                content: ["expression": "猫", "audio": "\(server.base)/word?id=1"], context: context)
+            XCTAssertFalse(failed.added)
+            XCTAssertTrue(failed.studyMediaFailed)
+            XCTAssertFalse(failed.studySubmissionUncertain)
+            XCTAssertTrue(server.requests("addNote").isEmpty)
         }
     }
 
@@ -142,7 +228,6 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             XCTAssertEqual(server.requests("addNote").count, 1)
         }
     }
-    #endif
 
     @MainActor func testAnkiBackupStreamsMultipleBlocksAndRejectsOverlappingAndTruncatedImports() async throws {
         let saved = Settings()
@@ -1866,7 +1951,7 @@ nonisolated final class AnkiAudioTests: XCTestCase {
 /// One local server for the audio source, its recordings and AnkiConnect.
 @MainActor private final class StandIn {
     enum Failure {
-        case noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, corruptAudio, recordingCalledText, ankiRefusesMedia, ankiHangsUp
+        case renameWordAudio, noRecording, missingFile, pageInsteadOfSound, messageInsteadOfSound, corruptAudio, recordingCalledText, ankiRefusesMedia, ankiHangsUp
         case oldVersion, invalidVersion, badModelFields, duplicate, invalidFields
     }
     var onAction: ((String) -> Void)?
@@ -1962,6 +2047,9 @@ nonisolated final class AnkiAudioTests: XCTestCase {
             if params["modelName"] as? String == "Cloze" { return answer(["Text"]) }
             return answer(failure == .badModelFields ? [] : ["Front", "Back"])
         case "storeMediaFile":
+            if failure == .renameWordAudio, (params["filename"] as? String)?.hasPrefix("seiun_audio_") == true {
+                return answer("different.wav")
+            }
             return failure == .ankiRefusesMedia ? json(["result": NSNull(), "error": "disk full"]) : answer(params["filename"] ?? "")
         case "canAddNotesWithErrorDetail":
             if let notes = params["notes"] as? [[String: Any]], notes.count == 3 {

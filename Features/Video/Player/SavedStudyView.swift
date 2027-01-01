@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import SwiftUI
 import ViewerCore
 
@@ -41,6 +40,16 @@ nonisolated struct SavedStudyResults {
     }
 }
 
+extension SubtitleCue {
+    /// A saved or pinned subtitle can move completely off the timeline when
+    /// the viewer changes the offset. Never offer a replay of unrelated frames.
+    nonisolated func studyReplayTime(delay: Double, duration: Double) -> Double? {
+        let target = start + delay
+        guard target.isFinite, end + delay > 0, duration <= 0 || target < duration else { return nil }
+        return duration > 0 ? PlaybackSeek.clamp(target, duration: duration) : max(0, target)
+    }
+}
+
 extension StudySubtitle {
     /// Use the loaded cue and the player's current subtitle delay, even when
     /// the bookmark was made with a different offset.
@@ -69,6 +78,7 @@ struct SavedStudyView: View {
     let library: VideoLibraryStore
     let playback: VideoPlaybackController
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     let config: UserConfig
     @State private var showWords = false
     @State private var search = ""
@@ -106,6 +116,7 @@ struct SavedStudyView: View {
             .navigationTitle("Saved study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                #if SEIUN_MAC_BUILD
                 if let index = MacLessonReader.index {
                     ToolbarItem(placement: .topBarLeading) {
                         NavigationLink {
@@ -117,13 +128,18 @@ struct SavedStudyView: View {
                         .accessibilityIdentifier("study-migaku-library")
                     }
                 }
+                #endif
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.disabled(marks.running)
                 }
             }
             .onAppear {
                 MacStudyLog.action("saved.visible")
+                #if SEIUN_MAC_BUILD
                 if marks.running || (count > 0 && count == marks.items.count) { showWords = true }
+                #else
+                if marks.running || count > 0 { showWords = true }
+                #endif
             }
         }
         .onChange(of: playback.duration, initial: true) { _, length in
@@ -139,9 +155,17 @@ struct SavedStudyView: View {
             guard !checked.isEmpty || batch != nil else { return }
             checked.removeAll()
             batch = nil
-            marks.notify("Dictionary settings changed. Review the words again.")
+            marks.notify("Dictionary or audio settings changed. Review the words again.")
         }
         .onDisappear { if ownsExport { marks.stop() } }
+        #if !SEIUN_MAC_BUILD
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                batch = nil
+                if ownsExport { marks.stop() }
+            }
+        }
+        #endif
         .studyRemoval($removing, marks: marks)
         .alert("Add cards to Anki?", isPresented: Binding(
             get: { batch != nil }, set: { if !$0 { batch = nil } }
@@ -149,6 +173,9 @@ struct SavedStudyView: View {
             Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button("Add to Anki") {
                 Task { @MainActor in
+                    #if !SEIUN_MAC_BUILD
+                    guard scenePhase == .active else { return }
+                    #endif
                     guard !marks.running, !confirmed.ids.isEmpty, currentBatch == confirmed,
                           StudyAnkiExport.canExport(playback), StudyAnkiExport.setupMessage(anki) == nil else {
                         marks.notify("Playback, settings or queued words changed. Review the queue again.")
@@ -165,7 +192,11 @@ struct SavedStudyView: View {
             let count = confirmed.ids.count
             let deck = confirmed.destination.deck ?? ""
             let type = confirmed.destination.noteType ?? ""
-            Text(verbatim: "\(count) \(count == 1 ? "card" : "cards") → \(deck)\n\(type)\nIncludes sentence audio and a screenshot.")
+            let pronunciation = confirmed.destination.flags["needsAudio"] == true
+            let audio = pronunciation ? "word and sentence audio" : "sentence audio"
+            let sources = pronunciation && !confirmed.lookup.audioSources.isEmpty
+                ? "\nEnabled pronunciation sources receive the selected words and readings." : ""
+            Text(verbatim: "\(count) \(count == 1 ? "card" : "cards") → \(deck)\n\(type)\nIncludes \(audio) and a screenshot.\(sources)")
         }
         .overlay(alignment: .bottom) { StudyMarkNotice(marks: marks) }
         .tint(.seiunAccent)
@@ -222,10 +253,10 @@ struct SavedStudyView: View {
                     ContentUnavailableView.search(text: results.query)
                 } else if showWords {
                     ContentUnavailableView("No queued words", systemImage: "rectangle.stack",
-                        description: Text("Click a word in the subtitle or vocabulary table in Live Translation or a saved lesson."))
+                        description: Text("Select a word in the subtitle or vocabulary table in Translation or a saved lesson."))
                 } else {
                     ContentUnavailableView("No bookmarks", systemImage: "bookmark",
-                        description: Text("Click the bookmark beside a subtitle in Live Translation to keep its lesson here."))
+                        description: Text("Use the bookmark beside a subtitle in Translation to keep its lesson here."))
                 }
             } else {
                 List(rows) { item in
@@ -344,7 +375,8 @@ struct SavedStudyView: View {
                         .seiunProminentButton()
                         .disabled(count == 0)
                         .accessibilityIdentifier("study-add-selected-anki")
-                        Text("Each card includes the sentence audio and a frame from that subtitle.")
+                        Text(anki.needsAudio ? "Each card includes pronunciation, sentence audio and a video frame."
+                             : "Each card includes the sentence audio and a frame from that subtitle.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -402,6 +434,7 @@ private struct SavedStudyLesson: View {
     let item: StudyMark
     let config: UserConfig
     @State private var lesson: VideoGrammarNotes.Match?
+    #if SEIUN_MAC_BUILD
     private var options = StudyWindowReadingOptions()
 
     private var replayCue: SubtitleCue? {
@@ -411,15 +444,21 @@ private struct SavedStudyLesson: View {
     private var canReplay: Bool {
         playback.canReplayStudySubtitle && !library.studyMarks.running && lesson == nil
     }
+    #endif
 
     var body: some View {
         let line = item.subtitle
+        #if SEIUN_MAC_BUILD
         let scale = options.windowTextPercent == 0 ? (config.translationCard.normalized.fontScale ?? 1)
             : Double(options.windowTextPercent) / 100
+        #else
+        let scale = config.translationCard.normalized.fontScale ?? 1
+        #endif
         let saved = library.studyMarks.marks(movieID: line.movieID, fingerprint: line.fingerprint, cueID: line.cue.id)
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text(verbatim: line.title).foregroundStyle(.secondary)
+                #if SEIUN_MAC_BUILD
                 if let cue = replayCue,
                    let target = cue.studyReplayTime(delay: playback.delay, duration: playback.duration) {
                     HStack {
@@ -444,6 +483,7 @@ private struct SavedStudyLesson: View {
                     .buttonStyle(.bordered)
                     .disabled(!canReplay)
                 }
+                #endif
                 StudyWordLesson(config: config, markdown: line.markdown, tokens: line.tokens, fontSize: 22 * scale,
                               showFurigana: library.states[line.movieID]?.furigana?.value ?? true,
                               marks: library.studyMarks, saved: saved) {
@@ -475,4 +515,3 @@ private struct SavedStudyLesson: View {
         .environment(\.studyWindowGrammarScale, scale)
     }
 }
-#endif

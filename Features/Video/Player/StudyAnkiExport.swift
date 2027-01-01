@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import Foundation
 import ViewerCore
 
@@ -22,10 +21,17 @@ import ViewerCore
     }
 
     static func setupMessage(_ anki: AnkiManager) -> String? {
-        guard anki.useAnkiConnect else { return "Enable AnkiConnect in Settings → Anki to add cards in bulk." }
+        guard anki.useAnkiConnect else {
+            return "Bulk export requires AnkiConnect on a computer. AnkiMobile supports one card at a time from the dictionary."
+        }
         if anki.isConnecting { return "Connecting to Anki…" }
         guard anki.isAnkiConnectReachable else { return "Open Anki, then connect in Settings → Anki." }
         guard anki.canAddNotes else { return "Choose a deck and note type in Settings → Anki." }
+        #if !SEIUN_MAC_BUILD
+        guard anki.needsAudio else {
+            return "In Settings → Anki, map {audio} for word pronunciation."
+        }
+        #endif
         guard anki.needsSasayakiAudio, anki.needsVideoPicture else {
             return "In Settings → Anki, map {sasayaki-audio} and {video-screenshot} to include the clip and picture."
         }
@@ -47,7 +53,7 @@ import ViewerCore
             guard let movie = library.movies.first(where: { $0.id == subtitle.movieID }) else { throw Failure.missing }
             if !anki.allowDupes, await anki.checkDuplicate(word: word.expression) { throw Failure.duplicate }
             guard allowed() else { throw CancellationError() }
-            let content = try await StudyWordLookup.content(for: word, in: subtitle.text, config: config)
+            var content = try await StudyWordLookup.content(for: word, in: subtitle.text, config: config)
             guard allowed() else { throw CancellationError() }
             guard let timing = subtitle.exportTiming, let track = subtitle.audioTrack,
                   let audio = await timing.clip.record(movie: movie, root: library.root, track: track), !audio.isEmpty
@@ -55,17 +61,21 @@ import ViewerCore
             guard allowed() else { throw CancellationError() }
             guard let picture = await StudyFrameCapture.jpeg(movie: movie, root: library.root, time: timing.frame,
                 crop: subtitle.crop, geometry: subtitle.geometry) else { throw Failure.picture }
+            if anki.needsAudio {
+                content["audio"] = try await StudyWordLookup.pronunciationURL(for: word, sources: lookup.audioSources,
+                                                                              while: allowed) ?? ""
+            }
             let sentence = subtitle.text
             let translation = subtitle.markdown ?? store.items.first { $0.id == item.id }?.subtitle.markdown
             let video = VideoAnkiFields(sentence: sentence, tokens: subtitle.tokens, translation: translation, picture: picture)
             let title = "\(subtitle.title) · \(TimeLabel.format(subtitle.start))"
             let context = MiningContext(sentence: sentence, documentTitle: title, coverURL: nil,
-                                        sasayakiAudioData: audio, video: video, requiresStudyMedia: true)
-            return {
+                                        sasayakiAudioData: audio, video: video, requiresStudyMedia: true,
+                                        studyRange: word.displayRange(in: sentence))
+            return { [content] in
                 guard allowed() else { return MinedCard() }
                 return await anki.addNote(content: content, context: context, isSourceCurrent: allowed)
             }
         }
     }
 }
-#endif

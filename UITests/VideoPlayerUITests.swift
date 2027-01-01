@@ -3,8 +3,7 @@ import UIKit
 
 final class VideoPlayerUITests: XCTestCase {
     #if targetEnvironment(simulator)
-    #if SEIUN_MAC_BUILD
-    /// The simulator mounts the real window content in the active scene. Only the
+    /// The simulator mounts the real Saved study view. Only the
     /// library, dictionary and subtitle metadata are fixtures. No Anki request.
     @MainActor func testSavedStudyBothEntrancesWordReviewAndFilteredSelection() {
         continueAfterFailure = false
@@ -23,9 +22,14 @@ final class VideoPlayerUITests: XCTestCase {
         openSaved(2)
         XCTAssertTrue(app.buttons["Anki (1)"].exists)
         app.buttons["Done"].tap()
+        #if SEIUN_MAC_BUILD
         app.buttons["Show study window"].tap()
         XCTAssertTrue(app.staticTexts["Waiting for a video"].waitForExistence(timeout: 5))
         openSaved(2)
+        #else
+        openSaved(2)
+        app.buttons["Lessons (1)"].tap()
+        #endif
         let cat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "猫")).firstMatch
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
         cat.tap()
@@ -63,7 +67,10 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["study-word-meaning"].firstMatch.label.contains("Fixture cat definition"))
         cancel.tap()
         XCTAssertTrue(wait { !cancel.exists })
-        app.navigationBars.buttons.firstMatch.tap()
+        // The library behind this sheet also has a navigation bar on iPad.
+        let back = app.navigationBars["0:01"].buttons.firstMatch
+        XCTAssertTrue(wait { back.exists && back.isHittable })
+        back.tap()
         let words = app.buttons["Anki (2)"]
         XCTAssertTrue(words.waitForExistence(timeout: 5))
         words.tap()
@@ -73,7 +80,8 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 of 2 selected"].waitForExistence(timeout: 5))
         app.buttons["study-select-all"].tap()
         XCTAssertTrue(app.staticTexts["2 of 2 selected"].waitForExistence(timeout: 5))
-        let search = app.searchFields.firstMatch
+        let search = app.searchFields["Video, subtitle, translation or word"].firstMatch
+        XCTAssertTrue(wait { search.exists && search.isHittable }, app.debugDescription)
         search.tap()
         search.typeText("Kitten")
         XCTAssertTrue(app.staticTexts["1 of 1 selected"].waitForExistence(timeout: 5))
@@ -84,7 +92,6 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["0 of 1 selected"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["study-excluded-checks"].exists)
     }
-    #endif
 
     @MainActor func testSkipIntroIsOptionalAndKeepsPausedAndPlayingIntent() {
         continueAfterFailure = false
@@ -142,12 +149,13 @@ final class VideoPlayerUITests: XCTestCase {
 
     /// Use a 16-second or longer local movie when provided, with synthetic aligned
     /// subtitles. Select a known line while paused so startup speed cannot affect history.
-    @MainActor private func launchPausedHistoryFixture(anki: Bool = false, waitForListeningTime: Bool = false) -> XCUIApplication {
+    @MainActor private func launchPausedHistoryFixture(anki: Bool = false, waitForListeningTime: Bool = false,
+                                                       liveStudy: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
-        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "history"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = liveStudy ? "liveStudy" : "history"
         if anki { app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_ANKI"] = "1" }
         if let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] {
             app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"] = path
@@ -166,7 +174,8 @@ final class VideoPlayerUITests: XCTestCase {
         app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
         XCTAssertTrue(wait { play.label == "Play" })
         app.buttons["video-subtitle-list"].tap()
-        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "出発の時間だ。")).firstMatch
+        let line = liveStudy ? "猫がいる。" : "出発の時間だ。"
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", line)).firstMatch
         XCTAssertTrue(cue.waitForExistence(timeout: 5))
         cue.tap()
         let reveal = app.buttons["video-translation"]
@@ -192,6 +201,48 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(wait { clock.label != first && play.label == "Pause" })
         play.tap()
     }
+
+    #if !SEIUN_MAC_BUILD
+    /// Queue from the actual player, without a preseeded bookmark or an external Anki request.
+    @MainActor func testLiveTranslationQueuesWordAndReturnsToSamePausedMovie() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"]?.isEmpty == false,
+                          "Supply a local movie with audio and at least 16 seconds of footage.")
+        let app = launchPausedHistoryFixture(anki: true, liveStudy: true)
+        let surface = app.otherElements["video-surface"]
+        let session = try XCTUnwrap(output(for: surface)).session
+        let clock = app.staticTexts["video-time"]
+        let position = clock.label
+        app.buttons["video-translation"].tap()
+
+        let japanese = app.descendants(matching: .any)["translation-japanese"].firstMatch
+        XCTAssertTrue(wait { japanese.exists && japanese.isHittable && japanese.label.contains("猫") })
+        japanese.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.65))
+            .withOffset(CGVector(dx: 10, dy: 0)).tap()
+        let confirm = app.buttons["study-word-confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["study-word-expression"].firstMatch.label, "猫")
+        XCTAssertTrue(app.staticTexts["study-word-meaning"].firstMatch.label.contains("Fixture cat definition"))
+        confirm.tap()
+
+        let saved = app.buttons["study-saved"].firstMatch
+        XCTAssertTrue(wait { !confirm.exists && saved.exists && saved.isHittable && saved.value as? String == "1 saved" })
+        saved.tap()
+        let check = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "study-export-check-")).firstMatch
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertTrue(check.label.contains("猫"))
+        check.tap()
+        XCTAssertTrue(app.staticTexts["1 of 1 selected"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+        let done = app.buttons["video-translation-done"]
+        XCTAssertTrue(wait { !check.exists && done.exists && done.isHittable })
+        done.tap()
+
+        let play = app.buttons["video-play-pause"]
+        XCTAssertTrue(wait { !done.exists && play.exists && play.label == "Play" && clock.label == position })
+        XCTAssertEqual(output(for: surface)?.session, session, "Closing Saved study must keep the paused decoder")
+        XCTAssertFalse(app.staticTexts["video-test-anki-switch"].exists)
+    }
+    #endif
 
     @MainActor func testTranslationHistoryBrowsesWithoutSeekingAndReplaysEarlierLine() {
         let app = launchPausedHistoryFixture()

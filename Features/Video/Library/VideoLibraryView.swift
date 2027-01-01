@@ -35,10 +35,8 @@ struct VideoLibraryView: View {
     @State private var showingBookSync = false
     @State private var showingHistory = false
     @State private var showingStatistics = false
-    #if SEIUN_MAC_BUILD
     @Environment(UserConfig.self) private var config
     @State private var showingSaved = false
-    #endif
     @State private var syncSelection: LocalMovie?
     @State private var openShow: String?
     @State private var importing = false
@@ -50,9 +48,7 @@ struct VideoLibraryView: View {
 
     /// A player cannot be put on screen over a picker, alert, or first-launch sheet; a finished import waits.
     private var canPresentPlayback: Bool {
-        #if SEIUN_MAC_BUILD
         if showingSaved { return false }
-        #endif
         return unlabelled.isEmpty && !showingBookSync && !showingHistory && !showingStatistics && !importing && removing == nil && library.error == nil && !FirstLaunchSetup.shared.isBlockingPresentation
     }
 
@@ -106,9 +102,7 @@ struct VideoLibraryView: View {
     }
 
     var body: some View {
-        #if SEIUN_MAC_BUILD
         let studyConfig = config
-        #endif
         let browsing = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let rows = Self.results(library.movies, matching: search).sorted { lhs, rhs in
             let leftDate = library.state(for: lhs).position.date
@@ -190,9 +184,7 @@ struct VideoLibraryView: View {
             .searchable(text: $search, prompt: "Find a video")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    #if SEIUN_MAC_BUILD
                     StudySavedButton(marks: library.studyMarks, presented: $showingSaved, fromLibrary: true)
-                    #endif
                     Button("Translation history", systemImage: "clock.arrow.circlepath") { showingHistory = true }
                         .accessibilityIdentifier("video-library-history")
                     Button("Video statistics", systemImage: "chart.bar") { showingStatistics = true }
@@ -219,11 +211,9 @@ struct VideoLibraryView: View {
                 }
             }
         }
-        #if SEIUN_MAC_BUILD
         .sheet(isPresented: $showingSaved) {
             SavedStudyView(library: library, playback: playback, config: studyConfig)
         }
-        #endif
         .sheet(isPresented: $showingHistory) {
             VideoTranslationHistory(library: library)
         }

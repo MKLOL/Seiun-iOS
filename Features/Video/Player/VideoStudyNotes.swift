@@ -61,11 +61,7 @@ private struct VideoWordCell: StructuredText.TableCellStyle {
         default: 4
         }
         let size: CGFloat = compact ? (word ? 0.86 : 0.8) : (word ? 1 : 0.90)
-        #if SEIUN_MAC_BUILD
         let label = StudyWordCell(content: configuration.label, row: configuration.row, word: word && !header)
-        #else
-        let label = configuration.label
-        #endif
         label
             .textual.fontScale(header ? 0.76 : size)
             .fontWeight(header ? .semibold : word ? .medium : .regular)
@@ -76,7 +72,6 @@ private struct VideoWordCell: StructuredText.TableCellStyle {
     }
 }
 
-#if SEIUN_MAC_BUILD
 private struct StudyWordCell: View {
     let content: StructuredText.TableCellStyleConfiguration.Label
     let row: Int
@@ -94,7 +89,11 @@ private struct StudyWordCell: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .padding(.horizontal, 3)
+                #if SEIUN_MAC_BUILD
                 .frame(minWidth: 28, minHeight: 24)
+                #else
+                .frame(minWidth: 44, minHeight: 36)
+                #endif
                 .background(Color.seiunAccent.opacity(hovered ? 0.46 : 0.09),
                             in: RoundedRectangle(cornerRadius: 5))
                 .overlay {
@@ -116,7 +115,6 @@ private struct StudyWordCell: View {
         }
     }
 }
-#endif
 
 /// Offer the viewport to the grid, but report its actual width to the scroll
 /// view when large text or additional columns need more room.

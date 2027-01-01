@@ -169,10 +169,10 @@ struct VideoTranslationPanel: View {
     var holdLesson: ((VideoTranslationPage?) -> Void)? = nil
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
     var readingOptions = StudyWindowReadingOptions()
+    #endif
     @Environment(\.studySavedSheet) private var saved
     @Environment(\.studyWordReview) private var review
     private var windowModal: Bool { saved.wrappedValue || review?.isPresenting == true || lesson != nil }
-    #endif
     let config: UserConfig
     #if SEIUN_MAC_BUILD
     @State private var popupSelection: Int?
@@ -234,6 +234,10 @@ struct VideoTranslationPanel: View {
             if id != nil { review?.cancel() }
             if selection == nil { holdLesson?(id == nil ? nil : page) }
         }
+        #else
+        .onChange(of: lesson?.id) { _, id in
+            if id != nil { review?.cancel() }
+        }
         #endif
     }
 
@@ -274,11 +278,11 @@ struct VideoTranslationPanel: View {
     }
 
     private var keys: VideoPlayerKeyCommands {
-        let enabled = lesson == nil && !BugReportPresenter.shared.presented
+        let enabled = !windowModal && !BugReportPresenter.shared.presented
         #if SEIUN_MAC_BUILD
         if inWindow {
             // Keep history navigation and Escape available when the movie is hidden.
-            return VideoPlayerKeyCommands(enabled: enabled && !windowModal && playback.translationWindowCommandsEnabled,
+            return VideoPlayerKeyCommands(enabled: enabled && playback.translationWindowCommandsEnabled,
                 seek: seek, previousSubtitle: { if transportEnabled { playback.playPreviousSubtitle() } },
                 translationClose: escape, translationPlay: replay, windowStep: step,
                 windowTransport: transportEnabled)
@@ -423,6 +427,8 @@ struct VideoTranslationPanel: View {
                 StudySavedButton(marks: library.studyMarks, presented: saved)
                 readingOptions.menu
             }
+            #else
+            StudySavedButton(marks: library.studyMarks, presented: saved)
             #endif
             Button(action: close) {
                 #if SEIUN_MAC_BUILD
@@ -596,34 +602,31 @@ struct VideoTranslationPanel: View {
         #endif
     }
 
+    private var offersStudy: Bool {
+        #if SEIUN_MAC_BUILD
+        inWindow
+        #else
+        review != nil
+        #endif
+    }
+
     private func lessonScroll(includingHistory: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if includingHistory { compactHistory }
                 ForEach(lines) { line in
                     VStack(alignment: .leading, spacing: 10) {
-                        #if SEIUN_MAC_BUILD
-                        if inWindow {
+                        let markdown = line.markdown ?? newTranslations[line.id]
+                        if offersStudy {
                             StudyLineHeader(config: config, movie: movie, fingerprint: page.fingerprint, line: line,
-                                markdown: line.markdown ?? newTranslations[line.id], playback: playback,
+                                markdown: markdown, playback: playback,
                                 marks: library.studyMarks, fontSize: 22 * (style.fontScale ?? 1))
                         } else {
                             subtitleHeader(line)
+                            Divider()
+                            if let markdown { VideoStudyNotes(markdown: markdown).modifier(CardFont(style: .body)) }
                         }
-                        #else
-                        subtitleHeader(line)
-                        #endif
-                        #if SEIUN_MAC_BUILD
-                        if !inWindow { Divider() }
-                        #else
-                        Divider()
-                        #endif
-                        if let markdown = line.markdown ?? newTranslations[line.id] {
-                            #if SEIUN_MAC_BUILD
-                            if !inWindow { VideoStudyNotes(markdown: markdown).modifier(CardFont(style: .body)) }
-                            #else
-                            VideoStudyNotes(markdown: markdown).modifier(CardFont(style: .body))
-                            #endif
+                        if let markdown {
                             VideoGrammarLinks(cache: library.grammar,
                                               subject: library.grammarSubject(movieID: page.movieID, fingerprint: page.fingerprint),
                                               source: Furigana.stripInlineReadings(line.cue.text), translation: markdown,
@@ -700,6 +703,8 @@ struct VideoTranslationPanel: View {
         }
         #else
         guard target != index else { return }
+        // A dictionary lookup from the previous line may still be resolving.
+        review?.cancel()
         selection = target == page.openingIndex ? nil : target
         #endif
         let line = page.currentLine(at: target)
@@ -769,7 +774,6 @@ struct SubtitleRubyContent: Equatable {
 // would replace text storage on unrelated updates and discard the user's selection.
 @MainActor private final class SubtitleRubyCoordinator: NSObject {
     var source: SubtitleRubyContent?
-    #if SEIUN_MAC_BUILD
     var action: StudyWordAction?
     private var hoverTask: Task<Void, Never>?
     private var hoverOffset: Int?
@@ -817,23 +821,18 @@ struct SubtitleRubyContent: Equatable {
               let offset = StudyWordAction.offset(in: view, at: gesture.location(in: view)) else { return }
         action?.select(offset)
     }
-    #endif
 }
 
-#if SEIUN_MAC_BUILD
 extension SubtitleRubyCoordinator: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         otherGestureRecognizer is UITapGestureRecognizer
     }
 }
-#endif
 
 private struct SubtitleRubyView: UIViewRepresentable {
     let source: SubtitleRubyContent
-    #if SEIUN_MAC_BUILD
     @Environment(\.studyWordAction) private var action
-    #endif
     func makeCoordinator() -> SubtitleRubyCoordinator { SubtitleRubyCoordinator() }
     func makeUIView(context: Context) -> UITextView {
         // TextKit 1 silently ignores ruby on iOS. Keep TextKit 2 and never access layoutManager,
@@ -842,7 +841,6 @@ private struct SubtitleRubyView: UIViewRepresentable {
         view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
         view.backgroundColor = .clear; view.dataDetectorTypes = []
         view.textContainer.lineFragmentPadding = 0
-        #if SEIUN_MAC_BUILD
         if action != nil {
             let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(SubtitleRubyCoordinator.clicked))
             tap.delegate = context.coordinator
@@ -851,29 +849,22 @@ private struct SubtitleRubyView: UIViewRepresentable {
             view.addGestureRecognizer(UIHoverGestureRecognizer(target: context.coordinator,
                 action: #selector(SubtitleRubyCoordinator.hovered)))
         }
-        #endif
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
         var changed = context.coordinator.source != source
-        #if SEIUN_MAC_BUILD
         changed = changed || context.coordinator.action?.highlights != action?.highlights
         let tableChanged = context.coordinator.action?.tableRange != action?.tableRange
         if changed || tableChanged { context.coordinator.resetHover(in: view) }
         context.coordinator.action = action
-        #endif
         if changed {
             context.coordinator.source = source
             view.attributedText = source.attributedString()
-            #if SEIUN_MAC_BUILD
-            for range in action?.highlights ?? [] {
+            for range in action?.highlights ?? [] where NSMaxRange(range) <= view.textStorage.length {
                 view.textStorage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.26), range: range)
             }
-            #endif
         }
-        #if SEIUN_MAC_BUILD
         if changed || tableChanged { context.coordinator.preview(action?.tableRange, in: view) }
-        #endif
         view.textContainerInset = UIEdgeInsets(top: source.rubyInset, left: 0, bottom: 2, right: 0)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
