@@ -29,12 +29,18 @@ nonisolated struct VideoCaptionSpace {
 
     init(size: CGSize, expandedPad: Bool, corner: CGFloat) {
         guard expandedPad, size.width > size.height, size.height > 0 else { top = nil; return }
-        // Older systems and some full-screen windows report no corner measurements.
-        top = corner.isFinite && corner > 0 ? ceil(corner) + 1 : 32
+        // The Show controls button extends below the iPad's rounded corner.
+        // Keep four points between its hit target and the first visible video row.
+        let controlBottom = VideoPlayerChrome.expandedControlTop + VideoPlayerChrome.iconSize
+        top = max(controlBottom + 4, corner.isFinite ? ceil(corner) + 1 : 0)
     }
 
-    func place(_ layout: PictureLayout) -> PictureLayout {
-        guard let top, layout.visible.minY > top else { return layout }
+    func place(_ layout: PictureLayout, reserveCaptionSpace: Bool = true) -> PictureLayout {
+        // PictureLayout.fit centers the frame, so both bars together have twice
+        // the upper margin. Keep a tight fit centered if the button cannot clear it.
+        guard let top, layout.visible.minY * 2 >= top else { return layout }
+        // With no subtitle track, leave a clear picture centered.
+        guard reserveCaptionSpace || layout.visible.minY < top else { return layout }
         let dy = top - layout.visible.minY
         return PictureLayout(surface: layout.surface.offsetBy(dx: 0, dy: dy),
                              visible: layout.visible.offsetBy(dx: 0, dy: dy))

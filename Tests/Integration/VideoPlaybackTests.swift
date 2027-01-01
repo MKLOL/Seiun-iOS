@@ -100,19 +100,39 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 
     func testExpandedIPadLiftsVideoWithoutChangingItsCropOrSubtitleAnchor() {
         let frame = CGSize(width: 1920, height: 1080)
-        for size in [CGSize(width: 1210, height: 814), CGSize(width: 1158, height: 736), CGSize(width: 1366, height: 1004)] {
+        for size in [CGSize(width: 1210, height: 814), CGSize(width: 1280, height: 960), CGSize(width: 1366, height: 1004)] {
             let space = VideoCaptionSpace(size: size, expandedPad: true, corner: 30.5)
             for crop in [PictureCrop.full, PictureCrop(x: 0.04, y: 0.09, width: 0.94, height: 0.85)] {
                 let fit = PictureLayout.fit(frame: frame, crop: crop, zoom: 1.25, in: size)
                 let raised = space.place(fit)
-                XCTAssertEqual(raised.visible.minY, 32, accuracy: 0.001)
+                XCTAssertEqual(raised.visible.minY, 56, accuracy: 0.001)
                 XCTAssertLessThan(raised.visible.maxY, fit.visible.maxY)
                 XCTAssertEqual(raised.visible.size, fit.visible.size)
                 XCTAssertEqual(raised.visible.minX, fit.visible.minX)
-                XCTAssertEqual(raised.surface, fit.surface.offsetBy(dx: 0, dy: 32 - fit.visible.minY))
+                XCTAssertEqual(raised.surface, fit.surface.offsetBy(dx: 0, dy: 56 - fit.visible.minY))
                 XCTAssertEqual(raised.subtitleBounds(in: size, includeBottomMargin: true).maxY, size.height, accuracy: 0.001)
                 XCTAssertEqual(VideoCaptionSpace(size: size, expandedPad: true, corner: 0).place(fit), raised)
             }
+        }
+    }
+
+    func testExpandedIPadClearsShowControlsWithoutClippingThePictureOrMovingSubtitles() {
+        let frame = CGSize(width: 1920, height: 1080)
+        let controlBottom = VideoPlayerChrome.expandedControlTop + VideoPlayerChrome.iconSize
+        // The mini has enough total letterbox, but its centered upper bar alone is too small.
+        for size in [CGSize(width: 1280, height: 960), CGSize(width: 1158, height: 736)] {
+            let fit = PictureLayout.fit(frame: frame, crop: .full, zoom: 1, in: size)
+            let space = VideoCaptionSpace(size: size, expandedPad: true, corner: 28)
+            let picture = space.place(fit)
+            XCTAssertEqual(picture.visible.minY - controlBottom, 4, accuracy: 0.001)
+            let plain = space.place(fit, reserveCaptionSpace: false)
+            XCTAssertEqual(plain, fit.visible.minY >= controlBottom + 4 ? fit : picture)
+            XCTAssertGreaterThanOrEqual(plain.visible.minY, controlBottom + 4)
+            XCTAssertEqual(picture.visible.size, fit.visible.size)
+            XCTAssertEqual(picture.surface, picture.visible)
+            XCTAssertLessThanOrEqual(picture.visible.maxY, size.height)
+            let captions = picture.subtitleBounds(in: size, includeBottomMargin: true)
+            XCTAssertEqual(captions.maxY, size.height, accuracy: 0.001)
         }
     }
 
@@ -125,8 +145,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
             XCTAssertEqual(space.place(fit), fit)
             XCTAssertEqual(space.inset(4, adjusted: false), 4)
         }
-        let space = VideoCaptionSpace(size: size, expandedPad: true, corner: 40)
-        XCTAssertEqual(space.place(fit).visible.minY, 41, accuracy: 0.001)
+        let space = VideoCaptionSpace(size: size, expandedPad: true, corner: 60)
+        XCTAssertEqual(space.place(fit).visible.minY, 61, accuracy: 0.001)
         XCTAssertEqual(space.inset(4, adjusted: false), 2)
         for value: CGFloat in [0, 4, 16, 160] {
             XCTAssertEqual(space.inset(value, adjusted: true), value)
@@ -787,6 +807,49 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertFalse(VideoOutputProgress.isAtEnd(time: 12.35, duration: 60))
         XCTAssertTrue(VideoOutputProgress.isAtEnd(time: 59.25, duration: 60))
         XCTAssertFalse(VideoOutputProgress.isAtEnd(time: .infinity, duration: 60))
+    }
+
+    func testWakeOutputDetectsAudioAdvancingWithoutPictures() {
+        var wake = VideoWakeOutput(canRetry: true)
+        for second in 0...5 {
+            XCTAssertEqual(wake.sample(monitoring: true, frames: 1, buffers: second * 20,
+                                       position: 90 + Double(second), at: Double(second),
+                                       frameRate: 24, silent: false), .waiting)
+        }
+        XCTAssertEqual(wake.sample(monitoring: true, frames: 1, buffers: 120, position: 96,
+                                   at: 6, frameRate: 24, silent: false), .stalled(position: 90))
+
+        // A last-minute picture restarts the deadline at the new position.
+        wake = VideoWakeOutput(canRetry: false)
+        for second in 0...10 {
+            XCTAssertEqual(wake.sample(monitoring: true, frames: second < 5 ? 1 : 2, buffers: second * 20,
+                                       position: 90 + Double(second), at: Double(second),
+                                       frameRate: 24, silent: false), .waiting)
+        }
+        XCTAssertEqual(wake.sample(monitoring: true, frames: 2, buffers: 220, position: 101,
+                                   at: 11, frameRate: 24, silent: false), .stalled(position: 95))
+        XCTAssertFalse(wake.canRetry)
+    }
+
+    func testWakeOutputIgnoresInterruptionsAndNonMotionMedia() {
+        for (rate, silent) in [(0.0, false), (1.0, false), (24.0, true)] {
+            var wake = VideoWakeOutput(canRetry: true)
+            for second in 0...6 {
+                let action = wake.sample(monitoring: true, frames: 0, buffers: silent ? 0 : second * 10,
+                                         position: 20, at: Double(second), frameRate: rate, silent: silent)
+                XCTAssertEqual(action, second == 6 && !silent ? .unmonitored : .waiting)
+            }
+        }
+        var wake = VideoWakeOutput(canRetry: true)
+        // A pause, seek or inactive scene breaks the observation interval.
+        for second in 0...10 {
+            XCTAssertEqual(wake.sample(monitoring: second != 5, frames: 1, buffers: second * 10,
+                                       position: 10, at: Double(second), frameRate: 30, silent: false), .waiting)
+        }
+        XCTAssertEqual(wake.sample(monitoring: true, frames: 1, buffers: 200, position: 10,
+                                   at: 30, frameRate: 30, silent: false), .waiting)
+        XCTAssertEqual(wake.sample(monitoring: true, frames: 31, buffers: 210, position: 11,
+                                   at: 31, frameRate: 30, silent: false), .recovered)
     }
 
     func testMovingClockCannotSaveUnwatchedProgressWhileBothOutputsStall() {
@@ -2215,6 +2278,64 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertTrue(playback.player.drawable as? UIView === next)
         try await Self.wait(8, "new presentation to render") { playback.hasVideo && playback.displayedPictures > 4 }
         XCTAssertTrue(playback.player.drawable as? UIView === next)
+    }
+
+    @MainActor func testInactiveTimeDoesNotFailUnacknowledgedPlayOrOverridePause() async throws {
+        let (playback, _, _) = try await playing(seconds: 30)
+        playback.pauseForStudy()
+        try await Self.wait(6, "settled study pause") { playback.player.state == .paused }
+        let decoder = playback.player, session = playback.playbackSessionID
+        object_setClass(decoder, IgnoredCommandsPlayer.self)
+        defer { object_setClass(decoder, VLCMediaPlayer.self) }
+        playback.play()
+        playback.setVideoStudyActive(false)
+        try await Task.sleep(for: .milliseconds(3400))
+        XCTAssertNil(playback.error)
+        XCTAssertTrue(playback.intendsToPlay)
+        playback.setVideoStudyActive(true)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertNil(playback.error)
+        XCTAssertTrue(playback.intendsToPlay)
+        playback.pause()
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertEqual(playback.playbackSessionID, session)
+    }
+
+    @MainActor func testLostPlayAfterWakeReplacesOnlyStalledPreviewAtChosenPosition() async throws {
+        let source = Self.localMovie
+        let (playback, _, _) = try await playing(seconds: 30, source: source)
+        let original = try XCTUnwrap(playback.player.drawable as? UIView)
+        let target = playback.duration / 3
+        playback.pause()
+        playback.seek(target)
+        playback.suspendForBackground()
+        playback.restoreAfterBackground()
+        let preview = try replaceSurface(original, for: playback)
+        try await Self.wait(15, "settled foreground preview") {
+            playback.player.state == .paused && playback.hasVideo && !playback.isOpening
+                && playback.settledSeekRevision != nil
+        }
+        let decoder = playback.player, surface = playback.videoSurfaceID
+        object_setClass(decoder, IgnoredCommandsPlayer.self)
+        defer { object_setClass(decoder, VLCMediaPlayer.self) }
+        playback.play()
+        XCTAssertTrue(playback.player === decoder, "try the paused preview first")
+        try await Self.wait(7, "one fresh decoder for a lost foreground Play") {
+            playback.player !== decoder || playback.error != nil
+        }
+        XCTAssertNil(playback.error)
+        XCTAssertNotEqual(playback.videoSurfaceID, surface)
+        XCTAssertEqual(playback.time, target, accuracy: 1)
+        guard playback.player !== decoder else { return XCTFail("Frozen decoder was retained") }
+        let session = playback.playbackSessionID
+        _ = try replaceSurface(preview, for: playback)
+        try await Self.wait(15, "new pictures and audio at the selected position") {
+            playback.isPlaying && playback.time > target + 0.5 && playback.displayedPictures > 5
+                && (source == nil || playback.playedAudioBuffers > 5)
+        }
+        XCTAssertLessThan(playback.time, target + 5)
+        XCTAssertEqual(playback.playbackSessionID, session)
+        XCTAssertNil(playback.error)
     }
 
     @MainActor func testUnresponsivePlayNeverRestartsOrOverwritesThePendingSeek() async throws {

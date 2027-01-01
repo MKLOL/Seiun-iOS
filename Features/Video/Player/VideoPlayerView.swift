@@ -186,9 +186,10 @@ struct VideoPlayerView: View {
                 // The whole frame is drawn so that only the chosen picture region is visible; bars
                 // encoded into the video fall outside the clipped container. Text overlays follow
                 // the visible picture horizontally and never participate in its sizing.
-                let space = VideoCaptionSpace(in: geometry, expanded: !controlsVisible && playback.track != nil)
-                let layout = space.place(PictureLayout.fit(frame: playback.videoSize, crop: playback.crop,
-                                                           zoom: playback.zoom, in: geometry.size))
+                let space = VideoCaptionSpace(in: geometry, expanded: !controlsVisible)
+                let fit = PictureLayout.fit(frame: playback.videoSize, crop: playback.crop,
+                                            zoom: playback.zoom, in: geometry.size)
+                let layout = space.place(fit, reserveCaptionSpace: playback.track != nil)
                 let fitted = layout.visible.size
                 // Use the whole lower letterbox, including the side margins of narrow footage.
                 let hasTranslation = !playback.displayedCues.isEmpty && loadedTranslationTrack == playback.track?.fingerprint
@@ -251,7 +252,7 @@ struct VideoPlayerView: View {
                     if playback.isOpening { ProgressView("Opening video…").frame(maxWidth: .infinity, maxHeight: .infinity) }
                     // Keep the 44pt target just inside the safe corner in full screen.
                     expandButton
-                        .padding(.top, controlsVisible ? 12 : 8)
+                        .padding(.top, controlsVisible ? 12 : VideoPlayerChrome.expandedControlTop)
                         .padding(.trailing, 12)
                     if let notice = playback.pictureNotice {
                         autoCropNotice(notice)
@@ -673,7 +674,7 @@ struct VideoPlayerView: View {
             playback.recordVideoEvent(.gesture, source: "fullScreen", value: controlsVisible ? 0 : 1)
         } label: {
             Image(systemName: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "chevron.down")
-                .frame(width: 44, height: 44).videoOverlayControl()
+                .frame(width: VideoPlayerChrome.iconSize, height: VideoPlayerChrome.iconSize).videoOverlayControl()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(controlsVisible ? "Expand video" : "Show controls")

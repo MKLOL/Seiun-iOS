@@ -19,8 +19,9 @@ extension EnvironmentValues {
     }
 }
 
-enum VideoPlayerChrome {
+nonisolated enum VideoPlayerChrome {
     static let iconSize: CGFloat = 44
+    static let expandedControlTop: CGFloat = 8
 
     @MainActor static func idleDisabled(_ disabled: Bool) {
         // Share the idle timer with reading and transcription so pausing video never dims under them.

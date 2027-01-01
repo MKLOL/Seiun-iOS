@@ -141,6 +141,52 @@ nonisolated struct VideoOutputProgress {
     }
 }
 
+/// Only armed on return from background. VLC can advance its audio clock
+/// normally while the previously paused picture stays frozen.
+nonisolated struct VideoWakeOutput {
+    enum Action: Equatable { case waiting, recovered, unmonitored, stalled(position: Double) }
+    let canRetry: Bool
+    private var first: (frames: Int, buffers: Int, time: TimeInterval)?
+    private var previous: (frames: Int, buffers: Int, time: TimeInterval)?
+    private var lastPicture: (position: Double, time: TimeInterval)?
+    private var audioUpdates = 0
+
+    init(canRetry: Bool) { self.canRetry = canRetry }
+
+    mutating func sample(monitoring: Bool, frames: Int, buffers: Int, position: Double, at now: TimeInterval,
+                         frameRate: @autoclosure () -> Double, silent: @autoclosure () -> Bool) -> Action {
+        guard monitoring else {
+            self = Self(canRetry: canRetry)
+            return .waiting
+        }
+        defer { previous = (frames, buffers, now) }
+        // Don't count gaps between polls or a reset of VLC's counters as a stall.
+        guard let start = first, let prior = previous, now - prior.time <= 1.5,
+              frames >= prior.frames, buffers >= prior.buffers else {
+            first = (frames, buffers, now)
+            lastPicture = (position, now)
+            audioUpdates = 0
+            return .waiting
+        }
+        if frames > prior.frames {
+            lastPicture = (position, now)
+            audioUpdates = 0
+            // A single burst of queued preview frames does not confirm recovery.
+            if now - start.time >= 1, frames - start.frames >= 3,
+               buffers > start.buffers || (buffers == 0 && silent()) { return .recovered }
+        } else if buffers > prior.buffers {
+            audioUpdates += 1
+            guard let lastPicture, now - lastPicture.time >= 6, audioUpdates >= 4 else { return .waiting }
+            // Only inspect the selected track on suspicion of a stall. Exclude
+            // audio-only, unknown-rate and slideshow media.
+            let rate = frameRate()
+            guard rate.isFinite, rate >= 5 else { return .unmonitored }
+            return .stalled(position: lastPicture.position)
+        }
+        return .waiting
+    }
+}
+
 /// VLCKit can report an unchanged timestamp for almost two seconds after a
 /// rate change and a quick pause. Bridge only intervals confirmed by *both*
 /// outputs. No timer-only progress while the movie is paused or buffering.
@@ -181,12 +227,19 @@ nonisolated struct VideoOutputClock {
 /// settled, leaving the decoder paused despite the last user action.
 nonisolated struct VideoResumeRequest {
     enum Action: Equatable { case waitForOutput, confirmed, retryPlay(preview: Int32?), stalled }
-    let started: TimeInterval
+    var started: TimeInterval
     let studyPause: Bool
     var playSentAt: TimeInterval?
     // A play lost to an in-flight pause may also lose its paired preview seek.
     var previewTarget: Int32?
     private(set) var retried = false
+
+    // Time spent inactive cannot diagnose a lost Play. Preserve the command,
+    // including whether audio activation dispatched it and any previous retry.
+    mutating func resumeMonitoring(at now: TimeInterval) {
+        started = now
+        if playSentAt != nil { playSentAt = now }
+    }
 
     mutating func observe(playing: Bool, paused: Bool, at now: TimeInterval) -> Action {
         // While the audio session is activating, VLC can still report the
@@ -328,6 +381,7 @@ final class VideoPlaybackController: NSObject {
         LongFormAudioCoordinator.activateAudio(category: .playback, mode: .moviePlayback) { [weak self] failure in
             guard let self, self.sessionID == session, self.pauseRevision == revision else { return }
             if let failure {
+                SupportLog.record(.videoFailed)
                 Diagnostics.failure("playback.audio_activation_failed", failure)
                 self.pause()
                 self.error = "Audio is unavailable. Press Play to try again."
@@ -419,7 +473,19 @@ final class VideoPlaybackController: NSObject {
         if !active {
             videoStudy.episodes.suspend("inactive")
             videoStudy.finish(reset: false)
-        } else { resumeEpisode() }
+        } else {
+            // Inactive can last longer than the watchdog even when the scene
+            // never enters background (for example, during a system prompt).
+            outputProgress = VideoOutputProgress()
+            outputClock.interrupt()
+            firstAudioWithoutPicture = nil
+            let now = ProcessInfo.processInfo.systemUptime
+            stoppedWhileStartingAt = nil
+            stopDeadline = nil
+            if resumeTime != nil { resumeQueuedAt = now }
+            resumeRequest?.resumeMonitoring(at: now)
+            resumeEpisode()
+        }
     }
 
     private(set) var isPlaying = false
@@ -786,6 +852,7 @@ final class VideoPlaybackController: NSObject {
                     catch {
                         guard sessionID == openedSession, !Task.isCancelled else { return }
                         if revision != pauseRevision { continue }
+                        SupportLog.record(.videoFailed)
                         Diagnostics.failure("playback.audio_activation_failed", error)
                         finishPlayback(failed: false)
                         self.error = "Audio is unavailable. Press Play to try again."
@@ -795,6 +862,7 @@ final class VideoPlaybackController: NSObject {
                     if revision == pauseRevision { break }
                 }
                 player.media = media
+                SupportLog.record(.videoOpened)
                 isOpening = true; audioSelectionApplied = false
                 // A fresh decoder is already at zero. Seeking there flushes its first frames,
                 // and waiting for a seekable flag can freeze the clock on unindexed media.
@@ -817,6 +885,7 @@ final class VideoPlaybackController: NSObject {
                                                   ? error.localizedDescription : ExternalVideoAccess.reconnectMessage)
                 } else {
                     // Keep the movie, so Play can try again once the file is back.
+                    SupportLog.record(.videoFailed)
                     finishPlayback(failed: false)
                     self.error = error.localizedDescription
                 }
@@ -836,6 +905,7 @@ final class VideoPlaybackController: NSObject {
         guard movie?.isExternal == true, !externalUnavailable else { return }
         videoStudy.episodes.finish(.playbackError, position: time)
         videoStudy.finish()
+        SupportLog.record(.videoFailed)
         logStatus("playback.external_unavailable", level: "error")
         // Freeze the last good clock before VLC clears it during an I/O failure or forced unmount.
         saveProgress(force: true)
@@ -906,6 +976,7 @@ final class VideoPlaybackController: NSObject {
 
     func suspendForBackground(at now: ContinuousClock.Instant = .now) {
         guard let movie, !suspendedForBackground else { return }
+        SupportLog.record(.videoSuspended)
         videoStudy.episodes.suspend("background")
         videoStudy.finish(reset: false)
         chosenAudioTrack = studyAudioTrack
@@ -941,11 +1012,13 @@ final class VideoPlaybackController: NSObject {
         let request = ankiSwitch
         ankiSwitch = nil
         guard let movie, let store else { return }
+        SupportLog.record(.videoResumed)
         // Anki may return by callback or by hand. Only reuse a healthy, unchanged player.
         if let request, let saved = request.savedPosition, now < request.requested + .seconds(120),
            playbackAccount == (store.progressSync.config?.account ?? store.progressJournal.owners[movie.id]),
            store.state(for: movie).position == saved, canKeepPausedFrame {
             suspendedForBackground = false
+            wakeOutput = VideoWakeOutput(canRetry: true)
             resumeEpisode()
             startPolling()
             logStatus("playback.anki_returned")
@@ -957,6 +1030,7 @@ final class VideoPlaybackController: NSObject {
         videoSurfaceID = UUID()
         open(store.movies.first(where: { $0.id == movie.id }) ?? movie,
              store: store, autoplay: false, position: position)
+        wakeOutput = VideoWakeOutput(canRetry: true)
         needsFreshPlaybackAfterRecovery = true; reachedEnd = ended
         logStatus("playback.foreground_restored")
     }
@@ -1017,6 +1091,9 @@ final class VideoPlaybackController: NSObject {
         let state = player.state
         return state == .stopping || state == .stopped || state == .error
     }
+    // A healthy-looking paused preview can still have lost its output queues
+    // while locked. Only the first Play after a wake gets a single fresh decoder.
+    @ObservationIgnored private var wakeOutput: VideoWakeOutput?
     @ObservationIgnored private var outputProgress = VideoOutputProgress()
     @ObservationIgnored private var outputClock = VideoOutputClock()
     @ObservationIgnored private var resumeRequest: VideoResumeRequest?
@@ -1079,7 +1156,9 @@ final class VideoPlaybackController: NSObject {
         pictureDetection.cancel()
         releaseAudioSession()
         VideoPlayerChrome.idleDisabled(false)
+        wakeOutput = nil
         if failed {
+            SupportLog.record(.videoFailed)
             error = "This video could not be played. Check that the file is complete and try opening it again."
         }
         saveProgress(force: true)
@@ -1126,6 +1205,7 @@ final class VideoPlaybackController: NSObject {
         // During teardown a stale length/clock must never consume a queued seek.
         // Some VLC players stay in .stopping even after the last frame.
         if state == .stopping {
+            guard videoStudyActive else { return }
             if stopDeadline == nil { stopDeadline = .now + Self.stopLimit }
             guard let stopDeadline, ContinuousClock.now >= stopDeadline else { return }
             self.stopDeadline = nil
@@ -1158,6 +1238,7 @@ final class VideoPlaybackController: NSObject {
         if state == .stopped {
             if awaitingReplayAudio { return }
             if awaitingPlaybackStart {
+                guard videoStudyActive else { return }
                 // VLC can race straight through an error and return to stopped between ticks.
                 // Allow a transient stopped state while an asynchronous play request starts.
                 let now = ProcessInfo.processInfo.systemUptime
@@ -1176,7 +1257,7 @@ final class VideoPlaybackController: NSObject {
             player.deselectAllTextTracks()
         }
         if !wantsPlayback { resumeRequest = nil }
-        if var request = resumeRequest {
+        if videoStudyActive, var request = resumeRequest {
             let live = player.isPlaying
             switch request.observe(playing: state == .playing && live, paused: state == .paused && !live,
                                    at: ProcessInfo.processInfo.systemUptime) {
@@ -1254,7 +1335,7 @@ final class VideoPlaybackController: NSObject {
         }
         // A file whose length VLC never reports still gets its queued seek after a grace period.
         if let resume = resumeTime, hasStarted, !restartAfterStop {
-            let graceElapsed = ProcessInfo.processInfo.systemUptime - resumeQueuedAt > 3
+            let graceElapsed = videoStudyActive && ProcessInfo.processInfo.systemUptime - resumeQueuedAt > 3
             if player.isSeekable, duration > 0 || graceElapsed {
                 resumeTime = nil
                 beginSeek(resume)
@@ -1268,11 +1349,30 @@ final class VideoPlaybackController: NSObject {
             }
         }
         var outputHeld = false
+        let running = hasStarted && isPlaying && state == .playing && pendingSeek == nil && resumeTime == nil
+            && (duration == 0 || time < duration - 0.5)
+        if var wake = wakeOutput {
+            // Lost hardware output can clear hasVideo itself. Use the selected
+            // track to distinguish that case from an actual audio-only file.
+            switch wake.sample(monitoring: running && videoStudyActive && resumeRequest == nil,
+                               frames: displayedPictures, buffers: playedAudioBuffers, position: time,
+                               at: ProcessInfo.processInfo.systemUptime, frameRate: wakeFrameRate,
+                               silent: player.audioTracks.isEmpty) {
+            case .waiting: wakeOutput = wake
+            case .unmonitored: wakeOutput = nil
+            case .recovered:
+                wakeOutput = nil
+                SupportLog.record(.videoRecovered)
+            case .stalled(let position):
+                time = position
+                stopStalledOutput()
+                return
+            }
+        }
         // The clock matters only while playing or landing a seek; a settled pause never adopts it.
         if !quiet {
-            if waitingForFirstPicture() { return }
-            if hasStarted, isPlaying, state == .playing, pendingSeek == nil, resumeTime == nil,
-               hasVideo, duration == 0 || time < duration - 0.5 {
+            if videoStudyActive, waitingForFirstPicture() { return }
+            if running, hasVideo {
                 let now = ProcessInfo.processInfo.systemUptime
                 switch outputProgress.sample(frames: displayedPictures, buffers: playedAudioBuffers, at: now) {
                 case .advance: observeClock(outputAt: now)
@@ -1397,6 +1497,7 @@ final class VideoPlaybackController: NSObject {
         guard now - (firstAudioWithoutPicture ?? now) > 1.5 else { return true }
         if softwareDecodeForMovie == movie.id {
             pause()
+            SupportLog.record(.videoFailed)
             error = "No picture could be decoded from this video."
         } else {
             logStatus("playback.retry_software_video", level: "warning")
@@ -1407,9 +1508,26 @@ final class VideoPlaybackController: NSObject {
         return true
     }
 
+    private var wakeFrameRate: Double {
+        guard let track = player.videoTracks.first(where: \.isSelected)?.video,
+              track.frameRateDenominator > 0 else { return 0 }
+        return Double(track.frameRate) / Double(track.frameRateDenominator) * min(speed, 1)
+    }
+
     private func stopStalledOutput() {
-        guard wantsPlayback, !suspendedForBackground, movie != nil else { return }
+        guard wantsPlayback, videoStudyActive, !suspendedForBackground, let movie else { return }
+        SupportLog.record(.videoStalled)
         logStatus("playback.output_stalled", level: "warning")
+        if wakeOutput?.canRetry == true, !externalUnavailable, !reachedEnd, let store,
+           playbackAccount == (store.progressSync.config?.account ?? store.progressJournal.owners[movie.id]),
+           let current = store.movies.first(where: { $0.id == movie.id }) {
+            // Keep the last requested position, including a seek still awaiting
+            // acknowledgement. Retire the locked surface along with its player.
+            videoSurfaceID = UUID()
+            open(current, store: store, autoplay: true, position: time)
+            wakeOutput = VideoWakeOutput(canRetry: false)
+            return
+        }
         // Retire the clock as well as the picture. A late seek timeout must
         // never replace the viewer's last target while waiting for Play.
         player.stop()
@@ -1508,7 +1626,10 @@ final class VideoPlaybackController: NSObject {
         guard !suspendedForBackground else { return }
         ankiSwitch = nil
         noteVideoStudyActivity()
-        if !wantsPlayback { recordVideoEvent(.playRequest) }
+        if !wantsPlayback {
+            SupportLog.record(.videoPlayed)
+            recordVideoEvent(.playRequest)
+        }
         // Play can arrive before the next poll observes a terminal state.
         // Leave an explicit seek queued during teardown in charge of its restart.
         let state = player.state
@@ -1607,6 +1728,7 @@ final class VideoPlaybackController: NSObject {
         firstAudioWithoutPicture = nil
         // Route loss and interruptions matter even when the decoder is already paused.
         pauseRevision &+= 1
+        if wantsPlayback { SupportLog.record(.videoPaused) }
         logStatus("playback.pause_requested")
         if wantsPlayback && hasStarted && source != "statistics" {
             recordVideoEvent(.pauseRequest, source: source)
@@ -1675,6 +1797,7 @@ final class VideoPlaybackController: NSObject {
         Diagnostics.record("playback.seek_requested", ["session": .id(sessionID.uuidString), "from": .number(time), "target": .number(seconds)])
         guard !externalUnavailable else { error = ExternalVideoAccess.reconnectMessage; return }
         guard movie != nil, !suspendedForBackground else { return }
+        SupportLog.record(.videoSeeked)
         ankiSwitch = nil
         seekRevision &+= 1
         pausedPreview.discardSeek(&resumeRequest) // A newer seek supersedes both preview paths.
@@ -2103,6 +2226,7 @@ final class VideoPlaybackController: NSObject {
         wantsPlayback = false; awaitingPlaybackStart = false; hasStarted = false; restartAfterStop = false
         stoppedWhileStartingAt = nil; stopDeadline = nil; awaitingReplayAudio = false; decoderStarting = false
         suspendedForBackground = false; needsFreshPlaybackAfterRecovery = false; reachedEnd = false
+        wakeOutput = nil
         ankiSwitch = nil
         outputProgress = VideoOutputProgress()
         outputClock = VideoOutputClock()
