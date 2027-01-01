@@ -4169,11 +4169,23 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 }
 
 extension VideoPlaybackTests {
+    func testProgressStripClearsBothBottomCornersInRotatedAndCompactWindows() {
+        for size in [CGSize(width: 1158, height: 756), CGSize(width: 834, height: 1210),
+                     CGSize(width: 360, height: 600)] {
+            let margin = VideoProgressLayout.sideInset(size: size, corner: 30)
+            XCTAssertGreaterThan(margin, 30)
+            XCTAssertGreaterThanOrEqual(size.width - 2 * margin, size.width * 0.8)
+            XCTAssertGreaterThanOrEqual(VideoProgressLayout.sideInset(size: size, corner: 0), 24)
+        }
+        XCTAssertEqual(VideoProgressLayout.sideInset(size: .zero, corner: 40), 0)
+    }
+
     @MainActor func testTranslationRubyCentersAfterSpeakerPunctuation() throws {
         // Use Japanese shaping explicitly, even on an English-language simulator.
         // Core Text's string offsets alone don't expose this TextKit rendering error.
-        let prefix = "（アキラ）"
-        for (base, reading) in [("包", "つつ"), ("私", "わたし")] {
+        for (prefix, base, reading) in [("（アキラ）", "包", "つつ"), ("（アキラ）", "私", "わたし"),
+                                        ("", "諦", "あきら"), ("", "私", "わたし"), ("", "山", "やま"),
+                                        ("一行目\n", "諦", "あきら"), ("一行目\n", "様", "さま")] {
             let source = SubtitleRubyContent(tokens: [
                 RubyToken(surface: prefix, reading: nil, offset: 0),
                 RubyToken(surface: base, reading: reading, offset: prefix.utf16.count),
@@ -4202,10 +4214,19 @@ extension VideoPlaybackTests {
             view.layer.render(in: context)
             let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
             var glyph = IndexSet(), ruby = IndexSet()
+            var firstRuby = 180, previousLine = -1
             for i in 0..<(600 * 180) {
                 let red = Int(pixels[i * 4]), blue = Int(pixels[i * 4 + 2])
                 if red > 230 && blue > 230 { glyph.insert(i % 600) }
-                if red > 80 && blue - red > 6 { ruby.insert(i % 600) }
+                if red > 80 && blue - red > 6 {
+                    ruby.insert(i % 600)
+                    firstRuby = min(firstRuby, i / 600)
+                }
+                if i / 600 < 86 && red < 40 && pixels[i * 4 + 1] > 150 { previousLine = i / 600 }
+            }
+            if prefix.hasSuffix("\n") {
+                XCTAssertGreaterThan(previousLine, 0)
+                XCTAssertGreaterThanOrEqual(firstRuby - previousLine, 10, "Leave air between the previous line and the reading")
             }
             let glyphCenter = try XCTUnwrap(glyph.first) + XCTUnwrap(glyph.last)
             let rubyCenter = try XCTUnwrap(ruby.first) + XCTUnwrap(ruby.last)
@@ -6631,6 +6652,80 @@ extension VideoPlaybackTests {
 }
 
 extension VideoPlaybackTests {
+    @MainActor func testPlayerKeysRespectLookupAndTextInputOnIPad() throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let keys = VideoPlayerKeyCommands.KeyView()
+        var actions = [String]()
+        keys.enabled = true
+        keys.seek = { actions.append("seek\($0)") }
+        keys.previousSubtitle = { actions.append("replay") }
+        func bindings(_ close: (() -> Void)?) -> VideoPlayerKeyCommands.PlayerActions {
+            .init(toggle: { actions.append("toggle") }, translate: { actions.append("translate") },
+                  step: { actions.append("step\($0)") }, dismissLookup: close)
+        }
+        keys.player = bindings(nil)
+        window.addSubview(keys)
+        defer { keys.removeFromSuperview() }
+        XCTAssertTrue(keys.isFirstResponder)
+        let commands = try XCTUnwrap(keys.keyCommands)
+        func send(_ command: UIKeyCommand) throws {
+            let action = try XCTUnwrap(command.action)
+            XCTAssertTrue(UIApplication.shared.sendAction(action, to: keys, from: command, for: nil))
+        }
+        let inputs = ["x", " ", "b", UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow,
+                      UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
+        for input in inputs {
+            let command = try XCTUnwrap(commands.first { $0.input == input })
+            XCTAssertTrue(command.wantsPriorityOverSystemBehavior)
+            XCTAssertTrue(command.modifierFlags.isEmpty)
+            try send(command)
+        }
+        XCTAssertEqual(actions, ["translate", "toggle", "replay", "seek-1", "seek1", "step-1", "step1"])
+        actions.removeAll()
+        keys.player = bindings { actions.append("close") }
+        let lookup = try XCTUnwrap(keys.keyCommands)
+        XCTAssertEqual(Set(lookup.compactMap(\.input)), Set(["x", " ", UIKeyCommand.inputEscape]))
+        for command in commands where command.input != " " { try send(command) }
+        try send(XCTUnwrap(lookup.first { $0.input == UIKeyCommand.inputEscape }))
+        XCTAssertEqual(actions, ["translate", "close"], "Ignore transport commands left over from before the lookup")
+
+        let field = UITextField()
+        field.inputView = UIView()
+        window.addSubview(field)
+        defer { field.resignFirstResponder(); field.removeFromSuperview() }
+        XCTAssertTrue(field.becomeFirstResponder())
+        keys.updateFocus()
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertNil(keys.keyCommands)
+        let x = try XCTUnwrap(commands.first { $0.input == "x" })
+        try send(x)
+        XCTAssertEqual(actions, ["translate", "close"])
+        field.resignFirstResponder()
+        keys.updateFocus()
+        XCTAssertTrue(keys.isFirstResponder)
+        keys.enabled = false
+        try send(x)
+        XCTAssertEqual(actions, ["translate", "close"])
+    }
+
+    @MainActor func testPlayerPhysicalKeysKeepSystemShortcutsFree() {
+        let key = VideoPlayerKeyCommands.KeyView.hardwareInput
+        XCTAssertEqual(key(.keyboardX, []), "x")
+        XCTAssertEqual(key(.keyboardX, .alphaShift), "x")
+        XCTAssertEqual(key(.keyboardB, []), "b")
+        XCTAssertEqual(key(.keyboardSpacebar, []), " ")
+        XCTAssertEqual(key(.keyboardEscape, []), UIKeyCommand.inputEscape)
+        XCTAssertEqual(key(.keyboardUpArrow, []), UIKeyCommand.inputUpArrow)
+        XCTAssertEqual(key(.keyboardDownArrow, []), UIKeyCommand.inputDownArrow)
+        XCTAssertEqual(key(.keypadEnter, []), "\r")
+        for modifier in [UIKeyModifierFlags.command, .control, .alternate, .shift] {
+            XCTAssertNil(key(.keyboardX, modifier))
+            XCTAssertNil(key(.keyboardSpacebar, modifier))
+        }
+        XCTAssertNil(key(.keyboardA, []))
+    }
+
     @MainActor func testModalCommandsRouteReturnAndKeypadEnterButNeverTransportSeek() throws {
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))

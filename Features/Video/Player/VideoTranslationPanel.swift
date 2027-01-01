@@ -743,17 +743,20 @@ struct SubtitleRubyContent: Equatable {
         let color = light ? UIColor.black : UIColor.white
         let rubyColor = light ? UIColor.darkGray.cgColor : UIColor(red: 197.0 / 255, green: 202.0 / 255, blue: 213.0 / 255, alpha: 1).cgColor
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = fontSize * 0.4
+        paragraph.lineSpacing = fontSize * (showFurigana ? 0.55 : 0.4)
         let result = NSMutableAttributedString(string: "")
         for token in tokens.flatMap({ Furigana.displaySegments(for: $0) }) {
             let part = NSMutableAttributedString(string: token.surface, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
             if showFurigana, let reading = token.reading, !reading.isEmpty, part.length > 0 {
                 // Japanese TextKit can compress the punctuation before a ruby run
                 // while leaving the reading behind. Disable kerning on the annotated
-                // base only and let long readings share space with adjacent kana.
+                // base only. At a line boundary TextKit can also shift a long
+                // reading to the left of its base. Fit the annotation to its
+                // own glyphs, keeping normal readings at the usual half size.
                 part.addAttribute(.kern, value: 0, range: NSRange(location: 0, length: part.length))
                 let ruby = CTRubyAnnotationCreateWithAttributes(.center, .auto, .before, reading as CFString,
-                    [kCTRubyAnnotationSizeFactorAttributeName: 0.5, kCTForegroundColorAttributeName: rubyColor] as CFDictionary)
+                    [kCTRubyAnnotationSizeFactorAttributeName: 0.5, kCTRubyAnnotationScaleToFitAttributeName: true,
+                     kCTForegroundColorAttributeName: rubyColor] as CFDictionary)
                 part.addAttribute(NSAttributedString.Key(kCTRubyAnnotationAttributeName as String), value: ruby,
                                   range: NSRange(location: 0, length: part.length))
             }

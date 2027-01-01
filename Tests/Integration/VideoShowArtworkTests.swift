@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import ImageIO
+import SwiftUI
 import UIKit
 import XCTest
 import ViewerCore
@@ -20,6 +21,38 @@ nonisolated final class VideoShowArtworkTests: XCTestCase {
         CGImageDestinationAddImage(encoder, try XCTUnwrap(image.cgImage), fields as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(encoder))
         return bytes as Data
+    }
+
+    @MainActor func testEpisodeCountsStayInsideRoundedShelfCorners() async throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let session = ArtworkSession()
+        defer { session.cleanUp() }
+        let artwork = session.open()
+        // Fill exactly one row so both bottom corners border a caption.
+        for (width, size) in [(320, DynamicTypeSize.large), (560, .accessibility3)] as [(CGFloat, DynamicTypeSize)] {
+            var tiles = [Int: CGRect]()
+            let shelf = VideoShowShelf {
+                ForEach(0..<2) { index in
+                    VideoShowTile(artwork: artwork, show: "show-\(index)", name: "Show", caption: "2 episodes",
+                                  identifier: "tile-\(index)", remote: index == 1, open: {}) { EmptyView() }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("shelf")) } action: { tiles[index] = $0 }
+                }
+            }
+            .frame(width: width)
+            .coordinateSpace(name: "shelf")
+            .dynamicTypeSize(size)
+            .environment(\.layoutDirection, .leftToRight)
+            let host = UIHostingController(rootView: shelf)
+            host.view.frame = CGRect(x: 0, y: 80, width: width, height: 620)
+            window.addSubview(host.view)
+            defer { host.view.removeFromSuperview() }
+            for _ in 0..<80 where tiles.count < 2 { try await Task.sleep(for: .milliseconds(25)) }
+            let first = try XCTUnwrap(tiles[0]), last = try XCTUnwrap(tiles[1])
+            XCTAssertEqual(first.minY, last.minY, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(first.minX, 10)
+            XCTAssertLessThanOrEqual(last.maxX, width - 10)
+        }
     }
 
     @MainActor func testSearchingAnEpisodeShowsOnlyMatchingRowsAndClearingRestoresTheShelf() {

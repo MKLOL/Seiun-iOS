@@ -280,9 +280,13 @@ struct VideoPlayerView: View {
         .background { playerKeys }
         .overlay(alignment: .bottom) {
             if !controlsVisible {
-                VideoBottomProgressBar(playback: playback)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .ignoresSafeArea(.all, edges: .bottom)
+                GeometryReader { geometry in
+                    VideoBottomProgressBar(playback: playback)
+                        .padding(.horizontal, VideoProgressLayout.sideInset(in: geometry))
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .ignoresSafeArea(.all, edges: .bottom)
+                .allowsHitTesting(false)
             }
         }
         .statusBarHidden(!controlsVisible)
@@ -825,33 +829,24 @@ struct VideoPlayerView: View {
         playback.seek(playback.time + seconds)
     }
 
-    // Keep shortcuts registered when the controls are hidden, without leaving an invisible transport.
+    // Route all bare keys through the same priority responder, including while
+    // the controls are hidden. A word lookup still allows X, Space and Escape.
     private var playerKeys: some View {
-        ZStack {
-            Button("Toggle playback") {
+        VideoPlayerKeyCommands(enabled: keyboardControlsEnabled, seek: { direction in
+            let offset = Double(direction * min(60, max(1, doubleTapSeekSeconds)))
+            playback.recordVideoEvent(.gesture, source: "keyboardSeek", value: offset)
+            playback.seek(playback.time + offset)
+        }, previousSubtitle: playback.playPreviousSubtitle, player: .init(
+            toggle: {
                 prepareForTransportAction()
                 playback.recordVideoEvent(.gesture, source: "keyboardToggle")
                 playback.toggle()
-            }
-            .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
-            .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-            // Focus navigation consumes bare arrows before SwiftUI shortcuts. A priority key
-            // command handles them while the unobstructed player is active.
-            VideoPlayerKeyCommands(enabled: keyboardControlsEnabled && !lookupActive, seek: { direction in
-                let offset = Double(direction * min(60, max(1, doubleTapSeekSeconds)))
-                playback.recordVideoEvent(.gesture, source: "keyboardSeek", value: offset)
-                playback.seek(playback.time + offset)
-            }, previousSubtitle: playback.playPreviousSubtitle)
-                .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
-            if lookupActive {
-                Button("Close dictionary", action: closeDictionary)
-                    .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
-                    .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-            }
-            Button("Recent subtitles") { openTranslation(source: "keyboard") }
-                .keyboardShortcut(keyboardControlsEnabled ? KeyboardShortcut("x", modifiers: []) : nil)
-                .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-        }
+            },
+            translate: { openTranslation(source: "keyboard") },
+            step: playback.adjacentCue,
+            dismissLookup: lookupActive ? { closeDictionary() } : nil
+        ))
+        .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
     }
 
     // MARK: Panels
@@ -1213,6 +1208,31 @@ private struct VideoElapsedScrubber: View {
             }.accessibilityLabel("Video position")
             Text(TimeLabel.format(playback.duration)).monospacedDigit().frame(width: 56, alignment: .leading)
         }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+/// Keep the full range of the timeline on the straight part of the bottom edge.
+/// Measure the player container, so rotation and resizable windows get their own insets.
+enum VideoProgressLayout {
+    @MainActor static func sideInset(in geometry: GeometryProxy) -> CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .pad, !ProcessInfo.processInfo.isiOSAppOnMac else { return 0 }
+        var corner: CGFloat = 0
+        if #available(iOS 27.0, *), let radii = geometry.concentricCornerRadii {
+            corner = max(radii.bottomLeading, radii.bottomTrailing)
+        }
+        if #available(iOS 26.0, *) {
+            let insets = geometry.containerCornerInsets
+            corner = max(corner, insets.bottomLeading.width, insets.bottomTrailing.width)
+        }
+        return sideInset(size: geometry.size, corner: corner)
+    }
+
+    static func sideInset(size: CGSize, corner: CGFloat) -> CGFloat {
+        // Older systems can report zero for a full-screen container. Keep a
+        // conservative margin there while leaving room in compact windows.
+        let fallback = min(32, max(24, min(size.width, size.height) * 0.04))
+        let inset = ceil(max(corner + 2, fallback))
+        return min(inset, max(0, size.width * 0.1))
     }
 }
 

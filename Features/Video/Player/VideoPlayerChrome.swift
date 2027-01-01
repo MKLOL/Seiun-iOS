@@ -136,9 +136,16 @@ enum VideoPlayerChrome {
 /// Player key commands take priority over focus navigation, but never over editing or an open
 /// panel. The player enables this only while those are closed.
 struct VideoPlayerKeyCommands: UIViewRepresentable {
+    struct PlayerActions {
+        let toggle: () -> Void
+        let translate: () -> Void
+        let step: (Int) -> Void
+        let dismissLookup: (() -> Void)?
+    }
     let enabled: Bool
     let seek: (Int) -> Void
     let previousSubtitle: () -> Void
+    var player: PlayerActions? = nil
     var translationClose: (() -> Void)? = nil
     var translationPlay: (() -> Void)? = nil
     #if SEIUN_MAC_BUILD
@@ -149,6 +156,7 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
     func updateUIView(_ view: KeyView, context: Context) {
         view.seek = seek
         view.previousSubtitle = previousSubtitle
+        view.player = player
         view.translationClose = translationClose
         view.translationPlay = translationPlay
         #if SEIUN_MAC_BUILD
@@ -163,39 +171,38 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
         #if SEIUN_MAC_BUILD
         view.windowStep = nil
         #endif
-        view.translationClose = nil; view.translationPlay = nil
+        view.player = nil; view.translationClose = nil; view.translationPlay = nil
     }
     final class KeyView: UIView {
         var enabled = false
         var seek: ((Int) -> Void)?
         var previousSubtitle: (() -> Void)?
+        var player: PlayerActions?
         var translationClose: (() -> Void)?
         var translationPlay: (() -> Void)?
         #if SEIUN_MAC_BUILD
         var windowStep: ((Int) -> Void)?
         var windowTransport = true
-        @objc private func didBecomeKey(_ note: Notification) { updateFocus() }
         #endif
+        @objc private func didBecomeKey(_ note: Notification) { updateFocus() }
         override var canBecomeFirstResponder: Bool { enabled }
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            #if SEIUN_MAC_BUILD
-            // A paused or pinned window need not re-render when it gets focus.
+            // A paused movie may not redraw when an iPad window becomes key again.
             let center = NotificationCenter.default
             center.removeObserver(self, name: UIWindow.didBecomeKeyNotification, object: nil)
             if let window {
                 center.addObserver(self, selector: #selector(didBecomeKey(_:)),
                                    name: UIWindow.didBecomeKeyNotification, object: window)
             }
-            #endif
             updateFocus()
         }
         func updateFocus() {
             if enabled {
                 guard !isFirstResponder, let window, window.isKeyWindow, !menuIsActive else { return }
-                #if SEIUN_MAC_BUILD
-                // Saved Study search and editable sheets own their key presses.
+                // Leave text input and explicit text selections in control on all devices.
                 func editing(_ view: UIView) -> Bool {
+                    if view is VideoCaptionWebView { return false }
                     if view.isFirstResponder, let text = view as? UITextView {
                         return text.isEditable || text.selectedRange.length > 0
                     }
@@ -203,7 +210,6 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
                     return view.subviews.contains(where: editing)
                 }
                 guard !editing(window) else { return }
-                #endif
                 becomeFirstResponder()
             } else if isFirstResponder {
                 resignFirstResponder()
@@ -217,11 +223,16 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
             }
             return window.map(containsMenu) ?? false
         }
-        override var keyCommands: [UIKeyCommand]? {
-            guard enabled, window?.isKeyWindow == true, !menuIsActive else { return nil }
-            var inputs = translationClose == nil
-                ? [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
-                : [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "x", "\r", "\n", "\u{3}", " ", UIKeyCommand.inputEscape]
+        private var inputs: [String] {
+            guard translationClose != nil else {
+                // The detached study window has its own Space binding.
+                var keys = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "b"]
+                guard let player else { return keys }
+                if player.dismissLookup != nil { return ["x", " ", UIKeyCommand.inputEscape] }
+                keys += ["x", " ", UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
+                return keys
+            }
+            var inputs = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "x", "\r", "\n", "\u{3}", " ", UIKeyCommand.inputEscape]
             #if SEIUN_MAC_BUILD
             if windowStep != nil {
                 // Space belongs to the window's native play/pause button.
@@ -233,6 +244,10 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
                 }
             }
             #endif
+            return inputs
+        }
+        override var keyCommands: [UIKeyCommand]? {
+            guard enabled, window?.isKeyWindow == true, isFirstResponder, !menuIsActive else { return nil }
             return inputs.map { input in
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(playerKey(_:)))
                 command.wantsPriorityOverSystemBehavior = true
@@ -240,31 +255,45 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
                 return command
             }
         }
-        // UIKit can route Return to the focused view as a hardware press instead
-        // of resolving a key command, especially inside a scrollable card.
-        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            #if SEIUN_MAC_BUILD
-            if windowStep != nil && !windowTransport {
-                super.pressesBegan(presses, with: event)
-                return
+        // UIKit can deliver hardware presses directly instead of resolving a command,
+        // especially with a non-Latin input source. Keep the same modal routing either way.
+        static func hardwareInput(_ key: UIKeyboardHIDUsage, modifiers: UIKeyModifierFlags) -> String? {
+            guard modifiers.intersection([.command, .control, .alternate, .shift]).isEmpty else { return nil }
+            switch key {
+            case .keyboardUpArrow: return UIKeyCommand.inputUpArrow
+            case .keyboardDownArrow: return UIKeyCommand.inputDownArrow
+            case .keyboardLeftArrow: return UIKeyCommand.inputLeftArrow
+            case .keyboardRightArrow: return UIKeyCommand.inputRightArrow
+            case .keyboardX: return "x"
+            case .keyboardB: return "b"
+            case .keyboardSpacebar: return " "
+            case .keyboardEscape: return UIKeyCommand.inputEscape
+            case .keyboardReturnOrEnter, .keypadEnter: return "\r"
+            default: return nil
             }
-            #endif
-            if enabled, let translationPlay, window?.isKeyWindow == true, !menuIsActive,
-               presses.contains(where: { press in
-                   guard let key = press.key,
-                         key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty else { return false }
-                   return key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter
-               }) {
-                translationPlay()
-                return
+        }
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            for press in presses {
+                if let key = press.key, let input = Self.hardwareInput(key.keyCode, modifiers: key.modifierFlags),
+                   accepts(input) {
+                    performKey(input)
+                    return
+                }
             }
             super.pressesBegan(presses, with: event)
         }
+        private func accepts(_ input: String) -> Bool {
+            // UIKit can send a previously registered command after a lookup or modal opens.
+            enabled && isFirstResponder && window?.isKeyWindow == true && inputs.contains(input) && !menuIsActive
+        }
         @objc private func playerKey(_ command: UIKeyCommand) {
-            guard enabled, window?.isKeyWindow == true, !menuIsActive else { return }
+            guard let input = command.input, accepts(input) else { return }
+            performKey(input)
+        }
+        private func performKey(_ input: String) {
             #if SEIUN_MAC_BUILD
             if let windowStep {
-                switch command.input {
+                switch input {
                 case UIKeyCommand.inputUpArrow: windowStep(-1); return
                 case UIKeyCommand.inputDownArrow: windowStep(1); return
                 case UIKeyCommand.inputLeftArrow: if windowTransport { seek?(-1) }; return
@@ -276,7 +305,7 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
             }
             #endif
             if let translationClose {
-                switch command.input {
+                switch input {
                 case UIKeyCommand.inputUpArrow: seek?(-1)
                 case UIKeyCommand.inputDownArrow: seek?(1)
                 case "\r", "\n", "\u{3}": translationPlay?()
@@ -285,7 +314,12 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
                 }
                 return
             }
-            switch command.input {
+            switch input {
+            case "x": player?.translate()
+            case " ": player?.toggle()
+            case UIKeyCommand.inputEscape: player?.dismissLookup?()
+            case UIKeyCommand.inputUpArrow: player?.step(-1)
+            case UIKeyCommand.inputDownArrow: player?.step(1)
             case "b": previousSubtitle?()
             case UIKeyCommand.inputLeftArrow: seek?(-1)
             case UIKeyCommand.inputRightArrow: seek?(1)

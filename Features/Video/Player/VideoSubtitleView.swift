@@ -106,6 +106,10 @@ struct TappableSubtitle: View {
     }
 }
 
+/// Caption HTML never has editable controls. Its WebKit responder can still
+/// claim text input when a word is tapped, even with text selection disabled.
+final class VideoCaptionWebView: WKWebView {}
+
 private struct SubtitleWebContent: UIViewRepresentable {
     let text: String
     let fontSize: Double
@@ -127,7 +131,7 @@ private struct SubtitleWebContent: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "lookup")
         config.userContentController.add(context.coordinator, name: "size")
         config.userContentController.add(context.coordinator, name: "backgroundTap")
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = VideoCaptionWebView(frame: .zero, configuration: config)
         view.isOpaque = false; view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
         view.scrollView.pinchGestureRecognizer?.isEnabled = false

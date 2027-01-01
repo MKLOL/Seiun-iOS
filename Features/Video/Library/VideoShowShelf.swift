@@ -13,8 +13,10 @@ struct VideoShowShelf<Content: View>: View {
                                     spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
             content()
         }
-        .padding(.vertical, 4)
-        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+        // A grouped List still masks a transparent row at its corners. Keep the
+        // outer covers, episode counts and actions inside that mask on both shelves.
+        .padding(12)
+        .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }

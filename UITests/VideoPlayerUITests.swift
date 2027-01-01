@@ -234,6 +234,12 @@ final class VideoPlayerUITests: XCTestCase {
                 strip.exists && abs(strip.frame.maxY - app.frame.maxY) <= 2 &&
                     abs(strip.frame.height - 2) <= 1 && strip.frame.width >= app.frame.width * 0.80
             }, "\(step) progress should stay at the bottom of \(app.frame), got \(strip.exists ? strip.frame : .zero)")
+            if tablet {
+                let left = strip.frame.minX - app.frame.minX
+                let right = app.frame.maxX - strip.frame.maxX
+                XCTAssertGreaterThanOrEqual(left, 24, "Timeline start must clear the rounded display")
+                XCTAssertEqual(left, right, accuracy: 1, "The track and both endpoints must be centered")
+            }
             XCTAssertTrue(wait { restore.exists && restore.label == "Show controls" && app.frame.contains(restore.frame) })
             XCTAssertGreaterThanOrEqual(restore.frame.height, 44)
             if tablet {
@@ -495,6 +501,39 @@ final class VideoPlayerUITests: XCTestCase {
             assertClipAdvances(surface, in: app, frame: original, "after resuming from Anki")
         }
         XCTAssertEqual(output(for: surface)?.session, before.session)
+    }
+
+    @MainActor func testPlayerKeysStepWithoutPlayingAndTranslateInFullscreenOrFromLookup() {
+        let app = launchPausedHistoryFixture()
+        let play = app.buttons["video-play-pause"]
+        let clock = app.staticTexts["video-time"]
+        let expand = app.buttons["video-toggle-controls"]
+        let detail = app.scrollViews["translation-detail"]
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(wait { clock.label == "0:03" && play.label == "Play" })
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(wait { clock.label == "0:08" && play.label == "Play" })
+        expand.tap()
+        XCTAssertTrue(wait { expand.label == "Show controls" })
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(detail.staticTexts["Time to leave."].waitForExistence(timeout: 5))
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(wait { !detail.exists && expand.exists && expand.label == "Show controls" })
+        expand.tap()
+        XCTAssertTrue(wait { clock.exists && clock.label == "0:08" && play.label == "Play" })
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(wait { clock.label == "0:12" && play.label == "Play" })
+        let baseline = openClipDictionary(in: app)
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(detail.staticTexts["I kept reading until we reached the station."].waitForExistence(timeout: 5))
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 5))
+        assertDictionaryClosed(in: app, baseline: baseline, playing: false, "X should preserve the manual pause")
+        XCTAssertEqual(clock.label, "0:12")
+        app.typeKey("b", modifierFlags: [])
+        XCTAssertTrue(wait { play.label == "Pause" && ["0:08", "0:09", "0:10"].contains(clock.label) })
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(wait { play.label == "Play" })
     }
 
     @MainActor func testTranslationHistoryKeysStayInsideThePausedPanel() {

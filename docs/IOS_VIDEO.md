@@ -51,8 +51,10 @@ reader already has one.
 - Per video, remembered between launches: position, subtitle delay (positive is later), playback
   speed, subtitle size, furigana, height and background, picture crop and zoom, audio track.
 - Space plays and pauses. Left and Right follow the double-tap seek interval in **Subtitle Settings**.
-  **B** replays the previous line. On iPhone and iPad, **X** opens the translation panel. Up and Down browse
-  its last 36 lines. **X** or Escape dismisses the panel and restores the earlier playback state.
+  Up and Down move to the previous or next subtitle without changing the playback state.
+  **B** replays the previous line. **X** opens the translation panel even with a dictionary
+  card open. Inside the panel, Up and Down browse its last 36 lines without seeking.
+  **X**, Space or Escape dismisses the panel and restores the earlier playback state.
   **Play from here** or Return plays the selected subtitle, including its timing adjustment.
 - The panel shows the recent list on the left or in a menu on narrow screens. The opening
   snapshot preserves simultaneous speakers. Browsing never changes playback position.
@@ -218,6 +220,15 @@ Earlier video goals, streaks, episode history and daily totals are preserved. Ol
 cannot be split into episodes, and old sessions without hourly records cannot supply a timeline.
 Each dashboard retains 366 days for charts. Older days still count toward all-time totals
 and streak records. Use **Set exact goal** to choose any value from 1 to 600 minutes.
+
+### Sharing statistics across devices
+
+Open **Video → Statistics → Overview** and enable **Sync video statistics with iCloud**
+on each device using the same Apple Account. Sync the device that has existing activity
+first, then use **Sync now** on the other one. Podcasts has its own switch.
+The combined overview includes previous daily totals and goals. Playback on two devices
+can contribute to the same day’s goal. Episode details, individual sessions and the timeline
+remain on the device where they were recorded. Book Sync still handles resume positions.
 
 ### Working with the event log
 
