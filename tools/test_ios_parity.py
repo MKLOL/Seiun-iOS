@@ -37,9 +37,16 @@ def verify_welcome_assets(catalog):
 def passed_cases(output, required):
     # A filtered run can succeed with zero tests. Match XCTest outcomes only, including
     # the exact bundle, suite and method, so similarly named cases cannot fill the gap.
-    passed = set(re.findall(
-        r"^Test Case '-\[HoshiReaderUITests\.(\w+) (\w+)\]' passed(?:\s|$)", output, re.MULTILINE,
-    ))
+    required = set(required)
+    passed = set()
+    for suite, method, outcome in re.findall(
+        r"^Test Case '-\[HoshiReaderUITests\.(\w+) (\w+)\]' (passed|skipped|failed)(?:\s|$)", output, re.MULTILINE,
+    ):
+        case = suite, method
+        if outcome == "passed":
+            passed.add(case)
+        elif case in required:
+            return False
     return "** TEST SUCCEEDED **" in output.splitlines() and passed.issuperset(required)
 
 
@@ -103,18 +110,24 @@ UI_JOURNEYS = (
     ("BookshelfNavigationUITests", "testJourneyAppearancePickerTabSwitchAndRelaunch"),
     ("BookshelfNavigationUITests", "testJourneyInvalidImportInterruptedThenReopenedWithLargeText"),
     ("BookshelfNavigationUITests", "testJourneyShelfEditorAndSelectionStayReachable"),
+    ("BookshelfNavigationUITests", "testSessionDictionaryCardWidthToggleRestoresCustomSize"),
+    ("BookshelfNavigationUITests", "testSessionDictionaryClearResetsResultsAndKeepsTyping"),
     ("PodcastTranscriptUITests", "testJourneyPodcastLookupAndCancelHistoryAcrossRepeatedSheets"),
     ("PodcastTranscriptUITests", "testJourneyPodcastTransportAcrossSpeedAppearanceAndRotation"),
+    ("PodcastTranscriptUITests", "testSessionPodcastFullWidthDictionaryKeepsPlaybackControlsReachable"),
     ("VideoPlayerUITests", "testJourneyVideoMenusDuringPlayback"),
     ("VideoPlayerUITests", "testJourneyVideoNestedSettingsAndRecentSubtitles"),
+    ("VideoPlayerUITests", "testSessionVideoLookupToRotatedReplayAndInterruptedPlayback"),
     ("ZoomPopupUITests", "testJourneyMangaHistoryAndRotatedCrop"),
     ("ZoomPopupUITests", "testJourneyMangaLookupMenusAndBookmarkAfterInterruption"),
+    ("ZoomPopupUITests", "testSessionZoomedLookupAcrossFuriganaAndNestedPreview"),
 )
 RECORDING_JOURNEY = ("PodcastFilesUITests", "testJourneyPodcastRenameSaveAndCancelledDeletion")
+MOVIE_JOURNEY = ("VideoPlayerUITests", "testSessionReadWatchAndReturnToBook")
 
 
 def run_journeys(common, env, movie, family):
-    cases = UI_JOURNEYS + (RECORDING_JOURNEY,)
+    cases = UI_JOURNEYS + (RECORDING_JOURNEY, MOVIE_JOURNEY)
     command = common + ["-only-testing:HoshiReaderUITests/" + "/".join(case) for case in cases]
     # No inherited sync credentials, device acceptance flags or capture destinations.
     clean = {key: value for key, value in env.items() if not key.startswith(("SIMCTL_CHILD_", "TEST_RUNNER_"))}
@@ -135,6 +148,10 @@ def run_journeys(common, env, movie, family):
 def main(journey_movie=None):
     if journey_movie is not None and (not journey_movie.is_file() or not journey_movie.stat().st_size):
         raise SystemExit("Supply a nonempty local video with sound for --ui-journeys.")
+    supplied = os.environ.get("TEST_RUNNER_SEIUN_REPORT_MOVIE") if journey_movie is None else None
+    movie = Path(supplied).resolve() if supplied else None
+    if movie is not None and (not movie.is_file() or not movie.stat().st_size):
+        raise SystemExit("TEST_RUNNER_SEIUN_REPORT_MOVIE must name a nonempty local video with sound.")
     require_dependencies(ui_only=journey_movie is not None)
     listing = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True))
     family = os.environ.get("HOSHI_IOS_DEVICE_FAMILY", "iPhone")
@@ -144,6 +161,10 @@ def main(journey_movie=None):
     if not device:
         raise RuntimeError("Simulator creation returned no device ID.")
     env = dict(os.environ, HOSHI_IOS_SIMULATOR=name)
+    if movie is not None:
+        env["TEST_RUNNER_SEIUN_REPORT_MOVIE"] = str(movie)
+    else:
+        env.pop("TEST_RUNNER_SEIUN_REPORT_MOVIE", None)
     # The release gate always runs the complete hosted suite, regardless of shell test filters.
     env["HOSHI_XCODEBUILD_ARGS"] = (
         "-IDEPackageEnablePrebuilts=NO -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- "
@@ -188,6 +209,10 @@ def main(journey_movie=None):
             "-only-testing:HoshiReaderUITests/BookshelfNavigationUITests",
             "-only-testing:HoshiReaderUITests/VideoPlayerUITests",
         ] + ["-only-testing:HoshiReaderUITests/" + "/".join(case) for case in manga_cases]
+        # The cross-tab session opens the supplied file in the normal library.
+        # Other player tests can still use their generated clip.
+        if movie is None:
+            command.append("-skip-testing:HoshiReaderUITests/" + "/".join(MOVIE_JOURNEY))
         if family == "iPhone Duo":
             command.append("-only-testing:HoshiReaderUITests/IPhoneDuoUITests")
         log = ROOT / "build/ios-parity-ui.log"
@@ -254,6 +279,8 @@ def main(journey_movie=None):
             ("BookshelfNavigationUITests", "testSettingsDestinationsRemainReachable"),
             ("BookshelfNavigationUITests", "testAdvancedDestinationsAndShelfManagement"),
         ) + manga_cases
+        if movie is not None:
+            required += (MOVIE_JOURNEY,)
         if bundled:
             required += (
                 RECORDING_JOURNEY,

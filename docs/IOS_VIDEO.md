@@ -514,16 +514,34 @@ sharing a build directory. The optional `HOSHI_DERIVED_DATA` variable selects
 a different build directory. The command prints the path of its log in `build/`
 and fails on an omitted, skipped or failed journey. Keep clips and logs local.
 
-The tests exercise settings persistence, interrupted link imports with large
-text, shelf editing, manga lookup and cropping, podcast controls and recording
-management, and the video settings, recent subtitles and transcript menus.
-They use synthetic books and transcripts, a disposable copy of the welcome
-recording and the supplied movie. They require no accounts.
+The standalone run requires all 16 journeys. It uses synthetic books and
+transcripts, a disposable copy of the welcome recording and the supplied movie.
+No account is required. Alongside shelf editing, settings persistence, imports,
+cropping, recording management and playback menus, six sessions check that
+readers can
 
-The full release gate includes the recording management journey when bundled
-media checks are enabled. Other journeys also run in the normal parity suite.
-Set `TEST_RUNNER_SEIUN_REPORT_MOVIE` to an absolute local video path in that
-suite to exercise audio output. Its generated fallback clip is silent.
+- Clear a dictionary search and immediately type the next word.
+- Switch a custom dictionary card to full width and restore its previous size.
+- Use podcast playback controls with the full-width dictionary open.
+- Keep a zoomed manga page in place through furigana changes and nested previews.
+- Replay a video after a lookup, rotation and interruption.
+- Leave a manga, open a local movie and return to the saved page in one launch.
+
+The full release gate always requires 14 of these journeys. Set
+`TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA=1` to include recording management.
+Set `TEST_RUNNER_SEIUN_REPORT_MOVIE` to an absolute path to a nonempty local
+movie to include the read–watch–return session. Xcode passes that path to the
+UI tests as `SEIUN_REPORT_MOVIE`. Without a movie, the gate excludes that
+session from the Xcode run and the other player tests use a generated clip.
+With both options enabled, all 16 journeys must pass.
+
+The full UI suite also tests opening a file from a cold start. With a supplied
+movie, it checks fresh frames and audio buffers before and after declining
+transcription. On iPad it turns the player to landscape and back before
+tapping the offer. This also covers the iPad rotation path where XCTest can
+wait for a missing animation completion after a Files launch. The warm
+library test uses the normal import code and opens the item from the Video
+tab. It verifies the actual manga page image after returning to Books.
 
 ### Timing of video cards
 

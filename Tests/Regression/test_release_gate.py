@@ -46,6 +46,7 @@ class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         self.family = patch.dict(gate.os.environ, {"HOSHI_IOS_DEVICE_FAMILY": "iPhone",
                                                   "HOSHI_IOS_RUNTIME": "",
+                                                  "TEST_RUNNER_SEIUN_REPORT_MOVIE": "",
                                                   "TEST_RUNNER_HOSHI_TEST_BUNDLED_MEDIA": "0"})
         self.family.start()
         self.addCleanup(self.family.stop)
@@ -161,6 +162,10 @@ class ReleaseGateTests(unittest.TestCase):
         success = "\n** TEST SUCCEEDED **\n"
         self.assertTrue(gate.passed_cases(result + success, required))
         self.assertFalse(gate.passed_cases(result, required))
+        for outcome in ("skipped", "failed"):
+            self.assertFalse(gate.passed_cases(result.replace("passed", outcome) + "\n" + result + success, required))
+            self.assertTrue(gate.passed_cases(result.replace("testPlayback", "other").replace("passed", outcome)
+                                              + "\n" + result + success, required))
         for wrong in (
             "diagnostic: " + result,
             result.replace("HoshiReaderUITests", "OtherBundle"),
@@ -180,6 +185,9 @@ class ReleaseGateTests(unittest.TestCase):
             movie.touch()
             with self.assertRaisesRegex(SystemExit, "nonempty"):
                 gate.main(movie)
+            with patch.dict(gate.os.environ, {"TEST_RUNNER_SEIUN_REPORT_MOVIE": str(movie)}), \
+                 self.assertRaisesRegex(SystemExit, "TEST_RUNNER_SEIUN_REPORT_MOVIE"):
+                gate.main()
             command.assert_not_called()
 
     def test_only_journeys_can_run_without_server_test_dependencies(self):
@@ -191,19 +199,21 @@ class ReleaseGateTests(unittest.TestCase):
                 gate.require_dependencies()
 
     def test_journeys_are_isolated_and_cannot_pass_with_an_omitted_or_skipped_test(self):
-        names = gate.UI_JOURNEYS + (gate.RECORDING_JOURNEY,)
+        names = gate.UI_JOURNEYS + (gate.RECORDING_JOURNEY, gate.MOVIE_JOURNEY)
         defined = set()
         for path in (ROOT / "UITests").glob("*.swift"):
             suite = None
-            for match in re.finditer(r"class (\w+)\s*:\s*XCTestCase\b|func (testJourney\w+)\(", path.read_text()):
+            for match in re.finditer(r"class (\w+)\s*:\s*XCTestCase\b|func (test(?:Journey|Session)\w+)\(", path.read_text()):
                 if match[1]:
                     suite = match[1]
                 else:
                     defined.add((suite, match[2]))
         self.assertEqual(set(names), defined)
         self.assertEqual(len(names), len(set(names)))
-        for last, expected in [("passed", 0), ("skipped", 1), (None, 1)]:
-            with self.subTest(last=last), tempfile.TemporaryDirectory() as directory, \
+        fixtures = [(None, "passed", 0)]
+        fixtures.extend((case, outcome, 1) for case in names for outcome in ("skipped", None))
+        for affected, result, expected in fixtures:
+            with self.subTest(affected=affected, result=result), tempfile.TemporaryDirectory() as directory, \
                  contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                 movie = Path(directory) / "real movie.mp4"
                 movie.write_bytes(b"fixture")
@@ -212,9 +222,10 @@ class ReleaseGateTests(unittest.TestCase):
                     self.assertEqual(env["TEST_RUNNER_SEIUN_REPORT_MOVIE"], str(movie.resolve()))
                     self.assertNotIn("TEST_RUNNER_HOSHI_KV_TOKEN", env)
                     self.assertNotIn("SIMCTL_CHILD_HOSHI_DEVICE_ACCEPTANCE", env)
+                    self.assertFalse(any(option.startswith("-skip-testing:") for option in command))
                     for case in names:
                         self.assertIn("-only-testing:HoshiReaderUITests/" + "/".join(case), command)
-                        outcome = last if case == names[-1] else "passed"
+                        outcome = result if case == affected else "passed"
                         if outcome:
                             print("Test Case '-[HoshiReaderUITests.%s %s]' %s" % (*case, outcome), file=kwargs["stdout"])
                     print("** TEST SUCCEEDED **", file=kwargs["stdout"])
@@ -231,6 +242,7 @@ class ReleaseGateTests(unittest.TestCase):
     def test_ui_gate_must_execute_its_named_case_and_pass(self):
         cases = {
             "PodcastTranscriptUITests": [
+                "testSessionPodcastFullWidthDictionaryKeepsPlaybackControlsReachable",
                 "testJourneyPodcastTransportAcrossSpeedAppearanceAndRotation",
                 "testJourneyPodcastLookupAndCancelHistoryAcrossRepeatedSheets",
                 "testMissingPodcastRecordingKeepsTranscriptWithoutUnrelatedControls",
@@ -244,6 +256,8 @@ class ReleaseGateTests(unittest.TestCase):
                 "testThreeVideoFilesUploadAndReopenWithTranslation",
             ],
             "BookshelfNavigationUITests": [
+                "testSessionDictionaryCardWidthToggleRestoresCustomSize",
+                "testSessionDictionaryClearResetsResultsAndKeepsTyping",
                 "testJourneyShelfEditorAndSelectionStayReachable",
                 "testJourneyInvalidImportInterruptedThenReopenedWithLargeText",
                 "testJourneyAppearancePickerTabSwitchAndRelaunch",
@@ -257,6 +271,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "testAdvancedDestinationsAndShelfManagement",
             ],
             "VideoPlayerUITests": [
+                "testSessionVideoLookupToRotatedReplayAndInterruptedPlayback",
                 "testJourneyVideoNestedSettingsAndRecentSubtitles",
                 "testJourneyVideoMenusDuringPlayback",
                 "testVideoPlaysAndASubtitleWordOpensTheDictionary",
@@ -274,6 +289,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "testReportingFromThePlayerPausesAndAllowsManualResume",
             ],
             "ZoomPopupUITests": [
+                "testSessionZoomedLookupAcrossFuriganaAndNestedPreview",
                 "testJourneyMangaLookupMenusAndBookmarkAfterInterruption",
                 "testJourneyMangaHistoryAndRotatedCrop",
                 "testPopupCardsLivePreview",
@@ -297,11 +313,18 @@ class ReleaseGateTests(unittest.TestCase):
             for suite, methods in cases.items() for method in methods
         ]
         success = "\n".join(passed + ["** TEST SUCCEEDED **"])
-        fixtures = [(success, 0, 0), (success, 65, 65), ("** TEST SUCCEEDED **", 0, 1)]
-        fixtures.extend((success.replace(line, ""), 0, 1) for line in passed)
-        for log, status, expected in fixtures:
-            with self.subTest(status=status, missing=set(passed) - set(log.splitlines())), \
+        movie_case = "HoshiReaderUITests/VideoPlayerUITests/testSessionReadWatchAndReturnToBook"
+        movie_line = "Test Case '-[HoshiReaderUITests.VideoPlayerUITests testSessionReadWatchAndReturnToBook]' "
+        fixtures = [(success, 0, False, 0), (success, 65, False, 65), ("** TEST SUCCEEDED **", 0, False, 1),
+                    (success, 0, True, 1), (movie_line + "skipped\n" + success, 0, True, 1),
+                    (movie_line + "passed\n" + success, 0, True, 0)]
+        fixtures.extend((success.replace(line, ""), 0, False, 1) for line in passed)
+        for log, status, with_movie, expected in fixtures:
+            with self.subTest(status=status, movie=with_movie, missing=set(passed) - set(log.splitlines())), \
                  tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()):
+                movie = Path(directory) / "session movie.mp4"
+                if with_movie:
+                    movie.write_bytes(b"fixture")
                 calls = []
                 def run(command, **kwargs):
                     calls.append(command)
@@ -315,7 +338,8 @@ class ReleaseGateTests(unittest.TestCase):
                     servers.append("started")
                     yield "http://127.0.0.1:9", "fixture-token"
                     servers.append("stopped")
-                with patch.object(gate, "ROOT", Path(directory)), \
+                with patch.dict(gate.os.environ, {"TEST_RUNNER_SEIUN_REPORT_MOVIE": str(movie) if with_movie else ""}), \
+                     patch.object(gate, "ROOT", Path(directory)), \
                      patch.object(gate, "sync_server", server), \
                      patch.object(gate.subprocess, "check_output", side_effect=[json.dumps({"runtimes": [self.runtime()]}), "owned-device"]), \
                      patch.object(gate.subprocess, "run", side_effect=lambda command, **kwargs: (envs.append(kwargs.get("env")), run(command, **kwargs))[1]):
@@ -325,6 +349,12 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual(calls[2], ["xcrun", "simctl", "boot", "owned-device"])
                 self.assertEqual(calls[3], ["xcrun", "simctl", "uninstall", "owned-device", "com.ristache.seiun"])
                 self.assertEqual(envs[4]["TEST_RUNNER_HOSHI_KV_BASE_URL"], "http://127.0.0.1:9")
+                if with_movie:
+                    self.assertNotIn("-skip-testing:" + movie_case, calls[4])
+                    self.assertEqual(envs[4]["TEST_RUNNER_SEIUN_REPORT_MOVIE"], str(movie.resolve()))
+                else:
+                    self.assertIn("-skip-testing:" + movie_case, calls[4])
+                    self.assertNotIn("TEST_RUNNER_SEIUN_REPORT_MOVIE", envs[4])
                 self.assertIn("tools/sync-test-server", calls[0])
                 self.assertIn("Tests/Regression", calls[1])
                 for suite, methods in cases.items():
