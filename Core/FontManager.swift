@@ -10,6 +10,29 @@ import CoreText
 import Foundation
 import os
 
+/// EPUB and transcript settings can both initiate a download for one reader.
+/// A late Core Text completion may populate the cache but cannot change a newer choice.
+final class FontSelection {
+    enum Outcome: Equatable { case applied, failed, superseded }
+    private var pending: UUID?
+
+    func invalidate() { pending = nil }
+
+    func select(_ name: String, download: (String) async -> Bool,
+                apply: (String) -> Void) async -> Outcome {
+        guard !Task.isCancelled else { return .superseded }
+        let request = UUID()
+        pending = request
+        let ready = await download(name)
+        guard pending == request else { return .superseded }
+        pending = nil
+        guard !Task.isCancelled else { return .superseded }
+        guard ready else { return .failed }
+        apply(name)
+        return .applied
+    }
+}
+
 class FontManager {
     static let shared = FontManager()
     static let defaultFonts = ["Hiragino Mincho ProN", "Hiragino Kaku Gothic ProN"]
@@ -20,9 +43,10 @@ class FontManager {
         try BookStorage.getAppDirectory().appendingPathComponent("Fonts")
     }
     
-    func importFont(from: URL) {
+    func importFont(from: URL) throws {
         let destinationPath = "Fonts/\(from.lastPathComponent)"
-        _ = try? BookStorage.copySecurityScopedFile(from: from, to: destinationPath)
+        let installed = try BookStorage.copySecurityScopedFile(from: from, to: destinationPath)
+        SentenceFontResolver.invalidateImportedFont(at: installed)
     }
     
     func storedFonts() throws -> [URL] {
@@ -64,8 +88,9 @@ class FontManager {
     }
     
     func deleteFont(name: String) throws {
-        guard let url = try? storedFontUrl(name: name) else { return }
-        try? BookStorage.delete(at: url)
+        guard let url = try storedFontUrl(name: name) else { return }
+        try BookStorage.delete(at: url)
+        SentenceFontResolver.invalidateImportedFont(at: url)
     }
     
     func isDefaultFont(name: String) -> Bool {

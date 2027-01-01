@@ -127,8 +127,13 @@ class UserConfig {
         didSet { UserDefaults.standard.set(verticalWriting, forKey: "verticalWriting"); ReaderPreferencesStore.shared.localDidChange(self) }
     }
     
+    @ObservationIgnored let fontSelection = FontSelection()
     var selectedFont: String {
-        didSet { UserDefaults.standard.set(selectedFont, forKey: "selectedFont"); ReaderPreferencesStore.shared.localDidChange(self) }
+        didSet {
+            fontSelection.invalidate()
+            UserDefaults.standard.set(selectedFont, forKey: "selectedFont")
+            ReaderPreferencesStore.shared.localDidChange(self)
+        }
     }
     
     var fontSize: Int {

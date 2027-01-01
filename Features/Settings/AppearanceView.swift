@@ -20,6 +20,7 @@ struct AppearanceView: View {
     @State private var downloadingFont: String? = nil
     @State private var showingDeleteConfirmation = false
     @State private var fontToDelete: String? = nil
+    @State private var fontError: String?
     
     var body: some View {
         if showDismiss {
@@ -43,14 +44,7 @@ struct AppearanceView: View {
                     return
                 }
                 
-                let previousFont = userConfig.selectedFont
                 downloadingFont = newFont
-                
-                Task {
-                    let success = await FontManager.downloadFont(newFont)
-                    downloadingFont = nil
-                    userConfig.selectedFont = success ? newFont : previousFont
-                }
             }
         )
         return List {
@@ -88,9 +82,15 @@ struct AppearanceView: View {
                         .confirmationDialog("", isPresented: $showingDeleteConfirmation, titleVisibility: .hidden) {
                             Button("Delete", role: .destructive) {
                                 if let fontName = fontToDelete {
-                                    try? FontManager.shared.deleteFont(name: fontName)
-                                    userConfig.selectedFont = FontManager.defaultFonts[0]
-                                    importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
+                                    do {
+                                        try FontManager.shared.deleteFont(name: fontName)
+                                        if userConfig.selectedFont == fontName {
+                                            userConfig.selectedFont = FontManager.defaultFonts[0]
+                                        }
+                                        importedFonts.removeAll { $0 == fontName }
+                                    } catch {
+                                        fontError = "Couldn’t delete the font. Try again."
+                                    }
                                 }
                             }
                         } message: {
@@ -115,9 +115,16 @@ struct AppearanceView: View {
                     isPresented: $isImportingFont,
                     allowedContentTypes: [.font],
                     onCompletion: { result in
-                        if case .success(let url) = result {
-                            FontManager.shared.importFont(from: url)
-                            importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
+                        do {
+                            let url = try result.get()
+                            try FontManager.shared.importFont(from: url)
+                            importedFonts = try FontManager.shared.storedFonts().map { $0.deletingPathExtension().lastPathComponent }
+                        } catch is CancellationError {
+                            return
+                        } catch let error as CocoaError where error.code == .userCancelled {
+                            return
+                        } catch {
+                            fontError = "Couldn’t import the font. Check the file and try again."
                         }
                     }
                 )
@@ -279,6 +286,21 @@ struct AppearanceView: View {
                 }
             }
         }
+        .task(id: downloadingFont) {
+            guard let name = downloadingFont else { return }
+            let outcome = await userConfig.fontSelection.select(name, download: FontManager.downloadFont) {
+                userConfig.selectedFont = $0
+            }
+            guard !Task.isCancelled else { return }
+            downloadingFont = nil
+            if outcome == .failed { fontError = "Couldn’t download the font. Try again later." }
+        }
+        .onDisappear { downloadingFont = nil }
+        .alert("Font unavailable", isPresented: Binding(
+            get: { fontError != nil }, set: { if !$0 { fontError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(fontError ?? "") }
         .onAppear {
             importedFonts = (try? FontManager.shared.storedFonts())?.map { $0.deletingPathExtension().lastPathComponent } ?? []
         }

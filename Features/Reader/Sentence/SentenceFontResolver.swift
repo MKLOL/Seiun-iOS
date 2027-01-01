@@ -10,7 +10,7 @@
 //  The reader itself never needs one: it hands `FontManager`'s file URL to a web view as a
 //  `@font-face` rule. Sentence mode draws with TextKit, so an imported or downloaded font file has
 //  to be registered with Core Text first and then addressed by its PostScript name. Registrations
-//  are process-wide and permanent, so they are done once per URL and remembered.
+//  are process-wide. Cache the faces until the imported file is changed or removed.
 //
 
 import CoreGraphics
@@ -21,6 +21,11 @@ import UIKit
 enum SentenceFontResolver {
     /// Every face in a registered collection. An empty array remembers an unreadable font.
     private static var registered: [URL: [String]] = [:]
+
+    /// A corrected import can have the same filename, including after a failed read.
+    static func invalidateImportedFont(at url: URL) {
+        registered.removeValue(forKey: url)
+    }
 
     /// Sentence mode and transcripts share the same horizontal reading typography.
     static func sentenceFont(named name: String, size: Int) -> UIFont {
