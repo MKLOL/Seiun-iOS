@@ -481,6 +481,33 @@ final class BookshelfNavigationUITests: XCTestCase {
         }
     }
 
+    @MainActor func testWideSettingsTitlesStayInTheNavigationBarDuringPush() throws {
+        let app = launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.hoshiTabButton("Settings").tap()
+        try XCTSkipUnless(app.frame.width >= 840 && min(app.frame.width, app.frame.height) > 600,
+                          "Requires a wide iPad window")
+        func checkTitle(_ title: String) {
+            let navigation = app.navigationBars[title]
+            let label = navigation.staticTexts[title].firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 5))
+            XCTAssertEqual(label.frame.midX, app.frame.midX, accuracy: 35, title)
+            XCTAssertTrue(navigation.frame.insetBy(dx: -1, dy: -1).contains(label.frame))
+        }
+        checkTitle("Settings")
+        openRow("Advanced", title: "Advanced", in: app)
+        checkTitle("Advanced")
+        openRow("AnkiConnect", title: "AnkiConnect", in: app)
+        checkTitle("AnkiConnect")
+        let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        proof.name = "wide-settings"
+        proof.lifetime = .keepAlways
+        add(proof)
+        goBack(to: "Advanced", in: app)
+        checkTitle("Advanced")
+    }
+
     @MainActor func testAdvancedDestinationsAndShelfManagement() {
         let app = launch()
         app.buttons["bookshelf-options"].tap()

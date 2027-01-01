@@ -79,6 +79,7 @@ struct VideoPlayerView: View {
     @State private var translationError: String?
     @State private var translationPage: VideoTranslationPage?
     @State private var controlsVisible = true
+    @State private var scrubbing = false
     @State private var subtitleHeight: CGFloat = 90
     @State private var seekFeedback: Int?
     @State private var seekFeedbackID = UUID()
@@ -181,7 +182,9 @@ struct VideoPlayerView: View {
                 // The whole frame is drawn so that only the chosen picture region is visible; bars
                 // encoded into the video fall outside the clipped container. Text overlays follow
                 // the visible picture horizontally and never participate in its sizing.
-                let layout = PictureLayout.fit(frame: playback.videoSize, crop: playback.crop, zoom: playback.zoom, in: geometry.size)
+                let space = VideoCaptionSpace(in: geometry, expanded: !controlsVisible && playback.track != nil)
+                let layout = space.place(PictureLayout.fit(frame: playback.videoSize, crop: playback.crop,
+                                                           zoom: playback.zoom, in: geometry.size))
                 let fitted = layout.visible.size
                 // Use the whole lower letterbox, including the side margins of narrow footage.
                 let hasTranslation = !playback.displayedCues.isEmpty && loadedTranslationTrack == playback.track?.fingerprint
@@ -192,7 +195,8 @@ struct VideoPlayerView: View {
                 #endif
                 let subtitleBounds = layout.subtitleBounds(in: geometry.size, includeBottomMargin: true,
                     minimumWidth: geometry.size.width)
-                let inset = min(playback.subtitleInset, max(0, subtitleBounds.height - 160))
+                let requested = space.inset(playback.subtitleInset, adjusted: playback.subtitleInsetAdjusted)
+                let inset = min(requested, max(0, subtitleBounds.height - 160))
                 ZStack(alignment: .topTrailing) {
                     Color.black
                     PictureViewport(layout: layout) {
@@ -251,6 +255,22 @@ struct VideoPlayerView: View {
                             .padding(.leading, sizeClass == .compact ? 12 : 64)
                             .padding(.trailing, 64)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !scrubbing, keyboardControlsEnabled, !lookupActive, !pendingSubtitleImport,
+                       scenePhase == .active, playback.movie?.id == movie.id {
+                        // This overlay owns only its button. Leave the entire caption
+                        // and its translation target tappable even in narrow windows.
+                        let below = max(0, geometry.size.height - subtitleBounds.maxY) + inset
+                        // Only a single music marker can occur during the opening.
+                        // Keep its space reserved through empty cues, play/pause and
+                        // WebKit remeasurement so the button never jumps under a tap.
+                        let markerHeight = max(76, ceil(CGFloat(playback.fontSize) * 2 + 14))
+                        let clearance = below >= 76 ? 16 : below + markerHeight + 12
+                        if geometry.size.height >= clearance + 104 {
+                            VideoIntroButton(playback: playback, clearance: clearance)
+                        }
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -469,8 +489,7 @@ struct VideoPlayerView: View {
         return Button { openTranslation(source: "button", buttonOffset: offset) } label: {
             Image(systemName: "character.bubble").font(.title3)
                 .frame(width: VideoCaptionLayout.buttonSize, height: VideoCaptionLayout.buttonSize)
-                .background(.black.opacity(0.65), in: Circle())
-                .contentShape(Rectangle())
+                .videoOverlayControl()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(saved ? "Show translation" : "Translate subtitle")
@@ -640,8 +659,7 @@ struct VideoPlayerView: View {
             playback.recordVideoEvent(.gesture, source: "fullScreen", value: controlsVisible ? 0 : 1)
         } label: {
             Image(systemName: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "chevron.down")
-                .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
-                .contentShape(Rectangle())
+                .frame(width: 44, height: 44).videoOverlayControl()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(controlsVisible ? "Expand video" : "Show controls")
@@ -799,7 +817,8 @@ struct VideoPlayerView: View {
 
     private var transport: some View {
         VStack(spacing: 8) {
-            VideoElapsedScrubber(playback: playback, onScrub: prepareForTransportAction)
+            VideoElapsedScrubber(playback: playback, onScrub: prepareForTransportAction, scrubbing: $scrubbing)
+                .onDisappear { scrubbing = false }
             HStack(spacing: sizeClass == .compact ? 2 : 26) {
                 Button { showingOptions = .subtitles } label: {
                     HStack(spacing: 6) { Text(String(format: "%+.1fs", playback.delay)).monospacedDigit(); Image(systemName: "captions.bubble") }.videoTouchTarget()
@@ -1180,7 +1199,7 @@ private struct VideoSpeedMenu: View, Equatable {
 private struct VideoElapsedScrubber: View {
     let playback: VideoPlaybackController
     let onScrub: () -> Void
-    @State private var scrubbing = false
+    @Binding var scrubbing: Bool
     @State private var scrubTime = 0.0
 
     var body: some View {
@@ -1208,6 +1227,40 @@ private struct VideoElapsedScrubber: View {
             }.accessibilityLabel("Video position")
             Text(TimeLabel.format(playback.duration)).monospacedDigit().frame(width: 56, alignment: .leading)
         }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+/// Keep clock observation local. Showing or hiding the offer must not move
+/// the video, change the subtitle viewport or cause the whole player to redraw.
+private struct VideoIntroButton: View {
+    let playback: VideoPlaybackController
+    let clearance: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let offer = playback.introOffer
+        ZStack(alignment: .bottomTrailing) {
+            if let offer {
+                Button {
+                    playback.skipIntro(offer)
+                } label: {
+                    Label("Skip Intro", systemImage: "forward.end.fill")
+                        .font(.headline)
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 48)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+                .accessibilityIdentifier("video-skip-intro")
+                .padding(.trailing, 20)
+                .padding(.bottom, clearance)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: offer != nil)
     }
 }
 

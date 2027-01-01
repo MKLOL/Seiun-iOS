@@ -27,6 +27,12 @@ reader already has one.
   A missing translation offers **Translate on device**. **Prepare translations** fills
   missing lines in batches using Apple Translate. A language download may be needed.
   A user action starts translation. Browsing never makes a request.
+- **Skip Intro** slides up in the lower right when an early pair of music markers
+  (such as ♪～ and ～♪) encloses 70–110 seconds without dialogue. Tap to jump to
+  the closing marker's end, or let it disappear on its own. Paused videos stay paused.
+  It follows the active subtitle track and its timing adjustment. It never skips automatically.
+  Subtitles without these markers, including many dialogue-only tracks, won't show a button.
+  A long music-only scene near the start of an episode can look like an opening.
 - Use **Subtitle Settings → Import translated SRT** to bring in existing study notes.
   Imports take priority over saved translations. **Prepare translations** also exports a
   Japanese SRT template. **Translation history** searches Japanese and English and offers JSON export.

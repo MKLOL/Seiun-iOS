@@ -28,6 +28,24 @@ struct VideoUITestFixture: View {
     private var studyFixture: Bool { HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_SAVED_STUDY"] == "1" }
     #endif
 
+    private static let introCaptions = """
+    1
+    00:00:01,000 --> 00:00:08,000
+    ♪～
+
+    2
+    00:01:25,000 --> 00:01:31,000
+    ～♪
+
+    3
+    00:01:31,000 --> 00:01:44,000
+    おはよう。
+
+    4
+    00:03:00,000 --> 00:03:04,000
+    また明日。
+    """
+
     private static let subtitles = """
     1
     00:00:00,300 --> 00:00:50,000
@@ -163,7 +181,8 @@ struct VideoUITestFixture: View {
             }
             let translationMode = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"]
             let history = translationMode == "history"
-            let realClip = history ? HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"]
+            let intro = translationMode == "intro"
+            let realClip = history || intro ? HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"]
                 .map { URL(fileURLWithPath: $0) } : nil
             if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_ANKI"] == "1" {
                 let anki = AnkiManager.shared
@@ -184,6 +203,7 @@ struct VideoUITestFixture: View {
             let size = (HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SIZE"] ?? "").split(separator: "x").compactMap { Int($0) }
             let seconds = Int(HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] ?? "") ?? 60
             if let realClip { try FileManager.default.copyItem(at: realClip, to: video) }
+            else if intro { try await VideoTestClip.write(to: video, seconds: 200, framesPerSecond: 6) }
             else if size.count == 2 { try await VideoTestClip.write(to: video, seconds: seconds, width: size[0], height: size[1]) }
             else { try await VideoTestClip.write(to: video, seconds: seconds) }
             if HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_SYNC_URL"] != nil {
@@ -197,7 +217,7 @@ struct VideoUITestFixture: View {
             }
             let overlap = translationMode == "overlap"
             let second = "\n\n2\n00:00:00,400 --> 00:00:50,000\n"
-            let captions = overlap
+            let captions = intro ? Self.introCaptions : overlap
                 ? "1\n00:00:00,300 --> 00:00:50,000\n本を読みます。" + second + String(repeating: "学校の図書館で日本語を勉強します。", count: 5)
                 : (history ? Self.historySRT(english: false) : Self.subtitles)
             try captions.write(to: subtitle, atomically: true, encoding: .utf8)
@@ -212,7 +232,7 @@ struct VideoUITestFixture: View {
                 try text.write(to: translation, atomically: true, encoding: .utf8)
                 files.append(translation)
             }
-            await prepared.importURLs(files, openForPlayback: files.count == 3)
+            await prepared.importURLs(files, openForPlayback: files.count == 3 || intro)
             if let error = prepared.error { failure = error } else { library = prepared }
         } catch { failure = error.localizedDescription }
     }

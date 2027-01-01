@@ -306,8 +306,7 @@ struct VideoTranslationPanel: View {
                     Button(action: close) {
                         Image(systemName: "xmark").font(.title3)
                             .frame(width: button.width, height: button.height)
-                            .background(.black.opacity(0.65), in: Circle())
-                            .contentShape(Rectangle())
+                            .videoOverlayControl()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close translation")

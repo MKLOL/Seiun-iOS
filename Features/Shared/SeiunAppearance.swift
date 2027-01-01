@@ -48,11 +48,17 @@ extension View {
     }
 
     // Keep a row's label and control within reach of each other on large windows.
-    // Constrain the scroll view, not its rendered content or the navigation stack.
-    func seiunSettingsScreen() -> some View {
-        frame(maxWidth: 840)
+    // A large title can start at the window edge and be masked by the narrower
+    // iPad list during a push. Keep the title in the full-width navigation bar.
+    @ViewBuilder func seiunSettingsScreen() -> some View {
+        let screen = frame(maxWidth: 840)
             .frame(maxWidth: .infinity)
             .seiunGroupedScreen()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            screen.navigationBarTitleDisplayMode(.inline)
+        } else {
+            screen
+        }
     }
 
     func seiunProminentButton() -> some View {

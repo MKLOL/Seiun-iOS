@@ -67,6 +67,7 @@ public enum SubtitleError: LocalizedError {
 public struct SubtitleTrack: Sendable {
     public let fingerprint: String
     public let cues: [SubtitleCue]
+    public let intro: SubtitleIntro?
     /// What the shared core said about each line of `cues`: its exact times and its number in a translated SRT.
     let lines: [SharedCore.Cue]
     /// Kept to match a translated file against it.
@@ -84,6 +85,7 @@ public struct SubtitleTrack: Sendable {
         }
         lines = track.cues ?? []
         cues = lines.map(\.cue)
+        intro = SubtitleIntro(cues: cues)
         fingerprint = Self.fingerprint(data)
         var maximum = 0.0
         maxEnds = cues.map { maximum = max(maximum, $0.end); return maximum }

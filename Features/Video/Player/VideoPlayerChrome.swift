@@ -330,6 +330,16 @@ struct VideoPlayerKeyCommands: UIViewRepresentable {
 }
 
 extension View {
+    /// Keep the edge visible over black letterboxing and the glyph clear on bright footage.
+    func videoOverlayControl() -> some View {
+        foregroundStyle(.white)
+            .background(Color(white: 0.18).opacity(0.84), in: Circle())
+            .overlay {
+                Circle().strokeBorder(.white.opacity(0.45), lineWidth: 1).allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+    }
+
     /// Keeps player controls comfortable to tap, including the empty space around their label.
     func videoTouchTarget() -> some View {
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())

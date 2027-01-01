@@ -98,6 +98,45 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(cropped.surface.midY, window.height / 2, accuracy: 0.001)
     }
 
+    func testExpandedIPadLiftsVideoWithoutChangingItsCropOrSubtitleAnchor() {
+        let frame = CGSize(width: 1920, height: 1080)
+        for size in [CGSize(width: 1210, height: 814), CGSize(width: 1158, height: 736), CGSize(width: 1366, height: 1004)] {
+            let space = VideoCaptionSpace(size: size, expandedPad: true, corner: 30.5)
+            for crop in [PictureCrop.full, PictureCrop(x: 0.04, y: 0.09, width: 0.94, height: 0.85)] {
+                let fit = PictureLayout.fit(frame: frame, crop: crop, zoom: 1.25, in: size)
+                let raised = space.place(fit)
+                XCTAssertEqual(raised.visible.minY, 32, accuracy: 0.001)
+                XCTAssertLessThan(raised.visible.maxY, fit.visible.maxY)
+                XCTAssertEqual(raised.visible.size, fit.visible.size)
+                XCTAssertEqual(raised.visible.minX, fit.visible.minX)
+                XCTAssertEqual(raised.surface, fit.surface.offsetBy(dx: 0, dy: 32 - fit.visible.minY))
+                XCTAssertEqual(raised.subtitleBounds(in: size, includeBottomMargin: true).maxY, size.height, accuracy: 0.001)
+                XCTAssertEqual(VideoCaptionSpace(size: size, expandedPad: true, corner: 0).place(fit), raised)
+            }
+        }
+    }
+
+    func testCaptionSpacePreservesManualInsetsAndUnexpandedOrTightPlayers() {
+        let size = CGSize(width: 1210, height: 814)
+        let frame = CGSize(width: 1920, height: 1080)
+        let fit = PictureLayout.fit(frame: frame, crop: .full, zoom: 1, in: size)
+        for space in [VideoCaptionSpace(size: size, expandedPad: false, corner: 32),
+                      VideoCaptionSpace(size: CGSize(width: 814, height: 1210), expandedPad: true, corner: 32)] {
+            XCTAssertEqual(space.place(fit), fit)
+            XCTAssertEqual(space.inset(4, adjusted: false), 4)
+        }
+        let space = VideoCaptionSpace(size: size, expandedPad: true, corner: 40)
+        XCTAssertEqual(space.place(fit).visible.minY, 41, accuracy: 0.001)
+        XCTAssertEqual(space.inset(4, adjusted: false), 2)
+        for value: CGFloat in [0, 4, 16, 160] {
+            XCTAssertEqual(space.inset(value, adjusted: true), value)
+        }
+        for pixels in [CGSize.zero, CGSize(width: 720, height: 1280), CGSize(width: 1920, height: 1220)] {
+            let tight = PictureLayout.fit(frame: pixels, crop: .full, zoom: 1, in: size)
+            XCTAssertEqual(space.place(tight), tight)
+        }
+    }
+
     func testTranslationButtonTracksWidestCueWithoutShrinkingShortLinesTwice() {
         let short = CGRect(x: 0, y: 0, width: 105, height: 66)
         for width: CGFloat in [264, 320, 375, 720, 1200, 1600] {

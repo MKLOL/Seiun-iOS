@@ -86,6 +86,60 @@ final class VideoPlayerUITests: XCTestCase {
     }
     #endif
 
+    @MainActor func testSkipIntroIsOptionalAndKeepsPausedAndPlayingIntent() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_TRANSLATIONS"] = "intro"
+        if let path = ProcessInfo.processInfo.environment["SEIUN_INTRO_MOVIE"] {
+            app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_HISTORY_FILE"] = path
+        }
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let skip = app.buttons["video-skip-intro"]
+        let play = app.buttons["video-play-pause"]
+        let clock = app.staticTexts["video-time"]
+        let expand = app.buttons["video-toggle-controls"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 60))
+        XCTAssertTrue(wait { skip.isHittable && play.label == "Pause" })
+        app.buttons["video-tap-toggle"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+        XCTAssertTrue(wait { play.label == "Play" && skip.isHittable })
+        XCTAssertTrue(app.frame.contains(skip.frame))
+        XCTAssertGreaterThanOrEqual(skip.frame.height, 44)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { app.frame.width > app.frame.height && expand.isHittable })
+        if expand.label == "Expand video" { expand.tap() }
+        XCTAssertTrue(wait { expand.label == "Show controls" && skip.isHittable })
+        XCTAssertGreaterThan(skip.frame.midX, app.frame.midX)
+        XCTAssertGreaterThan(skip.frame.midY, app.frame.midY)
+        let before = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        before.name = "opening-offer"
+        before.lifetime = .keepAlways
+        add(before)
+        skip.tap()
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(wait { expand.exists && expand.label == "Show controls" })
+        let after = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        after.name = "opening-finished"
+        after.lifetime = .keepAlways
+        add(after)
+        expand.tap()
+        XCTAssertTrue(wait { clock.exists && clock.label == "1:31" && play.label == "Play" })
+        // Rewind to the closing marker. Holding the last subtitle must not
+        // suppress the offer on re-entry or keep it alive after the skip.
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(wait { skip.isHittable && clock.label == "1:25" })
+        let markerFrame = skip.frame
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Pause" && skip.isHittable })
+        XCTAssertEqual(skip.frame.midY, markerFrame.midY, accuracy: 1)
+        skip.tap()
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(wait { play.label == "Pause" && ["1:32", "1:33", "1:34"].contains(clock.label) })
+    }
+
     /// Use a 16-second or longer local movie when provided, with synthetic aligned
     /// subtitles. Select a known line while paused so startup speed cannot affect history.
     @MainActor private func launchPausedHistoryFixture(anki: Bool = false, waitForListeningTime: Bool = false) -> XCUIApplication {

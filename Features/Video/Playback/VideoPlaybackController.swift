@@ -483,6 +483,7 @@ final class VideoPlaybackController: NSObject {
     var fontSize = 28.0
     var showFurigana = true
     var subtitleInset = MovieState.defaultSubtitleInset
+    private(set) var subtitleInsetAdjusted = false
     var subtitleOpacity = 0.58
     /// Global display preference; movies never override it. Opening or closing leaves it alone.
     var keepLastSubtitle = VideoDefaults.keepLastSubtitle {
@@ -692,6 +693,7 @@ final class VideoPlaybackController: NSObject {
         delay = state.delay.value; speed = state.speed.value; fontSize = VideoSubtitleSize.displayed(state.fontSize.value)
         showFurigana = state.furigana?.value ?? true
         subtitleInset = state.effectiveSubtitleInset
+        subtitleInsetAdjusted = (state.subtitleInset?.date ?? .distantPast) != .distantPast
         crop = state.crop?.value ?? .full; pictureStatus = nil; pictureNotice = nil
         zoom = min(1.5, max(1, (state.zoom?.value ?? 1).isFinite ? state.zoom?.value ?? 1 : 1))
         subtitleOpacity = min(1, max(0, (state.subtitleOpacity?.value ?? 0.58).isFinite ? state.subtitleOpacity?.value ?? 0.58 : 0.58))
@@ -1428,6 +1430,7 @@ final class VideoPlaybackController: NSObject {
                 pausedPreview.discardSeek(&resumeRequest)
                 pendingSeek = nil
                 previousSubtitleTarget = nil
+                skippedIntro = nil
                 if let observedClock { time = observedClock }
                 error = "VLC could not reach the requested position. Try seeking again."
             }
@@ -1630,6 +1633,39 @@ final class VideoPlaybackController: NSObject {
         else { releaseAudioSession() }
         saveProgress(force: true); VideoPlayerChrome.idleDisabled(false)
     }
+
+    struct IntroOffer: Equatable {
+        let revision: Int
+        let session: UUID
+        let track: String
+        let target: Double
+    }
+
+    private var skippedIntro: IntroOffer?
+    var introOffer: IntroOffer? {
+        guard let track, let intro = track.intro, !isOpening, hasVideo, !externalUnavailable,
+              !suspendedForBackground, error == nil, let revision = settledSeekRevision,
+              let target = intro.target(at: time, delay: delay, duration: duration),
+              storedPlayer?.isSeekable == true else { return nil }
+        let offer = IntroOffer(revision: revision, session: sessionID, track: track.fingerprint, target: target)
+        // A playing seek may settle just before the requested frame. Do not
+        // flash the button back on until a different seek re-enters the intro.
+        return offer == skippedIntro ? nil : offer
+    }
+
+    /// Revalidate at tap time. A retiring button must never seek a replacement
+    /// episode or use an offset from before a subtitle timing adjustment.
+    func skipIntro(_ offer: IntroOffer) {
+        guard offer == introOffer, let state = storedPlayer?.state,
+              state != .error, state != .stopped, state != .stopping else { return }
+        // The last sampled playback clock may be a tick behind the decoder.
+        // A tap during the exit animation must never seek backwards.
+        if isPlaying, Double(player.time.intValue) / 1000 >= offer.target { return }
+        recordVideoEvent(.gesture, source: "skipIntro", value: offer.target)
+        seek(offer.target)
+        skippedIntro = IntroOffer(revision: seekRevision, session: offer.session, track: offer.track, target: offer.target)
+    }
+
     func seek(_ seconds: Double) {
         previousSubtitleTarget = nil
         Diagnostics.record("playback.seek_requested", ["session": .id(sessionID.uuidString), "from": .number(time), "target": .number(seconds)])
@@ -1811,6 +1847,7 @@ final class VideoPlaybackController: NSObject {
         store.update(movie.id) { $0.furigana = store.stamp(value) }
     }
     func setSubtitleInset(_ value: Double) {
+        subtitleInsetAdjusted = true
         subtitleInset = min(160, max(0, value))
         sliderChanged(.subtitleInset)
     }
