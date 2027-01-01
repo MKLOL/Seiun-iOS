@@ -75,6 +75,23 @@ struct PopupLayout {
     var mangaGlyphRect: CGRect?
     var mangaLookupOnRight: Bool?
 
+    /// The reader and both settings previews share the same defaults and width caps.
+    @MainActor static func dictionary(selection: CGRect, screen: CGSize, config: UserConfig,
+                                      style: PopupCardStyle, vertical: Bool, fullWidth: Bool, video: Bool) -> PopupLayout {
+        let expanded = PopupCardGeometry.isExpandedCanvas(size: screen)
+        let wideVideo = video && expanded
+        let custom = style.normalized
+        let width = wideVideo && config.popupWidth == 240 ? 580 : config.popupWidth
+        let height = wideVideo && config.popupHeight == 170 ? 420 : config.popupHeight
+        return PopupLayout(selectionRect: selection, screenSize: screen,
+                           maxWidth: custom.width ?? CGFloat(width), maxHeight: custom.height ?? CGFloat(height),
+                           isVertical: vertical, isFullWidth: fullWidth, preferTallPopup: expanded,
+                           customWidth: custom.width != nil, customHeight: custom.height != nil)
+    }
+
+    /// There is no selection or bubble to avoid while previewing.
+    var previewSize: CGSize { CGSize(width: preferredWidth, height: cappedMaxHeight) }
+
     // Keep the popup compact: never wider/taller than a fraction of the screen, regardless of the
     // user's configured max. A definition panel that filled most of the page was overwhelming and
     // sat on top of the surrounding art.
@@ -273,24 +290,16 @@ struct PopupView: View {
             return nil
         }
         
-        let videoDefault = videoMiningContext != nil && PopupCardGeometry.isExpandedCanvas(size: screenSize)
-        var result = PopupLayout(
-            selectionRect: selectionData.rect,
-            screenSize: screenSize,
-            maxWidth: cardStyle.normalized.width ?? (videoDefault && userConfig.popupWidth == 240 ? 580 : CGFloat(userConfig.popupWidth)),
-            maxHeight: cardStyle.normalized.height ?? (videoDefault && userConfig.popupHeight == 170 ? 420 : CGFloat(userConfig.popupHeight)),
-            isVertical: isVertical,
-            isFullWidth: isFullWidth,
-            topInset: topInset,
-            bottomInset: bottomInset,
-            mangaBubbleRect: selectionData.mangaBubbleRect,
-            mangaGlyphRect: selectionData.mangaGlyphRect,
-            mangaLookupOnRight: selectionData.mangaLookupOnRight
+        var result = PopupLayout.dictionary(
+            selection: selectionData.rect, screen: screenSize, config: userConfig,
+            style: cardStyle, vertical: isVertical, fullWidth: isFullWidth, video: videoMiningContext != nil
         )
-        result.preferTallPopup = PopupCardGeometry.isExpandedCanvas(size: screenSize)
-        result.customWidth = cardStyle.normalized.width != nil
-        result.customHeight = cardStyle.normalized.height != nil
-        
+        result.topInset = topInset
+        result.bottomInset = bottomInset
+        result.mangaBubbleRect = selectionData.mangaBubbleRect
+        result.mangaGlyphRect = selectionData.mangaGlyphRect
+        result.mangaLookupOnRight = selectionData.mangaLookupOnRight
+
         let frame = result.frame
         guard frame.width.isFinite,
               frame.height.isFinite,

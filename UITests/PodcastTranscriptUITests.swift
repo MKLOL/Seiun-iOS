@@ -109,16 +109,48 @@ final class PodcastTranscriptUITests: XCTestCase {
 
     // One four-minute silent WAV, a WebKit transcript and an offline dictionary.
     // Keep the same player alive across all the menus in each test.
-    @MainActor private func startTranscriptJourney() -> XCUIApplication {
+    @MainActor private func startTranscriptJourney(fullWidth: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING_PODCAST"] = "1"
+        if fullWidth {
+            app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+            app.launchArguments += ["-popupFullWidth", "<true/>", "-dictionaryCardStyle", "none",
+                                    "-readerHideFurigana", "<false/>", "-audioEnableAutoplay", "<false/>"]
+        }
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(app.webViews["podcast-transcript-lines"].buttons["Play from 0m 10s"].waitForExistence(timeout: 15))
         XCTAssertTrue(wait { app.buttons["podcast-play-pause"].isHittable })
         XCTAssertEqual(app.buttons["podcast-play-pause"].label, "Play")
         return app
+    }
+
+    @MainActor func testSessionPodcastFullWidthDictionaryKeepsPlaybackControlsReachable() throws {
+        let app = startTranscriptJourney(fullWidth: true)
+        let transcript = app.webViews["podcast-transcript-lines"]
+        let player = app.buttons["podcast-play-pause"]
+        let slider = app.sliders["Playback position"]
+        transcript.buttons["Play from 0m 10s"].tap()
+        XCTAssertTrue(wait { player.label == "Pause" })
+        tapFixtureWord(in: app, transcript: transcript, player: player)
+
+        let viewport = transcript.frame
+        let card = try XCTUnwrap(app.webViews.allElementsBoundByIndex.first {
+            $0.frame != viewport && $0.staticTexts["本"].firstMatch.exists
+        })
+        let frame = card.frame
+        let expectedWidth = viewport.width >= 600 ? min(600, viewport.width - 12) : viewport.width - 12
+        XCTAssertEqual(frame.width, expectedWidth, accuracy: 2, "Exercise the actual full-width setting")
+        XCTAssertTrue(slider.exists)
+        XCTAssertLessThanOrEqual(frame.maxY, slider.frame.minY, "The dictionary must leave the scrubber exposed")
+        XCTAssertTrue(slider.isHittable && player.isHittable)
+        // Tap Play directly, without dismissing the card or letting XCTest scroll.
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        player.coordinate(withNormalizedOffset: center).tap()
+        XCTAssertTrue(wait { player.label == "Pause" })
+        player.coordinate(withNormalizedOffset: center).tap()
+        XCTAssertTrue(wait { player.label == "Play" })
     }
 
     @MainActor func testJourneyPodcastTransportAcrossSpeedAppearanceAndRotation() throws {

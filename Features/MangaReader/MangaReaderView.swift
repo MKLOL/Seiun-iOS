@@ -573,15 +573,15 @@ struct MangaReaderView: View {
         }
         .onChange(of: userConfig.mangaSingleTapLookup) { _, _ in
             model.closePopups()
-            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: userConfig.mangaUseNotoSansJpFont) { _, _ in
             model.closePopups()
-            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: userConfig.mangaScanNonJapaneseText) { _, _ in
             model.closePopups()
-            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: userConfig.mangaTextEnlargement) { _, _ in
             model.closePopups()
@@ -589,11 +589,11 @@ struct MangaReaderView: View {
         }
         .onChange(of: userConfig.mangaShowFurigana) { _, _ in
             model.closePopups()
-            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: AiChatSettingsStore.shared.showsReaderTranslationControls) { _, available in
             if !available { aiController.dismiss(); cancelCrop() }
-            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: userConfig.mangaHideCopyForSavedTranslation) { _, _ in
             model.closePopups()
@@ -605,11 +605,11 @@ struct MangaReaderView: View {
         }
         .onChange(of: userConfig.mangaShowCopyButton) { _, _ in
             model.closePopups()
-            model.renderCurrentPage(controller: controller, screenSize: lastSize, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: lastSize, userConfig: userConfig, preserveViewport: true)
         }
         .onChange(of: userConfig.mangaShowActionButtons) { _, _ in
             model.closePopups()
-            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig)
+            model.renderCurrentPage(controller: controller, screenSize: geometry.size, userConfig: userConfig, preserveViewport: true)
         }
     }
 

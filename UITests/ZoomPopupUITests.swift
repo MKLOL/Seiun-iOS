@@ -370,6 +370,83 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Keep the same magnified panel in view while adjusting readings and trying a
+    /// different page inside the settings preview. Only the preview should move.
+    @MainActor func testSessionZoomedLookupAcrossFuriganaAndNestedPreview() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(lookupFixture: true)
+        defer { app.terminate() }
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let menu = app.buttons["manga-options-menu"]
+        let readings = app.switches["manga-show-furigana"].firstMatch
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        let definition = "Fixture dog definition"
+        let card = app.webViews.containing(.staticText, identifier: definition).firstMatch
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;zoom=1.000"))
+        zoomIn(app.webViews.firstMatch, probe: viewport)
+        let original = labelParts(viewport.label)
+        let zoom = try XCTUnwrap(original["zoom"].flatMap(Double.init))
+        XCTAssertGreaterThan(zoom, 1.01)
+
+        func checkPanel() throws {
+            XCTAssertTrue(bubble.waitForExistence(timeout: 8))
+            let current = labelParts(viewport.label)
+            XCTAssertEqual(current["page"], "1")
+            XCTAssertEqual(try XCTUnwrap(current["zoom"].flatMap(Double.init)), zoom, accuracy: 0.03)
+            for key in ["offsetX", "offsetY"] {
+                XCTAssertEqual(try XCTUnwrap(current[key].flatMap(Double.init)),
+                               try XCTUnwrap(original[key].flatMap(Double.init)), accuracy: 3, key)
+            }
+            XCTAssertFalse(card.exists)
+            XCTAssertFalse(try hasYellowHighlight(in: bubble.frame.intersection(app.frame), app: app))
+        }
+        func lookUpDog() throws {
+            if !copy.exists { bubble.tap() }
+            XCTAssertTrue(copy.waitForExistence(timeout: 5))
+            bubble.tap()
+            XCTAssertTrue(card.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(card.frame), "\(card.frame)")
+            XCTAssertFalse(card.frame.contains(CGPoint(x: bubble.frame.midX, y: bubble.frame.midY)))
+            XCTAssertTrue(try hasYellowHighlight(in: bubble.frame.intersection(app.frame), app: app))
+        }
+        func openSettings() {
+            menu.tap()
+            app.buttons["Manga"].tap()
+            XCTAssertTrue(readings.waitForExistence(timeout: 5))
+        }
+        func changeReadings(to updated: String) {
+            readings.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertEqual(readings.value as? String, updated)
+        }
+        try lookUpDog()
+        openSettings()
+        let initial = try XCTUnwrap(readings.value as? String)
+        XCTAssertTrue(["0", "1"].contains(initial))
+        let changed = initial == "0" ? "1" : "0"
+        changeReadings(to: changed)
+        app.buttons["manga-open-page-preview"].tap()
+        let page = app.staticTexts["manga-preview-page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
+        XCTAssertTrue(page.label.contains("Page 1 of 3"))
+        app.buttons["Next page"].tap()
+        XCTAssertTrue(page.label.contains("Page 2 of 3"))
+        app.buttons["Strong"].tap()
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(readings.waitForExistence(timeout: 5))
+        XCTAssertEqual(readings.value as? String, changed)
+        app.buttons["Done"].firstMatch.tap()
+        try checkPanel()
+
+        openSettings()
+        XCTAssertEqual(readings.value as? String, changed)
+        changeReadings(to: initial)
+        app.buttons["Done"].firstMatch.tap()
+        try checkPanel()
+        try lookUpDog()
+    }
+
     @MainActor func testJourneyMangaHistoryAndRotatedCrop() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture(aiStub: true)

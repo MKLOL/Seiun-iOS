@@ -49,10 +49,13 @@ class SearchField: UITextField {
 struct CustomSearchField: UIViewRepresentable {
     @Binding var searchText: String
     @Binding var isFocused: Bool
+    @Binding var hasMarkedText: Bool
+    let clearRevision: Int
     let onSubmit: () -> Void
     
     func makeUIView(context: Context) -> UITextField {
         let searchField = SearchField()
+        context.coordinator.clearRevision = clearRevision
         searchField.text = searchText
         searchField.targetLanguage = "ja"
         searchField.autocapitalizationType = .none
@@ -64,7 +67,7 @@ struct CustomSearchField: UIViewRepresentable {
         searchField.onTransitionComplete = { [weak searchField] in
             if context.coordinator.isFocused, let searchField, !searchField.isFirstResponder {
                 searchField.becomeFirstResponder()
-                if !(searchField.text?.isEmpty ?? true) {
+                if searchField.markedTextRange == nil && !(searchField.text?.isEmpty ?? true) {
                     searchField.selectAll(nil)
                 }
             }
@@ -74,9 +77,13 @@ struct CustomSearchField: UIViewRepresentable {
     
     func updateUIView(_ uiView: UITextField, context: Context) {
         let wasFocused = context.coordinator.lastAppliedFocus
-        context.coordinator.updateSelf(searchText: $searchText, isFocused: $isFocused)
+        context.coordinator.updateSelf(searchText: $searchText, isFocused: $isFocused, hasMarkedText: $hasMarkedText)
         
-        if uiView.markedTextRange == nil && uiView.text != searchText {
+        // Do not overwrite a Japanese IME composition during view updates.
+        // Only an explicit Clear press should remove marked text as well.
+        let cleared = context.coordinator.clearRevision != clearRevision && searchText.isEmpty
+        context.coordinator.clearRevision = clearRevision
+        if (cleared || uiView.markedTextRange == nil) && uiView.text != searchText {
             uiView.text = searchText
         }
         
@@ -85,7 +92,7 @@ struct CustomSearchField: UIViewRepresentable {
                 if !uiView.isFirstResponder {
                     uiView.becomeFirstResponder()
                 }
-                if !(uiView.text?.isEmpty ?? true) {
+                if uiView.markedTextRange == nil && !(uiView.text?.isEmpty ?? true) {
                     uiView.selectAll(nil)
                 }
             } else if !isFocused && uiView.isFirstResponder {
@@ -96,17 +103,23 @@ struct CustomSearchField: UIViewRepresentable {
     }
     
     func makeCoordinator() -> Coordinator {
-        Coordinator(searchText: $searchText, isFocused: $isFocused, onSubmit: onSubmit)
+        Coordinator(searchText: $searchText, isFocused: $isFocused, hasMarkedText: $hasMarkedText, onSubmit: onSubmit)
     }
     
     class Coordinator: NSObject, UITextFieldDelegate {
         @Binding var searchText: String
         @Binding var isFocused: Bool
+        @Binding var hasMarkedText: Bool
         let onSubmit: () -> Void
         var lastAppliedFocus = false
+        var clearRevision = 0
         private var shouldSubmit = false
         
         @objc func editingChanged(_ textField: UITextField) {
+            // Show Clear even when every kana is still being composed. Leave
+            // the committed query alone until the keyboard confirms the text.
+            let composing = textField.markedTextRange != nil && !(textField.text ?? "").isEmpty
+            if hasMarkedText != composing { hasMarkedText = composing }
             guard textField.markedTextRange == nil else { return }
             let updated = textField.text ?? ""
             if searchText != updated {
@@ -130,6 +143,7 @@ struct CustomSearchField: UIViewRepresentable {
         }
         
         func textFieldDidEndEditing(_ textField: UITextField) {
+            if hasMarkedText { hasMarkedText = false }
             searchText = textField.text ?? ""
             lastAppliedFocus = false
             isFocused = false
@@ -139,15 +153,17 @@ struct CustomSearchField: UIViewRepresentable {
             }
         }
         
-        init(searchText: Binding<String>, isFocused: Binding<Bool>, onSubmit: @escaping () -> Void) {
+        init(searchText: Binding<String>, isFocused: Binding<Bool>, hasMarkedText: Binding<Bool>, onSubmit: @escaping () -> Void) {
             self._searchText = searchText
             self._isFocused = isFocused
+            self._hasMarkedText = hasMarkedText
             self.onSubmit = onSubmit
         }
         
-        func updateSelf(searchText: Binding<String>, isFocused: Binding<Bool>) {
+        func updateSelf(searchText: Binding<String>, isFocused: Binding<Bool>, hasMarkedText: Binding<Bool>) {
             self._searchText = searchText
             self._isFocused = isFocused
+            self._hasMarkedText = hasMarkedText
         }
     }
 }

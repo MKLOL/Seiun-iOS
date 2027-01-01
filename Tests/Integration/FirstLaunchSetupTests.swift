@@ -506,6 +506,47 @@ nonisolated final class DictionaryDownloadTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(shown()).isEnabled, false, "its place and choice were kept too")
     }
 
+    @MainActor func testDictionaryClearAppearsDuringKanaCompositionWithoutCommittingIt() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let before = scene.windows.first(where: \.isKeyWindow), window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; before?.makeKeyAndVisible() }
+        var query = ""
+        let bar = DictionarySearchBar(text: Binding(get: { query }, set: { query = $0 }), isFocused: .constant(true)) {
+            XCTFail("Editing marked text should never submit a search")
+        }
+        window.rootViewController = UIHostingController(rootView: bar)
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        @MainActor func searchField(_ view: UIView) -> SearchField? {
+            if let field = view as? SearchField { return field }
+            for child in view.subviews { if let field = searchField(child) { return field } }
+            return nil
+        }
+        let field = try XCTUnwrap(searchField(window))
+        XCTAssertTrue(field.isFirstResponder || field.becomeFirstResponder())
+        let blankWidth = field.bounds.width
+        XCTAssertGreaterThan(blankWidth, 80)
+        field.setMarkedText("ねこ", selectedRange: NSRange(location: 2, length: 0))
+        field.sendActions(for: .editingChanged)
+        // Only the trailing Clear button takes space away from this field.
+        for _ in 0..<40 where field.bounds.width >= blankWidth - 8 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertLessThan(field.bounds.width, blankWidth - 8)
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertNotNil(field.markedTextRange)
+        XCTAssertEqual(field.text, "ねこ")
+        XCTAssertEqual(query, "")
+        field.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+        field.unmarkText()
+        field.sendActions(for: .editingChanged)
+        for _ in 0..<40 where field.bounds.width < blankWidth - 1 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(field.bounds.width, blankWidth, accuracy: 1)
+        XCTAssertEqual(query, "")
+    }
+
     @MainActor private func withSearchPage(
         settings: UserConfig, check: @MainActor (UIWindow, @MainActor () throws -> Void) async throws -> Void
     ) async throws {

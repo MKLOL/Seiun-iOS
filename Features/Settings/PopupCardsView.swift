@@ -17,19 +17,20 @@ struct PopupCardsView: View {
     @State private var windowSize = CGSize(width: 1024, height: 768)
     private var style: PopupCardStyle { dictionary ? userConfig.dictionaryCard.normalized : userConfig.translationCard.normalized }
     private var isExpandedCanvas: Bool { PopupCardGeometry.isExpandedCanvas(size: windowSize) }
+    private func dictionarySize(_ appearance: PopupCardStyle) -> CGSize {
+        PopupLayout.dictionary(selection: .zero, screen: windowSize, config: userConfig,
+                               style: appearance, vertical: false, fullWidth: userConfig.popupFullWidth,
+                               video: videoPreview).previewSize
+    }
     private var defaults: CGSize {
-        if dictionary {
-            let layout = PopupLayout(selectionRect: CGRect(x: 20, y: 40, width: 30, height: 20), screenSize: windowSize,
-                maxWidth: CGFloat(userConfig.popupWidth), maxHeight: CGFloat(userConfig.popupHeight),
-                isVertical: false, isFullWidth: userConfig.popupFullWidth, preferTallPopup: isExpandedCanvas)
-            return CGSize(width: layout.width, height: layout.height)
-        }
+        if dictionary { return dictionarySize(.init()) }
         if videoPreview { return VideoTranslationPage.cardSize(available: windowSize, style: .init()) }
         return PopupCardGeometry.translationDefaults(in: windowSize, isPad: isExpandedCanvas)
     }
     private var size: CGSize {
-        if videoPreview && !dictionary { return VideoTranslationPage.cardSize(available: windowSize, style: style) }
-        return style.size(defaults: defaults, available: windowSize, margin: dictionary ? 6 : (isExpandedCanvas ? 36 : 16))
+        if dictionary { return dictionarySize(style) }
+        if videoPreview { return VideoTranslationPage.cardSize(available: windowSize, style: style) }
+        return style.size(defaults: defaults, available: windowSize, margin: isExpandedCanvas ? 36 : 16)
     }
 
     var body: some View {
@@ -90,7 +91,7 @@ struct PopupCardsView: View {
     private var fullPreviewBody: some View {
         NavigationStack {
             GeometryReader { geometry in
-                preview.frame(width: max(1, min(size.width, geometry.size.width - 24)), height: max(1, min(size.height, geometry.size.height - 24)))
+                preview.frame(width: max(1, min(size.width, geometry.size.width - (dictionary ? 12 : 24))), height: max(1, min(size.height, geometry.size.height - 24)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .seiunScreen()
@@ -117,10 +118,13 @@ struct PopupCardsView: View {
 
     private func control(_ title: String, key: WritableKeyPath<PopupCardStyle, Double?>, fallback: Double,
                          range: ClosedRange<Double>, step: Double, points: Bool, id: String) -> some View {
-        let value = style[keyPath: key] ?? fallback
+        // Keep the custom width for when Full-width is switched off. An
+        // explicit slider adjustment still returns the card to manual sizing.
+        let automaticWidth = dictionary && key == \.width && userConfig.popupFullWidth
+        let value = automaticWidth ? size.width : (style[keyPath: key] ?? fallback)
         return VStack {
             LabeledContent(title, value: points ? "\(Int(value.rounded())) pt" : "\(Int((value * 100).rounded()))%")
-            Slider(value: Binding(get: { style[keyPath: key] ?? fallback }, set: { value in
+            Slider(value: Binding(get: { value }, set: { value in
                 var next = style; next[keyPath: key] = value
                 if dictionary {
                     if key == \.width { userConfig.popupFullWidth = false }

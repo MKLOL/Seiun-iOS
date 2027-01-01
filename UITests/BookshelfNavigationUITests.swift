@@ -440,6 +440,82 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
+    @MainActor func testSessionDictionaryCardWidthToggleRestoresCustomSize() {
+        let app = journeyApp()
+        touch(app.hoshiTabButton("Settings"), in: app)
+        openRow("settings-popup-cards", title: "Popup Cards", in: app)
+        let full = app.switches["card-dictionary-full-width"].firstMatch
+        let slider = app.sliders["card-width"]
+        let web = app.webViews.firstMatch
+        let form = app.collectionViews["card-controls"].firstMatch
+        func reveal(_ element: XCUIElement, down: Bool) {
+            for _ in 0..<4 where !element.isHittable {
+                if down { form.swipeDown() } else { form.swipeUp() }
+            }
+            XCTAssertTrue(element.isHittable)
+        }
+        func changeWidthMode() {
+            let toggle = full.switches.firstMatch
+            if toggle.exists { toggle.tap() }
+            else { full.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -24, dy: 0)).tap() }
+        }
+        XCTAssertTrue(full.waitForExistence(timeout: 8))
+        XCTAssertTrue(web.waitForExistence(timeout: 5))
+        if full.value as? String == "1" { changeWidthMode() }
+        reveal(slider, down: false)
+        slider.adjust(toNormalizedSliderPosition: 0)
+        let custom = web.frame.width
+        XCTAssertGreaterThanOrEqual(custom, 160)
+        XCTAssertLessThan(custom, 205, "The slider must actually replace the 240 pt default")
+        reveal(full, down: true)
+        changeWidthMode()
+        XCTAssertEqual(full.value as? String, "1")
+        let expected = min(app.frame.width - 12, 600)
+        XCTAssertEqual(web.frame.width, expected, accuracy: 1, "A saved custom width cannot override full width")
+        touch(app.buttons["card-full-preview"], in: app)
+        let bar = app.navigationBars["Card preview"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertEqual(web.frame.width, expected, accuracy: 1)
+        touch(bar.buttons["Done"], in: app)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        changeWidthMode()
+        XCTAssertEqual(web.frame.width, custom, accuracy: 1, "Disabling full width should restore the user's choice")
+        let reset = app.buttons["card-reset"]
+        reveal(reset, down: false)
+        reset.tap()
+        goBack(to: "Settings", in: app)
+    }
+
+    @MainActor func testSessionDictionaryClearResetsResultsAndKeepsTyping() {
+        let app = journeyApp()
+        touch(app.hoshiTabButton("Dictionary"), in: app)
+        let field = app.textFields.firstMatch
+        let clear = app.buttons["Clear search"]
+        let idle = app.staticTexts.matching(NSPredicate(format: "label IN %@",
+            ["No dictionary installed", "Your dictionaries are turned off", "Look up a Japanese word"])).firstMatch
+        XCTAssertTrue(idle.waitForExistence(timeout: 8), app.debugDescription)
+        field.tap()
+        field.typeText("zzz\n")
+        let first = app.staticTexts["No results for “zzz”"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        touch(clear, in: app)
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "Clearing the search must also remove its old result")
+        XCTAssertTrue(idle.waitForExistence(timeout: 5))
+        XCTAssertFalse(clear.exists)
+
+        // Clear returns focus. Search a second time without tapping the field.
+        field.typeText("zzzzz\n")
+        let second = app.staticTexts["No results for “zzzzz”"]
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("q")
+        XCTAssertTrue(second.exists, "Ordinary editing must not submit an unfinished query")
+        touch(clear, in: app)
+        XCTAssertTrue(idle.waitForExistence(timeout: 5))
+        XCTAssertFalse(second.exists)
+        XCTAssertFalse(clear.exists)
+    }
+
     @MainActor func testJourneyAppearancePickerTabSwitchAndRelaunch() {
         let app = journeyApp()
         touch(app.hoshiTabButton("Settings"), in: app)

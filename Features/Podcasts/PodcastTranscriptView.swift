@@ -67,9 +67,12 @@ struct PodcastTranscriptView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .seiunScreen()
                 }
+                // The transcript and popup share this stack's coordinate space.
+                // Keep transport controls and recording errors outside the card.
                 NativeDictionaryPopupStack(userConfig: config, popups: $lookup.popups,
                     screenSize: geometry.size, documentTitle: episode.title,
                     sentenceAudio: selectedSentenceAudio,
+                    bottomInset: transcriptFrame.isEmpty ? 0 : max(0, geometry.size.height - transcriptFrame.maxY),
                     onTextSelected: {
                         record(.dictionaryTap, source: "definition", line: lookup.line)
                         return await lookup.show($0, config: config)

@@ -347,6 +347,18 @@ struct DictionarySearchBar: View {
     @Binding var text: String
     @Binding var isFocused: Bool
     let onSubmit: () -> Void
+    @State private var hasMarkedText = false
+    @State private var clearRevision = 0
+
+    private func clear() {
+        text = ""
+        hasMarkedText = false
+        clearRevision &+= 1
+        isFocused = true
+        // Clear submits an empty query through the same cancellation and
+        // Anki-draft checks as Search. Ordinary edits remain unsubmitted.
+        onSubmit()
+    }
     
     var body: some View {
         if #available(iOS 26, *) {
@@ -355,14 +367,12 @@ struct DictionarySearchBar: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.secondary)
                 
-                CustomSearchField(searchText: $text, isFocused: $isFocused, onSubmit: onSubmit)
+                CustomSearchField(searchText: $text, isFocused: $isFocused, hasMarkedText: $hasMarkedText,
+                                  clearRevision: clearRevision, onSubmit: onSubmit)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 
-                if !text.isEmpty {
-                    Button {
-                        text = ""
-                        isFocused = true
-                    } label: {
+                if !text.isEmpty || hasMarkedText {
+                    Button(action: clear) {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
@@ -383,14 +393,12 @@ struct DictionarySearchBar: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.secondary)
                 
-                CustomSearchField(searchText: $text, isFocused: $isFocused, onSubmit: onSubmit)
+                CustomSearchField(searchText: $text, isFocused: $isFocused, hasMarkedText: $hasMarkedText,
+                                  clearRevision: clearRevision, onSubmit: onSubmit)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 
-                if !text.isEmpty {
-                    Button {
-                        text = ""
-                        isFocused = true
-                    } label: {
+                if !text.isEmpty || hasMarkedText {
+                    Button(action: clear) {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }

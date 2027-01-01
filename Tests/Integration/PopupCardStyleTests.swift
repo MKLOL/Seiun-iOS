@@ -530,6 +530,20 @@ nonisolated final class PopupCardStyleTests: XCTestCase {
         let afterUnfold = try await settled()
         XCTAssertEqual(afterUnfold.width, large.width, accuracy: 0.5)
         XCTAssertEqual(afterUnfold.height, large.height, accuracy: 0.5)
+
+        config.dictionaryCard = PopupCardStyle(width: 180)
+        let custom = try await settled()
+        XCTAssertEqual(custom.width, 180, accuracy: 0.5)
+        config.popupFullWidth = true
+        let full = try await settled()
+        XCTAssertEqual(full.width, 600, accuracy: 0.5)
+        window.frame = folded
+        let compactFull = try await settled()
+        XCTAssertEqual(compactFull.width, folded.width - 12, accuracy: 0.5)
+        config.popupFullWidth = false
+        let restored = try await settled()
+        XCTAssertEqual(restored.width, custom.width, accuracy: 0.5)
+        XCTAssertEqual(config.dictionaryCard.width, 180)
     }
 
     @MainActor func testDuoFoldedAndUnfoldedPopupGeometry() {
