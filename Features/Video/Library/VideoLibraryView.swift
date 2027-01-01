@@ -317,11 +317,21 @@ struct VideoLibraryView: View {
     }
 
     private func localRow(_ movie: LocalMovie) -> some View {
-        row(movie)
+        let state = library.state(for: movie)
+        return row(movie, state: state)
+            .disabled(library.updatingWatched.contains(movie.id))
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                watchedAction(movie, watched: state.isWatched)
+            }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("Remove", systemImage: "trash", role: .destructive) { removing = movie }
+                // SwiftUI optimistically hides rows with destructive swipe actions.
+                // Only the confirmation dialog can commit the removal.
+                Button(movie.isExternal ? "Remove" : "Delete", systemImage: "trash") { removing = movie }
+                    .tint(.red)
+                watchedAction(movie, watched: state.isWatched)
             }
             .contextMenu {
+                watchedAction(movie, watched: state.isWatched)
                 if movie.isExternal {
                     Button("Reconnect video…", systemImage: "externaldrive") { beginImport(storage: .external) }
                 }
@@ -329,8 +339,16 @@ struct VideoLibraryView: View {
             }
     }
 
-    private func row(_ movie: LocalMovie) -> some View {
-        let state = library.state(for: movie)
+    private func watchedAction(_ movie: LocalMovie, watched: Bool) -> some View {
+        Button(watched ? "Mark as unwatched" : "Mark as watched",
+               systemImage: watched ? "arrow.counterclockwise" : "checkmark.circle") {
+            Task { await library.setWatched(!watched, for: movie) }
+        }
+        .tint(watched ? .indigo : .green)
+        .disabled(library.writesBlocked || library.updatingWatched.contains(movie.id))
+    }
+
+    private func row(_ movie: LocalMovie, state: MovieState) -> some View {
         return Button { selectedMovie = movie } label: {
             VStack(alignment: .leading, spacing: 6) {
                 let info = movie.episodeInfo
@@ -340,7 +358,15 @@ struct VideoLibraryView: View {
                 if let label = info.label {
                     Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                Text(movie.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                HStack(spacing: 6) {
+                    Text(movie.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                    if library.updatingWatched.contains(movie.id) {
+                        ProgressView().controlSize(.small)
+                    } else if state.isWatched {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            .accessibilityLabel("Watched")
+                    }
+                }
                 HStack(spacing: 12) {
                     note(movie.subtitleFile == nil ? "No subtitles yet" : "Japanese subtitles", systemImage: "captions.bubble")
                     if movie.isExternal { note("On a drive", systemImage: "externaldrive") }

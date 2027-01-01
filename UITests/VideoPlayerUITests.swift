@@ -1462,3 +1462,47 @@ extension XCTestCase {
                       width: CGFloat(right - left + 1) / scale, height: CGFloat(last - first + 1) / scale)
     }
 }
+
+extension VideoPlayerUITests {
+    @MainActor func testShowEpisodeSwipeMarksWatchedUnwatchedAndConfirmsRemoval() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SHOW"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] = "6"
+        app.launch()
+        let show = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-local-show-")).firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 30))
+        show.tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "video-row-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(row.label.contains("Watched"))
+        row.swipeRight()
+        let mark = app.buttons["Mark as watched"].firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 5))
+        XCTAssertFalse(row.label.contains("Watched"), "A swipe alone must never discard the resume point")
+        mark.tap()
+        XCTAssertTrue(wait(10) { row.label.contains("Watched") && row.isEnabled }, row.label)
+        XCTAssertFalse(app.otherElements["video-surface"].exists)
+        row.swipeLeft()
+        let undo = app.buttons["Mark as unwatched"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        undo.tap()
+        XCTAssertTrue(wait { !row.label.contains("Watched") && row.label.contains("0:00 / 0:06") }, row.label)
+        row.swipeLeft()
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        let confirmation = app.buttons["Delete the copy in this app"].firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap() }
+        else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap() }
+        XCTAssertTrue(wait { !confirmation.exists && row.isHittable })
+        #else
+        throw XCTSkip("Episode swipe tests use an isolated simulator library.")
+        #endif
+    }
+}

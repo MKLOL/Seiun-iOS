@@ -176,8 +176,10 @@ struct VideoUITestFixture: View {
                 anki.savedWords = []
                 anki.allowDupes = false
             }
-            let video = source.appendingPathComponent("Test Clip").appendingPathExtension(realClip?.pathExtension ?? "mp4")
-            let subtitle = source.appendingPathComponent("Test Clip.srt")
+            let stem = HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SHOW"] == "1"
+                ? "Test Series S01E01" : "Test Clip"
+            let video = source.appendingPathComponent(stem).appendingPathExtension(realClip?.pathExtension ?? "mp4")
+            let subtitle = source.appendingPathComponent(stem + ".srt")
             // "1920x1080" and the like: the picture's shape for this run.
             let size = (HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SIZE"] ?? "").split(separator: "x").compactMap { Int($0) }
             let seconds = Int(HoshiAutomation.fixtureEnvironment["HOSHI_UI_TESTING_VIDEO_SECONDS"] ?? "") ?? 60
@@ -204,7 +206,7 @@ struct VideoUITestFixture: View {
             let prepared = VideoLibraryStore(directory: store, defaults: UserDefaults(suiteName: suite) ?? .standard)
             var files = [video, subtitle]
             if translationMode == "1" || overlap || history {
-                let translation = source.appendingPathComponent("Test Clip.translated.srt")
+                let translation = source.appendingPathComponent(stem + ".translated.srt")
                 let text = history ? Self.historySRT(english: true) : "1\n00:00:00,300 --> 00:00:50,000\nI read a book."
                     + (overlap ? second + "I study Japanese in the school library." : "")
                 try text.write(to: translation, atomically: true, encoding: .utf8)

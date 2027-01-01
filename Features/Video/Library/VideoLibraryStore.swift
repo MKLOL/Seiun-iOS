@@ -11,6 +11,7 @@ import Foundation
 import Observation
 import UIKit
 import ViewerCore
+import VLCKit
 
 nonisolated struct LocalMovie: Codable, Identifiable, Sendable {
     let id: String
@@ -25,6 +26,11 @@ nonisolated struct LocalMovie: Codable, Identifiable, Sendable {
     var season: Int?
     var episode: Int?
     var isExternal: Bool { localVideoFile == nil && !bookmark.isEmpty }
+}
+
+extension MovieState {
+    /// A manually finished video and a played-through video restart the same way.
+    var isWatched: Bool { position.value > 0 && VideoProgress.resumeTime(self) == 0 }
 }
 
 /// An on-demand index of saved model responses. Separate from SRT imports so a
@@ -146,6 +152,7 @@ final class VideoLibraryStore {
         didSet { VideoNames.learn(movies, from: .device) }
     }
     private(set) var states: [String: MovieState] = [:]
+    private(set) var updatingWatched: Set<String> = []
     private(set) var translations: [String: TranslationEntry] = [:]
     private(set) var dirtyStates: Set<String> = []
     private(set) var dirtyTranslations: Set<String> = []
@@ -402,7 +409,13 @@ final class VideoLibraryStore {
 
     /// A playback checkpoint and its upload intent must hit disk together.
     func savePosition(_ time: Double, duration: Double, id: String, now: Date = Date(), sessionAccount: String? = nil) {
-        guard let stored = states[id], !writesBlocked else { return }
+        if stagePosition(time, duration: duration, id: id, now: now, sessionAccount: sessionAccount) {
+            persist()
+        }
+    }
+
+    private func stagePosition(_ time: Double, duration: Double, id: String, now: Date, sessionAccount: String?) -> Bool {
+        guard let stored = states[id], !writesBlocked else { return false }
         let account = sessionAccount ?? progressSync.config?.account ?? progressJournal.owners[id]
         var state = scoped(stored, account: account)
         var date = now
@@ -411,13 +424,78 @@ final class VideoLibraryStore {
         }
         state.position = Versioned(time, date: date, writer: writer)
         if duration > 0 { state.duration = Versioned(duration, date: date, writer: writer) }
-        guard let point = VideoProgress.saved(state) else { return }
+        guard let point = VideoProgress.saved(state) else { return false }
         if let account {
             progressJournal.activate(account, id: id, replacing: stored)
             progressJournal.pending[account, default: [:]][id] = point
         }
         states[id] = state
-        persist()
+        return true
+    }
+
+    /// This is a playback position edit, never a viewing session. Use the same
+    /// checkpoint as reaching the end or seeking back to the beginning.
+    func setWatched(_ watched: Bool, for movie: LocalMovie) async {
+        let id = movie.id
+        let account = progressSync.config?.account
+        let before = state(for: movie)
+        guard !writesBlocked, watched != before.isWatched,
+              movies.contains(where: { $0.id == id && $0.addedAt == movie.addedAt }),
+              updatingWatched.insert(id).inserted else { return }
+        defer { updatingWatched.remove(id) }
+        var duration = before.duration.value
+        if watched && duration <= 0 {
+            // A never-opened import has no duration yet. Never manufacture one
+            // or start the player just to obtain it.
+            do { duration = try await Self.mediaDuration(for: movie, root: root) }
+            catch {
+                if !Task.isCancelled { self.error = "Could not read the video length. Check that the file is available and try again." }
+                return
+            }
+        }
+        // A drive, sync or playback request can complete during the metadata read.
+        guard !Task.isCancelled, progressSync.config?.account == account,
+              movies.contains(where: { $0.id == id && $0.addedAt == movie.addedAt &&
+                  $0.localVideoFile == movie.localVideoFile && $0.bookmark == movie.bookmark }),
+              state(for: movie).position == before.position, let old = states[id] else { return }
+        let journal = progressJournal
+        guard stagePosition(watched ? duration : 0, duration: duration, id: id, now: Date(), sessionAccount: account) else {
+            error = "Could not update this video’s progress."
+            return
+        }
+        do { try writeSnapshot() }
+        catch {
+            states[id] = old
+            progressJournal = journal
+            self.error = "Could not save your library: \(error.localizedDescription)"
+            return
+        }
+        progressSync.flush(self, id: id)
+    }
+
+    @concurrent private static func mediaDuration(for movie: LocalMovie, root: URL) async throws -> Double {
+        let url = try movie.localVideoFile.map { root.appendingPathComponent("Media").appendingPathComponent($0) }
+            ?? MediaImporter.resolveBookmark(movie.bookmark).url
+        let scoped = movie.isExternal && url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if movie.isExternal, try ContentHash.movie(at: url) != movie.id { throw CocoaError(.fileReadUnknown) }
+        let asset = AVURLAsset(url: url)
+        if let length = try? await asset.load(.duration).seconds, length.isFinite, length > 0 { return length }
+
+        // MKV and other VLC-only containers. Parse metadata locally without
+        // fetching artwork, opening a playback session or activating audio.
+        try Task.checkCancellation()
+        guard let media = VLCMedia(url: url) else { throw CocoaError(.fileReadUnknown) }
+        let parser = VLCMediaParser.shared()
+        guard parser.queue(media, options: .parse) == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        defer { parser.cancelParsing(for: media) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while media.parsedStatus == .pending || media.parsedStatus == .none {
+            guard ContinuousClock.now < deadline else { throw CocoaError(.fileReadUnknown) }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard media.parsedStatus == .done, media.length.intValue > 0 else { throw CocoaError(.fileReadUnknown) }
+        return Double(media.length.intValue) / 1000
     }
 
     /// Re-read local state after network awaits. A remote edit updates only the two playback fields.

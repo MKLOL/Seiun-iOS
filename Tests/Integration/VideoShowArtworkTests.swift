@@ -2,6 +2,7 @@
 import ImageIO
 import UIKit
 import XCTest
+import ViewerCore
 @testable import Sui_Manga
 
 nonisolated final class VideoShowArtworkTests: XCTestCase {
@@ -35,6 +36,135 @@ nonisolated final class VideoShowArtworkTests: XCTestCase {
         XCTAssertEqual(hits("missing"), [])
         XCTAssertEqual(hits("   "), ["3"])
         XCTAssertEqual(hits(""), ["3"])
+    }
+
+    @MainActor func testUnplayedEpisodeCanBeMarkedWithoutOpeningAndRewindsAfterRestart() async throws {
+        let session = ArtworkSession()
+        defer { session.cleanUp() }
+        try FileManager.default.createDirectory(at: session.root, withIntermediateDirectories: true)
+        let file = session.root.appendingPathComponent("Test Series S01E01.mp4")
+        try await VideoTestClip.write(to: file, seconds: 6, framesPerSecond: 6)
+        for storage in [VideoStorage.copy, .external] {
+            let directory = session.root.appendingPathComponent(UUID().uuidString)
+            let library = VideoLibraryStore(directory: directory)
+            await library.importURLs([file], storage: storage)
+            let movie = try XCTUnwrap(library.movies.first)
+            XCTAssertFalse(library.state(for: movie).isWatched)
+            XCTAssertEqual(library.state(for: movie).duration.value, 0)
+            await library.setWatched(true, for: movie)
+            XCTAssertNil(library.error)
+            XCTAssertNil(library.requestedPlayback)
+            XCTAssertTrue(library.updatingWatched.isEmpty)
+            let restored = VideoLibraryStore(directory: directory)
+            let marked = restored.state(for: movie)
+            XCTAssertTrue(marked.isWatched)
+            XCTAssertEqual(marked.duration.value, 6, accuracy: 0.01)
+            XCTAssertEqual(marked.position.value, marked.duration.value)
+            XCTAssertNil(VideoLibraryView.resumeEpisode(in: restored.movies, missing: [], state: restored.state(for:)))
+            await restored.setWatched(false, for: movie)
+            let cleared = VideoLibraryStore(directory: directory).state(for: movie)
+            XCTAssertFalse(cleared.isWatched)
+            XCTAssertEqual(cleared.position.value, 0)
+            XCTAssertEqual(cleared.duration.value, marked.duration.value, "A rewind should preserve the known duration")
+            XCTAssertGreaterThan(cleared.position.date, marked.position.date)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    #if targetEnvironment(simulator)
+    @MainActor func testUnopenedMKVCanBeMarkedWatchedWithoutStartingPlayback() async throws {
+        guard let path = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"],
+              path.lowercased().hasSuffix(".mkv") else {
+            throw XCTSkip("Supply a local MKV via SEIUN_REPORT_MOVIE to exercise VLC duration parsing.")
+        }
+        let session = ArtworkSession()
+        defer { session.cleanUp() }
+        let library = VideoLibraryStore(directory: session.root)
+        await library.importURLs([URL(fileURLWithPath: path)], storage: .copy)
+        let movie = try XCTUnwrap(library.movies.first)
+        XCTAssertEqual(library.state(for: movie).duration.value, 0)
+        await library.setWatched(true, for: movie)
+        XCTAssertNil(library.error)
+        XCTAssertNil(library.requestedPlayback)
+        let marked = VideoLibraryStore(directory: session.root).state(for: movie)
+        XCTAssertTrue(marked.isWatched)
+        XCTAssertGreaterThan(marked.duration.value, 0)
+        XCTAssertEqual(marked.position.value, marked.duration.value)
+    }
+    #endif
+
+    @MainActor func testManualEpisodeCompletionUsesExistingSyncQueueAndDoesNotOverrideANewerRewind() async throws {
+        let session = ArtworkSession()
+        defer { session.cleanUp() }
+        let server = MemoryVideoKV()
+        await server.setOffline(true)
+        let account = try XCTUnwrap(session.config?.account)
+        let id = String(repeating: "a", count: 64)
+        let media = session.root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data().write(to: media.appendingPathComponent(id + ".mkv"))
+        func open() -> VideoLibraryStore {
+            VideoLibraryStore(directory: session.root,
+                              progressSync: VideoProgressSync(connection: { session.config }, transport: { _ in server }))
+        }
+        let library = open()
+        let movie = try XCTUnwrap(library.movies.first)
+        library.update(id) { $0.delay = library.stamp(1.5) }
+        library.savePosition(17, duration: 60, id: id)
+        let started = library.state(for: movie)
+        XCTAssertNotNil(VideoLibraryView.resumeEpisode(in: [movie], missing: [], state: library.state(for:)))
+        await library.setWatched(true, for: movie)
+        await library.progressSync.flush(library, id: id)?.value
+        let restored = open()
+        let point = try XCTUnwrap(restored.progressJournal.pending[account]?[id])
+        XCTAssertEqual(point.positionMs, 60_000)
+        XCTAssertEqual(point.durationMs, 60_000)
+        XCTAssertEqual(restored.state(for: movie).delay, started.delay)
+        XCTAssertTrue(restored.state(for: movie).isWatched)
+        session.config = ArtworkSession.account("B", generation: 2)
+        XCTAssertFalse(restored.state(for: movie).isWatched)
+        session.config = ArtworkSession.account("A", generation: 3)
+        await server.setOffline(false)
+        await restored.progressSync.refresh(restored)
+        let key = VideoProgress.prefix + id + "/" + restored.progressWriter + ".json"
+        let bytes = await server.bodies[key]
+        XCTAssertEqual(try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(bytes)), point)
+        XCTAssertNil(restored.progressJournal.pending[account]?[id])
+        await restored.setWatched(false, for: movie)
+        await restored.progressSync.refresh(restored)
+        let cleared = await server.bodies[key]
+        let rewind = try JSONDecoder().decode(VideoProgress.self, from: XCTUnwrap(cleared))
+        XCTAssertEqual(rewind.positionMs, 0)
+        XCTAssertGreaterThan(rewind.updatedAtMs, point.updatedAtMs)
+        try restored.mergeProgress(point, id: id, account: account)
+        XCTAssertFalse(restored.state(for: movie).isWatched)
+        XCTAssertEqual(restored.state(for: movie).delay, started.delay)
+    }
+
+    @MainActor func testFailedWatchedWriteRollsBackTheRowAndUploadIntent() async throws {
+        let session = ArtworkSession()
+        defer { session.cleanUp() }
+        let id = String(repeating: "d", count: 64)
+        let media = session.root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data().write(to: media.appendingPathComponent(id + ".mp4"))
+        let server = MemoryVideoKV()
+        let library = VideoLibraryStore(directory: session.root,
+            progressSync: VideoProgressSync(connection: { session.config }, transport: { _ in server }))
+        let movie = try XCTUnwrap(library.movies.first)
+        let account = try XCTUnwrap(session.config?.account)
+        library.savePosition(23, duration: 80, id: id)
+        let before = library.state(for: movie)
+        let pending = library.progressJournal.pending[account]?[id]
+        let index = session.root.appendingPathComponent("library.json")
+        try FileManager.default.moveItem(at: index, to: session.root.appendingPathComponent("saved-index"))
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        await library.setWatched(true, for: movie)
+        XCTAssertNotNil(library.error)
+        XCTAssertEqual(library.state(for: movie), before)
+        XCTAssertEqual(library.progressJournal.pending[account]?[id], pending)
+        let writes = await server.writeCount
+        XCTAssertEqual(writes, 0)
     }
 
     @MainActor func testAliasesShareOneSanitizedOfflineChoiceAndExplicitUpload() async throws {
