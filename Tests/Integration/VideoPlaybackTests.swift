@@ -1000,6 +1000,8 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.activeCues.first?.text, "猫が好きです。", "A positive delay shows each line later.")
         playback.setSpeed(1.25)
         playback.close()
+        // Wait for the final episode write before removing the fixture directory.
+        _ = try await playback.videoStudy.episodes.storageBytes()
         let state = library.state(for: movie)
         XCTAssertEqual(state.position.value, 4.2, accuracy: 0.7)
         XCTAssertEqual(state.delay.value, 1.5)
@@ -4184,6 +4186,9 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         addTeardownBlock { @MainActor in
             playback.close()
             surface.removeFromSuperview()
+            // Close enqueues the final statistics write. Let its serial queue
+            // drain before the next teardown deletes this temporary library.
+            _ = try? await playback.videoStudy.episodes.storageBytes()
         }
         playback.draw(in: surface)
         playback.open(movie, store: library)
@@ -6928,5 +6933,73 @@ extension VideoPlaybackTests {
             XCTAssertGreaterThan(textRows, 80, "Missing table in \(name)")
             XCTAssertLessThanOrEqual(longestBand, 1, "Thick row separators in \(name)")
         }
+    }
+}
+
+extension VideoPlaybackTests {
+    @MainActor func testSkipIntroChecksLiveTrackOffsetReentryAndNaturalExpiry() async throws {
+        let source: URL
+        if let real = ProcessInfo.processInfo.environment["SEIUN_INTRO_MOVIE"] {
+            source = URL(fileURLWithPath: real)
+        } else {
+            let root = try Self.folder()
+            addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+            source = root.appendingPathComponent("Episode.mp4")
+            try await VideoTestClip.write(to: source, seconds: 200, framesPerSecond: 6)
+        }
+        let (playback, _, library) = try await playing(seconds: 200, source: source)
+        defer { withExtendedLifetime(library) {} }
+        let data = """
+        1
+        00:00:10,000 --> 00:00:14,000
+        ♪～
+
+        2
+        00:01:35,000 --> 00:01:40,000
+        ～♪
+
+        3
+        00:01:40,500 --> 00:01:43,000
+        こんにちは。
+
+        4
+        00:03:00,000 --> 00:03:01,000
+        さようなら。
+        """
+        let track = try SubtitleTrack(data: Data(data.utf8), filename: "episode.srt")
+        playback.pause()
+        try await Self.wait(5, "initial pause") { !playback.isPlaying && playback.hasVideo }
+        playback.track = track
+        XCTAssertNil(playback.introOffer)
+        playback.seek(35)
+        try await Self.wait(8, "opening after seek") { playback.introOffer != nil }
+        let old = try XCTUnwrap(playback.introOffer)
+        XCTAssertEqual(old.target, 100)
+        playback.setDelay(1.5)
+        playback.skipIntro(old)
+        XCTAssertEqual(playback.settledSeekRevision, old.revision)
+        let shifted = try XCTUnwrap(playback.introOffer)
+        XCTAssertEqual(shifted.target, 101.5)
+        playback.track = nil
+        playback.skipIntro(shifted)
+        XCTAssertEqual(playback.settledSeekRevision, old.revision)
+        XCTAssertNil(playback.introOffer)
+        playback.track = track
+        playback.skipIntro(shifted)
+        playback.skipIntro(shifted)
+        try await Self.wait(8, "one paused skip") { playback.settledSeekRevision != nil }
+        XCTAssertEqual(playback.settledSeekRevision, old.revision + 1)
+        XCTAssertFalse(playback.intendsToPlay)
+        XCTAssertEqual(playback.time, 101.5, accuracy: 0.25)
+        XCTAssertNil(playback.introOffer)
+        playback.seek(99)
+        try await Self.wait(8, "re-entry into closing marker") { playback.introOffer != nil }
+        playback.skipIntro(shifted)
+        XCTAssertEqual(playback.settledSeekRevision, old.revision + 2)
+        playback.play()
+        try await Self.wait(10, "end of opening without tapping") { playback.time > 102 }
+        XCTAssertNil(playback.introOffer)
+        XCTAssertTrue(playback.intendsToPlay)
+        XCTAssertNil(playback.error)
     }
 }
