@@ -44,7 +44,7 @@ nonisolated struct ICloudStatisticsDatabase: ICloudStatisticsTransport {
     let container = CKContainer(identifier: containerID)
     private var database: CKDatabase { container.privateCloudDatabase }
 
-    private func withConfiguredDatabase<T>(_ body: @Sendable (CKDatabase) async throws -> T) async throws -> T {
+    func withConfiguredDatabase<T>(_ body: @Sendable (CKDatabase) async throws -> T) async throws -> T {
         let config = CKOperation.Configuration()
         config.qualityOfService = .userInitiated
         config.allowsCellularAccess = true

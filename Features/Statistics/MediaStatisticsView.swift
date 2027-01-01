@@ -50,6 +50,7 @@ private struct MediaStatisticsView: View {
     let study: MediaStudy
     let currentID: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var tab = 0
     @State private var days = 30
     @State private var snapshot = Date.now
@@ -70,8 +71,12 @@ private struct MediaStatisticsView: View {
                 } else {
                     List {
                         if let warning = study.warning { Text(warning).foregroundStyle(.secondary) }
-                        if tab == 0 { overview }
+                        if tab == 0 { syncSection; overview }
                         else { trends }
+                    }
+                    .refreshable {
+                        if let task = study.cloud.synchronize() { await task.value }
+                        reload += 1
                     }
                     .modifier(StatisticsReadableWidth())
                     .id(tab)
@@ -86,6 +91,9 @@ private struct MediaStatisticsView: View {
                         .accessibilityIdentifier("\(kind.rawValue)-statistics-done")
                 }
             }
+        }
+        .onChange(of: phase, initial: true) { _, value in
+            if value == .active { study.cloud.synchronize() }
         }
         .task(id: [tab, reload]) {
             if tab != 0 { spans = []; timelineFailure = nil }
@@ -114,6 +122,23 @@ private struct MediaStatisticsView: View {
                 guard kind == .podcast else { return }
                 do { try await Task.sleep(for: .seconds(30), tolerance: .seconds(3)) } catch { return }
             } while !Task.isCancelled
+        }
+    }
+
+    private var syncSection: some View {
+        let cloud = study.cloud
+        return Section {
+            Toggle("Sync \(kind.rawValue) statistics with iCloud",
+                   isOn: Binding(get: { cloud.enabled }, set: cloud.setEnabled))
+                .accessibilityIdentifier("\(kind.rawValue)-statistics-icloud")
+                .disabled(!study.canEditGoal && !cloud.enabled)
+            if cloud.enabled && !cloud.working {
+                Button("Sync now") { cloud.synchronize() }
+            }
+            if cloud.working { ProgressView("Syncing statistics…") }
+            else if !cloud.message.isEmpty { Text(cloud.message).font(.footnote).foregroundStyle(.secondary) }
+        } footer: {
+            Text("Enable on each device using the same Apple Account to combine daily totals, goals and streaks. Episode details and the timeline stay on this device.")
         }
     }
 

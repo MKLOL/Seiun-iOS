@@ -215,6 +215,9 @@ struct PrivacyPolicyView: View {
                 Text("When you choose Upload artwork and confirm, Seiun sends the show artwork to your connected Book Sync library. Apple Vision recognizes text in video frames on your device. Optional subtitle translation with Apple Translation runs on your device and may require a language download.")
                 Text("Video and podcast histories include titles, times, playback positions, pauses, taps and study actions. They stay on this device unless you share an export. To stop recording, export or clear either history, open the chart in Video or Podcasts, then Episodes → History Options.")
             }
+            Section("iCloud media statistics") {
+                Text("Video and podcast statistics sync separately. If you turn on iCloud in either statistics screen, Seiun merges daily and all-time playback and study totals, interaction counts, goals and streaks across devices using the same Apple Account. Records in your private iCloud database include dates and random installation identifiers. Titles, subtitle text, looked-up words and individual episode timelines stay out of these records. Turning off sync restores the local view and stops transfers for that activity on this device. It leaves existing iCloud records in place.")
+            }
             Section("iCloud reading statistics") {
                 Text("If you turn on iCloud in Statistics, reading totals are stored in your private iCloud account and merged across your devices. Records use a hashed book identifier and include dates, time zones, per-installation identifiers, reading time and reading counts. Your book pages, titles, looked-up words and credentials stay out of these records. You can turn off syncing in Statistics.")
             }

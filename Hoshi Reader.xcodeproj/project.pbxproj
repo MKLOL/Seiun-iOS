@@ -61,6 +61,7 @@
 		FACE00000000000000000006 /* BookTranslationAvailabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000106 /* BookTranslationAvailabilityTests.swift */; };
 		FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */; };
 		FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000108 /* MangaReadabilityParityTests.swift */; };
+		5E10A1400000000000000008 /* MediaStatisticsSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1400000000000000108 /* MediaStatisticsSyncTests.swift */; };
 		5E10A1300000000000000008 /* VideoShowArtworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1300000000000000108 /* VideoShowArtworkTests.swift */; };
 		5E10A1200000000000000008 /* LocalVideoInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */; };
 		5E10A1100000000000000008 /* WelcomeMangaInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */; };
@@ -167,6 +168,7 @@
 		FACE00000000000000000106 /* BookTranslationAvailabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookTranslationAvailabilityTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastTranscriptHTTPTests.swift; sourceTree = "<group>"; };
 		FACE00000000000000000108 /* MangaReadabilityParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaReadabilityParityTests.swift; sourceTree = "<group>"; };
+		5E10A1400000000000000108 /* MediaStatisticsSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStatisticsSyncTests.swift; sourceTree = "<group>"; };
 		5E10A1300000000000000108 /* VideoShowArtworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoShowArtworkTests.swift; sourceTree = "<group>"; };
 		5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVideoInteractionTests.swift; sourceTree = "<group>"; };
 		5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeMangaInteractionTests.swift; sourceTree = "<group>"; };
@@ -385,6 +387,7 @@
 				FACE00000000000000000106 /* BookTranslationAvailabilityTests.swift */,
 				FACE00000000000000000107 /* PodcastTranscriptHTTPTests.swift */,
 				FACE00000000000000000108 /* MangaReadabilityParityTests.swift */,
+				5E10A1400000000000000108 /* MediaStatisticsSyncTests.swift */,
 				5E10A1300000000000000108 /* VideoShowArtworkTests.swift */,
 				5E10A1200000000000000108 /* LocalVideoInteractionTests.swift */,
 				5E10A1100000000000000108 /* WelcomeMangaInteractionTests.swift */,
@@ -682,6 +685,7 @@
 				FACE00000000000000000006 /* BookTranslationAvailabilityTests.swift in Sources */,
 				FACE00000000000000000007 /* PodcastTranscriptHTTPTests.swift in Sources */,
 				FACE00000000000000000008 /* MangaReadabilityParityTests.swift in Sources */,
+				5E10A1400000000000000008 /* MediaStatisticsSyncTests.swift in Sources */,
 				5E10A1300000000000000008 /* VideoShowArtworkTests.swift in Sources */,
 				5E10A1200000000000000008 /* LocalVideoInteractionTests.swift in Sources */,
 				5E10A1100000000000000008 /* WelcomeMangaInteractionTests.swift in Sources */,
