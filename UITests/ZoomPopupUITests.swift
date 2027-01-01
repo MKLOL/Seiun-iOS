@@ -397,6 +397,26 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertFalse(live.exists)
     }
 
+    @MainActor func testPageCounterHugsBottomEdgeAndTogglesFocus() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = try launchZoomFixture(chromeFixture: true)
+        defer { app.terminate() }
+        let counter = app.staticTexts["manga-page-counter"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 5))
+        let clearance = app.frame.maxY - counter.frame.maxY
+        XCTAssertEqual(clearance, 14, accuracy: 2, "Counter should clear the home indicator without a second safe inset")
+        XCTAssertTrue(counter.isHittable)
+        counter.tap()
+        XCTAssertTrue(counter.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["manga-options-menu"].exists)
+        let page = app.webViews.firstMatch
+        // Tap blank artwork inside the page on both phone and tablet aspect ratios.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38)).tap()
+        XCTAssertTrue(counter.waitForExistence(timeout: 4))
+        #endif
+    }
+
     @MainActor func testMangaBackHasOneCircleAndKeepsItsTapTarget() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false

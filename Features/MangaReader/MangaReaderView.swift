@@ -180,7 +180,13 @@ struct MangaReaderView: View {
             if !focusMode && !screenshotCropMode { topBar }
         }
         .overlay(alignment: .bottom) {
-            if !screenshotCropMode { bottomBar }
+            if !screenshotCropMode {
+                // The page already extends behind the home indicator. Anchor the
+                // counter to the same edge instead of adding the safe inset twice.
+                bottomBar
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
         }
         .overlay(alignment: .bottom) {
             if let confirmation = copyConfirmation {
@@ -924,6 +930,7 @@ struct MangaReaderView: View {
                     // stays tap-transparent so bottom-of-page bubbles remain revealable.
                     // Exiting focus mode happens by tapping empty artwork (onTapOutside).
                     .contentShape(Capsule())
+                    .accessibilityIdentifier("manga-page-counter")
                     .onTapGesture {
                         withAnimation(.default.speed(2)) { focusMode.toggle() }
                     }
@@ -940,9 +947,9 @@ struct MangaReaderView: View {
             }
             Spacer()
         }
-        .frame(maxWidth: .infinity, minHeight: 36)
-        // A small gap hugs the home indicator.
-        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+        // Leave the indicator itself exposed when system overlays reappear.
+        .padding(.bottom, 14)
         .allowsHitTesting(!focusMode)
     }
 
