@@ -143,6 +143,35 @@ final class BookshelfNavigationUITests: XCTestCase {
     }
     #endif
 
+    @MainActor func testReportLogsCanBePreviewedAndExcludedBeforeSending() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_OFFLINE_REPORT"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        app.waitForHoshiTab("Settings", timeout: 15).tap()
+        let report = app.buttons["settings-report-bug"]
+        if !report.waitForExistence(timeout: 3) || !report.isHittable { app.swipeUp() }
+        report.tap()
+        let logs = app.buttons["bug-report-logs"]
+        let preview = app.buttons["bug-report-preview-logs"]
+        if !logs.waitForExistence(timeout: 4) || !logs.isHittable { app.swipeUp() }
+        XCTAssertTrue(logs.isSelected)
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["bug-report-log-text"].waitForExistence(timeout: 4))
+        app.buttons["bug-report-close-logs"].tap()
+        XCTAssertTrue(logs.waitForExistence(timeout: 4))
+        logs.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(logs.isSelected)
+        let send = app.buttons["bug-report-send"]
+        XCTAssertFalse(send.isEnabled)
+        logs.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+        XCTAssertTrue(logs.isSelected)
+    }
+
     @MainActor func testBugReportHasEmailAndCopyOptionsWithoutAnAccount() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

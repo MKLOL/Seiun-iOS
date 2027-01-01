@@ -24,6 +24,121 @@ nonisolated final class BookSyncBugReportTests: XCTestCase {
         }
     }
 
+    @MainActor func testLogsArePreviewedAndFrozenForRetryAndOptOutRemovesThemEverywhere() async throws {
+        let log = SupportLog()
+        let now = Date()
+        log.append(.videoSuspended, at: now.addingTimeInterval(-10))
+        log.append(.videoStalled, at: now.addingTimeInterval(-2))
+        var draft = BugReportDraft.current
+        draft.logSnapshot = log.snapshot(now: now)
+        draft.description = " Paused 😴 "
+        XCTAssertTrue(draft.attachLogs)
+        let preview = try XCTUnwrap(draft.previewLog)
+        XCTAssertTrue(preview.contains("-10s  Video suspended\n-2s  Video stalled"))
+        XCTAssertTrue(draft.body.hasSuffix(preview))
+        let delivery = BookSyncBugDelivery()
+        let inbox = Inbox()
+        let config = HttpSyncConfig(baseURL: HttpSyncSettingsStore.defaultBaseURL, token: UUID().uuidString)
+        await delivery.submit(BookSyncBugReport(draft: draft, attachment: nil), config: config) { request in
+            try await inbox.receive(request, status: 500)
+        }
+        XCTAssertEqual(delivery.failure, .unconfirmed)
+        log.append(.videoRecovered)
+        await delivery.submit(BookSyncBugReport(draft: draft, attachment: nil), config: config) { request in
+            try await inbox.receive(request, status: 200)
+        }
+        let sent = await inbox.requests
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first?.url, sent.last?.url)
+        for request in sent {
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
+            XCTAssertEqual(json["description"], "Paused 😴\n\n" + preview)
+            XCTAssertFalse(json.values.contains(config.token))
+            XCTAssertFalse(json.keys.contains("logs"))
+        }
+        draft.attachLogs = false
+        XCTAssertNil(draft.previewLog)
+        XCTAssertFalse(draft.body.contains("diagnostics"))
+        XCTAssertFalse(try XCTUnwrap(draft.mailURL).absoluteString.contains("diagnostics"))
+        delivery.edited()
+        await delivery.submit(BookSyncBugReport(draft: draft, attachment: nil), config: config) { request in
+            try await inbox.receive(request)
+        }
+        let requests = await inbox.requests
+        let clean = try XCTUnwrap(requests.last)
+        XCTAssertNotEqual(clean.url, sent.last?.url)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(clean.httpBody)) as? [String: String])
+        XCTAssertEqual(json["description"], "Paused 😴")
+    }
+
+    @MainActor func testLogBoundsKeepNewestCompleteEventsWithoutChangingDescriptionOrEmptyRules() throws {
+        let log = SupportLog()
+        let now = Date()
+        log.append(.syncFailed, at: now.addingTimeInterval(-86401))
+        var draft = BugReportDraft.current
+        draft.logSnapshot = log.snapshot(now: now)
+        XCTAssertFalse(try XCTUnwrap(draft.previewLog).contains("Sync encountered errors"))
+        log.append(.videoFailed, at: now)
+        for _ in 0..<SupportLog.capacity { log.append(.mangaOpened, at: now) }
+        log.append(.videoRecovered, at: now)
+        draft.logSnapshot = log.snapshot(now: now)
+        XCTAssertFalse(try XCTUnwrap(draft.previewLog).contains("Video playback failed"))
+        XCTAssertEqual(BookSyncBugReport(draft: draft, attachment: nil).validationError, .empty)
+        draft.description = String(repeating: "🐾", count: 3900)
+        let bounded = BookSyncBugReport(draft: draft, attachment: nil)
+        XCTAssertNil(bounded.validationError)
+        XCTAssertTrue(bounded.description.hasPrefix(draft.description + "\n\n"))
+        XCTAssertTrue(bounded.description.hasSuffix(try XCTUnwrap(draft.previewLog)))
+        XCTAssertTrue(bounded.description.contains("Video recovered"))
+        XCTAssertLessThanOrEqual(bounded.description.unicodeScalars.count, 4_000)
+        draft.description += String(repeating: "雪", count: 100)
+        XCTAssertEqual(BookSyncBugReport(draft: draft, attachment: nil).validationError, .noLogSpace)
+        draft.attachLogs = false
+        let full = BookSyncBugReport(draft: draft, attachment: nil)
+        XCTAssertNil(full.validationError)
+        XCTAssertEqual(full.description, draft.description)
+        draft.description += "!"
+        XCTAssertEqual(BookSyncBugReport(draft: draft, attachment: nil).validationError, .tooLong)
+    }
+
+    @MainActor func testAccountChangeDropsPreviousEventsEvenWithAnOpenReport() throws {
+        let log = SupportLog()
+        log.append(.videoStalled)
+        var draft = BugReportDraft.current
+        draft.logSnapshot = log.snapshot()
+        draft.description = "My report"
+        XCTAssertTrue(try XCTUnwrap(draft.previewLog).contains("Video stalled"))
+        log.resetForAccountChange()
+        XCTAssertNil(draft.previewLog)
+        XCTAssertFalse(draft.body.contains("Video stalled"))
+        XCTAssertFalse(BookSyncBugReport(draft: draft, attachment: nil).description.contains("Video stalled"))
+        draft.attachLogs = false
+        log.append(.syncStarted)
+        draft.refreshLogsIfNeeded(from: log)
+        XCTAssertFalse(draft.attachLogs)
+        XCTAssertNil(draft.previewLog)
+        XCTAssertEqual(draft.description, "My report")
+        draft.attachLogs = true
+        let next = try XCTUnwrap(draft.previewLog)
+        XCTAssertTrue(next.contains("Sync started"))
+        XCTAssertFalse(next.contains("Video stalled"))
+    }
+
+    @MainActor func testScreenshotAndLogsCanTravelTogetherOrIndependently() throws {
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).pngData { _ in }
+        let image = try BugReportImage.sanitized(bytes)
+        var draft = BugReportDraft.current
+        let report = BookSyncBugReport(draft: draft, attachment: image)
+        XCTAssertNil(report.validationError)
+        XCTAssertEqual(report.description, draft.previewLog)
+        XCTAssertEqual(report.screenshotBase64, image.jpeg)
+        draft.attachLogs = false
+        let mediaOnly = BookSyncBugReport(draft: draft, attachment: image)
+        XCTAssertNil(mediaOnly.validationError)
+        XCTAssertEqual(mediaOnly.description, "")
+        XCTAssertEqual(mediaOnly.screenshotBase64, image.jpeg)
+    }
+
     func testOnlyOfficialLimitsResponseCanIncreaseVideoAllowance() async throws {
         let official = HttpSyncSettingsStore.defaultBaseURL
         let config = HttpSyncConfig(baseURL: official, token: UUID().uuidString)
@@ -101,6 +216,23 @@ nonisolated final class BookSyncBugReportTests: XCTestCase {
                 expected.append(Data("\r\n--\(boundary)--\r\n".utf8))
                 XCTAssertTrue(try Data(contentsOf: url) == expected)
                 return try await inbox.receive(request, status: status)
+            }, transport: noJSON)
+        }
+        var withLogs = BugReportDraft.current
+        withLogs.area = .video
+        let preview = try XCTUnwrap(withLogs.previewLog)
+        let verification = Inbox()
+        for include in [true, false] {
+            withLogs.attachLogs = include
+            let videoReport = BookSyncBugReport(draft: withLogs, attachment: nil, video: video)
+            let reportID = include ? "b123456789012345" : "c123456789012345"
+            try await videoReport.send(id: reportID, config: config, fileTransport: { request, url in
+                let data = try Data(contentsOf: url)
+                let start = try XCTUnwrap(data.range(of: Data("\r\n\r\n".utf8))).upperBound
+                let end = try XCTUnwrap(data.range(of: Data("\r\n--".utf8), in: start..<data.count)).lowerBound
+                let fields = try JSONDecoder().decode([String: String].self, from: data[start..<end])
+                XCTAssertEqual(fields["description"], include ? preview : "")
+                return try await verification.receive(request)
             }, transport: noJSON)
         }
         let failures: [(Int, BookSyncBugReport.Failure)] = [

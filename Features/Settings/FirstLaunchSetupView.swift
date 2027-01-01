@@ -245,7 +245,8 @@ struct PrivacyPolicyView: View {
                 SeiunWebsite.privacy.link("Full privacy policy")
             }
             Section("Privacy contact") {
-                Text("Bug reports include your description, the selected area, app version, build, device type and system version. Only a screenshot or video you choose to attach is included. Review the picture and any recorded sound before sharing.")
+                Text("Bug reports include your description, the selected area, app version, build, device type and system version. You can add a screenshot or video. Review the picture and any recorded sound before sharing.")
+                Text("Attach logs is checked by default. You can preview recent app events and their timing or uncheck the box before sending, sharing or copying. Logs exclude filenames, reading content, account details and passwords. Opening a report sends nothing.")
                 Text("If you confirm Send to Book Sync, your connected account sends the report to seiun.moe. Only the administrator can read it. Reports expire after 30 days. Save the report ID for follow-up. Email works without an account.")
                 Text("Dragos Ristache (United States) operates Seiun and Book Sync. Email ristachedragos@gmail.com to request a copy, correction or deletion of your data, or to ask a privacy question. Leave passwords, tokens and API keys out of the message.")
                     .textSelection(.enabled)

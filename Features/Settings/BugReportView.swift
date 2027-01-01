@@ -8,7 +8,7 @@ import MessageUI
 import SwiftUI
 import UIKit
 
-/// Never read diagnostics, account details, file names or reading history for a draft.
+/// Freeze only the typed technical events once. No raw logs, library contents or account details.
 struct BugReportDraft {
     static let recipient = "ristachedragos@gmail.com"
 
@@ -28,6 +28,19 @@ struct BugReportDraft {
     var description = ""
     let version: String
     let device: String
+    var logSnapshot: SupportLog.Snapshot?
+    var attachLogs = true
+
+    var message: String { description.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var bookSyncLog: String? { attachLogs ? logSnapshot?.attachment(for: message) : nil }
+    var logsNeedSpace: Bool { attachLogs && logSnapshot != nil && bookSyncLog == nil }
+    // Mail and Share are still available if the typed text fills Book Sync's allowance.
+    var previewLog: String? { attachLogs ? bookSyncLog ?? logSnapshot?.attachment(for: "") : nil }
+
+    mutating func refreshLogsIfNeeded(from source: SupportLog = .shared) {
+        guard logSnapshot?.isCurrent == false else { return }
+        logSnapshot = source.snapshot()
+    }
 
     static var current: Self {
         let device = UIDevice.current
@@ -38,7 +51,7 @@ struct BugReportDraft {
         } else {
             platform = "\(device.model) · \(device.systemName) \(device.systemVersion)"
         }
-        return Self(version: DiagnosticsReport.installedVersion, device: platform)
+        return Self(version: DiagnosticsReport.installedVersion, device: platform, logSnapshot: SupportLog.shared.snapshot())
     }
 
     var subject: String { "Seiun bug report – \(area.rawValue) – \(version)" }
@@ -54,7 +67,8 @@ struct BugReportDraft {
 
         How can I reproduce it?
         """
-        return (details.isEmpty ? prompts : details) + "\n\n\nSeiun \(version) · \(area.rawValue)\n\(device)"
+        let report = (details.isEmpty ? prompts : details) + "\n\n\nSeiun \(version) · \(area.rawValue)\n\(device)"
+        return report + (previewLog.map { "\n\n" + $0 } ?? "")
     }
 
     var mailURL: URL? {
@@ -119,7 +133,7 @@ struct BugReportView: View {
 private struct BugReportEditor: View {
     private enum CopyItem { case address, template, reportID }
     private enum Sheet: String, Identifiable {
-        case mail, share, preview, videoPreview
+        case mail, share, preview, videoPreview, logs
         var id: String { rawValue }
     }
     let source: BugReportSource?
@@ -192,6 +206,7 @@ private struct BugReportEditor: View {
                 }
             }
             attachmentSection
+            logSection
             if connected { bookSyncSection }
             Section {
                 Button {
@@ -236,7 +251,7 @@ private struct BugReportEditor: View {
             } header: {
                 Text("Report details")
             } footer: {
-                Text("Seiun includes these details and your selected area. Only the attachment you choose is included. No logs are attached. Copying the report copies text only.")
+                Text("Your report includes these details and the selected area. Copying includes text and any selected logs, without screenshots or video.")
             }
         }
     }
@@ -279,8 +294,14 @@ private struct BugReportEditor: View {
                 }
             }
         }
+        .onChange(of: HttpSyncSettingsStore.shared.currentConfig().generation) {
+            confirming = false
+            draft.refreshLogsIfNeeded()
+            if delivery.receipt == nil { edited() }
+        }
         .onChange(of: draft.area) { edited() }
         .onChange(of: draft.description) { edited() }
+        .onChange(of: draft.attachLogs) { edited() }
         .onChange(of: attachment?.jpeg) { edited() }
         .onChange(of: video?.url) { edited() }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.movie]) { result in
@@ -330,6 +351,20 @@ private struct BugReportEditor: View {
                 .interactiveDismissDisabled()
             case .share:
                 BugReportShareSheet(subject: draft.subject, message: draft.body, jpeg: attachment?.jpeg, video: video)
+            case .logs:
+                NavigationStack {
+                    ScrollView {
+                        Text(verbatim: draft.previewLog ?? "")
+                            .font(.system(.footnote, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("bug-report-log-text")
+                            .padding()
+                    }
+                    .navigationTitle("Attached logs")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { sheet = nil }.accessibilityIdentifier("bug-report-close-logs") }
+                }
             case .videoPreview:
                 if let video {
                     NavigationStack {
@@ -410,9 +445,10 @@ private struct BugReportEditor: View {
                         }
                         .accessibilityIdentifier("bug-report-confirm")
                     } message: {
+                        let logging = draft.attachLogs ? "Includes recent app logs." : "No logs included."
                         let included = video != nil ? "Includes the selected video and any recorded sound."
-                            : (attachment == nil ? "No attachment." : "Includes the screenshot shown above.")
-                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(included) Your description and these details go to the Book Sync administrator at seiun.moe through your account. Reports expire after 30 days. Check for private information before sending.")
+                            : (attachment == nil ? "No screenshot or video." : "Includes the screenshot shown above.")
+                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(included) \(logging) Your description and these details go to the Book Sync administrator at seiun.moe through your account. Reports expire after 30 days. Check for private information before sending.")
                     }
                 }
                 if let failure = delivery.failure {
@@ -439,6 +475,30 @@ private struct BugReportEditor: View {
             } else {
                 Text("Only the Book Sync administrator can read your report. It expires after 30 days. Leave out passwords, tokens and API keys.")
             }
+        }
+    }
+
+    private var logSection: some View {
+        Section {
+            HStack {
+                Button { draft.attachLogs.toggle() } label: {
+                    Label("Attach logs", systemImage: draft.attachLogs ? "checkmark.square.fill" : "square")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("bug-report-logs")
+                .accessibilityValue(draft.attachLogs ? "Checked" : "Unchecked")
+                .accessibilityAddTraits(draft.attachLogs ? .isSelected : [])
+                if draft.attachLogs {
+                    Button("Preview") { sheet = .logs }
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("Preview logs")
+                        .accessibilityIdentifier("bug-report-preview-logs")
+                }
+            }
+            .buttonStyle(.borderless)
+        } footer: {
+            Text("Recent app events and times, such as playback or sync errors. No file names, reading content, account details or passwords. Included only when you send or share this report.")
         }
     }
 

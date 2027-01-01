@@ -283,6 +283,7 @@ struct MangaReaderView: View {
         .onAppear {
             guard readerWindowLifetime?.isClosed != true else { return }
             readerWindowLifetime?.onDismiss = finishReading
+            SupportLog.record(.mangaOpened)
             model.appear()
             // Push new ChatGPT replies to the HTTP KV sync server (no-op unless sync is enabled).
             aiController.onEntryPersisted = { book, entry in

@@ -128,6 +128,7 @@ final class HttpSyncSettingsStore {
                 if changed {
                     connectionGeneration &+= 1
                     lastSyncedAt = nil
+                    if self === Self.shared { SupportLog.shared.resetForAccountChange() }
                     BookSyncMediaStatistics.disconnect(defaults)
                 }
             }

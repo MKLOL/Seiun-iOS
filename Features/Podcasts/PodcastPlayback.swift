@@ -138,11 +138,13 @@ import ViewerCore
         guard store.enabled, let account = store.account,
               let url = store.audioURL(account: account, id: episode.id, original: original),
               store.hasMedia(episode.id, original: original) else {
+            SupportLog.record(.podcastMissing)
             error = store.missingMediaMessage(original: original)
             store.mediaChanged(); return
         }
         let timings = original && isCurrent(episode, account: account, original: true) ? studyTimings : []
         stop()
+        SupportLog.record(.podcastOpened)
         self.episode = episode; self.account = account; self.original = original; error = nil
         studyItem = PodcastStudyItem(episode, account: account, original: original, library: store)
         studyTimings = timings
@@ -321,7 +323,10 @@ import ViewerCore
     func pauseForTranscript() { pause(source: "transcript") }
     private func pause(source: String) {
         playbackGeneration &+= 1
-        if playing && error == nil { recordStudyEvent(.pauseRequest, source: source) }
+        if playing && error == nil {
+            SupportLog.record(.podcastPaused)
+            recordStudyEvent(.pauseRequest, source: source)
+        }
         awaitingStart = false
         resumeAfterInterruption = false; player?.pause(); playing = false
         if error != nil { study.finish(self, reason: .playbackError) }
@@ -334,6 +339,7 @@ import ViewerCore
     }
     private func seek(to seconds: Double, restoring: Bool) {
         guard seconds.isFinite, let player else { return }
+        if !restoring { SupportLog.record(.podcastSeeked) }
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         // 600 ticks per second rounded millisecond timestamps into the previous
         // line, leaving its highlight and saved position behind on a paused seek.

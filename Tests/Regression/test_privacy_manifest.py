@@ -45,6 +45,14 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
             self.assertIn("Removing a book from your library keeps its reading history in Statistics.", notice)
             self.assertIn("Optional usage reporting is separate.", notice)
 
+    def test_bug_report_notice_explains_log_choice(self):
+        for path in ("PRIVACY.md", "Features/Settings/FirstLaunchSetupView.swift"):
+            with self.subTest(path=path):
+                notice = (ROOT / path).read_text()
+                for phrase in ("Attach logs", "checked by default", "preview", "uncheck", "Opening a report sends nothing"):
+                    self.assertIn(phrase, notice)
+                self.assertNotIn("No logs or other library files", notice)
+
     def test_library_and_installation_records_are_declared(self):
         manifest = ROOT / "PrivacyInfo.xcprivacy"
         with manifest.open("rb") as stream:
@@ -52,7 +60,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         categories = {row["NSPrivacyCollectedDataType"]: row for row in policy["NSPrivacyCollectedDataTypes"]}
         flows = {
             "AppFunctionality": ["EmailAddress", "UserID", "DeviceID", "CustomerSupport", "OtherUserContent", "AudioData", "PhotosorVideos",
-                                 "SearchHistory", "ProductInteraction", "OtherUsageData"],
+                                 "SearchHistory", "ProductInteraction", "OtherUsageData", "OtherDiagnosticData"],
             "Analytics": ["DeviceID", "ProductInteraction", "OtherUsageData", "OtherDiagnosticData"],
         }
         self.assertFalse(policy["NSPrivacyTracking"])

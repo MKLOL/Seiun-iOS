@@ -714,6 +714,7 @@ struct ReaderView: View {
             }
         }
         .onAppear {
+            SupportLog.record(.bookOpened)
             if let lifetime = readerWindowLifetime, !lifetime.isClosed { lifetime.onDismiss = finishReading }
         }
         .task {

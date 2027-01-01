@@ -39,6 +39,7 @@ nonisolated final class DiagnosticsCollector: NSObject, MXMetricManagerSubscribe
     #endif
     /// Call once at launch.
     @MainActor func start() {
+        SupportLog.record(.appStarted)
         let app = DiagnosticsReport.App.current
         Self.crashHeader = app.header
         Self.crashDirectory = log.crashDirectory
@@ -55,16 +56,24 @@ nonisolated final class DiagnosticsCollector: NSObject, MXMetricManagerSubscribe
         log.beginSession(version: app.version)
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(cameForward), name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(memoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             center.addObserver(self, selector: #selector(leftFront), name: name, object: nil)
         }
     }
 
-    @objc private func cameForward() { log.sessionMoved(foreground: true) }
+    @objc private func backgrounded() { SupportLog.record(.background) }
+    @objc private func memoryWarning() { SupportLog.record(.memoryPressure) }
+    @objc private func cameForward() {
+        SupportLog.record(.foreground)
+        log.sessionMoved(foreground: true)
+    }
     @objc private func leftFront() { log.sessionMoved(foreground: false) }
 
     /// A reader page's WebKit process ended, which iOS does to pages it needs the memory of.
     func pageProcessEnded(_ reader: String, visible: Bool, reloaded: Bool) {
+        SupportLog.record(reloaded ? .pageReloaded : .pageDeferred)
         log.record(DiagnosticEvent(kind: .pageProcess, time: Date(), version: DiagnosticsReport.installedVersion,
                                    title: "\(reader) page process ended",
                                    details: ["On screen: \(visible ? "yes" : "no")",

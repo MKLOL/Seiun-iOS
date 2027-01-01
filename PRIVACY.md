@@ -50,13 +50,15 @@ The first report waits at least 20 hours. You can withdraw consent at any time b
 
 **Bug reports.** Shaking the device or taking a screenshot shows a shortcut. Seiun only captures the app screen when you tap **Capture app screen**. You can also select a saved screenshot or a video from Photos or Files. Seiun prepares a compressed copy of a video on your device. It includes any recorded sound. Preview the attachment and check for sensitive information before sharing. You can remove it or close the report without sending.
 
-The report includes the selected area, Seiun version and build, device type, system version, your description and the screenshot or video you choose to attach. No logs or other library files are included. Leave passwords, library tokens and API keys out of the report.
+The report includes the selected area, Seiun version and build, device type, system version, your description and the screenshot or video you choose to attach. Leave passwords, library tokens and API keys out of the report.
+
+**Attach logs** is checked by default. You can preview the log and uncheck the box before sending, sharing or copying a report. Seiun keeps up to 64 recent app events in memory. The log shows what happened, such as a playback stall or a sync failure, and how many seconds before opening the report it happened. It excludes events more than a day old, filenames, reading content, account details, passwords and crash traces. Opening a report sends nothing.
 
 If you choose **Send to Book Sync** and confirm, Seiun uses your connected account to send the report to seiun.moe. Only the Book Sync administrator can read the report. Reports expire after 30 days and are removed on the next submission or daily cleanup. Save the report ID for follow-up or a deletion request.
 
 You can also use an email app or another sharing service without connecting to Book Sync. If you email support, the maintainer sees your email address and what you send.
 
-**Diagnostics.** Crash information, call stacks and reader reload events stay on the device unless you share a report yourself through Diagnostics. Seiun uses no advertising or cross-app tracking.
+**Diagnostics.** The full Diagnostics export is separate from the optional bug report log. Crash information and call stacks stay on your device unless you share them through Diagnostics. Seiun uses no advertising or cross-app tracking.
 
 **Deletion and backups.** Deleting a personal account removes its active library, login sessions and bug reports. A numeric marker prevents a delayed upload from recreating deleted records. Other libraries keep their own copies of shared files. Cleanup removes unreferenced video files after safety checks and retries when a backup or migration prevents removal.
 

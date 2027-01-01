@@ -189,6 +189,7 @@ final class HttpSyncManager {
         let host = URLComponents(string: config.baseURL)?.host ?? ""
         if !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host),
            NetworkReachability.shared.hasObservedPath, !NetworkReachability.shared.isOnline {
+            SupportLog.record(.syncOffline)
             lastError = "No network — try again when you're back online."
             return
         }
@@ -198,6 +199,7 @@ final class HttpSyncManager {
         var libraryChanged = false
 
         log.info("syncNow starting (cursor=\(cursor ?? "nil", privacy: .private))")
+        SupportLog.record(.syncStarted)
         isSyncing = true
         transferMeter = HttpSyncTransferMeter()
         // Gives the small reconciliation steps time to finish while background URLSession owns
@@ -212,6 +214,7 @@ final class HttpSyncManager {
             detail: "Preparing to compare this device with the server."
         )
         defer {
+            SupportLog.record(Task.isCancelled ? .syncCancelled : (lastError == nil ? .syncFinished : .syncFailed))
             isSyncing = false
             progress = nil
             transferProgress = nil

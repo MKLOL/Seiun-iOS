@@ -3,13 +3,15 @@
 import Foundation
 import Observation
 
-/// Keep the wire format separate from email templates, account details and diagnostics.
+/// Keep the same report format for installed servers. Only the previewed log block may be appended.
 nonisolated struct BookSyncBugReport: Encodable, Sendable {
     let platform = "ios"
     let area: String
     let version: String
     let device: String
     let description: String
+    private let hasMessage: Bool
+    private let logsNeedSpace: Bool
     // JSONEncoder encodes Data as one base64 string and omits an absent image.
     let screenshotBase64: Data?
 
@@ -24,15 +26,23 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
         area = draft.area.rawValue
         version = draft.version
         device = draft.device
-        description = draft.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = draft.message
+        hasMessage = !message.isEmpty
+        logsNeedSpace = draft.logsNeedSpace
+        if let log = draft.bookSyncLog {
+            description = message.isEmpty ? log : message + "\n\n" + log
+        } else {
+            description = message
+        }
         screenshotBase64 = attachment?.jpeg
     }
 
     var validationError: Failure? {
         guard video == nil || screenshotBase64 == nil else { return .invalid }
         if let video, !(1...Self.adminVideoLimit).contains(video.byteCount) { return .videoTooLarge }
-        guard !description.isEmpty || screenshotBase64 != nil || video != nil else { return .empty }
+        guard hasMessage || screenshotBase64 != nil || video != nil else { return .empty }
         guard description.unicodeScalars.count <= 4_000 else { return .tooLong }
+        guard !logsNeedSpace else { return .noLogSpace }
         if let screenshotBase64, !(1...BugReportImage.maximumBytes).contains(screenshotBase64.count) {
             return .tooLarge
         }
@@ -42,12 +52,13 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
     }
 
     enum Failure: Error, Equatable {
-        case empty, tooLong, tooLarge, videoTooLarge, videoUnavailable, invalid, connection, conflict, busy, full, unconfirmed
+        case empty, tooLong, noLogSpace, tooLarge, videoTooLarge, videoUnavailable, invalid, connection, conflict, busy, full, unconfirmed
 
         var message: String {
             switch self {
             case .empty: "Add a description, screenshot or video."
             case .tooLong: "Shorten the description to 4,000 characters or fewer to use Book Sync."
+            case .noLogSpace: "Shorten your description to leave room for logs, uncheck Attach logs, or use email."
             case .tooLarge: "Choose a smaller screenshot or remove it and try again."
             case .videoTooLarge: "That video exceeds your Book Sync limit. Trim it in Photos and try again."
             case .videoUnavailable: "This server couldn’t accept a video. You can share the report or remove the video and send just the text."
