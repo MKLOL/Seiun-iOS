@@ -571,8 +571,8 @@ final class VideoPlaybackController: NSObject {
         var savedPosition: Versioned<Double>?
     }
     @ObservationIgnored private var ankiSwitch: AnkiSwitch?
-    /// The foreground decoder provides a paused preview only. Starting playback uses the
-    /// ordinary fresh-open path, so a decoder primed by a paused restore seek is never resumed.
+    /// Keep recovery position and EOF semantics until explicit Play. A live
+    /// foreground preview can then become the active decoder without a second open.
     private var needsFreshPlaybackAfterRecovery = false
     /// The movie played to its end and no other place was chosen since, so Play starts it over.
     private var reachedEnd = false
@@ -1507,6 +1507,14 @@ final class VideoPlaybackController: NSObject {
         let state = player.state
         let interrupted = hasStarted && !restartAfterStop && !externalUnavailable &&
             (state == .error || ((state == .stopping || state == .stopped) && !atNaturalEnd))
+        // A foreground restore already created a fresh player and surface. Promote
+        // its pending open or resume its paused picture through normal audio activation.
+        // A stopped decoder, missing output or replay from EOF still needs a fresh open.
+        if needsFreshPlaybackAfterRecovery, !reachedEnd, !externalUnavailable, !interrupted,
+           !restartAfterStop, state != .error, state != .stopping,
+           isOpening || decoderStarting || (hasStarted && state == .paused && player.hasVideoOut) {
+            needsFreshPlaybackAfterRecovery = false
+        }
         if needsFreshPlaybackAfterRecovery || interrupted, let movie, let store {
             let position = reachedEnd ? 0 : time
             videoSurfaceID = UUID()

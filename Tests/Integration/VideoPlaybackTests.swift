@@ -2183,6 +2183,46 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         try await checkStoppedPreview(storage: .copy)
     }
 
+    @MainActor func testPlayAfterForegroundUsesRestoredDecoderAndKeepsAudioAndPictureMoving() async throws {
+        // The generated fallback has no sound. The real footage gate must advance both outputs.
+        let source = Self.localMovie
+        let (playback, _, _) = try await playing(seconds: 30, source: source)
+        try await Self.wait(10, "first picture and audio") {
+            playback.displayedPictures > 4 && (source == nil || playback.playedAudioBuffers > 4)
+        }
+        var surface = try XCTUnwrap(playback.player.drawable as? UIView)
+        for settled in [true, false] {
+            playback.pause()
+            try await Self.wait(6, "paused before background") { playback.player.state == .paused }
+            let place = playback.time
+            playback.suspendForBackground()
+            playback.restoreAfterBackground()
+            surface = try replaceSurface(surface, for: playback)
+            if settled {
+                try await Self.wait(15, "visible foreground preview") {
+                    playback.player.state == .paused && playback.hasVideo && !playback.isOpening
+                        && playback.settledSeekRevision != nil
+                }
+            }
+            let session = playback.playbackSessionID
+            let decoder = playback.player
+            let renderer = playback.videoSurfaceID
+            let pictures = playback.displayedPictures
+            let buffers = playback.playedAudioBuffers
+            playback.play()
+            XCTAssertEqual(playback.videoSurfaceID, renderer, "Play must not blank a recovered movie")
+            XCTAssertTrue(playback.player === decoder, "A healthy foreground decoder should open only once")
+            if settled { XCTAssertFalse(playback.isOpening) }
+            guard playback.playbackSessionID == session else { return XCTFail("Second open on Play") }
+            try await Self.wait(12, "resumed audio and picture") {
+                playback.time > place + 0.6 && playback.isPlaying
+                    && playback.displayedPictures > pictures + 5 && (source == nil || playback.playedAudioBuffers > buffers + 5)
+            }
+            XCTAssertEqual(playback.playbackSessionID, session)
+            XCTAssertNil(playback.error)
+        }
+    }
+
     @MainActor func testRestoredExternalPreviewStopDoesNotReportDisconnect() async throws {
         try await checkStoppedPreview(storage: .external)
     }
@@ -5169,7 +5209,7 @@ extension VideoPlaybackTests {
         let preview = try replaceSurface(initial, for: player)
         try await Self.wait(12, "paused preview") { player.player.state == .paused && player.hasVideo }
         player.play()
-        _ = try replaceSurface(preview, for: player)
+        XCTAssertTrue((player.player.drawable as? UIView) === preview)
         try await Self.wait(12, "decoder recovery") { player.isPlaying && player.time > 0.5 }
         let recovered = try await history.sessions(for: movie.id)
         XCTAssertEqual(recovered.count, 1)
