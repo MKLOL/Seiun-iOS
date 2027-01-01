@@ -13,6 +13,12 @@ struct ShelfManagementView: View {
     @Environment(UserConfig.self) private var userConfig
     var viewModel: BookshelfViewModel
     @State private var newShelfName = ""
+    @State private var editMode: EditMode = .inactive
+
+    private var proposedName: String? {
+        let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty || viewModel.shelves.contains(where: { $0.name == name }) ? nil : name
+    }
     
     var body: some View {
         @Bindable var userConfig = userConfig
@@ -43,8 +49,7 @@ struct ShelfManagementView: View {
                     HStack {
                         TextField("Shelf name", text: $newShelfName)
                         Button {
-                            let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !name.isEmpty {
+                            if let name = proposedName {
                                 viewModel.createShelf(name: name)
                                 newShelfName = ""
                             }
@@ -54,7 +59,7 @@ struct ShelfManagementView: View {
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Add Shelf")
-                        .disabled(newShelfName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(proposedName == nil)
                         .buttonStyle(.borderless)
                     }
                 }
@@ -66,10 +71,13 @@ struct ShelfManagementView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     EditButton()
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                if editMode != .active {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { dismiss() }
+                    }
                 }
             }
+            .environment(\.editMode, $editMode)
         }
     }
 }

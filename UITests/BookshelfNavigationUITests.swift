@@ -399,6 +399,190 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), title)
     }
 
+    /// Use the ordinary tab shell, with no sync or external accounts. These are
+    /// intentionally multi-step. A fresh app between taps would hide stuck sheets.
+    @MainActor private func journeyApp(largeText: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_URL"] = "http://localhost"
+        app.launchEnvironment["HOSHI_UI_TESTING_SYNC_TOKEN"] = ""
+        if largeText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge"]
+        }
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(app.waitForHoshiTab("Settings").exists)
+        addTeardownBlock { @MainActor in
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        return app
+    }
+
+    /// XCTest's standard tap can scroll an offscreen control into view.
+    /// Touch its actual on-screen center and check the effect at each call site.
+    @MainActor private func touch(_ control: XCUIElement, in app: XCUIApplication,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(control.waitForExistence(timeout: 6), control.description, file: file, line: line)
+        XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 4), control.label, file: file, line: line)
+        let rect = control.frame
+        XCTAssertTrue(app.frame.contains(CGPoint(x: rect.midX, y: rect.midY)), control.label, file: file, line: line)
+        XCTAssertTrue(control.isEnabled, control.label, file: file, line: line)
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    @MainActor private func resumeJourney(_ app: XCUIApplication) {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 6))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    @MainActor func testJourneyAppearancePickerTabSwitchAndRelaunch() {
+        let app = journeyApp()
+        touch(app.hoshiTabButton("Settings"), in: app)
+        openRow("App & reading", title: "App & reading", in: app)
+        let appearance = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Appearance'")).firstMatch
+        func mode(_ name: String) {
+            touch(appearance, in: app)
+            touch(app.buttons[name].firstMatch, in: app)
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["App & reading"].exists)
+        }
+        mode("Sepia")
+        let sepia = app.switches["Invert in System Dark Theme"].firstMatch
+        XCTAssertTrue(sepia.waitForExistence(timeout: 5))
+        touch(app.hoshiTabButton("Books"), in: app)
+        touch(app.buttons["bookshelf-options"], in: app)
+        touch(app.buttons["Select books"], in: app)
+        let done = app.navigationBars.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Delete selected books"].isEnabled)
+        touch(done, in: app)
+        XCTAssertTrue(app.buttons["bookshelf-options"].waitForExistence(timeout: 5))
+        touch(app.hoshiTabButton("Settings"), in: app)
+        XCTAssertTrue(sepia.waitForExistence(timeout: 5), "Returning from Books must preserve the settings stack")
+        mode("Custom")
+        let custom = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Interface'")).firstMatch
+        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        XCTAssertFalse(sepia.exists)
+        resumeJourney(app)
+        touch(custom, in: app)
+        touch(app.buttons["Dark"].firstMatch, in: app)
+        XCTAssertTrue(app.buttons["Dark"].firstMatch.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        touch(app.waitForHoshiTab("Settings"), in: app)
+        openRow("App & reading", title: "App & reading", in: app)
+        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        XCTAssertTrue([custom.label, custom.value as? String ?? ""].contains { $0.contains("Dark") })
+        touch(custom, in: app)
+        touch(app.buttons["System"].firstMatch, in: app)
+        mode("System")
+        XCTAssertTrue(app.switches["Use Sepia as Light Theme"].firstMatch.waitForExistence(timeout: 5))
+        goBack(to: "Settings", in: app)
+        openRow("Anki", title: "Anki", in: app)
+        openRow("AnkiConnect settings", title: "AnkiConnect", in: app)
+        goBack(to: "Anki", in: app)
+        goBack(to: "Settings", in: app)
+        XCTAssertTrue(app.buttons["Dictionaries"].isHittable)
+    }
+
+    @MainActor func testJourneyShelfEditorAndSelectionStayReachable() {
+        let app = journeyApp()
+        let options = app.buttons["bookshelf-options"]
+        let shelf = "Travel " + String(UUID().uuidString.prefix(6))
+        let name = app.textFields["Shelf name"]
+        let bar = app.navigationBars["Manage Shelves"]
+        func openEditor() {
+            touch(options, in: app)
+            touch(app.buttons["Manage shelves"], in: app)
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        }
+        openEditor()
+        touch(name, in: app)
+        name.typeText("   ")
+        XCTAssertFalse(app.buttons["Add Shelf"].isEnabled)
+        name.typeText(shelf)
+        touch(app.buttons["Add Shelf"], in: app)
+        let saved = app.staticTexts[shelf].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Add Shelf"].isEnabled)
+        touch(bar.buttons["Done"], in: app)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        openEditor()
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        touch(name, in: app)
+        name.typeText("  " + shelf + " ")
+        XCTAssertTrue((name.value as? String)?.contains(shelf) == true)
+        XCTAssertFalse(app.buttons["Add Shelf"].isEnabled, "Duplicate shelf names must not look accepted")
+        touch(bar.buttons["Edit"], in: app)
+        let done = bar.buttons.matching(NSPredicate(format: "label == 'Done'"))
+        XCTAssertTrue(done.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(done.count, 1, "Finish editing and closing the sheet should not have two identical Done buttons")
+        touch(done.firstMatch, in: app)
+        XCTAssertTrue(bar.buttons["Edit"].waitForExistence(timeout: 5))
+        XCTAssertTrue(saved.exists)
+        saved.swipeLeft()
+        touch(app.buttons["Delete"].firstMatch, in: app)
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 4))
+        touch(bar.buttons["Done"], in: app)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        openEditor()
+        XCTAssertFalse(saved.exists)
+        touch(bar.buttons["Done"], in: app)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(options.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
+    @MainActor func testJourneyInvalidImportInterruptedThenReopenedWithLargeText() {
+        let app = journeyApp(largeText: true)
+        let add = app.buttons["bookshelf-add-manga"]
+        let field = app.descendants(matching: .any)["manga-url-input"].firstMatch
+        let download = app.buttons["manga-url-download"]
+        let failure = app.staticTexts["manga-url-error"]
+        let cancel = app.navigationBars["Import from URL"].buttons["Cancel"]
+        func present() {
+            touch(add, in: app)
+            touch(app.buttons["bookshelf-manga-url"], in: app)
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertFalse(failure.exists)
+            XCTAssertFalse(download.isEnabled)
+        }
+        present()
+        touch(field, in: app)
+        field.typeText("bad")
+        if !download.isHittable { app.swipeUp() }
+        touch(download, in: app)
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        resumeJourney(app)
+        XCTAssertTrue(failure.exists)
+        touch(cancel, in: app)
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        present()
+        XCTAssertFalse((field.value as? String ?? "").contains("bad"))
+        touch(cancel, in: app)
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        touch(app.hoshiTabButton("Settings"), in: app)
+        openRow("settings-report-bug", title: "Report a Bug", in: app, scrolls: 6)
+        let message = app.descendants(matching: .any)["bug-report-message"].firstMatch
+        touch(message, in: app)
+        message.typeText("draft 42")
+        let close = app.buttons["close-bug-report"]
+        touch(close, in: app)
+        touch(app.alerts.buttons["Keep Editing"], in: app)
+        XCTAssertEqual(message.value as? String, "draft 42")
+        touch(close, in: app)
+        touch(app.alerts.buttons["Discard"], in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        touch(app.hoshiTabButton("Books"), in: app)
+        present()
+        touch(cancel, in: app)
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+    }
+
     @MainActor func testSettingsDestinationsRemainReachable() {
         let app = launch()
         app.hoshiTabButton("Settings").tap()
