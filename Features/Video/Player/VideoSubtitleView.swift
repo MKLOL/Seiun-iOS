@@ -208,9 +208,22 @@ private struct SubtitleWebContent: UIViewRepresentable {
             // At phone widths an authored line may miss by just a few points.
             // Reclaim padding before breaking a word or shrinking below the size floor.
             const compact=width < 360 && fitted < minimum && requested * (width - 9) / naturalWidth >= minimum;
-            root.style.maxWidth=compact ? 'calc(100% - 8px)' : '';
+            root.style.maxWidth='';
             if (compact) fitted=Math.min(requested, requested * (width - 9) / naturalWidth);
             root.style.fontSize=fitted < requested && fitted >= minimum ? fitted+'px' : '';
+            if (compact) {
+                // Ruby stops shrinking at 8px, so scaling the measured width alone can
+                // leave a third row. Confirm the result at the actual fitted font size.
+                root.classList.add('measure');
+                const actual=root.getBoundingClientRect().width;
+                if (actual > width - 8) {
+                    root.style.fontSize=Math.max(minimum, fitted * (width - 9) / actual)+'px';
+                }
+                const fits=root.getBoundingClientRect().width <= width - 8;
+                root.classList.remove('measure');
+                if (fits) root.style.maxWidth='calc(100% - 8px)';
+                else root.style.fontSize='';
+            }
         }
         fitCaption();
         new ResizeObserver(fitCaption).observe(document.documentElement);

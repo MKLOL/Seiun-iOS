@@ -150,6 +150,10 @@ struct VideoPlayerView: View {
                         .transition(.identity)
                 }
             }
+            // Keep the picture, progress line, dictionary and translation panel
+            // in one coordinate space when iPad keyboard focus changes. Applying
+            // this inside an overlay leaves its siblings sized to the keyboard.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .onChange(of: playback.track?.fingerprint) { _, track in
                 if let page = translationPage, page.fingerprint != track {
                     popupResume = nil
@@ -237,10 +241,9 @@ struct VideoPlayerView: View {
                         }
                         .position(x: subtitleBounds.midX, y: subtitleBounds.midY)
                     if playback.isOpening { ProgressView("Opening video…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    // In full screen the top-right corner belongs to Control Center.
-                    // Keep the return target below that gesture area on iPad.
+                    // Keep the 44pt target just inside the safe corner in full screen.
                     expandButton
-                        .padding(.top, !controlsVisible && sizeClass == .regular ? 40 : 12)
+                        .padding(.top, controlsVisible ? 12 : 8)
                         .padding(.trailing, 12)
                     if let notice = playback.pictureNotice {
                         autoCropNotice(notice)
@@ -275,12 +278,11 @@ struct VideoPlayerView: View {
         // strip under the video costs power and shows as a bar.
         .background(Color.black).preferredColorScheme(.dark)
         .background { playerKeys }
-        // A lookup shifts first responder from keyboard shortcuts to the card. Keep
-        // the video viewport fixed when the iPad shortcut bar appears or disappears.
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .overlay {
+        .overlay(alignment: .bottom) {
             if !controlsVisible {
                 VideoBottomProgressBar(playback: playback)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea(.all, edges: .bottom)
             }
         }
         .statusBarHidden(!controlsVisible)
@@ -1224,21 +1226,18 @@ private struct VideoBottomProgressBar: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                ZStack(alignment: .leading) {
-                    Color.white.opacity(0.12)
+        Color.white.opacity(0.12)
+            .frame(height: 2)
+            .overlay(alignment: .leading) {
+                GeometryReader { geometry in
                     Color.white.opacity(0.55)
                         .frame(width: geometry.size.width * episodeProgress)
                 }
-                .frame(height: 2)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Video progress")
-                .accessibilityValue("\(Int((episodeProgress * 100).rounded())) percent")
             }
-        }
-        .ignoresSafeArea(.container, edges: .bottom)
-        .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier("video-bottom-progress")
+            .accessibilityLabel("Video progress")
+            .accessibilityValue("\(Int((episodeProgress * 100).rounded())) percent")
+            .allowsHitTesting(false)
     }
 }

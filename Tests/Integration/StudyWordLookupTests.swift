@@ -1,11 +1,60 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if SEIUN_MAC_BUILD
 import SwiftUI
 import UIKit
 import XCTest
 import ViewerCore
 @testable import Sui_Manga
 
+nonisolated final class VideoTranslationPopupTests: XCTestCase {
+    @MainActor func testHistoryShowsOnlyTheCurrentCuesSavedTranslation() throws {
+        let srt = """
+        1
+        00:00:00,000 --> 00:00:02,000
+        こんにちは。
+
+        2
+        00:00:02,000 --> 00:00:04,000
+        こんにちは。
+        """
+        let track = try SubtitleTrack(data: Data(srt.utf8), filename: "history.srt")
+        let first = track.cues[0], second = track.cues[1]
+        let lesson = "Hi **there**.\n| Word | Meaning |\n|---|---|\n| こんにちは | hello |\nGrammar: Notes"
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "test", track: track, visible: [second],
+            translations: [first.id: lesson], pausedAt: 3))
+        let previews = StudyWindowPreviews()
+        let saved = [first.id: "Older translation", second.id: "Hello!"]
+        XCTAssertEqual(previews.text(for: page.recent[0], saved: saved), "Hi there.")
+        XCTAssertNil(previews.text(for: page.recent[1], saved: [:]))
+        XCTAssertEqual(previews.text(for: page.recent[1], saved: saved), "Hello!")
+        XCTAssertEqual(previews.text(for: page.recent[1], saved: [second.id: "Hi!"]), "Hi!")
+        XCTAssertEqual(previews.text(for: page.recent[1], saved: [second.id: "Hello!\nHow are you?\n**Grammar:** Notes"]),
+                       "Hello!\nHow are you?")
+        XCTAssertNil(previews.text(for: page.recent[1], saved: [second.id: "Grammar: Notes"]))
+        XCTAssertEqual(page.recent[0].markdown, lesson, "History must leave the full lesson intact")
+    }
+
+    @MainActor func testMultilineCaptionDoesNotShrinkTabletLessonOrMoveCloseTarget() throws {
+        let track = try SubtitleTrack(data: Data("1\n00:00:00,000 --> 00:00:02,000\n（話者）\nこんにちは。".utf8),
+                                      filename: "lines.srt")
+        let page = try XCTUnwrap(VideoTranslationPage(movieID: "test", track: track, visible: track.cues,
+                                                       translations: [:], pausedAt: 1, buttonOffset: 195))
+        let viewport = CGSize(width: 1133, height: 700)
+        var original: CGRect?
+        for height: CGFloat in [54, 115, 180, 54] {
+            let frame = CGRect(x: 10, y: 560 - height, width: 1113, height: height)
+            let close = try XCTUnwrap(page.closeButton(in: frame))
+            XCTAssertEqual(close.maxY, 560)
+            XCTAssertEqual(close.midX, frame.midX + 195)
+            let card = VideoTranslationPage.cardFrame(available: viewport, style: .init(), avoiding: close)
+            XCTAssertGreaterThan(card.height, viewport.height * 0.68)
+            XCTAssertLessThanOrEqual(card.maxY + VideoCaptionLayout.gap, close.minY)
+            if let original { XCTAssertEqual(card, original) }
+            original = card
+        }
+    }
+}
+
+#if SEIUN_MAC_BUILD
 nonisolated final class StudyWordLookupTests: XCTestCase {
     func testStudySplitClampsDragsWithoutLosingThePreferredRatio() {
         let split = StudySplitLayout(height: 1024, fraction: StudySplitLayout.defaultFraction)

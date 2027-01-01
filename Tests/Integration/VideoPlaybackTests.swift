@@ -4129,6 +4129,50 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
 }
 
 extension VideoPlaybackTests {
+    @MainActor func testTranslationRubyCentersAfterSpeakerPunctuation() throws {
+        // Use Japanese shaping explicitly, even on an English-language simulator.
+        // Core Text's string offsets alone don't expose this TextKit rendering error.
+        let prefix = "（アキラ）"
+        for (base, reading) in [("包", "つつ"), ("私", "わたし")] {
+            let source = SubtitleRubyContent(tokens: [
+                RubyToken(surface: prefix, reading: nil, offset: 0),
+                RubyToken(surface: base, reading: reading, offset: prefix.utf16.count),
+                RubyToken(surface: "み", reading: nil, offset: prefix.utf16.count + 1)
+            ], fontSize: 22, showFurigana: true)
+            let text = NSMutableAttributedString(attributedString: source.attributedString())
+            text.addAttribute(NSAttributedString.Key(kCTLanguageAttributeName as String), value: "ja",
+                              range: NSRange(location: 0, length: text.length))
+            // Isolate the annotated glyph and its reading by coloring the neighboring text.
+            text.addAttribute(.foregroundColor, value: UIColor.green, range: NSRange(location: 0, length: prefix.utf16.count))
+            text.addAttribute(.foregroundColor, value: UIColor.green, range: NSRange(location: text.length - 1, length: 1))
+            let view = UITextView(usingTextLayoutManager: true)
+            view.backgroundColor = .clear
+            view.isEditable = false
+            view.isScrollEnabled = false
+            view.textContainer.lineFragmentPadding = 0
+            view.textContainerInset = UIEdgeInsets(top: source.rubyInset, left: 0, bottom: 2, right: 0)
+            view.attributedText = text
+            view.frame = CGRect(x: 0, y: 0, width: 300, height: 90)
+            view.layoutIfNeeded()
+
+            let context = try XCTUnwrap(CGContext(data: nil, width: 600, height: 180, bitsPerComponent: 8,
+                bytesPerRow: 2400, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x: 0, y: 180)
+            context.scaleBy(x: 2, y: -2)
+            view.layer.render(in: context)
+            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            var glyph = IndexSet(), ruby = IndexSet()
+            for i in 0..<(600 * 180) {
+                let red = Int(pixels[i * 4]), blue = Int(pixels[i * 4 + 2])
+                if red > 230 && blue > 230 { glyph.insert(i % 600) }
+                if red > 80 && blue - red > 6 { ruby.insert(i % 600) }
+            }
+            let glyphCenter = try XCTUnwrap(glyph.first) + XCTUnwrap(glyph.last)
+            let rubyCenter = try XCTUnwrap(ruby.first) + XCTUnwrap(ruby.last)
+            XCTAssertEqual(Double(glyphCenter) / 4, Double(rubyCenter) / 4, accuracy: 1.5, reading)
+        }
+    }
+
     /// Use real WebKit metrics. Counting code points misses ruby overhang and Japanese line breaking.
     @MainActor func testSubtitleWrapWithReadings() async throws {
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -4142,6 +4186,8 @@ extension VideoPlaybackTests {
             (46, true, [672, 510, 440], sample),
             (28, false, [330, 304, 672], sample),
             (18, true, [224, 320], sample),
+            // Here the base text scales while ruby stays at its 8px minimum.
+            (20, true, [230, 320, 230], sample),
             (28, true, [292, 310, 324, 330, 350, 672], sample.replacingOccurrences(of: " ", with: "")),
             (28, true, [304, 330, 672], "私(わたし)も 直撃(ちょくげき)を食(く)らっていたら\n危(あぶ)ないところでした")
         ] {
@@ -4166,11 +4212,15 @@ extension VideoPlaybackTests {
                     const rows = new Map();
                     for (const s of root.querySelectorAll('[data-char]')) {
                         if (!s.textContent.trim()) continue;
-                        const y = Math.round(s.getBoundingClientRect().bottom);
+                        // Ruby and plain glyphs on a single baseline can differ by one
+                        // WebKit layout unit and fall on opposite sides of a half pixel.
+                        // Group subpixel drift before rounding coordinates for comparisons.
+                        const bottom = s.getBoundingClientRect().bottom;
+                        const y = [...rows.keys()].find(key => Math.abs(key - bottom) <= 1/32) ?? bottom;
                         rows.set(y, (rows.get(y) || '') + s.textContent);
                     }
                     const readings = [...root.querySelectorAll('rt')].map(s=>Math.round(s.getBoundingClientRect().top));
-                    return {lines:[...rows.values()], bottoms:[...rows.keys()], readings,
+                    return {lines:[...rows.values()], bottoms:[...rows.keys()].map(Math.round), readings,
                             width:root.scrollWidth, size:parseFloat(getComputedStyle(root).fontSize),
                             natural:naturalWidth, compact:root.style.maxWidth !== '',
                             height:root.offsetHeight, view:innerWidth,
@@ -4189,12 +4239,21 @@ extension VideoPlaybackTests {
                 XCTAssertLessThanOrEqual(rows.count, 3)
                 XCTAssertGreaterThan(try XCTUnwrap(rows.map(\.count).min()), 2)
                 let compact = layout["compact"] as? Bool == true
+                if width == 230, font == 20, ruby {
+                    XCTAssertEqual(rows.count, 2, "Fitted text and minimum-size ruby should keep both authored lines")
+                }
+                // The 18pt readability floor takes precedence over 87.5% at small sizes.
+                let minimumScale = max(18 / font, 0.875)
+                if width == 292, font == 28, ruby, !text.contains(" "),
+                   let natural = layout["natural"] as? Double, natural * minimumScale <= Double(width - 9) {
+                    XCTAssertEqual(rows.count, 2, "The shorter second line still fits after scaling the first")
+                }
                 if compact {
                     let natural = try XCTUnwrap(layout["natural"] as? Double)
                     XCTAssertLessThan(width, 360)
-                    XCTAssertGreaterThan(natural * 0.875, Double(width - 25))
-                    XCTAssertLessThanOrEqual(natural * 0.875, Double(width - 9))
-                    XCTAssertEqual(rows.count, 2, "Using the compact inset should save a line")
+                    XCTAssertGreaterThan(natural * minimumScale, Double(width - 25))
+                    XCTAssertLessThanOrEqual(natural * minimumScale, Double(width - 9))
+                    XCTAssertEqual(rows.count, 2, "Using the compact inset should save a line at \(width) pt, natural \(natural), \(rows)")
                 }
                 XCTAssertLessThanOrEqual(try XCTUnwrap(layout["width"] as? Int), width - (compact ? 7 : 23))
                 let size = try XCTUnwrap(layout["size"] as? Double)

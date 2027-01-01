@@ -299,6 +299,28 @@ final class SubtitleTests: XCTestCase {
 }
 
 final class FuriganaAlignmentTests: XCTestCase {
+    func testAutomaticFirstPersonUsesTheConversationalReading() {
+        let text = "🦉 私 が話す。私たちの私物と私立の学校"
+        let tokens = Furigana.tokens(text)
+        XCTAssertEqual(tokens.map(\.surface).joined(), text)
+        let pronouns = tokens.filter { $0.surface == "私" }
+        XCTAssertEqual(pronouns.map(\.reading), ["わたし", "わたし"])
+        XCTAssertEqual(pronouns.first?.offset, 3)
+        XCTAssertEqual(tokens.first { $0.surface == "私物" }?.reading, "しぶつ")
+        XCTAssertEqual(tokens.first { $0.surface == "私立" }?.reading, "しりつ")
+        XCTAssertTrue(Furigana.html(tokens, showReadings: true).contains("<ruby>私<rt>わたし</rt></ruby>"))
+    }
+
+    func testFirstPersonKeepsFormalAndSuppliedReadings() {
+        for text in ["私ども", "私共"] {
+            XCTAssertEqual(Furigana.tokens(text).first?.reading, "わたくし")
+        }
+        let tokens = Furigana.tokens("私と私", readings: [.init(offset: 0, surface: "私", reading: "わたくし")])
+        XCTAssertEqual(tokens.first, RubyToken(surface: "私", reading: "わたくし", offset: 0))
+        XCTAssertEqual(tokens.last, RubyToken(surface: "私", reading: "わたし", offset: 2, isAutomaticReading: true))
+        XCTAssertEqual(Furigana.tokens("私(あたし)の").first, RubyToken(surface: "私", reading: "あたし", offset: 0))
+    }
+
     func testAuthoredReadingsCannotSplitAComposedCharacter() {
         let text = "か\u{3099}く"
         let partial = SubtitleReading(offset: 0, surface: "か", reading: "か")

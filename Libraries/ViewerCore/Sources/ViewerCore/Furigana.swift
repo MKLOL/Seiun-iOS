@@ -153,7 +153,18 @@ public enum Furigana {
             let surface = string.substring(with: range)
             let latin = CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String
             let hasKanji = kanjiRegex.firstMatch(in: surface, range: NSRange(location: 0, length: (surface as NSString).length)) != nil
-            let reading = hasKanji ? latin?.applyingTransform(.latinToHiragana, reverse: false)?.replacingOccurrences(of: " ", with: "") : nil
+            let reading: String?
+            if surface == "私" {
+                // Apple's tokenizer defaults to the formal わたくし even in casual speech.
+                // Only change the standalone pronoun, preserving 私立, 私物 and authored ruby.
+                let end = NSMaxRange(range)
+                let rest = NSRange(location: end, length: string.length - end)
+                let formal = string.range(of: "ども", options: .anchored, range: rest).location != NSNotFound ||
+                    string.range(of: "共", options: .anchored, range: rest).location != NSNotFound
+                reading = formal ? "わたくし" : "わたし"
+            } else {
+                reading = hasKanji ? latin?.applyingTransform(.latinToHiragana, reverse: false)?.replacingOccurrences(of: " ", with: "") : nil
+            }
             output.append(RubyToken(surface: surface, reading: reading, offset: base + range.location, isAutomaticReading: true))
             cursor = NSMaxRange(range)
         }

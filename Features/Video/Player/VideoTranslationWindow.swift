@@ -124,42 +124,12 @@ struct StudyLessonSplit<Lesson: View, History: View>: View {
     }
 }
 
-/// Reuse the study parser's first prose block for both history views. Keep
-/// tables and grammar notes in the full lesson. Keys follow the saved text,
-/// so edits and newly generated translations are immediately reflected.
-@MainActor final class StudyWindowPreviews {
+extension StudyWindowPreviews {
     struct Row: Identifiable {
         let index: Int
         let line: VideoTranslationPage.Line
         let text: String
         var id: String { line.id }
-    }
-
-    private let cache = NSCache<NSString, NSString>()
-
-    init() {
-        cache.countLimit = 72 // Allow some overlap when scrolling back through 36 cues.
-    }
-
-    func text(for line: VideoTranslationPage.Line, saved: [String: String]) -> String? {
-        guard let markdown = line.markdown ?? saved[line.id] else { return nil }
-        let key = markdown as NSString
-        if let cached = cache.object(forKey: key) { return cached.length == 0 ? nil : cached as String }
-        let text = firstParagraph(markdown)
-        cache.setObject((text ?? "") as NSString, forKey: key)
-        return text
-    }
-
-    private func firstParagraph(_ markdown: String) -> String? {
-        guard let parsed = try? VideoStudyNotesParser().attributedString(for: markdown) else { return nil }
-        for (intent, range) in parsed.runs[\.presentationIntent] {
-            guard let block = intent?.components.first else { continue }
-            if case .tableCell = block.kind { break }
-            guard case .paragraph = block.kind else { continue }
-            let text = String(parsed[range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { return text }
-        }
-        return nil
     }
 
     /// Keep the nearest translation at the top. A lingering sign can remain

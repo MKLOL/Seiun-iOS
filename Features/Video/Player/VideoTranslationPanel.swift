@@ -118,6 +118,42 @@ struct VideoTranslationPage: Identifiable {
     }
 }
 
+/// Reuse the study parser's first prose block for both history views. Keep
+/// tables and grammar notes in the full lesson. Keys follow the saved text,
+/// so edits and newly generated translations are immediately reflected.
+@MainActor final class StudyWindowPreviews {
+    private let cache = NSCache<NSString, NSString>()
+
+    init() {
+        cache.countLimit = 72 // Allow some overlap when scrolling back through 36 cues.
+    }
+
+    func text(for line: VideoTranslationPage.Line, saved: [String: String]) -> String? {
+        guard let markdown = line.markdown ?? saved[line.id] else { return nil }
+        let key = markdown as NSString
+        if let cached = cache.object(forKey: key) { return cached.length == 0 ? nil : cached as String }
+        let text = firstParagraph(markdown)
+        cache.setObject((text ?? "") as NSString, forKey: key)
+        return text
+    }
+
+    private func firstParagraph(_ markdown: String) -> String? {
+        guard let parsed = try? VideoStudyNotesParser().attributedString(for: markdown) else { return nil }
+        for (intent, range) in parsed.runs[\.presentationIntent] {
+            guard let block = intent?.components.first else { continue }
+            if case .tableCell = block.kind { break }
+            guard case .paragraph = block.kind else { continue }
+            // Some sidecars put the notes on the very next line, with no
+            // blank paragraph or table separating them from the dialogue.
+            let lines = String(parsed[range].characters).components(separatedBy: .newlines)
+            let dialogue = lines.prefix { !$0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("grammar:") }
+            let text = dialogue.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty || dialogue.count != lines.count { return text.isEmpty ? nil : text }
+        }
+        return nil
+    }
+}
+
 struct VideoTranslationPanel: View {
     let page: VideoTranslationPage
     let playback: VideoPlaybackController
@@ -133,7 +169,6 @@ struct VideoTranslationPanel: View {
     var holdLesson: ((VideoTranslationPage?) -> Void)? = nil
     @AppStorage(VideoDefaults.doubleTapSeekKey) private var seekSeconds = 5
     var readingOptions = StudyWindowReadingOptions()
-    @State private var previews = StudyWindowPreviews()
     @Environment(\.studySavedSheet) private var saved
     @Environment(\.studyWordReview) private var review
     private var windowModal: Bool { saved.wrappedValue || review?.isPresenting == true || lesson != nil }
@@ -149,6 +184,7 @@ struct VideoTranslationPanel: View {
     @State private var selection: Int?
     #endif
     @State private var lesson: VideoGrammarNotes.Match?
+    @State private var previews = StudyWindowPreviews()
     @State private var newTranslations: [String: String] = [:]
     #if SEIUN_MAC_BUILD
     private var inWindow: Bool { pin != nil }
@@ -429,13 +465,25 @@ struct VideoTranslationPanel: View {
         }
     }
 
+    /// Reading the history must never trigger translation. Only look at the
+    /// imported or saved lesson and responses already completed in this popup.
+    private func preview(for line: VideoTranslationPage.Line) -> String? {
+        #if SEIUN_MAC_BUILD
+        guard inWindow && readingOptions.showSidebarTranslations else { return nil }
+        #endif
+        return previews.text(for: line, saved: newTranslations)
+    }
+
     private func sidebarWidth(in width: CGFloat) -> CGFloat {
         #if SEIUN_MAC_BUILD
         if inWindow, readingOptions.showSidebarTranslations || readingOptions.windowTextPercent >= 175 {
             return min(460, max(184, width * 0.34))
         }
-        #endif
         return min(270, max(142, width * 0.26))
+        #else
+        // A second language needs some room, but keep the study table wide.
+        return min(360, max(164, width * 0.30))
+        #endif
     }
 
     private var subtitleLineLimit: Int? {
@@ -453,6 +501,7 @@ struct VideoTranslationPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(page.recent.enumerated()), id: \.element.id) { i, line in
+                            let translation = preview(for: line)
                             Button { select(i) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(TimeLabel.format(page.videoTime(for: line.cue))).modifier(CardFont(style: .caption))
@@ -460,15 +509,13 @@ struct VideoTranslationPanel: View {
                                     Text(verbatim: Furigana.stripInlineReadings(line.cue.text))
                                         .modifier(CardFont(style: .callout)).lineLimit(subtitleLineLimit)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    #if SEIUN_MAC_BUILD
-                                    if inWindow, readingOptions.showSidebarTranslations,
-                                       let translation = previews.text(for: line, saved: newTranslations) {
+                                    if let translation {
                                         Text(verbatim: translation)
                                             .modifier(CardFont(style: .subheadline)).foregroundStyle(.secondary)
                                             .multilineTextAlignment(.leading)
                                             .fixedSize(horizontal: false, vertical: true)
+                                            .accessibilityHidden(true)
                                     }
-                                    #endif
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(9)
                                 .background(index == i ? Color.seiunAccent.opacity(0.24) : .clear,
@@ -476,6 +523,7 @@ struct VideoTranslationPanel: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).id(line.id)
+                            .accessibilityValue(Text(verbatim: translation ?? ""))
                             .accessibilityIdentifier("recent-subtitle-\(line.id)")
                             .accessibilityAddTraits(index == i ? .isSelected : [])
                         }
@@ -486,7 +534,9 @@ struct VideoTranslationPanel: View {
                 // the Mac window regains its full height after Saved Study dismisses.
                 .defaultScrollAnchor(inWindow ? nil : .bottom)
                 #else
-                .defaultScrollAnchor(.bottom)
+                // Start near the latest cue, without pinning short histories
+                // to the bottom when the panel regains height after a resize.
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 #endif
                 .accessibilityIdentifier("recent-subtitles")
                 .onChange(of: page.recent[min(index, page.recent.count - 1)].id, initial: true) { _, target in
@@ -510,12 +560,9 @@ struct VideoTranslationPanel: View {
                 Button { select(i) } label: {
                     let title = "\(TimeLabel.format(page.videoTime(for: cue))) · \(Furigana.stripInlineReadings(cue.text))"
                     if i == index { Label(title, systemImage: "checkmark") } else { Text(verbatim: title) }
-                    #if SEIUN_MAC_BUILD
-                    if inWindow, readingOptions.showSidebarTranslations,
-                       let translation = previews.text(for: page.recent[i], saved: newTranslations) {
+                    if let translation = preview(for: page.recent[i]) {
                         Text(verbatim: translation)
                     }
-                    #endif
                 }
             }
         } label: {
@@ -676,30 +723,36 @@ struct VideoFuriganaText: View {
     let tokens: [RubyToken]
     let fontSize: Double
     var showFurigana = true
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        SubtitleRubyView(source: SubtitleRubyContent(tokens: tokens, fontSize: fontSize, showFurigana: showFurigana))
+        SubtitleRubyView(source: SubtitleRubyContent(tokens: tokens, fontSize: fontSize, showFurigana: showFurigana, light: scheme == .light))
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 /// Annotation ranges belong to the displayed surfaces. Source offsets can include inline
 /// readings that have been folded away, so do not use them as attributed-string ranges.
-private struct SubtitleRubyContent: Equatable {
+struct SubtitleRubyContent: Equatable {
     let tokens: [RubyToken]
     let fontSize: Double
     let showFurigana: Bool
+    var light = false
     var rubyInset: CGFloat { showFurigana ? fontSize * 0.65 : 2 }
     func attributedString() -> NSAttributedString {
         let font = UIFont.systemFont(ofSize: fontSize)
-        let color = UIColor.white
-        let rubyColor = UIColor(red: 197.0 / 255, green: 202.0 / 255, blue: 213.0 / 255, alpha: 1).cgColor
+        let color = light ? UIColor.black : UIColor.white
+        let rubyColor = light ? UIColor.darkGray.cgColor : UIColor(red: 197.0 / 255, green: 202.0 / 255, blue: 213.0 / 255, alpha: 1).cgColor
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = fontSize * 0.4
         let result = NSMutableAttributedString(string: "")
         for token in tokens.flatMap({ Furigana.displaySegments(for: $0) }) {
             let part = NSMutableAttributedString(string: token.surface, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
             if showFurigana, let reading = token.reading, !reading.isEmpty, part.length > 0 {
-                let ruby = CTRubyAnnotationCreateWithAttributes(.auto, .none, .before, reading as CFString,
+                // Japanese TextKit can compress the punctuation before a ruby run
+                // while leaving the reading behind. Disable kerning on the annotated
+                // base only and let long readings share space with adjacent kana.
+                part.addAttribute(.kern, value: 0, range: NSRange(location: 0, length: part.length))
+                let ruby = CTRubyAnnotationCreateWithAttributes(.center, .auto, .before, reading as CFString,
                     [kCTRubyAnnotationSizeFactorAttributeName: 0.5, kCTForegroundColorAttributeName: rubyColor] as CFDictionary)
                 part.addAttribute(NSAttributedString.Key(kCTRubyAnnotationAttributeName as String), value: ruby,
                                   range: NSRange(location: 0, length: part.length))
