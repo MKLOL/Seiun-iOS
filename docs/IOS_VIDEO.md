@@ -13,11 +13,17 @@ reader already has one.
 - In **Video → + → Add video & subtitles**, select the video, Japanese file and translated SRT
   together. The episode starts automatically. Choose **Play from a drive** to keep the video on
   an external disk. Both text tracks remain on the device.
+- Swipe an episode in your library and tap **Mark as watched** to move the saved position
+  to the end. **Mark as unwatched** resets it to the start. Neither action adds viewing time.
+  Swipe left for removal. Confirming removal deletes an imported copy or removes the link to
+  an external file, leaving the original on its drive.
 - Name the translation `Episode.translated.srt` to let the picker recognize it in any order.
   For two unlabelled SRTs, select the translated one when prompted. The Japanese file may have
   a different name. Translations use UTF-8 with the source cue numbers and exact timestamps.
   Partial translations merge by cue. Mistimed or duplicate entries are rejected.
 - On iPhone and iPad, tap the speech bubble next to a caption to open its translation and recent subtitles.
+  Recent subtitles show the saved English translation below each Japanese line when available.
+  Browsing the list leaves playback paused at your original position until you choose to replay.
   A missing translation offers **Translate on device**. **Prepare translations** fills
   missing lines in batches using Apple Translate. A language download may be needed.
   A user action starts translation. Browsing never makes a request.
