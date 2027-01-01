@@ -4122,7 +4122,7 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
     }
 
     /// A generated clip or an isolated copy of the supplied MP4, already playing in a visible surface.
-    @MainActor private func playing(seconds: Int, storage: VideoStorage = .copy, source: URL? = nil) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
+    @MainActor private func playing(seconds: Int, storage: VideoStorage = .copy, source: URL? = nil, host: UIView? = nil) async throws -> (playback: VideoPlaybackController, movie: LocalMovie, library: VideoLibraryStore) {
         let folder = try Self.folder()
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let video = folder.appendingPathComponent("Clip").appendingPathExtension(source?.pathExtension ?? "mp4")
@@ -4132,15 +4132,15 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         let library = VideoLibraryStore(directory: folder.appendingPathComponent("Library"), defaults: defaults)
         let added = await library.importURLs([video], storage: storage)
         let movie = try XCTUnwrap(added)
-        let playback = try await play(movie, in: library)
+        let playback = try await play(movie, in: library, host: host)
         return (playback, movie, library)
     }
 
-    @MainActor private func play(_ movie: LocalMovie, in library: VideoLibraryStore) async throws -> VideoPlaybackController {
+    @MainActor private func play(_ movie: LocalMovie, in library: VideoLibraryStore, host: UIView? = nil) async throws -> VideoPlaybackController {
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))
         let surface = VLCVideoContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
-        window.addSubview(surface)
+        (host ?? window).addSubview(surface)
         let playback = VideoPlaybackController()
         addTeardownBlock { @MainActor in
             playback.close()
@@ -5823,6 +5823,53 @@ extension VideoPlaybackTests {
         custom["SentenceTranslation"] = ""
         custom["Picture"] = nil
         XCTAssertEqual(video.mappings(custom, model: expanded), custom)
+    }
+
+    @MainActor func testReportScreenshotIncludesPausedVideoAndOverlayWithoutChangingPlayback() async throws {
+        let window = try XCTUnwrap(UIApplication.activeKeyWindow)
+        let host = UIView(frame: CGRect(x: 4, y: 8, width: 320, height: 180))
+        window.addSubview(host)
+        defer { host.removeFromSuperview() }
+        // The fixture decodes an actual H.264 grey ramp. A black layer simulates
+        // hardware output omitted by UIKit even on simulators that can draw it.
+        let (playback, _, _) = try await playing(seconds: 12, host: host)
+        playback.pause()
+        try await Self.wait(12, "paused picture") {
+            playback.player.state == .paused && playback.hasVideo && !playback.isPlaying
+        }
+        let player = playback.player, session = playback.playbackSessionID, before = playback.time
+        let surface = try XCTUnwrap(player.drawable as? VLCVideoContainer)
+        let blank = UIView(frame: surface.bounds)
+        blank.backgroundColor = .black
+        surface.addSubview(blank)
+        let caption = UIView(frame: CGRect(x: 184, y: 68, width: 34, height: 44))
+        caption.backgroundColor = .white
+        host.addSubview(caption)
+        playback.setCrop(PictureCrop(x: 0.10, y: 0, width: 0.75, height: 1))
+        playback.setZoom(1.5)
+        surface.setRendererScale(CGSize(width: 1.5, height: 1))
+        let layerCount = surface.layer.sublayers?.count
+        let source = BugReportSource(host, playback: playback)
+        let bytes = await source.capture()
+        let preview = try BugReportImage.sanitized(XCTUnwrap(bytes))
+        let pixels = try XCTUnwrap(CGContext(data: nil, width: 32, height: 18, bitsPerComponent: 8,
+            bytesPerRow: 32, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        pixels.draw(preview.pixels, in: CGRect(x: 0, y: 0, width: 32, height: 18))
+        let row = try XCTUnwrap(pixels.data).assumingMemoryBound(to: UInt8.self).advanced(by: 9 * 32)
+        XCTAssertLessThan(row[5], 25, "Do not show pixels hidden by crop or zoom")
+        XCTAssertGreaterThan(row[10], 55, "Include the paused picture")
+        XCTAssertGreaterThan(row[19], 225, "Keep the caption above the picture")
+        XCTAssertLessThan(row[25], 25)
+        XCTAssertEqual(surface.layer.sublayers?.count, layerCount)
+        XCTAssertTrue(playback.player === player && player.drawable as? UIView === surface)
+        XCTAssertEqual(playback.playbackSessionID, session)
+        XCTAssertFalse(playback.isOpening || playback.intendsToPlay)
+        XCTAssertEqual(playback.time, before, accuracy: 0.05)
+        playback.play()
+        let moving = await source.capture()
+        XCTAssertNil(moving, "Never silently capture a different frame")
+        try await Self.wait(8, "same movie resumes") { playback.isPlaying && playback.time > before + 0.5 }
+        XCTAssertTrue(playback.player === player)
     }
 
     @MainActor func testVideoAnkiCapturesOnlyThePausedCueAndDoesNotMovePlayer() async throws {

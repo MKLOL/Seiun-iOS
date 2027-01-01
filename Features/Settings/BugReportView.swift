@@ -135,7 +135,8 @@ private struct BugReportEditor: View {
     @State private var pickingFile = false
     @State private var movieFile: URL?
     private var importingVideo: Bool { pickedMovie != nil || movieFile != nil }
-    private var preparing: Bool { loading || selection != nil || importingVideo }
+    @State private var capturingScreen = false
+    private var preparing: Bool { capturingScreen || loading || selection != nil || importingVideo }
     @State private var loading = false
     @State private var sheet: Sheet?
     @State private var notice: String?
@@ -304,6 +305,15 @@ private struct BugReportEditor: View {
                 return copy.url
             }
         }
+        .task(id: capturingScreen) {
+            guard capturingScreen, let source else { return }
+            defer { capturingScreen = false }
+            guard let data = await source.capture() else {
+                if !Task.isCancelled { notice = "This screen couldn’t be captured. Choose a saved screenshot instead." }
+                return
+            }
+            await prepareScreenshot { data }
+        }
         .task(id: selection) {
             guard let item = selection else { return }
             loading = true
@@ -455,15 +465,8 @@ private struct BugReportEditor: View {
             if preparing {
                 ProgressView(importingVideo ? "Preparing video…" : "Preparing screenshot…")
             } else {
-                if let source {
-                    Button {
-                        guard let data = source.capture() else {
-                            notice = "This screen couldn’t be captured. Choose a saved screenshot instead."
-                            return
-                        }
-                        loading = true
-                        Task { await prepareScreenshot { data } }
-                    } label: {
+                if source != nil {
+                    Button { capturingScreen = true } label: {
                         Label("Capture app screen", systemImage: "camera.viewfinder")
                     }
                     .accessibilityIdentifier("bug-report-capture")

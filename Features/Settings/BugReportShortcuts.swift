@@ -4,6 +4,8 @@ import MessageUI
 import PhotosUI
 import SwiftUI
 import UIKit
+import ViewerCore
+import VLCKit
 
 /// SwiftUI owns the window and scene classes. Let UIKit handle motion first, including
 /// Shake to Undo. Never request first responder or poll motion sensors while reading.
@@ -109,12 +111,59 @@ struct BugReportMenuButton: View {
 /// Do not fall back to capturing the whole window, which includes the report itself.
 final class BugReportSource {
     private weak var view: UIView?
-    init(_ view: UIView) { self.view = view }
+    private weak var playback: VideoPlaybackController?
+    private weak var surface: VLCVideoContainer?
+    private let session: UUID?
 
-    func capture() -> Data? {
-        guard let view, let window = view.window, !view.isHidden,
-              window.windowScene?.activationState == .foregroundActive,
-              !view.bounds.isEmpty, !hasSecureInput(in: view) else { return nil }
+    init(_ view: UIView, playback: VideoPlaybackController = .shared) {
+        self.view = view
+        // Bind only to this presenter. Opening the form does not request a frame.
+        if playback.hasVideo, let surface = playback.player.drawable as? VLCVideoContainer,
+           surface.isDescendant(of: view) {
+            self.playback = playback
+            self.surface = surface
+            session = playback.playbackSessionID
+        } else {
+            session = nil
+        }
+    }
+
+    func capture() async -> Data? {
+        guard let view, let window = view.window, !(view is UIWindow) else { return nil }
+        func allowed() -> Bool {
+            !Task.isCancelled && view.window === window && !view.isHidden && view.alpha > 0 &&
+                window.windowScene?.activationState == .foregroundActive &&
+                !view.bounds.isEmpty && !hasSecureInput(in: view)
+        }
+        guard allowed() else { return nil }
+        var replacement: CALayer?
+        defer { replacement?.removeFromSuperlayer() }
+        if let session {
+            guard let playback, let surface else { return nil }
+            let frame = VideoFrameSource(playback)
+            let crop = playback.crop, zoom = playback.zoom, geometry = playback.geometry
+            func current() -> Bool {
+                session == playback.playbackSessionID && frame.current(playback) &&
+                    playback.player.drawable as? UIView === surface && surface.isDescendant(of: view) &&
+                    surface.window === window && !surface.isHidden && !surface.bounds.isEmpty &&
+                    crop == playback.crop && zoom == playback.zoom && geometry == playback.geometry
+            }
+            guard current(), let bytes = await frame.capture(playback), current(), allowed(),
+                  let image = UIImage(data: bytes)?.cgImage else { return nil }
+            // UIKit omits the hardware video plane. Reinsert the paused, upright Anki
+            // frame at that plane only, below SwiftUI's captions, dictionary and chrome.
+            // The image already has the saved crop and pixel aspect correction baked in.
+            let plane = CALayer()
+            plane.frame = surface.bounds
+            plane.transform = CATransform3DInvert(surface.layer.sublayerTransform)
+            let picture = CALayer()
+            picture.contents = image
+            picture.frame = crop.zoomed(zoom).rect(in: surface.bounds.size)
+            picture.contentsRect = PictureCrop.full.zoomed(zoom).rect(in: CGSize(width: 1, height: 1))
+            plane.addSublayer(picture)
+            surface.layer.addSublayer(plane)
+            replacement = plane
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(window.screen.scale, 2560 / max(view.bounds.width, view.bounds.height))
         format.opaque = true

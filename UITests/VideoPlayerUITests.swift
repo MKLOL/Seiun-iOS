@@ -711,7 +711,14 @@ final class VideoPlayerUITests: XCTestCase {
         app.buttons["Report a Bug"].firstMatch.tap()
         let close = app.buttons["close-bug-report"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["bug-report-capture"].exists)
+        app.buttons["bug-report-capture"].tap()
+        let preview = app.buttons["bug-report-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        app.buttons["bug-report-remove"].tap()
         close.tap()
         XCTAssertTrue(wait { play.exists && play.label == "Play" })
         let clock = app.staticTexts["video-time"]

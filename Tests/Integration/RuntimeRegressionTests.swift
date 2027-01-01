@@ -372,21 +372,37 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         XCTAssertEqual(prompts().count, 1)
     }
 
-    @MainActor func testReportCaptureUsesOnlyTheRequestedViewAndRefusesSecureInputs() throws {
+    @MainActor func testReportCaptureUsesOnlyTheRequestedViewAndRefusesSecureInputs() async throws {
+        // This can be the first test after launch. activeKeyWindow also returns
+        // inactive windows, which the capture privacy check must reject.
+        for _ in 0..<100 {
+            if let window = UIApplication.activeKeyWindow, window.isKeyWindow,
+               window.windowScene?.activationState == .foregroundActive { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         let window = try XCTUnwrap(UIApplication.activeKeyWindow)
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertEqual(window.windowScene?.activationState, .foregroundActive)
         let view = UIView(frame: CGRect(x: 5, y: 10, width: 80, height: 40))
         view.backgroundColor = .systemRed
         let source = BugReportSource(view)
-        XCTAssertNil(source.capture())
+        let detached = await source.capture()
+        XCTAssertNil(detached)
         window.addSubview(view)
         defer { view.removeFromSuperview() }
-        let data = try XCTUnwrap(source.capture())
+        window.layoutIfNeeded()
+        await Task.yield()
+        let captured = await source.capture()
+        let data = try XCTUnwrap(captured)
         let image = try BugReportImage.sanitized(data)
         XCTAssertEqual(image.pixels.width, 2 * image.pixels.height)
         let password = UITextField(frame: view.bounds)
         password.isSecureTextEntry = true
         view.addSubview(password)
-        XCTAssertNil(source.capture())
+        let secure = await source.capture()
+        XCTAssertNil(secure)
+        let wholeWindow = await BugReportSource(window).capture()
+        XCTAssertNil(wholeWindow)
     }
 
     @MainActor func testEmailDescriptionCannotChangeBugReportRecipients() throws {
