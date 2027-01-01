@@ -92,8 +92,12 @@ controls, then press Play when ready.
 - Click the bookmark beside a lesson’s timestamp to keep that subtitle, translation
   and study notes. Click the filled bookmark and confirm to remove it. In **Recent subtitles**,
   select a past line first. Neither action pauses or seeks the movie.
-- Click a word in the Japanese line to review the expression, reading, meaning, original
-  sentence and time. **Cancel** leaves the queue unchanged. **Queue for Anki**
+- In Live Translation or a saved lesson, hover over a Japanese word in the subtitle
+  or the vocabulary table’s first column. Blue shows the target. Click to open a small
+  card with the reading, meaning, original sentence and time. The card keeps the
+  selected subtitle even if the movie moves on. An unmatched table entry shows its
+  lesson meaning without offering to queue a different word.
+  **Cancel** leaves the queue unchanged. **Queue for Anki**
   saves it locally and highlights the word in yellow. To remove it, click the ×
   beside the word under **Saved study → Anki** and confirm.
 - Open **Saved study** (books icon) from Live Translation or the Video library.

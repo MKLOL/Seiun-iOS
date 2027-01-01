@@ -546,10 +546,17 @@ struct VideoTranslationPanel: View {
                         #else
                         subtitleHeader(line)
                         #endif
+                        #if SEIUN_MAC_BUILD
+                        if !inWindow { Divider() }
+                        #else
                         Divider()
+                        #endif
                         if let markdown = line.markdown ?? newTranslations[line.id] {
-                            VideoStudyNotes(markdown: markdown)
-                                .modifier(CardFont(style: .body))
+                            #if SEIUN_MAC_BUILD
+                            if !inWindow { VideoStudyNotes(markdown: markdown).modifier(CardFont(style: .body)) }
+                            #else
+                            VideoStudyNotes(markdown: markdown).modifier(CardFont(style: .body))
+                            #endif
                             VideoGrammarLinks(cache: library.grammar,
                                               subject: library.grammarSubject(movieID: page.movieID, fingerprint: page.fingerprint),
                                               source: Furigana.stripInlineReadings(line.cue.text), translation: markdown,
@@ -691,6 +698,46 @@ private struct SubtitleRubyContent: Equatable {
     var source: SubtitleRubyContent?
     #if SEIUN_MAC_BUILD
     var action: StudyWordAction?
+    private var hoverTask: Task<Void, Never>?
+    private var hoverOffset: Int?
+    private var hoverRange: NSRange?
+
+    // Only change the temporary background. Never rebuild the ruby text, move
+    // the user's selection, or lose the yellow marks beneath the pointer.
+    func preview(_ range: NSRange?, in view: UITextView) {
+        guard hoverRange != range else { return }
+        StudyWordAction.paintHover(in: view, from: hoverRange, to: range, saved: action?.highlights ?? [])
+        hoverRange = range
+    }
+
+    func resetHover(in view: UITextView) {
+        hoverTask?.cancel()
+        hoverTask = nil
+        hoverOffset = nil
+        preview(nil, in: view)
+    }
+
+    @objc func hovered(_ gesture: UIHoverGestureRecognizer) {
+        guard let view = gesture.view as? UITextView else { return }
+        guard gesture.state == .began || gesture.state == .changed,
+              let offset = StudyWordAction.offset(in: view, at: gesture.location(in: view)),
+              let resolve = action?.hoverRange else {
+            resetHover(in: view)
+            return
+        }
+        guard offset != hoverOffset else { return }
+        hoverTask?.cancel()
+        hoverOffset = offset
+        if let range = hoverRange, !NSLocationInRange(offset, range) { preview(nil, in: view) }
+        hoverTask = Task { [weak self, weak view] in
+            // Coalesce pointer movement. No formatter, network or Anki work on hover.
+            try? await Task.sleep(for: .milliseconds(45))
+            guard !Task.isCancelled else { return }
+            let range = await resolve(offset)
+            guard !Task.isCancelled, let view, self?.hoverOffset == offset else { return }
+            self?.preview(range, in: view)
+        }
+    }
 
     @objc func clicked(_ gesture: UITapGestureRecognizer) {
         guard let view = gesture.view as? UITextView,
@@ -728,6 +775,8 @@ private struct SubtitleRubyView: UIViewRepresentable {
             tap.delegate = context.coordinator
             tap.cancelsTouchesInView = false
             view.addGestureRecognizer(tap)
+            view.addGestureRecognizer(UIHoverGestureRecognizer(target: context.coordinator,
+                action: #selector(SubtitleRubyCoordinator.hovered)))
         }
         #endif
         return view
@@ -736,6 +785,8 @@ private struct SubtitleRubyView: UIViewRepresentable {
         var changed = context.coordinator.source != source
         #if SEIUN_MAC_BUILD
         changed = changed || context.coordinator.action?.highlights != action?.highlights
+        let tableChanged = context.coordinator.action?.tableRange != action?.tableRange
+        if changed || tableChanged { context.coordinator.resetHover(in: view) }
         context.coordinator.action = action
         #endif
         if changed {
@@ -747,6 +798,9 @@ private struct SubtitleRubyView: UIViewRepresentable {
             }
             #endif
         }
+        #if SEIUN_MAC_BUILD
+        if changed || tableChanged { context.coordinator.preview(action?.tableRange, in: view) }
+        #endif
         view.textContainerInset = UIEdgeInsets(top: source.rubyInset, left: 0, bottom: 2, right: 0)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {

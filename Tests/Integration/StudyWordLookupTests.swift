@@ -71,7 +71,7 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         }
     }
 
-    @MainActor func testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus() throws {
+    @MainActor func testStudyWindowAcquiresKeyboardWhenActivatedAndRespectsSearchFocus() async throws {
         let movie = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow))
         let study = UIWindow(windowScene: try XCTUnwrap(movie.windowScene))
@@ -99,6 +99,9 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         keys.updateFocus()
         XCTAssertTrue(keys.isFirstResponder)
         let search = UITextField()
+        // Exercise real responder transfer without starting the system keyboard
+        // animation in a window we are about to discard.
+        search.inputView = UIView()
         study.addSubview(search)
         XCTAssertTrue(search.becomeFirstResponder())
         defer { search.resignFirstResponder() }
@@ -110,6 +113,13 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         keys.removeFromSuperview()
         study.makeKey()
         XCTAssertFalse(keys.isFirstResponder)
+        study.endEditing(true)
+        search.removeFromSuperview()
+        caption.removeFromSuperview()
+        study.isHidden = true
+        movie.makeKey()
+        study.rootViewController = nil
+        await Task.yield()
     }
 
     @MainActor func testHiddenMovieDisablesTransportButKeepsStudyNavigation() throws {
@@ -239,7 +249,23 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         let text = try XCTUnwrap(textView(in: host.view))
         XCTAssertNotNil(text.textLayoutManager)
         XCTAssertEqual(text.text, "学校へ\n橋を渡る\n𠮷 田")
-        XCTAssertNotNil(text.attributedText.attribute(.backgroundColor, at: 4, effectiveRange: nil))
+        XCTAssertTrue(text.gestureRecognizers?.contains(where: { $0 is UIHoverGestureRecognizer }) == true)
+        let saved = try XCTUnwrap(text.attributedText.attribute(.backgroundColor, at: 4, effectiveRange: nil) as? UIColor)
+        let marks = [NSRange(location: 4, length: 1)]
+        let preview = NSRange(location: 4, length: 2)
+        let original = text.attributedText.string
+        StudyWordAction.paintHover(in: text, from: nil, to: preview, saved: marks)
+        XCTAssertNotEqual(text.attributedText.attribute(.backgroundColor, at: 4, effectiveRange: nil) as? UIColor, saved)
+        XCTAssertNotNil(text.attributedText.attribute(.backgroundColor, at: 5, effectiveRange: nil))
+        StudyWordAction.paintHover(in: text, from: preview, to: nil, saved: marks)
+        XCTAssertEqual(text.attributedText.attribute(.backgroundColor, at: 4, effectiveRange: nil) as? UIColor, saved)
+        XCTAssertNil(text.attributedText.attribute(.backgroundColor, at: 5, effectiveRange: nil))
+        XCTAssertEqual(text.attributedText.string, original)
+        // Let TextKit finish invalidating its layout after the attribute
+        // edits, as it does between two successive pointer events.
+        host.view.layoutIfNeeded()
+        text.layoutIfNeeded()
+        XCTAssertNotNil(text.textLayoutManager)
         // 𠮷 occupies UTF-16 offsets 9 and 10. Neither a click on its right
         // half nor a click on the following space may select the next word.
         for index in [0, 1, 2, 4, 5, 6, 7, 9, 11, 12] {
@@ -275,6 +301,84 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
         XCTAssertTrue(verb.displayRange(in: "食べ") == nil)
     }
 
+    @MainActor func testVocabularyRowsUseDisplayedGlyphsAndPreserveRepeatedWords() throws {
+        let lesson = """
+        Cross two bridges.
+        | Word | Reading | Romaji | Meaning |
+        |---|---|---|---|
+        | **橋** | はし | hashi | bridge |
+        | 橋 | きょう | kyō | arched **bridge** |
+        | 渡る | わたる | wataru | cross |
+        Grammar: a suggestion
+        """
+        let text = Furigana.tokens("𠮷 橋(はし)と橋(きょう)を渡ろう").map(\.surface).joined()
+        let rows = StudyVocabulary.rows(markdown: lesson, text: text)
+        XCTAssertEqual(rows.keys.sorted(), [1, 2, 3])
+        XCTAssertEqual(rows[1], .init(surface: "橋", reading: "はし", meaning: "bridge", range: NSRange(location: 3, length: 1)))
+        XCTAssertEqual(rows[2], .init(surface: "橋", reading: "きょう", meaning: "arched bridge", range: NSRange(location: 5, length: 1)))
+        XCTAssertNil(rows[3]?.range)
+        let short = "| Word | Meaning |\n|---|---|\n| 橋 | bridge |"
+        let pair = try XCTUnwrap(StudyVocabulary.rows(markdown: short, text: text)[1])
+        XCTAssertNil(pair.reading)
+        XCTAssertEqual(pair.meaning, "bridge")
+        XCTAssertTrue(StudyVocabulary.rows(markdown: lesson + "\n\n" + short, text: text).isEmpty)
+        let quoted = "> | Word | Meaning |\n> |---|---|\n> | 猫 | cat |"
+        XCTAssertTrue(StudyVocabulary.rows(markdown: short + "\n\n" + quoted, text: text).isEmpty)
+        let cache = StudyVocabulary.Cache()
+        XCTAssertEqual(cache.rows(markdown: short, text: "橋")[1]?.range?.location, 0)
+        XCTAssertEqual(cache.rows(markdown: short, text: "𠮷橋")[1]?.range?.location, 2)
+        XCTAssertTrue(StudyVocabulary.rows(markdown: short.replacingOccurrences(of: "Word", with: "Title"), text: text).isEmpty)
+    }
+
+    @MainActor func testVocabularyRequiresCompleteDictionaryMatchAndExportsInflectedSurface() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DictionaryManager.shared.rebuildLookupQuery()
+            try? FileManager.default.removeItem(at: root)
+        }
+        // Generated standard ZIP, as in UITestLookupDictionary. The importer requires
+        // 32-bit entry sizes. Terms are 橋 (bridge), 渡る (cross), 行く (go), 行う (conduct).
+        let archive = root.appendingPathComponent("Study.zip")
+        let fixture = """
+        UEsDBBQAAAAIAAAAIQB8TxDgMAAAAC8AAAAKAAAAaW5kZXguanNvbqtWKsksyUlVslIKLilNqQxJLS5R0lFKyy/K
+        TSxRsjLWUSpKLcsszszPA6owVKoFAFBLAwQUAAAACAAAACEA8K3y+XQAAAC5AAAAEAAAAHRlcm1fYmFua18xLmpz
+        b26LjlZ6tmPh46ZuJR2lx039jxvnQ9hAVGaqpGOoE62UXJRfXKwUC2QrAUmg+pVgxY3rHzdOh6iEqEsqykxJTwUq
+        MYIqfLGw53FjP1htC4SBZGp6PlCNMbLKNrDKrseNkx83roJwkV2Rn5dSmlwCVG4C0hQLAFBLAQIUAxQAAAAIAAAA
+        IQB8TxDgMAAAAC8AAAAKAAAAAAAAAAAAAACAAQAAAABpbmRleC5qc29uUEsBAhQDFAAAAAgAAAAhAPCt8vl0AAAA
+        uQAAABAAAAAAAAAAAAAAAIABWAAAAHRlcm1fYmFua18xLmpzb25QSwUGAAAAAAIAAgB2AAAA+gAAAAAA
+        """
+        try XCTUnwrap(Data(base64Encoded: fixture, options: .ignoreUnknownCharacters)).write(to: archive)
+        let name: String
+        do { name = try DictionaryDownloads.importArchive(at: archive, to: root) }
+        catch { return XCTFail("Study dictionary import failed: \(error)") }
+        LookupEngine.shared.buildQuery(termPaths: [root.appendingPathComponent(name)], freqPaths: [], pitchPaths: [])
+        let config = UserConfig()
+        let text = "橋を渡ろう"
+        let tokens = Furigana.tokens(text)
+        let lesson = "| Word | Reading | Meaning |\n|---|---|---|\n| 橋を | はしを | bad prefix |\n| 渡る | わたる | cross |"
+        let rows = StudyVocabulary.rows(markdown: lesson, text: text)
+        let prefix = await StudyWordLookup.choice(in: text, row: try XCTUnwrap(rows[1]), config: config, tokens: tokens)
+        XCTAssertNil(prefix)
+        let choice = await StudyWordLookup.choice(in: text, row: try XCTUnwrap(rows[2]), config: config, tokens: tokens)
+        let word = try XCTUnwrap(choice?.word)
+        XCTAssertEqual(word, StudyWordMatch(expression: "渡る", reading: "わたる", matched: "渡ろう", offset: 2))
+        let fields: [String: String]
+        do { fields = try await StudyWordLookup.content(for: word, in: text, config: config) }
+        catch { return XCTFail("Could not resolve the inflected word for export: \(error)") }
+        XCTAssertEqual(fields["matched"], "渡ろう")
+        let hover = await StudyWordLookup.hoverRange(in: text, at: 2, config: config, tokens: tokens)
+        XCTAssertEqual(hover, word.displayRange(in: text))
+        for (reading, verb) in [("いって", "行く"), ("おこなって", "行う")] {
+            let row = StudyVocabulary.Row(surface: "行って", reading: reading, meaning: nil, range: NSRange(location: 0, length: 3))
+            let homograph = await StudyWordLookup.choice(in: "行って", row: row, config: config, tokens: [])
+            XCTAssertEqual(homograph?.word.expression, verb)
+        }
+        let unknown = StudyVocabulary.Row(surface: "渡す", reading: "わたす", meaning: nil, range: nil)
+        let mismatch = await StudyWordLookup.choice(in: text, row: unknown, config: config, tokens: tokens)
+        XCTAssertNil(mismatch)
+    }
+
     @MainActor func testSavedReadingIsResolvedAgainWithoutChangingHomophones() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -302,6 +406,10 @@ nonisolated final class StudyWordLookupTests: XCTestCase {
             XCTAssertEqual(choice?.meaning, meaning)
             let saved = await StudyWordLookup.meaning(for: word, in: sentence, config: config)
             XCTAssertEqual(saved, meaning)
+            let row = StudyVocabulary.Row(surface: "橋", reading: reading, meaning: nil, range: word.displayRange(in: sentence))
+            let clicked = await StudyWordLookup.choice(in: sentence, row: row, config: config, tokens: [])
+            XCTAssertEqual(clicked?.word, word)
+            XCTAssertEqual(clicked?.meaning, meaning)
         }
         let alternate = first.reading == "はし" ? "きょう" : "はし"
         let second = StudyWordMatch(expression: "橋", reading: alternate, matched: "橋", offset: 2)

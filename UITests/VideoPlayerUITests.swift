@@ -30,17 +30,39 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
         cat.tap()
         let japanese = app.descendants(matching: .any)["translation-japanese"].firstMatch
-        for confirm in [false, true] {
-            XCTAssertTrue(wait { japanese.exists && japanese.isHittable })
-            // Tap inside the first real Japanese glyph, below the ruby inset.
-            japanese.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.65))
-                .withOffset(CGVector(dx: 10, dy: 0)).tap()
-            let prompt = app.alerts["Queue this word for Anki?"]
-            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
-            XCTAssertTrue(prompt.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Fixture cat definition")).firstMatch.exists)
-            prompt.buttons[confirm ? "study-word-confirm" : "Cancel"].firstMatch.tap()
-            XCTAssertTrue(wait { !prompt.exists })
+        let cancel = app.buttons["study-word-cancel"].firstMatch
+        let confirm = app.buttons["study-word-confirm"].firstMatch
+        let table = app.buttons["study-table-word-1"].firstMatch
+        func checkCard() {
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["study-word-meaning"].firstMatch.label.contains("Fixture cat definition"))
+            XCTAssertEqual(app.staticTexts["study-word-expression"].firstMatch.label, "猫")
         }
+        XCTAssertTrue(wait { japanese.exists && japanese.isHittable })
+        japanese.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.65))
+            .withOffset(CGVector(dx: 10, dy: 0)).tap()
+        checkCard()
+        cancel.tap()
+        XCTAssertTrue(wait { !cancel.exists && table.isHittable })
+        let unmatched = app.buttons["study-table-word-2"].firstMatch
+        unmatched.tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.exists)
+        XCTAssertEqual(app.staticTexts["study-word-meaning"].firstMatch.label, "Bird")
+        cancel.tap()
+        for save in [false, true] {
+            XCTAssertTrue(wait { !cancel.exists && table.isHittable })
+            table.tap()
+            checkCard()
+            (save ? confirm : cancel).tap()
+        }
+        XCTAssertTrue(wait { !cancel.exists && table.isHittable })
+        table.tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.exists)
+        XCTAssertTrue(app.staticTexts["study-word-meaning"].firstMatch.label.contains("Fixture cat definition"))
+        cancel.tap()
+        XCTAssertTrue(wait { !cancel.exists })
         app.navigationBars.buttons.firstMatch.tap()
         let words = app.buttons["Anki (2)"]
         XCTAssertTrue(words.waitForExistence(timeout: 5))

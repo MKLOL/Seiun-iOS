@@ -122,7 +122,7 @@ struct VideoUITestFixture: View {
                 markdown: translation, delay: 0, duration: 12, audioTrack: track,
                 geometry: StudyFrameGeometry(VideoDisplayGeometry(pixels: .zero)), crop: .full)
         }
-        prepared.studyMarks.toggleLesson(line("猫", "Kitten", 1))
+        prepared.studyMarks.toggleLesson(line("猫", "Kitten\n\n| Word | Reading | Meaning |\n|---|---|---|\n| **猫** | ねこ | Kitten |\n| 鳥 | とり | Bird |", 1))
         prepared.studyMarks.enqueue(StudyWordMatch(expression: "犬", reading: "いぬ", matched: "犬", offset: 0),
                                     for: line("犬", "Puppy", 5))
         library = prepared

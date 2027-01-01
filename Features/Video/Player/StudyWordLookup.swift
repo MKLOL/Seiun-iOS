@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #if SEIUN_MAC_BUILD
 import CHoshiDicts
+import CxxStdlib
 import Foundation
 import ViewerCore
 import WebKit
@@ -43,7 +44,7 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
         }
     }
 
-    /// Re-tokenize only on click. Authored ruby can end part-way through a verb, and
+    /// Re-tokenize the displayed text. Authored ruby can end part-way through a verb, and
     /// offsets of subsequent tokens in the original cue can include hidden readings.
     static func starts(in text: String, at offset: Int) -> [Int] {
         let source = text as NSString
@@ -81,6 +82,18 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
 
     static func choice(in text: String, at offset: Int, config: UserConfig,
                        tokens: [RubyToken] = []) async -> (word: StudyWordMatch, meaning: String?)? {
+        guard let (word, hit) = await selection(in: text, at: offset, config: config, tokens: tokens) else { return nil }
+        return (word, await meaning(of: hit))
+    }
+
+    /// Hover picks the same dictionary match as a click without rendering any glossaries.
+    static func hoverRange(in text: String, at offset: Int, config: UserConfig, tokens: [RubyToken]) async -> NSRange? {
+        let selected = await selection(in: text, at: offset, config: config, tokens: tokens)
+        return selected?.word.displayRange(in: text)
+    }
+
+    private static func selection(in text: String, at offset: Int, config: UserConfig,
+                                  tokens: [RubyToken]) async -> (word: StudyWordMatch, hit: LookupResult)? {
         let limit = config.scanLength, count = max(16, config.maxResults)
         for start in starts(in: text, at: offset) {
             guard !Task.isCancelled else { return nil }
@@ -99,15 +112,83 @@ nonisolated struct StudyWordMatch: Codable, Equatable, Sendable {
                         guard let exact = match(hit, tap: tap), exact.matched == word.matched,
                               exact.reading == reading,
                               !token.isAutomaticReading || exact.expression == word.expression else { continue }
-                        return (exact, await meaning(of: hit))
+                        return (exact, hit)
                     }
                 }
                 position += token.surface.utf16.count
                 if position > start { break }
             }
-            return (word, await meaning(of: first))
+            return (word, first)
         }
         return nil
+    }
+
+    /// Compare the reading on the same kanji when only the kana ending
+    /// changes. For example 行って can come from 行く or 行う.
+    private static func stems(_ surface: String, _ reading: String) -> [String] {
+        let token = RubyToken(surface: surface, reading: reading, offset: 0, isAutomaticReading: true)
+        let segments = Furigana.displaySegments(for: token)
+        guard segments.count > 1 else { return [] }
+        return segments.compactMap { part in part.reading.map { part.surface + ":" + $0 } }
+    }
+
+    /// The table is a hint, never an Anki dictionary entry. Look up the actual
+    /// sentence with the same context, scan length and result limit as export.
+    static func choice(in text: String, row: StudyVocabulary.Row, config: UserConfig,
+                       tokens: [RubyToken]) async -> (word: StudyWordMatch, meaning: String?)? {
+        guard !row.surface.isEmpty, row.surface.utf16.count <= 128 else { return nil }
+        let starts: [Int]
+        if let range = row.range {
+            guard let span = Range(range, in: text), text[span] == row.surface else { return nil }
+            starts = [range.location]
+        } else {
+            // A lesson may list 渡る for 渡ろう. Only consider a few word starts
+            // sharing its first glyph, and only trust native deinflection below.
+            guard !text.contains(row.surface), row.surface.count > 1 else { return nil }
+            var offsets = [Int]()
+            var position = 0
+            for token in tokens.isEmpty ? Furigana.tokens(text) : tokens {
+                if token.surface.first == row.surface.first { offsets.append(position) }
+                guard offsets.count <= 6 else { return nil }
+                position += token.surface.utf16.count
+            }
+            starts = offsets
+        }
+        let limit = max(config.scanLength, row.range == nil ? 0 : row.surface.unicodeScalars.count)
+        let reading = row.reading?.applyingTransform(.hiraganaToKatakana, reverse: true)
+        var found: (StudyWordMatch, LookupResult)?
+        for start in starts {
+            guard !Task.isCancelled else { return nil }
+            guard let tap = VideoSubtitleTap(text: text, offset: start, scanLength: limit) else { continue }
+            let snapshot = await LookupEngine.shared.lookupTapAsync(tap.query, maxResults: max(16, config.maxResults),
+                scanLength: limit, precedingText: tap.precedingText)
+            guard !Task.isCancelled else { return nil }
+            for hit in snapshot.results {
+                guard let word = match(hit, tap: tap), let range = word.displayRange(in: text) else { continue }
+                if let direct = row.range {
+                    guard range == direct else { continue }
+                } else {
+                    guard word.expression == row.surface, !hit.trace.isEmpty else { continue }
+                }
+                // An inflected surface has a different spoken ending from its
+                // dictionary reading. Require the reading for headwords and stems.
+                if let reading {
+                    let source = word.reading.isEmpty ? word.expression : word.reading
+                    let pronunciation = source.applyingTransform(.hiraganaToKatakana, reverse: true) ?? source
+                    if pronunciation != reading {
+                        guard row.range != nil, !hit.trace.isEmpty else { continue }
+                        let bases = stems(row.surface, reading)
+                        let headword = stems(word.expression, pronunciation)
+                        if !bases.isEmpty, !headword.isEmpty, bases != headword { continue }
+                    }
+                }
+                guard found == nil else { return nil } // Ambiguous repeated inflection.
+                found = (word, hit)
+                break
+            }
+        }
+        guard let (word, hit) = found else { return nil }
+        return (word, await meaning(of: hit))
     }
 
     /// A saved reading is part of the choice, even if dictionary ranking changed.

@@ -61,7 +61,12 @@ private struct VideoWordCell: StructuredText.TableCellStyle {
         default: 4
         }
         let size: CGFloat = compact ? (word ? 0.86 : 0.8) : (word ? 1 : 0.90)
-        configuration.label
+        #if SEIUN_MAC_BUILD
+        let label = StudyWordCell(content: configuration.label, row: configuration.row, word: word && !header)
+        #else
+        let label = configuration.label
+        #endif
+        label
             .textual.fontScale(header ? 0.76 : size)
             .fontWeight(header ? .semibold : word ? .medium : .regular)
             .foregroundStyle(header ? .secondary : .primary)
@@ -70,6 +75,48 @@ private struct VideoWordCell: StructuredText.TableCellStyle {
             .textual.frame(minWidth: .fontScaled(minimum), alignment: .leading)
     }
 }
+
+#if SEIUN_MAC_BUILD
+private struct StudyWordCell: View {
+    let content: StructuredText.TableCellStyleConfiguration.Label
+    let row: Int
+    let word: Bool
+    @Environment(\.studyTableAction) private var action
+    @State private var hovered = false
+
+    var body: some View {
+        if word, let action, let entry = action.rows[row] {
+            // Textual installs a link gesture over every fragment, even plain
+            // text. Keep its sizing and typography, but let one button own the
+            // entire hit area, including the glyphs themselves.
+            content
+                .foregroundStyle(hovered ? Color.white : Color.seiunAccent)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .padding(.horizontal, 3)
+                .frame(minWidth: 28, minHeight: 24)
+                .background(Color.seiunAccent.opacity(hovered ? 0.46 : 0.09),
+                            in: RoundedRectangle(cornerRadius: 5))
+                .overlay {
+                    Button { action.select(entry) } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("study-table-word-\(row)")
+                    .accessibilityLabel(Text(verbatim: entry.surface))
+                    .accessibilityHint("Review for Anki")
+                }
+                .onHover { inside in
+                    hovered = inside
+                    action.hover(entry, inside)
+                }
+                .onDisappear { if hovered { action.hover(entry, false) } }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// Offer the viewport to the grid, but report its actual width to the scroll
 /// view when large text or additional columns need more room.

@@ -6,13 +6,35 @@ import ViewerCore
 extension EnvironmentValues {
     @Entry var studySavedSheet: Binding<Bool> = .constant(false)
     @Entry var studyWordReview: StudyWordReview? = nil
+    @Entry var studyTableAction: StudyTableAction? = nil
     @Entry var studyWordAction: StudyWordAction? = nil
 }
 
 /// Attached only to a Japanese line in the separate window or a bookmarked lesson.
 struct StudyWordAction {
     let highlights: [NSRange]
+    var tableRange: NSRange?
+    var hoverRange: (@MainActor (Int) async -> NSRange?)?
     let select: @MainActor (Int) -> Void
+
+    static func paintHover(in view: UITextView, from old: NSRange?, to new: NSRange?, saved: [NSRange]) {
+        let storage = view.textStorage
+        let bounds = NSRange(location: 0, length: storage.length)
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        if let old, NSIntersectionRange(old, bounds) == old {
+            storage.removeAttribute(.backgroundColor, range: old)
+            for mark in saved {
+                let overlap = NSIntersectionRange(mark, old)
+                if overlap.length > 0 {
+                    storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.26), range: overlap)
+                }
+            }
+        }
+        if let new, new.length > 0, NSIntersectionRange(new, bounds) == new {
+            storage.addAttribute(.backgroundColor, value: UIColor.systemBlue.withAlphaComponent(0.46), range: new)
+        }
+    }
 
     /// TextKit 2 reports UTF-16 offsets into the displayed string, excluding ruby.
     /// A click can map to the insertion point on either side of a character,
@@ -84,34 +106,96 @@ struct StudyWordReviewPresenter: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.studyWordReview, review)
-            .alert(review.candidate?.repairID == nil ? "Queue this word for Anki?" : "Update the saved clip for this word?", isPresented: Binding(
-                get: { review.candidate != nil },
-                set: { if !$0 { review.cancel() } }
-            ), presenting: review.candidate) { choice in
-                Button("Cancel", role: .cancel) { MacStudyLog.action("word.cancel") }
-                    .keyboardShortcut(.defaultAction)
-                Button(choice.repairID == nil ? "Queue for Anki" : "Update clip") {
+            // The presenter outlives the row when playback advances to another cue.
+            .popover(isPresented: Binding(
+                get: { review.showingWord },
+                set: { if !$0, review.showingWord { review.cancel() } }
+            ), attachmentAnchor: .point(.center)) {
+                StudyWordCard(review: review) { choice in
                     var line = choice.subtitle
                     if line.markdown == nil, playback.movie?.id == line.movieID,
                        playback.track?.fingerprint == line.fingerprint {
                         line.markdown = playback.subtitleTranslations?[line.cue.id]
                     }
                     MacStudyLog.action("word.confirm")
+                    review.cancel()
                     marks.enqueue(choice.word, for: line, repairID: choice.repairID)
                 }
-                .accessibilityIdentifier("study-word-confirm")
-            } message: { choice in
-                let word = choice.word
-                let reading = word.reading.isEmpty || word.reading == word.expression ? "" : " (\(word.reading))"
-                let line = choice.subtitle
-                let meaning = choice.meaning ?? "No definition available"
-                let action = choice.repairID == nil ? "Queue locally and send later from Saved study."
-                    : "Use this time for the audio and screenshot. The word will stay in Saved study."
-                Text(verbatim: "\(word.expression)\(reading)\n\(meaning)\n\n\(TimeLabel.format(line.start)) · \(line.text)\n\n\(action)")
+                .presentationCompactAdaptation(.popover)
             }
             .studyRemoval(Binding(get: { review.removing }, set: { review.removing = $0 }), marks: marks)
             .onChange(of: blocked) { _, value in if value { review.cancel() } }
             .onDisappear { review.cancel() }
+    }
+}
+
+private struct StudyWordCard: View {
+    let review: StudyWordReview
+    let confirm: (StudyWordReview.Candidate) -> Void
+
+    private func cancel() {
+        MacStudyLog.action("word.cancel")
+        review.cancel()
+    }
+
+    var body: some View {
+        let choice = review.candidate
+        let expression = choice?.word.expression ?? review.preview?.row.surface ?? ""
+        let reading = choice?.word.reading ?? review.preview?.row.reading ?? ""
+        let meaning = choice?.meaning ?? review.preview?.row.meaning ?? "No definition available"
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: expression).font(.title2.bold())
+                        .accessibilityIdentifier("study-word-expression")
+                    if !reading.isEmpty && reading != expression {
+                        Text(verbatim: reading).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: meaning).font(.body).textSelection(.enabled)
+                        .accessibilityIdentifier("study-word-meaning")
+                    Divider()
+                    if let choice {
+                        Text(verbatim: TimeLabel.format(choice.subtitle.start))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(sentence(choice))
+                        Text(choice.repairID == nil ? "Send later from Saved study."
+                             : "Replace the saved audio and screenshot timing.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if let preview = review.preview {
+                        Text(verbatim: preview.reason)
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.scrollBounceBehavior(.basedOnSize)
+            HStack {
+                Button(choice == nil ? "Done" : "Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("study-word-cancel")
+                Spacer()
+                if let choice {
+                    Button(choice.repairID == nil ? "Queue for Anki" : "Update clip") { confirm(choice) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("study-word-confirm")
+                }
+            }
+        }
+        .padding(18)
+        .frame(idealWidth: 346, maxWidth: 346, idealHeight: 284, maxHeight: 284)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("study-word-card")
+        .accessibilityAction(.escape, cancel)
+    }
+
+    private func sentence(_ choice: StudyWordReview.Candidate) -> AttributedString {
+        let text = choice.subtitle.text
+        var result = AttributedString(text)
+        if let range = choice.word.displayRange(in: text), let span = Range(range, in: text),
+           let part = Range(span, in: result) {
+            result[part].backgroundColor = Color.accentColor.opacity(0.32)
+        }
+        return result
     }
 }
 
@@ -147,7 +231,7 @@ struct StudyLineHeader: View {
                 .modifier(CardFont(style: .caption)).monospacedDigit().foregroundStyle(.secondary)
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
-                Text("Click a word to review it for Anki").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text("Click a word in the subtitle or table").font(.caption).foregroundStyle(.secondary).fixedSize()
                 EmptyView()
             }
             Button {
@@ -165,13 +249,21 @@ struct StudyLineHeader: View {
             .accessibilityIdentifier("study-bookmark-\(line.id)")
             .help(bookmarked ? "Remove bookmark" : "Save this lesson without pausing")
         }
-        StudyWordLine(config: config, tokens: playback.subtitleTokens(for: line.cue), fontSize: fontSize,
+        StudyWordLesson(config: config, markdown: markdown, tokens: playback.subtitleTokens(for: line.cue), fontSize: fontSize,
                       showFurigana: playback.showFurigana, marks: marks, saved: saved, snapshot: snapshot)
     }
 }
 
-struct StudyWordLine: View {
+struct StudyTableAction {
+    let rows: [Int: StudyVocabulary.Row]
+    let hover: @MainActor (StudyVocabulary.Row, Bool) -> Void
+    let select: @MainActor (StudyVocabulary.Row) -> Void
+}
+
+/// Live and saved lessons use the same cue snapshot and review flow.
+struct StudyWordLesson: View {
     let config: UserConfig
+    let markdown: String?
     let tokens: [RubyToken]
     let fontSize: Double
     let showFurigana: Bool
@@ -179,27 +271,53 @@ struct StudyWordLine: View {
     let saved: [StudyMark]
     let snapshot: () -> StudySubtitle?
     @Environment(\.studyWordReview) private var review
+    @State private var vocabulary = StudyVocabulary.Cache()
+    @State private var hoveredRow: StudyVocabulary.Row?
+
+    private func choose(row: StudyVocabulary.Row? = nil,
+                        resolve: @escaping @MainActor () async -> (word: StudyWordMatch, meaning: String?)?) {
+        guard let review, let subtitle = snapshot() else { return }
+        review.cancel()
+        guard subtitle.audioTrack != nil else {
+            let reason = "Open this video and select an audio track to queue words."
+            if let row { review.show(row, reason: reason) }
+            else { marks.notify(reason) }
+            return
+        }
+        review.begin(subtitle, marks: marks, row: row, resolve: resolve)
+    }
 
     var body: some View {
         let text = tokens.map(\.surface).joined()
         let highlights = saved.compactMap { $0.word?.displayRange(in: text) }
         VideoFuriganaText(tokens: tokens, fontSize: fontSize, showFurigana: showFurigana)
-            .environment(\.studyWordAction, StudyWordAction(highlights: highlights) { offset in
-                guard let review, let subtitle = snapshot() else { return }
-                review.cancel()
-                guard subtitle.audioTrack != nil else {
-                    marks.notify("Open this video and select an audio track to queue words")
-                    return
-                }
-                // A new cue can replace this view during lookup. The tap still belongs
-                // to the captured subtitle and must not interrupt the movie.
-                review.begin(subtitle, marks: marks) { [config, tokens] in
-                    await StudyWordLookup.choice(in: text, at: offset, config: config, tokens: tokens)
-                }
-            })
+            .environment(\.studyWordAction, StudyWordAction(highlights: highlights, tableRange: hoveredRow?.range,
+                hoverRange: { [config, tokens] offset in
+                    await StudyWordLookup.hoverRange(in: text, at: offset, config: config, tokens: tokens)
+                }, select: { offset in
+                    choose { [config, tokens] in
+                        await StudyWordLookup.choice(in: text, at: offset, config: config, tokens: tokens)
+                    }
+                }))
             .accessibilityLabel(text)
             .accessibilityIdentifier("translation-japanese")
             .help("Click a Japanese word to review it before queueing")
+        Divider()
+        if let markdown {
+            VideoStudyNotes(markdown: markdown)
+                .modifier(CardFont(style: .body))
+                .environment(\.studyTableAction, StudyTableAction(
+                    rows: vocabulary.rows(markdown: markdown, text: text),
+                    hover: { row, inside in
+                        if inside { hoveredRow = row }
+                        else if hoveredRow == row { hoveredRow = nil }
+                    }, select: { row in
+                        choose(row: row) { [config, tokens] in
+                            await StudyWordLookup.choice(in: text, row: row, config: config, tokens: tokens)
+                        }
+                    }))
+                .onChange(of: markdown) { hoveredRow = nil }
+        }
     }
 }
 #endif

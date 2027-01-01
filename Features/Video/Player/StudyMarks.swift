@@ -23,40 +23,61 @@ enum MacStudyLog {
     }
 
     private(set) var candidate: Candidate?
+    struct Preview {
+        let row: StudyVocabulary.Row
+        let reason: String
+    }
+    private(set) var preview: Preview?
+    var showingWord: Bool { candidate != nil || preview != nil }
     var removing: StudyMark?
-    var isPresenting: Bool { candidate != nil || removing != nil }
+    var isPresenting: Bool { showingWord || removing != nil }
     @ObservationIgnored private var lookup: Task<Void, Never>?
 
     func cancel() {
         lookup?.cancel()
         lookup = nil
         candidate = nil
+        preview = nil
         removing = nil
     }
 
+    func show(_ row: StudyVocabulary.Row, reason: String) {
+        cancel()
+        preview = Preview(row: row, reason: reason)
+    }
+
     @discardableResult
-    func begin(_ subtitle: StudySubtitle, marks: StudyMarks,
+    func begin(_ subtitle: StudySubtitle, marks: StudyMarks, row: StudyVocabulary.Row? = nil,
                resolve: @escaping @MainActor () async -> (word: StudyWordMatch, meaning: String?)?) -> Task<Void, Never> {
         cancel()
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
             if let issue = subtitle.timingIssue {
                 self?.lookup = nil
-                marks.notify(issue)
+                if let row { self?.preview = Preview(row: row, reason: issue) }
+                else { marks.notify(issue) }
                 return
             }
             MacStudyLog.action("word.lookup")
             let choice = await resolve()
             guard let self, !Task.isCancelled else { return }
             self.lookup = nil
-            guard let (word, meaning) = choice else { marks.notify("No matching dictionary entry"); return }
+            guard let (word, meaning) = choice else {
+                // A lesson can teach a phrase that is missing from the user's
+                // dictionary. Show its explanation without inventing an Anki hit.
+                if let row {
+                    self.preview = Preview(row: row, reason: "No matching dictionary entry in this subtitle. You can still bookmark the lesson.")
+                } else { marks.notify("No matching dictionary entry") }
+                return
+            }
             let existing = marks.queued(word, for: subtitle)
             if let existing, !existing.canRepair(using: subtitle) || marks.running {
-                marks.notify("\(word.expression) is already in Saved study → Anki")
+                self.preview = Preview(row: .init(surface: word.expression, reading: word.reading,
+                    meaning: meaning ?? row?.meaning, range: nil), reason: "Already in Saved study → Anki.")
                 return
             }
             MacStudyLog.action("word.review")
-            self.candidate = Candidate(word: word, meaning: meaning, subtitle: subtitle, repairID: existing?.id)
+            self.candidate = Candidate(word: word, meaning: meaning ?? row?.meaning, subtitle: subtitle, repairID: existing?.id)
         }
         lookup = task
         return task

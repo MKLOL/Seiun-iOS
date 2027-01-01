@@ -222,6 +222,10 @@ nonisolated final class StudyMarksTests: XCTestCase {
         store.enqueue(choice.word, for: choice.subtitle)
         review.cancel()
         await review.begin(line, marks: store) { (word, "today") }.value
+        XCTAssertTrue(review.showingWord)
+        XCTAssertNil(review.candidate)
+        XCTAssertEqual(review.preview?.row.meaning, "today")
+        review.cancel()
         XCTAssertFalse(review.isPresenting)
         XCTAssertEqual(StudyMarks(root: root).items.compactMap(\.word), [word])
     }

@@ -222,7 +222,7 @@ struct SavedStudyView: View {
                     ContentUnavailableView.search(text: results.query)
                 } else if showWords {
                     ContentUnavailableView("No queued words", systemImage: "rectangle.stack",
-                        description: Text("Click a word in the Japanese subtitle in Live Translation or a saved lesson."))
+                        description: Text("Click a word in the subtitle or vocabulary table in Live Translation or a saved lesson."))
                 } else {
                     ContentUnavailableView("No bookmarks", systemImage: "bookmark",
                         description: Text("Click the bookmark beside a subtitle in Live Translation to keep its lesson here."))
@@ -444,7 +444,7 @@ private struct SavedStudyLesson: View {
                     .buttonStyle(.bordered)
                     .disabled(!canReplay)
                 }
-                StudyWordLine(config: config, tokens: line.tokens, fontSize: 22 * scale,
+                StudyWordLesson(config: config, markdown: line.markdown, tokens: line.tokens, fontSize: 22 * scale,
                               showFurigana: library.states[line.movieID]?.furigana?.value ?? true,
                               marks: library.studyMarks, saved: saved) {
                     var copy = line.repairingTiming(movie: playback.movie?.id, track: playback.track,
@@ -454,9 +454,7 @@ private struct SavedStudyLesson: View {
                     }
                     return copy
                 }
-                Divider()
                 if let text = line.markdown {
-                    VideoStudyNotes(markdown: text).modifier(CardFont(style: .body))
                     VideoGrammarLinks(cache: library.grammar,
                         subject: library.grammarSubject(movieID: line.movieID, fingerprint: line.fingerprint),
                         source: Furigana.stripInlineReadings(line.cue.text), translation: text,
