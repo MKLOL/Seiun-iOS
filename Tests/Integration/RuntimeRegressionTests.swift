@@ -166,7 +166,7 @@ nonisolated final class BookSyncBugReportTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
         let request = try XCTUnwrap(requests.first)
         XCTAssertEqual(request.httpMethod, "PUT")
-        XCTAssertEqual(request.url?.absoluteString, "https://dragos.games/api/book_sync/v1/bug-reports/" + id)
+        XCTAssertEqual(request.url?.absoluteString, "https://seiun.moe/api/book_sync/v1/bug-reports/" + id)
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + config.token)
         let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
@@ -208,7 +208,7 @@ nonisolated final class BookSyncBugReportTests: XCTestCase {
     }
 
     @MainActor func testInvalidDraftAndUnofficialConnectionsNeverReachTransport() async {
-        let official = "https://dragos.games/api/book_sync"
+        let official = "https://seiun.moe/api/book_sync"
         let token = UUID().uuidString
         let config = HttpSyncConfig(baseURL: official, token: token)
         let delivery = BookSyncBugDelivery()
@@ -223,8 +223,8 @@ nonisolated final class BookSyncBugReportTests: XCTestCase {
         draft.description.removeLast()
         let report = BookSyncBugReport(draft: draft, attachment: nil)
         XCTAssertNil(report.validationError)
-        for base in ["https://example.com/api/book_sync", "http://dragos.games/api/book_sync", official + "/other",
-                     official + "?test", "https://dragos.games.example.com/api/book_sync", official + "#fragment"] {
+        for base in ["https://example.com/api/book_sync", "https://dragos.games/api/book_sync", "http://seiun.moe/api/book_sync", official + "/other",
+                     official + "?test", "https://seiun.moe.example.com/api/book_sync", official + "#fragment"] {
             let other = HttpSyncConfig(baseURL: base, token: token)
             await delivery.submit(report, config: other, transport: transport)
             XCTAssertEqual(delivery.failure, .connection)
@@ -437,7 +437,9 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
             ])
         }
         XCTAssertEqual(BugReportDraft.current.version, DiagnosticsReport.installedVersion)
-        XCTAssertEqual(SeiunWebsite.support.rawValue, "https://dragos.games/seiun")
+        XCTAssertEqual(SeiunWebsite.support.rawValue, "https://seiun.moe/support")
+        XCTAssertEqual(SeiunWebsite.privacy.rawValue, "https://seiun.moe/privacy")
+        XCTAssertEqual(SeiunWebsite.account.rawValue, "https://seiun.moe/book-sync?tab=sync")
     }
 
     /// iPadOS searches the screen for something to give the keyboard focus after every change on it.

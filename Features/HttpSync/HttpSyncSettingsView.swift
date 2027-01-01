@@ -10,9 +10,9 @@ import SwiftUI
 /// Only these built-in controls may open the browser. Imported content keeps the
 /// app's default policy of discarding external links.
 enum SeiunWebsite: String {
-    case account = "https://dragos.games/book-sync?tab=sync"
-    case support = "https://dragos.games/seiun"
-    case privacy = "https://dragos.games/seiun/privacy"
+    case account = "https://seiun.moe/book-sync?tab=sync"
+    case support = "https://seiun.moe/support"
+    case privacy = "https://seiun.moe/privacy"
 
     func link(_ title: LocalizedStringKey) -> some View {
         let destination = URL(string: rawValue)!
@@ -38,7 +38,7 @@ struct HttpSyncSettingsView: View {
         Form {
             if store.isConfigured {
                 Section {
-                    LabeledContent("Server", value: "dragos.games")
+                    LabeledContent("Server", value: "seiun.moe")
                     Button("Disconnect this device", role: .destructive) {
                         do {
                             try store.disconnect()
@@ -64,7 +64,7 @@ struct HttpSyncSettingsView: View {
                     }
                     .disabled(tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connectionTask != nil)
                 } footer: {
-                    Text("Connect to the private library on dragos.games. Books, reading activity, preferences and translation history, including saved image crops, can sync with other devices using this token.")
+                    Text("Connect to the private library on seiun.moe. Books, reading activity, preferences and translation history, including saved image crops, can sync with other devices using this token.")
                 }
             }
             Section {
@@ -79,7 +79,7 @@ struct HttpSyncSettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     if !store.isConfigured {
-                        Text("New accounts include 500 MB. Sign in on dragos.games and paste your token above. Anyone with the token can access your library.")
+                        Text("New accounts include 500 MB. Sign in on seiun.moe and paste your token above. Anyone with the token can access your library.")
                     }
                     Text("Disconnecting leaves your library online. To delete an account you created, sign in on the website, check the username and choose Delete my account.")
                         .accessibilityIdentifier("book-sync-deletion-info")

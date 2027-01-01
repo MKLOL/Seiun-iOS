@@ -171,7 +171,7 @@ struct AboutView: View {
                 LicenseRow(
                     name: "Rust libraries (Seiun Core)",
                     license: "MIT",
-                    url: "https://github.com/MKLOL/Seiun-Core/blob/164e90014a030820c52521bb288360d1ab05865c/Cargo.lock",
+                    url: "https://github.com/MKLOL/Seiun-Core/blob/a1dec8ca8090f31c8afbe7c69c7e05782139ea32/Cargo.lock",
                     text: mitLicense(copyright: """
                     chrono: Copyright (c) 2014, Kang Seonghoon and contributors
                     chrono-tz: Copyright (c) 2016-2024 Benjamin Sago & the chronotope maintainers

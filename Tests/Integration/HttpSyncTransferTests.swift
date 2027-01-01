@@ -79,9 +79,13 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
     }
     func testOnlyKnownHostedLegacyTokensCanMigrate() {
         let hosted = HttpSyncSettingsStore.defaultBaseURL
+        XCTAssertEqual(hosted, "https://seiun.moe/api/book_sync")
+        XCTAssertTrue(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: " HTTPS://SEIUN.MOE:443/api/book_sync/ ", hostedAccountEvidence: false))
         XCTAssertTrue(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: hosted + "/", hostedAccountEvidence: false))
         XCTAssertTrue(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: " HTTPS://DRAGOS.GAMES:443/api/book_sync/ ", hostedAccountEvidence: false))
-        for invalid in ["http://dragos.games/api/book_sync", hosted + "&other", hosted + "?proxy=1", "https://dragos.games:123/api/book_sync", "https://other@dragos.games/api/book_sync"] {
+        for invalid in ["http://seiun.moe/api/book_sync", "https://seiun.moe:444/api/book_sync",
+                        "https://other@seiun.moe/api/book_sync", "https://seiun.moe.example/api/book_sync",
+                        hosted + "#other", "http://dragos.games/api/book_sync", hosted + "&other", hosted + "?proxy=1", "https://dragos.games:123/api/book_sync", "https://other@dragos.games/api/book_sync"] {
             XCTAssertFalse(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: invalid, hostedAccountEvidence: true))
         }
         XCTAssertTrue(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: nil, hostedAccountEvidence: true))

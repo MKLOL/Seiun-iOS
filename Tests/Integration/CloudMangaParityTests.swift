@@ -65,6 +65,24 @@ nonisolated final class CloudMangaParityTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
     }
 
+    @MainActor func testHostedDomainUpgradeReopensPendingDownloadsAndReadingState() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let old = HttpSyncConfig(baseURL: "https://dragos.games/api/book_sync", token: "fixture")
+        let current = HttpSyncConfig(baseURL: "https://seiun.moe/api/book_sync", token: "fixture")
+        let original = HttpSyncCloudBooks(directory: directory, scope: old)
+        XCTAssertTrue(original.recordListed(syncId: "cloud", manifest: manifest, shelfName: "Manga"))
+        XCTAssertTrue(original.requestDownload(syncId: "cloud"))
+        let upgraded = HttpSyncCloudBooks(directory: directory, scope: current)
+        XCTAssertTrue(upgraded.hasRequestedDownloads)
+        XCTAssertEqual(upgraded.stagingRoot(syncId: "cloud"), original.stagingRoot(syncId: "cloud"))
+        XCTAssertEqual(HttpSyncBatchState.scope(old), HttpSyncBatchState.scope(current))
+        let different = HttpSyncConfig(baseURL: current.baseURL, token: "other")
+        XCTAssertNotEqual(HttpSyncBatchState.scope(current), HttpSyncBatchState.scope(different))
+        upgraded.activateScope(config: different)
+        XCTAssertFalse(upgraded.hasRequestedDownloads)
+    }
+
     @MainActor func testAccountScopeIsolatesCloudRequestsAndCovers() {
         let store = makeStore()
         let first = HttpSyncConfig(baseURL: "https://example.com", token: "test-first")

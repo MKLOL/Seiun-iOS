@@ -521,7 +521,7 @@ nonisolated struct LegacyStatisticsAccess: Sendable {
                 try await transport.listAll(prefix: nil, since: nil) { listing[$0.key] = $0 }
                 try Task.checkCancellation()
                 guard stillCurrent() else { return }
-                _ = await self.run(transport: transport, listing: listing, scope: config.baseURL + ":" + self.sha(Data(config.token.utf8)), flush: flush, stillCurrent: stillCurrent)
+                _ = await self.run(transport: transport, listing: listing, scope: HttpSyncBatchState.scope(config), flush: flush, stillCurrent: stillCurrent)
             } catch { if !Task.isCancelled, stillCurrent() { self.markFailed(error) } }
         }
         var lease = UIBackgroundTaskIdentifier.invalid

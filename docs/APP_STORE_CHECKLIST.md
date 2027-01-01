@@ -13,11 +13,11 @@ Version 1.2.0 · iOS 18 or later · iPhone and iPad · `com.ristache.seiun`
 ### Review on December 26, 2026
 
 - The app works offline with a built-in tutorial and glossary. **Settings → About → Credits** names the original reader’s author and the sample creators.
-- **Settings → Book Sync** links to [account management](https://dragos.games/book-sync?tab=sync) with or without a token. The reader can create an account, generate a token or delete their account and online library. Disconnecting only removes access on the current device. [Apple’s account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion)
+- **Settings → Book Sync** links to [account management](https://seiun.moe/book-sync?tab=sync) with or without a token. The reader can create an account, generate a token or delete their account and online library. Disconnecting only removes access on the current device. [Apple’s account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion)
 - Self-registered accounts have 500 MB and no access to the personal podcast catalogue. Use this kind of account for review. An administrator or invited account can have broader access.
 - The sample recording and video are intentional language practice material. The video’s description of itself as a test video is part of the spoken exercise. Keep both subtitle tracks aligned with it. The release script checks the four [media files](SAMPLE_MEDIA.md) against the archived copies and verifies the compiled Seiun Welcome comic, glossary and preview.
 
-Verify the [support](https://dragos.games/seiun), [privacy](https://dragos.games/seiun/privacy), signup and recovery pages on the live site before submission. Account creation and deletion were exercised locally with intercepted email.
+Verify the [support](https://seiun.moe/support), [privacy](https://seiun.moe/privacy), signup and recovery pages on the live site before submission. Account creation and deletion were exercised locally with intercepted email.
 
 ## Before submission
 
@@ -29,7 +29,7 @@ Verify the [support](https://dragos.games/seiun), [privacy](https://dragos.games
    - Use a regular library to confirm that staff sharing is absent. On a QA administrator library, opt in and verify only new events arrive. Check that disabling recording or switching libraries stops sharing and that a second device never downloads the event log.
    - Private zone `PodcastRecordings` uses `PodcastRecording` with `title`, `addedAt`, `durationSeconds`, `fileExtension`, `audioBytes`, `transcriptHash`, `audio` and `transcript`. The last two fields are assets. Seiun creates both private zones on demand.
 3. **Test the final signed build.** Follow [TestFlight instructions](TESTFLIGHT.md). Use a new available build number. Check Apple’s processing messages, signing, privacy manifests and download size. On an iPhone and an iPad with the same Apple Account, verify reading totals after offline work and reconnection. Transcribe a recording on a supported iOS 26+ device, back it up without Book Sync and restore it on the other device. Test playback, lock screen audio, rotation, seeking and backgrounding on hardware. Include MKV, MP4, external files and subtitles. The pinned VLCKit 4.0.0-a28 is a prerelease and had a prior simulator assertion. Recheck stability before shipping.
-4. **Prepare review access.** Create a dedicated self-registered account through [Book Sync](https://dragos.games/book-sync?tab=sync) using a mailbox you control. Check real mail delivery and account recovery. Verify that it has no personal books or lessons. Test a cleared video with both tracks between devices. Confirm that replacing a token revokes it and that a separate disposable account can be deleted. Put working demo credentials and instructions in App Store Connect. Arrange restricted reviewer access for optional provider features. Keep credentials out of this file. [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/#app-completeness)
+4. **Prepare review access.** Create a dedicated self-registered account through [Book Sync](https://seiun.moe/book-sync?tab=sync) using a mailbox you control. Check real mail delivery and account recovery. Verify that it has no personal books or lessons. Test a cleared video with both tracks between devices. Confirm that replacing a token revokes it and that a separate disposable account can be deleted. Put working demo credentials and instructions in App Store Connect. Arrange restricted reviewer access for optional provider features. Keep credentials out of this file. [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/#app-completeness)
 5. **Confirm distribution rights and disclosures.** Keep written permission for the supplied artwork, recording, video, manga and original fork. The maintainer previously reported the Hoshi author’s permission. Verify the [source and notices](../README.md), matching source and build instructions for the shipped revision, and GPL and VLCKit LGPL distribution obligations. Check provider data handling and retention before making privacy assurances. Verify the current encryption answer against the embedded libraries and selected markets, especially France. [Apple’s encryption guidance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/) · [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/)
 6. **Finish the [listing](https://appstoreconnect.apple.com/apps/6849882125).** Check the fields below and confirm privacy, age rating, rights, pricing, territories, applicable trader details, Mac availability and review contact. Confirm both URLs on a signed-out phone. Attach screenshots and the build that passed testing, provide demo access, then [submit for review](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/).
 
@@ -63,8 +63,11 @@ Keep the full resolution when exporting opaque RGB PNGs.
 | Subtitle | Manga, Books, Podcasts & Video |
 | Primary category | Books |
 | Keywords | anime,subtitles,dictionary,reader,furigana,offline,EPUB,kanji,OCR,flashcards,transcript,study |
-| Support URL | https://dragos.games/seiun |
-| Privacy policy URL | https://dragos.games/seiun/privacy |
+| Marketing URL | https://seiun.moe/ |
+| Support URL | https://seiun.moe/support |
+| TestFlight marketing URL | https://seiun.moe/ |
+| TestFlight privacy policy URL | https://seiun.moe/privacy |
+| Privacy policy URL | https://seiun.moe/privacy |
 | Support and privacy contact | ristachedragos@gmail.com |
 | Screenshots | Eight English-language portraits per set covering manga, podcasts, video and Statistics. Use 1320 × 2868 PNGs for iPhone, 2064 × 2752 for 13-inch iPad and native cover or inner display sizes for iPhone Duo. |
 
@@ -85,6 +88,12 @@ Bring your own videos with Japanese subtitles and tap words to see their definit
 Track your progress
 
 Seiun remembers where you left off in your manga, podcasts and videos. You can see how much time you’ve spent reading, how many pages you’ve turned and which words you’ve looked up more than once. All of this, together with Anki integration, helps you study in a fun, productive way!
+
+Privacy Policy
+https://seiun.moe/privacy
+
+Terms of Use
+https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
 
 ## Privacy questionnaire worksheet
 

@@ -45,7 +45,7 @@ struct AdvancedView: View {
                     get: { anonymousStats.enabled }, set: { anonymousStats.setEnabled($0) }
                 ))
             } footer: {
-                Text("Help improve Seiun by sharing a random install ID, device and app details, screen size, language, library counts and reading settings with dragos.games. No titles, reading text or account details. Reports start after 20 hours, about once a day. Activity expires after 90 days and the install record after 90 days of inactivity. Turn off anytime to stop and clear the local ID.")
+                Text("Help improve Seiun by sharing a random install ID, device and app details, screen size, language, library counts and reading settings with seiun.moe. No titles, reading text or account details. Reports start after 20 hours, about once a day. Activity expires after 90 days and the install record after 90 days of inactivity. Turn off anytime to stop and clear the local ID.")
             }
             
             Section {

@@ -13,7 +13,7 @@ books, watch videos with Japanese subtitles, and listen to podcasts and recordin
 the text. When you meet a word you don't know, tap it to see what it means and save it to Anki.
 
 It is free and open source. Once your dictionaries are downloaded, looking up words works offline.
-[Seiun support](https://dragos.games/seiun) · [Privacy policy](https://dragos.games/seiun/privacy)
+[Seiun](https://seiun.moe/) · [Support](https://seiun.moe/support) · [Privacy policy](https://seiun.moe/privacy)
 
 <p align="center">
   <img src="Pictures/readme/library.jpg" alt="The library with manga and books" width="165">
@@ -120,7 +120,7 @@ Two more features are optional in Settings.
 
 - Under **About → Private access → Translation provider**, enter your own API key for OpenAI, Anthropic, DeepSeek, Qwen or Kimi
   to translate manga text and images. Seiun asks for your permission before it sends anything.
-- **Book Sync** links to [account creation and deletion](https://dragos.games/book-sync?tab=sync).
+- **Book Sync** links to [account creation and deletion](https://seiun.moe/book-sync?tab=sync).
   Accounts you create include 500 MB. Sign in on the site, copy your library token and paste it
   into Seiun. Keep it private. Generating a replacement invalidates the old token on every device.
   Choose **Disconnect this device** to stop syncing here. To delete the account and library,
@@ -197,7 +197,7 @@ are no ads and no tracking across apps.
   them up.
 - **Usage reporting** starts **off** on each installation. If you turn it on in **Settings →
   Advanced**, it sends a random ID, the app and system version, device type, screen size, language,
-  library counts and a few settings to `dragos.games`. It never includes titles, text, words or names.
+  library counts and a few settings to `seiun.moe`. It never includes titles, text, words or names.
   Turning it off clears the local ID. The service keeps 90 days of activity and expires the
   installation record after 90 days without a report. Restoring a backup cannot turn this on.
 

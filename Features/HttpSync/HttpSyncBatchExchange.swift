@@ -871,7 +871,7 @@ final class HttpSyncBatchState {
     }
 
     static func scope(_ config: HttpSyncConfig) -> String {
-        config.baseURL + ":" + SHA256.hash(data: Data(config.token.utf8)).lowercaseHex
+        config.storageBaseURL + ":" + SHA256.hash(data: Data(config.token.utf8)).lowercaseHex
     }
 
     private func deviceId() -> String {

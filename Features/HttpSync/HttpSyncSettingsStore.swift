@@ -23,7 +23,7 @@ enum HttpSyncMode: String, CaseIterable, Codable, Sendable {
 final class HttpSyncSettingsStore {
     @MainActor static let shared = HttpSyncSettingsStore()
 
-    nonisolated static let defaultBaseURL = "https://dragos.games/api/book_sync"
+    nonisolated static let defaultBaseURL = HttpSyncConfig.hostedBaseURL
 
     private enum Keys {
         static let baseURL = "httpSync.baseURL"
@@ -199,7 +199,8 @@ final class HttpSyncSettingsStore {
     nonisolated static func canMigrateLegacyToken(savedURL: String?, hostedAccountEvidence: Bool) -> Bool {
         guard let savedURL else { return hostedAccountEvidence }
         guard let url = URLComponents(string: normalizeBaseURL(savedURL)),
-              url.scheme?.lowercased() == "https", url.host?.lowercased() == "dragos.games",
+              url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+              host == "seiun.moe" || host == "dragos.games",
               url.port == nil || url.port == 443, url.user == nil, url.password == nil,
               url.query == nil, url.fragment == nil else { return false }
         return url.percentEncodedPath == "/api/book_sync"

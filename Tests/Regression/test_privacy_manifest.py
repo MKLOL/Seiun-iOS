@@ -13,7 +13,7 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
             notice = (ROOT / path).read_text()
             self.assertIn("90 days", notice)
             self.assertNotIn("400 days", notice)
-            self.assertIn("dragos.games", notice)
+            self.assertIn("seiun.moe", notice)
         policy = (ROOT / "PRIVACY.md").read_text()
         for term in ("Dragos Ristache", "United States", "withdraw", "data protection authority"):
             self.assertIn(term, policy)
@@ -124,8 +124,18 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
 
     def test_seiun_links_and_review_notes(self):
         checklist = (ROOT / "docs/APP_STORE_CHECKLIST.md").read_text()
-        self.assertIn("| Support URL | https://dragos.games/seiun |", checklist)
-        self.assertIn("| Privacy policy URL | https://dragos.games/seiun/privacy |", checklist)
+        self.assertIn("| Support URL | https://seiun.moe/support |", checklist)
+        self.assertIn("| Privacy policy URL | https://seiun.moe/privacy |", checklist)
+        self.assertIn("| Marketing URL | https://seiun.moe/ |", checklist)
+        self.assertIn("| TestFlight privacy policy URL | https://seiun.moe/privacy |", checklist)
+        self.assertIn("| TestFlight marketing URL | https://seiun.moe/ |", checklist)
+        listing = checklist.split("## Listing copy", 1)[1].split("## Privacy questionnaire", 1)[0]
+        self.assertIn("Privacy Policy\nhttps://seiun.moe/privacy\n", listing)
+        self.assertIn("Terms of Use\nhttps://www.apple.com/legal/internet-services/itunes/dev/stdeula/", listing)
+        for path in ("Features/Settings/FirstLaunchSetupView.swift", "Features/Settings/AdvancedView.swift",
+                     "Features/Settings/BugReportView.swift", "Features/HttpSync/HttpSyncSettingsView.swift",
+                     "README.md", "docs/APP_STORE_CHECKLIST.md"):
+            self.assertNotIn("dragos.games", (ROOT / path).read_text().lower())
         notes = checklist.split("## Suggested review notes", 1)[1]
         self.assertIn("No account is required", notes)
         self.assertLessEqual(len(notes.strip().encode("utf-8")), 4000)
@@ -158,11 +168,11 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
     def test_account_management_is_available_without_a_working_library_token(self):
         settings = (ROOT / "Features/HttpSync/HttpSyncSettingsView.swift").read_text()
         privacy = (ROOT / "Features/Settings/FirstLaunchSetupView.swift").read_text()
-        self.assertIn("https://dragos.games/book-sync?tab=sync", settings)
+        self.assertIn("https://seiun.moe/book-sync?tab=sync", settings)
         self.assertIn("Delete my account", settings)
         self.assertIn("500 MB", settings)
         self.assertIn("Delete my account", privacy)
-        self.assertIn("https://dragos.games/seiun/privacy", settings)
+        self.assertIn("https://seiun.moe/privacy", settings)
         self.assertIn("SeiunWebsite.privacy.link", privacy)
         self.assertIn("SeiunWebsite.account.link", privacy)
         self.assertIn("url == destination ? .systemAction : .discarded", settings)

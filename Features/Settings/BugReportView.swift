@@ -412,7 +412,7 @@ private struct BugReportEditor: View {
                     } message: {
                         let included = video != nil ? "Includes the selected video and any recorded sound."
                             : (attachment == nil ? "No attachment." : "Includes the screenshot shown above.")
-                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(included) Your description and these details go to the Book Sync administrator at dragos.games through your account. Reports expire after 30 days. Check for private information before sending.")
+                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(included) Your description and these details go to the Book Sync administrator at seiun.moe through your account. Reports expire after 30 days. Check for private information before sending.")
                     }
                 }
                 if let failure = delivery.failure {

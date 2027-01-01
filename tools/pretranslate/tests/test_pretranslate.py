@@ -14,6 +14,23 @@ from hoshi_pretranslate import llm, pipeline  # noqa: E402
 from hoshi_pretranslate.kv import encode_key  # noqa: E402
 from hoshi_pretranslate.mokuro import Bubble, bubbles_by_page, parse_mokuro  # noqa: E402
 
+class HostedEndpointTests(unittest.TestCase):
+    def test_preserves_settings_and_migrates_only_the_old_official_endpoint(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from hoshi_pretranslate import config
+        current = "https://seiun.moe/api/book_sync"
+        old = "https://dragos.games/api/book_sync"
+        with TemporaryDirectory() as d, patch.object(config, "app_dir", return_value=Path(d)):
+            self.assertEqual(config.load().base_url, current)
+            for saved, expected in [(old, current), (old + "/", current), (old + "/other", old + "/other"),
+                                    ("https://reader.local/custom", "https://reader.local/custom")]:
+                config.config_path().write_text(json.dumps(dict(base_url=saved, token="fixture")))
+                loaded = config.load()
+                self.assertEqual(loaded.base_url, expected)
+                self.assertEqual(loaded.token, "fixture")
+
+
 SAMPLE = {
     "title": "Sample",
     "volume": "Sample Vol 1",

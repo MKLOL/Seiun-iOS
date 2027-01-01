@@ -65,9 +65,8 @@ final class HttpSyncCloudBooks {
     }
 
     func activateScope(config: HttpSyncConfig) {
-        var endpoint = config.baseURL
-        while endpoint.hasSuffix("/") { endpoint.removeLast() }
-        let identity = Self.digest(endpoint + "\n" + config.token)
+        let endpoint = HttpSyncConfig.normalizeBaseURL(config.baseURL)
+        let identity = HttpSyncConfig(baseURL: endpoint, token: config.token).account
         guard scope != identity else { return }
         let switching = scope != nil
         generation += 1

@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .models import DEFAULT_MODEL_ID
 
-DEFAULT_BASE_URL = "https://dragos.games/api/book_sync"
+DEFAULT_BASE_URL = "https://seiun.moe/api/book_sync"
+LEGACY_HOSTED_BASE_URL = "https://dragos.games/api/book_sync"
 
 
 def app_dir() -> Path:
@@ -75,6 +76,9 @@ def load() -> Config:
     for key, value in doc.items():
         if hasattr(base, key):
             setattr(base, key, value)
+    # Saved settings override the dataclass default. Move only the original hosted endpoint.
+    if isinstance(base.base_url, str) and base.base_url.strip().rstrip("/") == LEGACY_HOSTED_BASE_URL:
+        base.base_url = DEFAULT_BASE_URL
     return base
 
 
