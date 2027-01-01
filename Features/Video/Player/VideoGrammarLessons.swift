@@ -2,14 +2,13 @@
 
 import SwiftUI
 import Textual
+import ViewerCore
 
-#if SEIUN_MAC_BUILD
 // Only the detached video window opts in. Manga and the regular translation
 // popup also use cardFontScale, but their grammar views keep system sizes.
 extension EnvironmentValues {
     @Entry var studyWindowGrammarScale: Double = 1
 }
-#endif
 
 private struct GrammarFont: ViewModifier {
     let style: Font.TextStyle
@@ -20,9 +19,9 @@ private struct GrammarFont: ViewModifier {
     func body(content: Content) -> some View {
         if scale == 1 {
             content.font(.system(style))
-        } else if style == .title {
+        } else if style == .title2 {
             // CardFont uses the body size for styles outside the card.
-            content.font(.system(size: UIFont.preferredFont(forTextStyle: .title1).pointSize * scale))
+            content.font(.system(size: UIFont.preferredFont(forTextStyle: .title2).pointSize * scale))
         } else {
             content.modifier(CardFont(style: style)).environment(\.cardFontScale, scale)
         }
@@ -139,6 +138,121 @@ struct VideoGrammarLinks: View {
     }
 }
 
+/// Keep the library's paragraph, table and list structure. Only standalone examples
+/// with explicit readings use the subtitle renderer. Markdown is parsed and sanitized
+/// once, before any text from a lesson is displayed.
+enum GrammarLessonBlock {
+    case text(AttributedString)
+    case example([RubyToken], String)
+
+    @MainActor static func content(_ markdown: String) -> [Self] {
+        guard let document = try? TranslationMarkdownParser().attributedString(for: markdown) else {
+            return [.text(AttributedString(markdown))]
+        }
+        var result: [Self] = []
+        var article = AttributedString()
+        func flush() {
+            if !article.characters.isEmpty {
+                result.append(.text(article))
+                article = AttributedString()
+            }
+        }
+        for (intent, range) in document.runs[\.presentationIntent] {
+            let part = document[range]
+            guard let components = intent?.components, components.count == 1 else {
+                article.append(AttributedString(part))
+                continue
+            }
+            switch components[0].kind {
+            case .header:
+                let title = String(part.characters)
+                if !title.isEmpty, title.count <= 3, title.allSatisfy(\.isNumber), let run = part.runs.first {
+                    article.append(AttributedString("Part " + title, attributes: run.attributes))
+                } else {
+                    article.append(AttributedString(part))
+                }
+            case .paragraph:
+                if let example = example(in: part) {
+                    flush()
+                    result.append(example)
+                } else {
+                    article.append(AttributedString(part))
+                }
+            default:
+                article.append(AttributedString(part))
+            }
+        }
+        flush()
+        return result
+    }
+
+    private static func example(in paragraph: AttributedSubstring) -> Self? {
+        // Leave prose, code and rich inline formatting entirely with Textual.
+        let breaks: InlinePresentationIntent = [.lineBreak, .softBreak]
+        guard paragraph.runs.allSatisfy({ ($0.inlinePresentationIntent ?? []).subtracting(breaks).isEmpty }) else { return nil }
+        var text = ""
+        for run in paragraph.runs {
+            if run.inlinePresentationIntent?.contains(.softBreak) == true { text += "\n" }
+            else { text += String(paragraph[run.range].characters) }
+        }
+        let lines = text.split(separator: "\n", maxSplits: 1)
+        guard let first = lines.first, first.count <= 500, first.contains("（") || first.contains("("),
+              first.range(of: "[A-Za-z]", options: .regularExpression) == nil else { return nil }
+        let tokens = Furigana.tokens(String(first))
+        guard tokens.contains(where: { !$0.isAutomaticReading && $0.reading != nil }) else { return nil }
+        return .example(tokens, lines.count > 1 ? String(lines[1]) : "")
+    }
+}
+
+/// Textual accepts a MarkupParser as the source of an already parsed document.
+private struct LessonArticle: MarkupParser {
+    let content: AttributedString
+    func attributedString(for input: String) throws -> AttributedString { content }
+}
+
+private struct GrammarLessonBody: View {
+    let markdown: String
+    @Environment(\.studyWindowGrammarScale) private var exampleScale
+    @ScaledMetric(relativeTo: .body) private var exampleSize: CGFloat = 20
+    @State private var blocks: [GrammarLessonBlock] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(blocks.indices, id: \.self) { index in
+                switch blocks[index] {
+                case let .text(article):
+                    StructuredText(String(article.characters), parser: LessonArticle(content: article))
+                        .textual.tableStyle(.overflow(relativeWidth: 3))
+                        .textual.structuredTextStyle(HoshiMarkdownStyle(
+                            useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize
+                        ))
+                        .modifier(GrammarFont(style: .body))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case let .example(tokens, translation):
+                    VStack(alignment: .leading, spacing: 6) {
+                        VideoFuriganaText(tokens: tokens, fontSize: exampleSize * exampleScale)
+                        if !translation.isEmpty {
+                            Text(verbatim: translation)
+                                .modifier(GrammarFont(style: .body))
+                                .foregroundStyle(.secondary)
+                                .lineSpacing(3)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("grammar-example")
+                }
+            }
+        }
+        .onChange(of: markdown, initial: true) { _, value in blocks = GrammarLessonBlock.content(value) }
+    }
+}
+
 struct VideoGrammarLesson: View {
     let match: VideoGrammarNotes.Match
     @Environment(\.dismiss) private var dismiss
@@ -148,12 +262,12 @@ struct VideoGrammarLesson: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(verbatim: match.title)
-                        .modifier(GrammarFont(style: .title)).fontWeight(.bold)
+                        .modifier(GrammarFont(style: .title2)).fontWeight(.bold)
                         .accessibilityAddTraits(.isHeader)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("In this line").modifier(GrammarFont(style: .headline)).foregroundStyle(.tint)
-                        Text(verbatim: match.source).modifier(GrammarFont(style: .body)).fontWeight(.medium)
-                        Text(verbatim: match.note).modifier(GrammarFont(style: .body))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("In this line", systemImage: "text.quote").modifier(GrammarFont(style: .headline)).foregroundStyle(.tint)
+                        Text(verbatim: match.source).modifier(GrammarFont(style: .headline)).lineSpacing(3)
+                        Text(verbatim: match.note).modifier(GrammarFont(style: .body)).lineSpacing(3)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
@@ -168,17 +282,10 @@ struct VideoGrammarLesson: View {
                         .accessibilityIdentifier("study-migaku-lesson")
                     }
                     #endif
-                    // The translation parser strips all links and image URLs before layout.
-                    StructuredText(match.markdown, parser: TranslationMarkdownParser())
-                        .textual.tableStyle(.overflow(relativeWidth: 3))
-                        .textual.structuredTextStyle(HoshiMarkdownStyle(
-                            useUniformTextSize: AiChatSettingsStore.shared.useUniformMarkdownTextSize
-                        ))
-                        .modifier(GrammarFont(style: .body))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    GrammarLessonBody(markdown: match.markdown)
+                        .id(match.markdown)
                 }
-                .frame(maxWidth: 700, alignment: .leading)
+                .frame(maxWidth: 720, alignment: .leading)
                 .padding(20)
             }
             .seiunScreen()
@@ -192,6 +299,7 @@ struct VideoGrammarLesson: View {
             }
         }
         .environment(\.openURL, OpenURLAction { _ in .discarded })
+        .presentationSizing(.page)
         .presentationDragIndicator(.visible)
     }
 }

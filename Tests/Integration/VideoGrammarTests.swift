@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import SwiftUI
+import Textual
 import XCTest
 import ViewerCore
 @testable import Sui_Manga
@@ -451,6 +452,105 @@ nonisolated final class VideoGrammarTests: XCTestCase {
             let cached = await offline.cached(config, for: target)
             let hits = await cached?.matches(translation: translation, source: "サンプル")
             XCTAssertEqual(hits?.map(\.id), [42])
+        }
+    }
+
+    @MainActor func testFormattedLessonPreservesRichTextAndLiftsOnlyExampleReadings() throws {
+        let sample = """
+        ## Purpose
+
+        ### 1
+
+        Use **this expression** after a verb.
+
+        駅（えき）まで 歩（ある）く。  \nI walk to the station.
+        (Literally, I walk as far as the station.)
+
+        | Verb | Reading |
+        | --- | --- |
+        | 行（い）く | いく |
+
+        [More](https://example.invalid) and \u{60}引用（いんよう）\u{60}
+        """
+        let lesson = GrammarLessonBlock.content(sample)
+        XCTAssertEqual(lesson.count, 3)
+        guard lesson.count == 3, case let .text(before) = lesson[0],
+              case let .example(tokens, translation) = lesson[1],
+              case let .text(after) = lesson[2] else { return XCTFail("Missing lesson sections") }
+        XCTAssertTrue(String(before.characters).contains("Part 1"))
+        XCTAssertTrue(before.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+        XCTAssertEqual(tokens.map(\.surface).joined(), "駅まで 歩く。")
+        XCTAssertEqual(tokens.compactMap(\.reading), ["えき", "ある"])
+        XCTAssertEqual(translation, "I walk to the station.\n(Literally, I walk as far as the station.)")
+        XCTAssertTrue(String(after.characters).contains("行（い）く"))
+        XCTAssertTrue(String(after.characters).contains("引用（いんよう）"))
+        XCTAssertTrue(after.runs.allSatisfy { $0.link == nil && $0.imageURL == nil })
+    }
+
+    @MainActor func testProseAndUnannotatedExamplesKeepTheirOriginalContent() {
+        let input = """
+        ## Intro
+
+        Read 町（まち） here.
+
+        （ねこ）です。
+
+        **学校（がっこう）です。**
+
+        - 町（まち）です。
+        """
+        let parts = GrammarLessonBlock.content(input)
+        XCTAssertEqual(parts.count, 1)
+        guard case let .text(content) = parts.first else { return XCTFail("Unexpected example") }
+        XCTAssertTrue(String(content.characters).contains("Read 町（まち） here."))
+        XCTAssertTrue(String(content.characters).contains("（ねこ）です。"))
+        XCTAssertTrue(String(content.characters).contains("学校（がっこう）です。"))
+    }
+
+    @MainActor func testLessonUsesNativeReadingsInBothColorSchemes() async throws {
+        let lesson = VideoGrammarNotes.Match(id: 7, title: "「ので」 Giving a reason", source: "雨なので、バスに乗ります。",
+            note: "The speaker explains their choice of transport.", markdown: """
+            ## Because
+
+            Use **ので** to explain the circumstances behind a decision.
+
+            ### 1
+
+            雨（あめ）なので、バスに 乗（の）ります。  \nI'm taking the bus because it's raining.
+
+            仕事（しごと）があるので、帰（かえ）ります。  \nI have work, so I'll head home.
+            """)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        func examples(_ view: UIView) -> [UITextView] {
+            if let text = view as? UITextView, text.text.contains("バスに 乗") { return [text] }
+            return view.subviews.flatMap { examples($0) }
+        }
+        for mode in [UIUserInterfaceStyle.dark, .light] {
+            let controller = UIHostingController(rootView: VideoGrammarLesson(match: lesson))
+            controller.overrideUserInterfaceStyle = mode
+            window.rootViewController = controller
+            window.isHidden = false
+            for _ in 0..<40 {
+                try await Task.sleep(for: .milliseconds(40))
+                if let example = examples(controller.view).first, example.bounds.height > 10 { break }
+            }
+            let example = try XCTUnwrap(examples(controller.view).first)
+            XCTAssertEqual(example.text, "雨なので、バスに 乗ります。")
+            XCTAssertNotNil(example.attributedText.attribute(NSAttributedString.Key(kCTRubyAnnotationAttributeName as String),
+                                                             at: 0, effectiveRange: nil))
+            let color = try XCTUnwrap(example.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            XCTAssertEqual(color, mode == .light ? .black : .white)
+            XCTAssertGreaterThan(example.bounds.height, 25)
+            XCTAssertLessThanOrEqual(example.bounds.width, controller.view.bounds.width)
+            let screenshot = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: screenshot)
+            attachment.name = mode == .dark ? "grammar-dark" : "grammar-light"
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
     }
 
