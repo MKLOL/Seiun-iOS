@@ -767,6 +767,151 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertTrue(movie.label.contains("Test Clip"))
     }
 
+    /// Stay in one player while moving between a menu, a pushed editor, a
+    /// full-screen preview, the transcript and a translation. Each return has
+    /// to restore usable controls and the same manually paused decoder.
+    @MainActor func testJourneyVideoNestedSettingsAndRecentSubtitles() throws {
+        let app = launchPausedHistoryFixture()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let surface = app.otherElements["video-surface"]
+        let session = try XCTUnwrap(output(for: surface)?.session)
+        let options = app.buttons["video-player-options"]
+        let play = app.buttons["video-play-pause"]
+        let clock = app.staticTexts["video-time"]
+        func choose(_ identifier: String) {
+            XCTAssertTrue(wait { options.isHittable && play.label == "Play" && clock.label == "0:08" })
+            XCTAssertEqual(output(for: surface)?.session, session)
+            options.tap()
+            let item = app.buttons[identifier]
+            XCTAssertTrue(wait { item.exists && item.isHittable }, identifier)
+            item.tap()
+        }
+
+        let delay = app.staticTexts["video-delay-value"]
+        let settings = app.navigationBars["Subtitle Settings"]
+        choose("video-subtitle-options")
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        app.buttons["video-delay-later"].tap()
+        XCTAssertTrue(wait { delay.label == "+0.1 s" })
+        app.buttons["Popup Cards"].firstMatch.tap()
+        let editor = app.navigationBars["Popup Cards"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let cards = app.segmentedControls["card-type"].buttons
+        XCTAssertTrue(cards["Translation"].isSelected)
+        cards["Dictionary"].tap()
+        XCTAssertTrue(cards["Dictionary"].isSelected)
+        app.buttons["card-full-preview"].tap()
+        let preview = app.navigationBars["Card preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { app.frame.width > app.frame.height && preview.buttons["Done"].isHittable })
+        preview.buttons["Done"].tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(wait { app.frame.width < app.frame.height && cards["Dictionary"].isSelected })
+        editor.buttons.firstMatch.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.buttons["Done"].tap()
+
+        choose("video-subtitle-options")
+        XCTAssertTrue(delay.waitForExistence(timeout: 5))
+        XCTAssertEqual(delay.label, "+0.1 s")
+        app.buttons["video-delay-earlier"].tap()
+        XCTAssertTrue(wait { delay.label == "+0.0 s" })
+        settings.buttons["Done"].tap()
+
+        choose("video-recent")
+        let detail = app.scrollViews["translation-detail"]
+        XCTAssertTrue(detail.staticTexts["Time to leave."].waitForExistence(timeout: 5))
+        app.buttons["translation-previous"].tap()
+        XCTAssertTrue(detail.staticTexts["I have my ticket."].waitForExistence(timeout: 5))
+        let done = app.buttons["video-translation-done"]
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        let list = app.buttons["video-subtitle-list"]
+        XCTAssertTrue(wait { list.exists && list.isEnabled && play.label == "Play" && clock.label == "0:08" })
+        // XCTest can cache isHittable=false after the translation overlay closes.
+        // Tap the visible center and require the actual subtitle sheet to open.
+        let target = list.frame
+        XCTAssertTrue(app.frame.contains(target) && target.width >= 44 && target.height >= 44)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.midX, dy: target.midY)).tap()
+        XCTAssertTrue(app.navigationBars["Subtitles"].waitForExistence(timeout: 5))
+        let cue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "駅に着いた。")).firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 5))
+        cue.tap()
+        XCTAssertTrue(wait { play.isHittable && play.label == "Play" && clock.label == "0:12" })
+        XCTAssertEqual(output(for: surface)?.session, session)
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(app.buttons["video-library-statistics"].waitForExistence(timeout: 10))
+    }
+
+    /// The running clock must not rebuild a menu under the user's finger.
+    /// Verify output after dismissing picture settings and a pausing sheet.
+    @MainActor func testJourneyVideoMenusDuringPlayback() throws {
+        let app = launchPausedHistoryFixture()
+        let surface = app.otherElements["video-surface"]
+        let session = try XCTUnwrap(output(for: surface)?.session)
+        let play = app.buttons["video-play-pause"]
+        let clock = app.staticTexts["video-time"]
+        let audio = ProcessInfo.processInfo.environment["SEIUN_REPORT_MOVIE"] != nil
+        func assertPlaying() throws {
+            XCTAssertTrue(wait { play.isHittable && play.label == "Pause" })
+            let before = try XCTUnwrap(output(for: surface))
+            let position = clock.label
+            XCTAssertTrue(wait(8) {
+                guard let now = output(for: surface) else { return false }
+                return now.session == session && now.frames > before.frames + 5 &&
+                    (!audio || now.buffers > before.buffers + 5) && clock.label != position
+            }, "Player stopped producing output after a menu. \(String(describing: surface.value))")
+        }
+        // The fixture starts at 0:08. Even a 16-second clip must leave time
+        // for menu animations, so run at half speed and restart each lap.
+        app.buttons["Back 10 seconds"].tap()
+        XCTAssertTrue(wait { clock.label == "0:00" && play.label == "Play" })
+        app.buttons["video-playback-speed"].tap()
+        let halfSpeed = app.buttons["\(0.5.formatted())×"].firstMatch
+        XCTAssertTrue(halfSpeed.waitForExistence(timeout: 5))
+        halfSpeed.tap()
+        XCTAssertTrue(wait { !halfSpeed.exists && play.isHittable && play.label == "Play" })
+        play.tap()
+        for _ in 0..<2 {
+            try assertPlaying()
+            let opened = clock.label
+            app.buttons["video-player-options"].tap()
+            let picture = app.buttons["video-picture-options"]
+            XCTAssertTrue(picture.waitForExistence(timeout: 5))
+            // A native menu can hide the underlying clock from accessibility.
+            // Keep it open over a full second of media time at half speed.
+            let ready = Date().addingTimeInterval(2.1)
+            XCTAssertTrue(wait { Date() >= ready && picture.isHittable })
+            picture.tap()
+            let panel = app.navigationBars["Picture & Zoom"]
+            XCTAssertTrue(panel.waitForExistence(timeout: 5))
+            let original = app.buttons["video-crop-original"]
+            XCTAssertTrue(wait { original.isHittable && original.isEnabled })
+            original.tap()
+            XCTAssertTrue(wait { original.value as? String == "Selected" })
+            panel.buttons["Done"].tap()
+            XCTAssertTrue(wait { play.isHittable && clock.label != opened })
+            try assertPlaying()
+            app.buttons["video-subtitle-list"].tap()
+            let transcript = app.navigationBars["Subtitles"]
+            XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+            let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "電車が来た。")).firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            first.tap()
+            XCTAssertTrue(wait { play.isHittable && play.label == "Pause" &&
+                ["0:00", "0:01", "0:02"].contains(clock.label) })
+        }
+        try assertPlaying()
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        XCTAssertEqual(output(for: surface)?.session, session)
+        app.buttons["video-back"].tap()
+        XCTAssertTrue(app.buttons["video-library-statistics"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testTranslationToolsLeavePausedPlaybackInPlace() {
         let app = launchPausedHistoryFixture()
         let options = app.buttons["video-player-options"]

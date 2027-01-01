@@ -272,6 +272,164 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(waitForViewport(probe, containing: "page=2;"), probe.label)
     }
 
+    /// Keep one reader alive through overlapping sheets, keyboard entry, a visit
+    /// to the Home Screen and a trip back to the shelf. The first page has OCR,
+    /// the second is blank, so stale actions are distinguishable from real ones.
+    @MainActor func testJourneyMangaLookupMenusAndBookmarkAfterInterruption() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(chromeFixture: true, lookupFixture: true, traceStartup: true)
+        defer { app.terminate() }
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let menu = app.buttons["manga-options-menu"]
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
+        let cat = app.staticTexts["Fixture cat definition"].firstMatch
+        let dog = app.staticTexts["Fixture dog definition"].firstMatch
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+
+        func choose(_ item: String) {
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            XCTAssertTrue(menu.isHittable)
+            menu.tap()
+            let button = app.buttons[item].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5), item)
+            button.tap()
+        }
+        func checkStatistics(page: Int) {
+            choose("Statistics")
+            let close = app.buttons["Close manga statistics"]
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            let progress = NSPredicate(format: "label CONTAINS %@", "Page \(page) of 3")
+            XCTAssertTrue(app.descendants(matching: .any).matching(progress).firstMatch.waitForExistence(timeout: 5))
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(waitForViewport(viewport, containing: "page=\(page);"))
+        }
+        func switchWords() throws {
+            XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+            XCTAssertTrue(copy.waitForExistence(timeout: 5))
+            bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.32)).tap()
+            XCTAssertTrue(cat.waitForExistence(timeout: 5))
+            let x = try XCTUnwrap(yellowHighlightCenterX(in: bubble.frame, app: app))
+            bubble.tap(withNumberOfTaps: 5, numberOfTouches: 1)
+            XCTAssertTrue(dog.waitForExistence(timeout: 5))
+            XCTAssertTrue(cat.waitForNonExistence(timeout: 3))
+            XCTAssertGreaterThan(try XCTUnwrap(yellowHighlightCenterX(in: bubble.frame, app: app)), x + 2)
+        }
+
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        bubble.tap()
+        try switchWords()
+        checkStatistics(page: 1)
+        XCTAssertFalse(dog.exists)
+        XCTAssertFalse(try hasYellowHighlight(in: bubble.frame, app: app))
+
+        try switchWords()
+        choose("Manga")
+        let settings = app.collectionViews["manga-settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(dog.exists)
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;"))
+
+        let field = app.textFields["manga-go-to-page-field"]
+        let go = app.buttons["manga-go-to-page-confirm"]
+        for value in ["4", "2"] {
+            choose("Go to page")
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertEqual(field.value as? String, "1", "Cancelling must discard the invalid page.")
+            field.tap()
+            field.typeText(XCUIKeyboardKey.delete.rawValue + value)
+            XCTAssertEqual(field.value as? String, value)
+            XCTAssertEqual(go.isEnabled, value == "2")
+            if value == "4" { app.buttons["Cancel"].firstMatch.tap() }
+            else { field.typeText("\n") }
+            XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=2;"))
+        XCTAssertTrue(bubble.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(copy.exists)
+        checkStatistics(page: 2)
+
+        app.buttons["manga-back"].tap()
+        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 5))
+        book.tap()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=2;"))
+        let artwork = app.descendants(matching: .any)["manga-first-image-probe"].firstMatch
+        XCTAssertTrue(waitForViewport(artwork, containing: "painted_pages=1;"), artwork.label)
+        app.webViews.firstMatch.swipeLeft()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=1;"))
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        XCTAssertFalse(copy.exists)
+        bubble.tap()
+        try switchWords()
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor func testJourneyMangaHistoryAndRotatedCrop() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(aiStub: true)
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        let menu = app.buttons["manga-options-menu"]
+        let viewport = app.descendants(matching: .any)["manga-viewport-probe"].firstMatch
+        let history = app.buttons["translation-history-toggle"].firstMatch
+        let entry = app.buttons["translation-history-copy-reply"].firstMatch
+        let response = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "UI1OK")).firstMatch
+        try askAboutBubble(app: app, textContains: "日本語")
+        XCTAssertTrue(response.waitForExistence(timeout: 5))
+        history.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        history.tap()
+        XCTAssertTrue(response.waitForExistence(timeout: 5))
+        XCTAssertFalse(entry.exists)
+        dismissAiPopup(app)
+
+        menu.tap()
+        app.collectionViews.buttons["Screenshot translate"].tap()
+        let translate = app.buttons["Translate"].firstMatch
+        XCTAssertTrue(translate.waitForExistence(timeout: 5))
+        let page = app.webViews.firstMatch
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.4)).press(
+            forDuration: 0.1, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.6)))
+        XCTAssertTrue(translate.isEnabled)
+        // A tablet changes page geometry and must invalidate the selection.
+        // A compact phone locks to portrait and keeps the same valid crop.
+        let originalFrame = page.frame
+        XCUIDevice.shared.orientation = .landscapeLeft
+        if originalFrame.width < 600 {
+            XCTAssertEqual(page.frame, originalFrame)
+            XCTAssertTrue(translate.isEnabled)
+            app.buttons["Cancel"].firstMatch.tap()
+        }
+        XCTAssertTrue(translate.waitForNonExistence(timeout: 5))
+        if originalFrame.width >= 600 { XCTAssertGreaterThan(page.frame.width, page.frame.height) }
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .portrait
+        let camera = app.buttons["manga-screenshot-button"].firstMatch
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: camera)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 8), .completed)
+        camera.tap()
+        XCTAssertTrue(translate.waitForExistence(timeout: 5))
+        XCTAssertFalse(translate.isEnabled)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(translate.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.descendants(matching: .any)["manga-crop-probe"].firstMatch.label, "none")
+
+        menu.tap()
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertFalse(history.exists, "Opening history from the menu must not expose a stale chat.")
+        dismissAiPopup(app)
+        page.swipeRight()
+        XCTAssertTrue(waitForViewport(viewport, containing: "page=2;"))
+        XCTAssertFalse(response.exists)
+        XCTAssertTrue(menu.isHittable)
+    }
+
     func testPageJumpSubmitsWithKeyboardGo() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture()
@@ -1454,12 +1612,13 @@ final class ZoomPopupUITests: XCTestCase {
         add(attachment)
     }
 
-    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false, pretranslated: Bool = false) throws -> XCUIApplication {
+    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false, pretranslated: Bool = false, traceStartup: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchArguments += ["-mangaShowCopyButton", showCopy ? "YES" : "NO"]
         app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
         app.launchArguments += ["-mangaSingleTapLookup", "NO", "-mangaShowFurigana", textSizePreview ? "YES" : "NO"]
+        if traceStartup { app.launchEnvironment["HOSHI_MANGA_STARTUP_TRACE"] = "1" }
         if stressHistory { app.launchEnvironment["HOSHI_UI_TESTING_STRESS_HISTORY"] = "1" }
         if chromeFixture { app.launchEnvironment["HOSHI_UI_TESTING_CHROME"] = "1" }
         if textSizePreview { app.launchEnvironment["HOSHI_UI_TESTING_TEXT_SIZE"] = "1" }

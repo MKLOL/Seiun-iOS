@@ -385,6 +385,8 @@ class IosSyncIntegration(unittest.TestCase):
                     "testSentenceAudioOnlyIncludesTheSelectedPodcastLine",
                 ],
                 "VideoPlaybackTests": [
+                    "testPlayerCommandsSuspendDuringScrubbingMenusAndSubtitleImport",
+                    "testSubtitleResetRestoresAutomaticLandscapeInsetAfterReopening",
                     "testUnexpectedLocalStopKeepsPositionUntilExplicitPlay",
                     "testUnexpectedStopDuringStudyKeepsPositionAcrossBackground",
                     "testPlayDuringEarlyTeardownPreservesThePausedPosition",

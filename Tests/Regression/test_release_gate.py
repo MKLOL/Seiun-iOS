@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -98,6 +99,18 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             gate.simulator_type([self.runtime()], "iPad mini")
 
+    def test_ipad_pro_journeys_target_the_11_inch_device(self):
+        runtime = self.runtime()
+        runtime["supportedDeviceTypes"] += [
+            {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4", "productFamily": "iPad"},
+            {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro", "productFamily": "iPad"},
+        ]
+        with self.assertRaises(RuntimeError):
+            gate.simulator_type([runtime], "iPad Pro 11")
+        pro = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-16GB"
+        runtime["supportedDeviceTypes"].append({"identifier": pro, "productFamily": "iPad"})
+        self.assertEqual(gate.simulator_type([runtime], "iPad Pro 11"), (pro, runtime["identifier"]))
+
     def test_missing_runtime_fails_without_using_an_existing_device(self):
         with self.assertRaises(RuntimeError):
             gate.simulator_type([])
@@ -159,9 +172,68 @@ class ReleaseGateTests(unittest.TestCase):
             with self.subTest(wrong=wrong):
                 self.assertFalse(gate.passed_cases(wrong + success, required))
 
+    def test_journeys_reject_an_empty_movie_before_booting(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate.subprocess, "check_output") as command:
+            movie = Path(directory) / "invalid.mp4"
+            with self.assertRaisesRegex(SystemExit, "nonempty"):
+                gate.main(movie)
+            movie.touch()
+            with self.assertRaisesRegex(SystemExit, "nonempty"):
+                gate.main(movie)
+            command.assert_not_called()
+
+    def test_only_journeys_can_run_without_server_test_dependencies(self):
+        self.dependencies.stop()
+        with patch.object(gate.importlib.util, "find_spec", return_value=None), \
+             patch.object(gate.shutil, "which", side_effect=lambda name: None if name == "node" else "/bin/" + name):
+            gate.require_dependencies(ui_only=True)
+            with self.assertRaisesRegex(RuntimeError, "regex"):
+                gate.require_dependencies()
+
+    def test_journeys_are_isolated_and_cannot_pass_with_an_omitted_or_skipped_test(self):
+        names = gate.UI_JOURNEYS + (gate.RECORDING_JOURNEY,)
+        defined = set()
+        for path in (ROOT / "UITests").glob("*.swift"):
+            suite = None
+            for match in re.finditer(r"class (\w+)\s*:\s*XCTestCase\b|func (testJourney\w+)\(", path.read_text()):
+                if match[1]:
+                    suite = match[1]
+                else:
+                    defined.add((suite, match[2]))
+        self.assertEqual(set(names), defined)
+        self.assertEqual(len(names), len(set(names)))
+        for last, expected in [("passed", 0), ("skipped", 1), (None, 1)]:
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as directory, \
+                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                movie = Path(directory) / "real movie.mp4"
+                movie.write_bytes(b"fixture")
+                def run(command, **kwargs):
+                    env = kwargs["env"]
+                    self.assertEqual(env["TEST_RUNNER_SEIUN_REPORT_MOVIE"], str(movie.resolve()))
+                    self.assertNotIn("TEST_RUNNER_HOSHI_KV_TOKEN", env)
+                    self.assertNotIn("SIMCTL_CHILD_HOSHI_DEVICE_ACCEPTANCE", env)
+                    for case in names:
+                        self.assertIn("-only-testing:HoshiReaderUITests/" + "/".join(case), command)
+                        outcome = last if case == names[-1] else "passed"
+                        if outcome:
+                            print("Test Case '-[HoshiReaderUITests.%s %s]' %s" % (*case, outcome), file=kwargs["stdout"])
+                    print("** TEST SUCCEEDED **", file=kwargs["stdout"])
+                    return subprocess.CompletedProcess(command, 0)
+                with patch.object(gate, "ROOT", Path(directory)), \
+                     patch.object(gate.subprocess, "check_output", side_effect=[json.dumps({"runtimes": [self.runtime()]}), "owned-device"]), \
+                     patch.object(gate, "boot_simulator"), \
+                     patch.object(gate.subprocess, "run", side_effect=lambda cmd, **kw: run(cmd, **kw) if cmd[0] == "xcodebuild"
+                                  else subprocess.CompletedProcess(cmd, 0)), \
+                     patch.dict(gate.os.environ, {"TEST_RUNNER_HOSHI_KV_TOKEN": "fixture",
+                                                  "SIMCTL_CHILD_HOSHI_DEVICE_ACCEPTANCE": "1"}):
+                    self.assertEqual(gate.main(movie), expected)
+
     def test_ui_gate_must_execute_its_named_case_and_pass(self):
         cases = {
             "PodcastTranscriptUITests": [
+                "testJourneyPodcastTransportAcrossSpeedAppearanceAndRotation",
+                "testJourneyPodcastLookupAndCancelHistoryAcrossRepeatedSheets",
+                "testMissingPodcastRecordingKeepsTranscriptWithoutUnrelatedControls",
                 "testTimestampPlaybackWordLookupEnglishAndFollowing",
                 "testReaderAppearanceIsAvailableInsideTranscript",
                 "testPodcastStatisticsTrackTranscriptStudyAndShareReadingLayout",
@@ -172,6 +244,9 @@ class ReleaseGateTests(unittest.TestCase):
                 "testThreeVideoFilesUploadAndReopenWithTranslation",
             ],
             "BookshelfNavigationUITests": [
+                "testJourneyShelfEditorAndSelectionStayReachable",
+                "testJourneyInvalidImportInterruptedThenReopenedWithLargeText",
+                "testJourneyAppearancePickerTabSwitchAndRelaunch",
                 "testEveryTabAndAddMangaStayDirectlyAccessibleInBothOrientations",
                 "testAddMangaOpensFilesAndEPUBRemainsInBookshelfOptions",
                 "testMangaLinkImportRejectsUntrustedURLBeforeDownloading",
@@ -182,6 +257,8 @@ class ReleaseGateTests(unittest.TestCase):
                 "testAdvancedDestinationsAndShelfManagement",
             ],
             "VideoPlayerUITests": [
+                "testJourneyVideoNestedSettingsAndRecentSubtitles",
+                "testJourneyVideoMenusDuringPlayback",
                 "testVideoPlaysAndASubtitleWordOpensTheDictionary",
                 "testVideoTranslationAndLookupFollowTheCurrentSubtitle",
                 "testSameCueSeeksCancelDictionaryResumeIntent",
@@ -197,6 +274,8 @@ class ReleaseGateTests(unittest.TestCase):
                 "testReportingFromThePlayerPausesAndAllowsManualResume",
             ],
             "ZoomPopupUITests": [
+                "testJourneyMangaLookupMenusAndBookmarkAfterInterruption",
+                "testJourneyMangaHistoryAndRotatedCrop",
                 "testPopupCardsLivePreview",
                 "testUltraThinActionButtonsStayVisibleAndTappable",
                 "testSelectionRectStaysNearZoomedMangaTap",
@@ -259,6 +338,7 @@ class ReleaseGateTests(unittest.TestCase):
         podcast = "\nTest Case '-[HoshiReaderUITests.BookshelfNavigationUITests testPodcastsTabOffersTheReadersOwnRecordingsWithoutALibraryAccount]' passed"
         video = "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testVideoTabOffersToAddAVideo]' passed"
         extra = (
+            "\nTest Case '-[HoshiReaderUITests.PodcastFilesUITests testJourneyPodcastRenameSaveAndCancelledDeletion]' passed"
             "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testBundledVideoResumesAfterMultipleWordLookupsWhileManuallyPaused]' passed"
             "\nTest Case '-[HoshiReaderUITests.VideoPlayerUITests testBundledVideoShowsTheRightFrameOnSuccessivePausedSeeks]' passed"
             "\nTest Case '-[HoshiReaderUITests.ZoomPopupUITests testWelcomeMangaReopensHighlightedWordAfterRotationAndPageTurns]' passed"

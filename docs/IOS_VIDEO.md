@@ -495,6 +495,36 @@ Two optional environment variables add local fixtures to that command.
   Book Sync test server. The UI check verifies the cover before and after download.
   With no path set, the test uses a generated image.
 
+### Menu and playback UI tests
+
+Run the menu tests on both form factors after changing navigation, sheets,
+gesture handling or player controls. Start with a local, moving video with an
+audio track. Use at least 60 seconds for slower machines. The tests play the
+video silently, using real frame and audio buffer counts to catch playback
+stalls even when the time label advances.
+
+```sh
+python3 tools/test_ios_parity.py --ui-journeys /absolute/path/to/clip.mp4
+HOSHI_IOS_DEVICE_FAMILY="iPad mini" python3 tools/test_ios_parity.py --ui-journeys /absolute/path/to/clip.mp4
+```
+
+Set `HOSHI_IOS_DEVICE_FAMILY="iPad Pro 11"` for the larger tablet.
+Each command creates and deletes its own simulator. Run them sequentially when
+sharing a build directory. The optional `HOSHI_DERIVED_DATA` variable selects
+a different build directory. The command prints the path of its log in `build/`
+and fails on an omitted, skipped or failed journey. Keep clips and logs local.
+
+The tests exercise settings persistence, interrupted link imports with large
+text, shelf editing, manga lookup and cropping, podcast controls and recording
+management, and the video settings, recent subtitles and transcript menus.
+They use synthetic books and transcripts, a disposable copy of the welcome
+recording and the supplied movie. They require no accounts.
+
+The full release gate includes the recording management journey when bundled
+media checks are enabled. Other journeys also run in the normal parity suite.
+Set `TEST_RUNNER_SEIUN_REPORT_MOVIE` to an absolute local video path in that
+suite to exercise audio output. Its generated fallback clip is silent.
+
 ### Timing of video cards
 
 The source title includes the paused movie time. The sentence starts half a second
