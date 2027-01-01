@@ -262,7 +262,7 @@ struct VideoPlayerView: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !scrubbing, keyboardControlsEnabled, !lookupActive, !pendingSubtitleImport,
+                    if keyboardControlsEnabled, !lookupActive,
                        scenePhase == .active, playback.movie?.id == movie.id {
                         // This overlay owns only its button. Leave the entire caption
                         // and its translation target tappable even in narrow windows.
@@ -408,8 +408,18 @@ struct VideoPlayerView: View {
     }
 
     private var keyboardControlsEnabled: Bool {
-        !BugReportPresenter.shared.presented && !CardInProgress.shared.holdsLookup && playback.error == nil && showingOptions == nil &&
-            !showingTranscript && studySheet == nil && !importingSubtitle && translationPage == nil
+        Self.allowsPlayerCommands(
+            scrubbing: scrubbing, pendingSubtitleImport: pendingSubtitleImport, importingSubtitle: importingSubtitle,
+            panelPresented: BugReportPresenter.shared.presented || CardInProgress.shared.holdsLookup ||
+                playback.error != nil || showingOptions != nil || showingTranscript || studySheet != nil || translationPage != nil
+        )
+    }
+
+    // The slider owns the pending seek until release. The subtitle picker also owns input
+    // between dismissing its options sheet and the file importer becoming visible.
+    static func allowsPlayerCommands(scrubbing: Bool, pendingSubtitleImport: Bool, importingSubtitle: Bool,
+                                     panelPresented: Bool) -> Bool {
+        !scrubbing && !pendingSubtitleImport && !importingSubtitle && !panelPresented
     }
 
     // MARK: Translations
@@ -957,7 +967,7 @@ struct VideoPlayerView: View {
             Slider(value: Binding(get: { playback.subtitleOpacity }, set: { playback.setSubtitleOpacity($0) }), in: 0...1, step: 0.05,
                    onEditingChanged: playback.sliderEditingChanged)
                 .accessibilityLabel("Background opacity").accessibilityValue("\(Int((playback.subtitleOpacity * 100).rounded()))%")
-            Button("Reset subtitle appearance") { playback.setFontSize(28); playback.setSubtitleInset(MovieState.defaultSubtitleInset); playback.setFurigana(true); playback.setSubtitleOpacity(0.58) }
+            Button("Reset subtitle appearance") { playback.resetSubtitleAppearance() }
         }
         Section {
             Button("Add or replace Japanese subtitles…") {

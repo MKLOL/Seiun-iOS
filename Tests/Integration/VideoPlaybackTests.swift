@@ -1540,6 +1540,47 @@ nonisolated final class VideoPlaybackTests: XCTestCase {
         XCTAssertNil(playback.pollingInterval)
     }
 
+    @MainActor func testSubtitleResetRestoresAutomaticLandscapeInsetAfterReopening() async throws {
+        let (playback, movie, library) = try await playing(seconds: 30)
+        playback.pauseForStudy()
+        try await Self.wait(5, "settled pause") { playback.pollingInterval == 1 }
+        let space = VideoCaptionSpace(size: CGSize(width: 1210, height: 814), expandedPad: true, corner: 32)
+        func inset() -> CGFloat {
+            space.inset(playback.subtitleInset, adjusted: playback.subtitleInsetAdjusted)
+        }
+        XCTAssertEqual(inset(), 2)
+        playback.setDelay(0.3)
+        playback.setZoom(1.2)
+        playback.setFontSize(40)
+        playback.setSubtitleOpacity(0.8)
+        playback.setFurigana(false)
+        playback.setSubtitleInset(MovieState.defaultSubtitleInset)
+        XCTAssertEqual(inset(), 4, "An explicit 4 pt adjustment overrides landscape placement")
+        var changes = 0
+        library.onChange = { changes += 1 }
+        playback.resetSubtitleAppearance()
+        XCTAssertEqual(inset(), 2)
+        XCTAssertEqual(changes, 1, "Reset must not publish partially reset settings")
+        playback.close()
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "video-tests-\(UUID().uuidString)"))
+        let reopened = VideoLibraryStore(directory: library.root, defaults: defaults)
+        playback.open(movie, store: reopened, autoplay: false)
+        XCTAssertFalse(playback.subtitleInsetAdjusted)
+        XCTAssertEqual(inset(), 2)
+        XCTAssertTrue(playback.showFurigana)
+        XCTAssertEqual(playback.fontSize, 28)
+        XCTAssertEqual(playback.subtitleOpacity, 0.58)
+        XCTAssertEqual(playback.delay, 0.3)
+        XCTAssertEqual(playback.zoom, 1.2)
+        playback.setSubtitleInset(MovieState.defaultSubtitleInset)
+        playback.close()
+        let explicit = VideoLibraryStore(directory: library.root, defaults: defaults)
+        playback.open(movie, store: explicit, autoplay: false)
+        XCTAssertTrue(playback.subtitleInsetAdjusted)
+        XCTAssertEqual(inset(), 4, "A later manual choice must still survive reopening")
+    }
+
     @MainActor func testSliderPreviewSavesOnceAndSurvivesAnInterruptedDrag() async throws {
         let (playback, movie, library) = try await playing(seconds: 30)
         playback.pauseForStudy()
@@ -6798,6 +6839,62 @@ extension VideoPlaybackTests {
         keys.enabled = false
         try send(x)
         XCTAssertEqual(actions, ["translate", "close"])
+    }
+
+    @MainActor func testPlayerCommandsSuspendDuringScrubbingMenusAndSubtitleImport() throws {
+        final class MenuButton: UIButton {
+            var menuOpen = false
+            override var isHeld: Bool { menuOpen }
+        }
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow))
+        let keys = VideoPlayerKeyCommands.KeyView()
+        let menu = MenuButton()
+        window.addSubview(menu)
+        window.addSubview(keys)
+        defer { keys.removeFromSuperview(); menu.removeFromSuperview() }
+        var actions = 0
+        keys.seek = { _ in actions += 1 }
+        keys.previousSubtitle = { actions += 1 }
+        keys.player = .init(toggle: { actions += 1 }, translate: { actions += 1 },
+                            step: { _ in actions += 1 }, dismissLookup: nil)
+        func update(scrubbing: Bool = false, pending: Bool = false, importing: Bool = false, panel: Bool = false) {
+            keys.enabled = VideoPlayerView.allowsPlayerCommands(scrubbing: scrubbing, pendingSubtitleImport: pending,
+                                                                importingSubtitle: importing, panelPresented: panel)
+            keys.updateFocus()
+        }
+        update()
+        let cached = try XCTUnwrap(keys.keyCommands)
+        XCTAssertTrue(cached.contains { $0.input == UIKeyCommand.inputRightArrow })
+        func sendCached() throws {
+            for command in cached {
+                let selector = try XCTUnwrap(command.action)
+                XCTAssertTrue(UIApplication.shared.sendAction(selector, to: keys, from: command, for: nil))
+            }
+        }
+        func assertBlocked(file: StaticString = #filePath, line: UInt = #line) throws {
+            XCTAssertNil(keys.keyCommands, file: file, line: line)
+            try sendCached()
+            XCTAssertEqual(actions, 0, file: file, line: line)
+        }
+
+        update(scrubbing: true)
+        try assertBlocked()
+        update()
+        XCTAssertTrue(keys.isFirstResponder)
+        // A native menu can open while the player still owns first responder.
+        menu.menuOpen = true
+        try assertBlocked()
+        menu.menuOpen = false
+        update(panel: true)
+        try assertBlocked()
+        update(pending: true)
+        try assertBlocked()
+        update(importing: true)
+        try assertBlocked()
+        update()
+        try sendCached()
+        XCTAssertEqual(actions, cached.count)
     }
 
     @MainActor func testPlayerPhysicalKeysKeepSystemShortcutsFree() {

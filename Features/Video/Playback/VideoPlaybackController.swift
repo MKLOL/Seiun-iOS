@@ -1793,8 +1793,8 @@ final class VideoPlaybackController: NSObject {
         guard let movie, let store else { return }
         store.update(movie.id) { $0.speed = store.stamp(value) }
     }
-    private enum SliderSetting { case fontSize, subtitleInset, subtitleOpacity, zoom }
-    @ObservationIgnored private var previewedSettings: Set<SliderSetting>?
+    private enum AppearanceSetting { case fontSize, subtitleInset, subtitleOpacity, furigana, zoom }
+    @ObservationIgnored private var previewedSettings: Set<AppearanceSetting>?
 
     // Refresh the preview at finger speed, but write the library and notify
     // sync only once per drag. Discrete changes (including VoiceOver) save immediately.
@@ -1803,17 +1803,18 @@ final class VideoPlaybackController: NSObject {
             if previewedSettings == nil { previewedSettings = [] }
         } else if let settings = previewedSettings {
             previewedSettings = nil
-            saveSliderSettings(settings)
+            saveAppearanceSettings(settings)
         }
     }
 
-    private func sliderChanged(_ setting: SliderSetting) {
+    private func sliderChanged(_ setting: AppearanceSetting) {
         if previewedSettings != nil { previewedSettings?.insert(setting) }
-        else { saveSliderSettings([setting]) }
+        else { saveAppearanceSettings([setting]) }
     }
 
-    private func saveSliderSettings(_ settings: Set<SliderSetting>) {
+    private func saveAppearanceSettings(_ settings: Set<AppearanceSetting>) {
         guard !settings.isEmpty, let movie, let store else { return }
+        if settings.contains(.furigana) { recordVideoEvent(.furigana, value: showFurigana ? 1 : 0) }
         if settings.contains(.fontSize) { recordVideoEvent(.subtitleSize, value: Double(fontSize)) }
         if settings.contains(.subtitleInset) { recordVideoEvent(.subtitleInset, value: Double(subtitleInset)) }
         if settings.contains(.subtitleOpacity) { recordVideoEvent(.subtitleOpacity, value: subtitleOpacity) }
@@ -1822,7 +1823,11 @@ final class VideoPlaybackController: NSObject {
             for setting in settings {
                 switch setting {
                 case .fontSize: state.fontSize = store.stamp(fontSize)
-                case .subtitleInset: state.subtitleInset = store.stamp(subtitleInset)
+                case .furigana: state.furigana = store.stamp(showFurigana)
+                case .subtitleInset:
+                    // A factory inset adapts to the iPad landscape viewport. Reuse
+                    // its unstamped local value to distinguish a manual 4 pt choice.
+                    state.subtitleInset = subtitleInsetAdjusted ? store.stamp(subtitleInset) : Versioned(MovieState.defaultSubtitleInset)
                 case .subtitleOpacity: state.subtitleOpacity = store.stamp(subtitleOpacity)
                 case .zoom: state.zoom = store.stamp(zoom)
                 }
@@ -1835,10 +1840,18 @@ final class VideoPlaybackController: NSObject {
         sliderChanged(.fontSize)
     }
     func setFurigana(_ value: Bool) {
-        recordVideoEvent(.furigana, value: value ? 1 : 0)
         showFurigana = value
-        guard let movie, let store else { return }
-        store.update(movie.id) { $0.furigana = store.stamp(value) }
+        saveAppearanceSettings([.furigana])
+    }
+    func resetSubtitleAppearance() {
+        let settings: Set<AppearanceSetting> = [.fontSize, .subtitleInset, .subtitleOpacity, .furigana]
+        previewedSettings?.subtract(settings)
+        fontSize = 28
+        subtitleInset = MovieState.defaultSubtitleInset
+        subtitleInsetAdjusted = false
+        subtitleOpacity = 0.58
+        showFurigana = true
+        saveAppearanceSettings(settings)
     }
     func setSubtitleInset(_ value: Double) {
         subtitleInsetAdjusted = true
