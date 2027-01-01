@@ -8,6 +8,7 @@
 import Foundation
 import MetricKit
 import UIKit
+import enum ViewerCore.Diagnostics
 
 /// Gathers what Settings → Diagnostics shows: the crash, hang and exit reports iOS collects for
 /// the app (MetricKit), uncaught Objective-C exceptions, and sessions that ended while in front.
@@ -20,6 +21,22 @@ nonisolated final class DiagnosticsCollector: NSObject, MXMetricManagerSubscribe
 
     init(log: DiagnosticsLog = .shared) { self.log = log }
 
+    #if SEIUN_MAC_BUILD
+    /// A hosted test must never read or write a viewer's playback history. The device
+    /// acceptance host skips the rest of launch, including MetricKit and crash handlers.
+    static let playbackDirectory: URL = {
+        if HoshiAutomation.isDeviceAcceptance || HoshiAutomation.isTesting {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("Seiun-Playback-Tests", isDirectory: true)
+        }
+        return DiagnosticsLog.shared.directory.appendingPathComponent("Playback", isDirectory: true)
+    }()
+
+    static func startPlaybackTrace() {
+        Diagnostics.start(directory: playbackDirectory, metadata: ["version": DiagnosticsReport.installedVersion],
+                          playbackOnly: true)
+    }
+
+    #endif
     /// Call once at launch.
     @MainActor func start() {
         let app = DiagnosticsReport.App.current

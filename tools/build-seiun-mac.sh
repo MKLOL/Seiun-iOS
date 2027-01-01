@@ -12,10 +12,11 @@ env CARGO_BUILD_JOBS=1 taskpolicy -b nice -n 17 xcodebuild \
     -destination "platform=macOS,id=$mac_id" -derivedDataPath "$derived" \
     -clonedSourcePackagesDirPath "$packages" -onlyUsePackageVersionsFromResolvedFile \
     -IDEPackageEnablePrebuilts=NO -jobs 1 SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO \
-    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SEIUN_MAC_BUILD' build
+    'INFOPLIST_KEY_CFBundleDisplayName=Seiun Mac' 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SEIUN_MAC_BUILD' build
 
 app="$derived/Build/Products/Release-iphoneos/Seiun.app"
 codesign --verify --strict --deep "$app"
+[[ "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" == "Seiun Mac" ]]
 mkdir -p build
 stage_dir="$(mktemp -d "$PWD/build/Mac.XXXXXX")"
 trap 'rm -rf -- "$stage_dir"' EXIT

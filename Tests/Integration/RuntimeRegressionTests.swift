@@ -4,6 +4,7 @@ import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
+import enum ViewerCore.Diagnostics
 @testable import Sui_Manga
 
 nonisolated final class BookSyncBugReportTests: XCTestCase {
@@ -380,6 +381,33 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([AudioSource].self, from: data).map(\.url), retained.map(\.url))
     }
 
+    #if SEIUN_MAC_BUILD
+    /// Exercise the app's launch path without a test-only call to Diagnostics.start.
+    @MainActor func testPlaybackTraceStartsWithTheHostAndPersistsOnlyDecoderDiagnostics() async throws {
+        let directory = DiagnosticsCollector.playbackDirectory
+        XCTAssertEqual(directory.deletingLastPathComponent().standardizedFileURL.path,
+                       FileManager.default.temporaryDirectory.standardizedFileURL.path)
+        let secret = "private-\(UUID().uuidString).mkv"
+        let playback = VideoPlaybackController()
+        playback.movie = LocalMovie(id: secret, title: secret, bookmark: Data(), addedAt: Date())
+        playback.logStatus("playback.test_output")
+        Diagnostics.record("study.test_lookup")
+        let report = try await Diagnostics.report()
+        let text = String(decoding: report, as: UTF8.self)
+        XCTAssertFalse(text.contains(secret))
+        XCTAssertFalse(text.contains("study.test_lookup"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("events-0.jsonl").path))
+        let line = try XCTUnwrap(text.split(separator: "\n").last { $0.contains("playback.test_output") })
+        let entry = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let fields = try XCTUnwrap(entry["fields"] as? [String: String])
+        XCTAssertNil(fields["movie"])
+        XCTAssertEqual(fields["movie_present"], "true")
+        XCTAssertEqual(fields["decoded_frames"], String(playback.decodedPictures))
+        XCTAssertEqual(fields["submitted_frames"], String(playback.displayedPictures))
+        XCTAssertEqual(fields["played_audio"], String(playback.playedAudioBuffers))
+    }
+
+    #endif
     /// Settings → Diagnostics keeps a bounded record on the device, and reports a run that was
     /// still in front when it ended: iOS moves an app to the background before it quits it.
     func testDiagnosticsKeepTheNewestOfEachKindAndReportARunThatEndedInFront() async throws {

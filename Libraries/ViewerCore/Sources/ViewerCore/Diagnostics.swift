@@ -62,12 +62,27 @@ public final class DiagnosticLog {
     /// Metadata comes only from Bundle/ProcessInfo; never pass app preferences or launch arguments.
     public func start(metadata: [String: String]) throws {
         var fields = metadata.mapValues { String($0.prefix(256)) }
-        if let previous = try events().last {
+        if let previous = try latestEvent() {
             fields["previous_session"] = previous.session
             fields["previous_event"] = previous.event
             fields["previous_timestamp"] = ISO8601DateFormatter().string(from: previous.timestamp)
         }
         try append("session.start", fields: fields, level: "info")
+    }
+
+    /// A launch only needs the last complete record. Do not decode up to 8 MB of history
+    /// before the player can log its first action. Skip a damaged record or empty rotation.
+    private func latestEvent() throws -> DiagnosticEvent? {
+        for index in 0..<fileCount where FileManager.default.fileExists(atPath: file(index).path) {
+            var tail = try Data(contentsOf: file(index), options: .mappedIfSafe)
+            while !tail.isEmpty {
+                if tail.last == 10 { tail = tail.dropLast() }
+                let start = tail.lastIndex(of: 10).map { $0 + 1 } ?? tail.startIndex
+                if let event = try? decoder.decode(DiagnosticEvent.self, from: tail[start...]) { return event }
+                tail = tail[..<start]
+            }
+        }
+        return nil
     }
 
     private func append(_ event: String, fields: [String: String], level: String,
@@ -126,6 +141,7 @@ public enum Diagnostics {
         var error: String?
         var directory: URL?
         var metadata: [String: String] = [:]
+        var playbackOnly = false
         var retryAt = 0.0
         var failedWrites = 0
         let pendingLock = NSLock()
@@ -134,9 +150,12 @@ public enum Diagnostics {
     }
     private static let state = State()
 
-    public static func start(directory: URL, metadata: [String: String]) {
-        state.queue.sync {
+    /// Enqueue setup before the first event. All reads and writes use the same FIFO queue,
+    /// so starting a session never waits for the filesystem on the caller's thread.
+    public static func start(directory: URL, metadata: [String: String], playbackOnly: Bool = false) {
+        state.queue.async {
             state.directory = directory; state.metadata = metadata; state.log = nil; state.failedWrites = 0
+            state.playbackOnly = playbackOnly
             prepareLog()
         }
     }
@@ -168,13 +187,26 @@ public enum Diagnostics {
         let timestamp = Date(), uptime = ProcessInfo.processInfo.systemUptime
         state.queue.async {
             defer { state.pendingLock.withLock { state.pending -= 1 } }
+            let values: [String: DiagnosticValue]
+            if state.playbackOnly {
+                let name = event.description
+                guard name.hasPrefix("playback.") || name.hasPrefix("surface.") || name.hasPrefix("player.") else { return }
+                // Keep only ephemeral session IDs. Even hashed movie identifiers can
+                // link viewing sessions across launches.
+                values = fields.filter { key, value in
+                    if case .id = value { return key == "session" }
+                    return true
+                }
+            } else {
+                values = fields
+            }
             if state.log == nil, ProcessInfo.processInfo.systemUptime >= state.retryAt { prepareLog() }
             guard let log = state.log else { if state.directory != nil { state.failedWrites += 1 }; return }
             do {
                 let dropped = state.pendingLock.withLock { let count = state.dropped; state.dropped = 0; return count }
                 if dropped > 0 { try log.record("diagnostics.events_dropped", fields: ["count": .count(dropped)], level: "warning") }
                 try recordRecovery(in: log)
-                try log.record(event, fields: fields, level: level, timestamp: timestamp, uptime: uptime)
+                try log.record(event, fields: values, level: level, timestamp: timestamp, uptime: uptime)
                 state.error = nil
             }
             catch { state.failedWrites += 1; state.error = failureCode(error) }

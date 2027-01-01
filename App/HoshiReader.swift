@@ -25,6 +25,9 @@ struct SeiunApp: App {
     private var shortcutHandler = ShortcutHandler.shared
     
     init() {
+        #if SEIUN_MAC_BUILD
+        DiagnosticsCollector.startPlaybackTrace()
+        #endif
         if HoshiAutomation.isDeviceAcceptance { return }
         BugReportShortcut.shared.start()
         DiagnosticsCollector.shared.start()

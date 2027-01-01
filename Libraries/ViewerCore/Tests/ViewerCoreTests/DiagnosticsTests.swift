@@ -29,6 +29,41 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNotEqual(events.last?.session, events.dropLast().last?.session)
     }
 
+    func testRelaunchSkipsMalformedLastRecordAndEmptyRotation() throws {
+        let root = try directory()
+        let log = try DiagnosticLog(directory: root)
+        try log.record("surface.renderer_attached")
+        var saved = try log.snapshot()
+        saved.append(Data("broken\n".utf8))
+        try saved.write(to: root.appendingPathComponent("events-1.jsonl"))
+        try Data().write(to: root.appendingPathComponent("events-0.jsonl"))
+        let next = try DiagnosticLog(directory: root)
+        try next.start(metadata: [:])
+        XCTAssertEqual(try next.events().last?.fields["previous_event"], "surface.renderer_attached")
+    }
+
+    func testPlaybackOnlyFiltersUnrelatedEventsAndPersistentIDsFromFirstWrite() async throws {
+        let root = try directory()
+        Diagnostics.start(directory: root, metadata: [:], playbackOnly: true)
+        Diagnostics.record("library.load_started")
+        Diagnostics.record("study.lookup_pressed")
+        Diagnostics.record("playback.heartbeat", ["session": .id("ephemeral"), "movie": .id("stable"),
+                                                   "decoded_frames": .count(125), "played_audio": .count(512)])
+        Diagnostics.record("surface.layout", ["width": .number(640)])
+        Diagnostics.record("player.uikit_did_disappear")
+        let data = try await Diagnostics.report()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let events = try data.split(separator: 10).map { try decoder.decode(DiagnosticEvent.self, from: $0) }
+        XCTAssertEqual(events.map(\.event), ["session.start", "playback.heartbeat", "surface.layout",
+                                              "player.uikit_did_disappear", "diagnostics.export"])
+        let fields = try XCTUnwrap(events.first(where: { $0.event == "playback.heartbeat" })?.fields)
+        XCTAssertNil(fields["movie"])
+        XCTAssertEqual(fields["session"]?.count, 16)
+        XCTAssertEqual(fields["decoded_frames"], "125")
+        XCTAssertEqual(fields["played_audio"], "512")
+    }
+
     func testPartialTailRepairAndTypedPrivacy() throws {
         let root = try directory()
         let log = try DiagnosticLog(directory: root)
