@@ -40,9 +40,9 @@ When you add a card, Seiun sends the fields you choose to AnkiMobile or to your 
 
 The first report waits at least 20 hours. You can withdraw consent at any time by switching off sharing in Advanced. This stops future reports and clears the local ID. Withdrawal does not affect earlier lawful processing. The server keeps activity for 90 UTC calendar days including today and expires installation records after 90 days without a report. Expired records are removed during routine use or the next daily cleanup. We may be unable to identify your earlier reports from your email alone.
 
-**Bug reports.** Shaking the device or taking a screenshot shows a shortcut. Seiun only captures the app screen when you tap **Capture app screen**. You can also select one saved image using the system picker. Check your screenshot for sensitive information before sharing. You can remove it or close the report without sending.
+**Bug reports.** Shaking the device or taking a screenshot shows a shortcut. Seiun only captures the app screen when you tap **Capture app screen**. You can also select a saved screenshot or a video from Photos or Files. Seiun prepares a compressed copy of a video on your device. It includes any recorded sound. Preview the attachment and check for sensitive information before sharing. You can remove it or close the report without sending.
 
-The report includes the selected area, Seiun version and build, device type, system version, your description and any screenshot you include. It does not attach logs or library files. Leave passwords, library tokens and API keys out of the report.
+The report includes the selected area, Seiun version and build, device type, system version, your description and the screenshot or video you choose to attach. No logs or other library files are included. Leave passwords, library tokens and API keys out of the report.
 
 If you choose **Send to Book Sync** and confirm, Seiun uses your connected account to send the report to dragos.games. Only the Book Sync administrator can read the report. Reports expire after 30 days and are removed on the next submission or daily cleanup. Save the report ID for follow-up or a deletion request.
 

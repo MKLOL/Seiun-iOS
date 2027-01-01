@@ -10,6 +10,11 @@ import enum ViewerCore.Diagnostics
 nonisolated final class BookSyncBugReportTests: XCTestCase {
     private actor Inbox {
         private(set) var requests: [URLRequest] = []
+        private(set) var stagedFiles: [URL] = []
+
+        func record(_ stagedFile: URL) {
+            stagedFiles.append(stagedFile)
+        }
 
         func receive(_ request: URLRequest, status: Int = 201, id: String? = nil) throws -> (Data, URLResponse) {
             requests.append(request)
@@ -18,6 +23,125 @@ nonisolated final class BookSyncBugReportTests: XCTestCase {
             return (try JSONEncoder().encode(["id": id ?? url.lastPathComponent]), response)
         }
     }
+
+    func testOnlyOfficialLimitsResponseCanIncreaseVideoAllowance() async throws {
+        let official = HttpSyncSettingsStore.defaultBaseURL
+        let config = HttpSyncConfig(baseURL: official, token: UUID().uuidString)
+        let regular = 10 * 1_048_576
+        let admin = 40 * 1_048_576
+        let endpoint = try XCTUnwrap(URL(string: official + "/v1/bug-reports/limits"))
+        let other = try XCTUnwrap(URL(string: "https://example.org/api/book_sync"))
+        let grant = try JSONEncoder().encode(["maxVideoBytes": admin])
+        let cases: [(Int, URL, Data, Int)] = [
+            (200, endpoint, grant, admin),
+            (200, endpoint, try JSONEncoder().encode(["maxVideoBytes": regular]), regular),
+            (200, endpoint, try JSONEncoder().encode(["maxVideoBytes": admin + 1]), regular),
+            (200, endpoint, Data("{}".utf8), regular),
+            (404, endpoint, grant, regular),
+            (200, other, grant, regular)
+        ]
+        for (status, url, data, expected) in cases {
+            let limit = await BookSyncBugReport.videoLimit(config: config) { request in
+                XCTAssertEqual(request.url, endpoint)
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertNil(request.httpBody)
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + config.token)
+                return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+            }
+            XCTAssertEqual(limit, expected)
+        }
+        let offline = await BookSyncBugReport.videoLimit(config: config) { _ in throw URLError(.notConnectedToInternet) }
+        XCTAssertEqual(offline, regular)
+        for inactive in [HttpSyncConfig(baseURL: other.absoluteString, token: config.token),
+                         HttpSyncConfig(baseURL: official, token: "")] {
+            let fallback = await BookSyncBugReport.videoLimit(config: inactive) { _ in
+                XCTFail("Never send credentials to an unofficial endpoint or query a signed-out account")
+                throw URLError(.badURL)
+            }
+            XCTAssertEqual(fallback, regular)
+        }
+    }
+
+    #if DEBUG
+    @MainActor func testVideoOnlyPUTUsesOneMP4AndCleansStagingOnSuccessAndRetry() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try await VideoTestClip.write(to: source, seconds: 2, framesPerSecond: 6)
+        let video = try await BugReportVideo.prepare(source, maximumBytes: BookSyncBugReport.regularVideoLimit)
+        let draft = BugReportDraft(area: .video, description: " \n", version: "1.2 (123)", device: "iPad · iPadOS 26")
+        let report = BookSyncBugReport(draft: draft, attachment: nil, video: video)
+        let config = HttpSyncConfig(baseURL: HttpSyncSettingsStore.defaultBaseURL, token: UUID().uuidString)
+        let inbox = Inbox()
+        let id = "a123456789012345"
+        let noJSON: BookSyncBugReport.Transport = { _ in
+            XCTFail("A video must never silently become a text-only report")
+            throw URLError(.badURL)
+        }
+        for status in [201, 200] {
+            try await report.send(id: id, config: config, fileTransport: { request, url in
+                await inbox.record(url)
+                XCTAssertEqual(request.httpMethod, "PUT")
+                XCTAssertEqual(request.url?.absoluteString, config.baseURL + "/v1/bug-reports/" + id)
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + config.token)
+                XCTAssertNil(request.httpBody)
+                XCTAssertNotEqual(url, source)
+                XCTAssertNotEqual(url, video.url)
+                let type = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
+                let prefix = "multipart/form-data; boundary="
+                XCTAssertTrue(type.hasPrefix(prefix))
+                let boundary = type.dropFirst(prefix.count)
+                XCTAssertFalse(boundary.isEmpty)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+                let fields = ["area": "Video", "platform": "ios", "description": "", "version": "1.2 (123)", "device": "iPad · iPadOS 26"]
+                var expected = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"report\"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n".utf8)
+                expected.append(try encoder.encode(fields))
+                expected.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"report.mp4\"\r\nContent-Type: video/mp4\r\n\r\n".utf8))
+                expected.append(try Data(contentsOf: video.url))
+                expected.append(Data("\r\n--\(boundary)--\r\n".utf8))
+                XCTAssertTrue(try Data(contentsOf: url) == expected)
+                return try await inbox.receive(request, status: status)
+            }, transport: noJSON)
+        }
+        let failures: [(Int, BookSyncBugReport.Failure)] = [
+            (201, .unconfirmed), (400, .videoUnavailable), (404, .videoUnavailable),
+            (413, .videoTooLarge), (415, .videoUnavailable), (503, .videoUnavailable), (401, .connection),
+            (409, .conflict), (429, .busy), (507, .full)
+        ]
+        for (status, expected) in failures {
+            do {
+                try await report.send(id: id, config: config, fileTransport: { request, url in
+                    await inbox.record(url)
+                    return try await inbox.receive(request, status: status, id: "wrong-id")
+                }, transport: noJSON)
+                XCTFail("Accepted an invalid video receipt for status \(status)")
+            } catch let error as BookSyncBugReport.Failure { XCTAssertEqual(error, expected) }
+        }
+        do {
+            try await report.send(id: id, config: config, fileTransport: { _, url in
+                await inbox.record(url)
+                throw URLError(.timedOut)
+            }, transport: noJSON)
+            XCTFail("Confirmed an interrupted upload")
+        } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+        let staged = await inbox.stagedFiles
+        XCTAssertEqual(staged.count, failures.count + 3)
+        XCTAssertTrue(staged.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.url.path), "The draft must survive an interrupted upload")
+
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).pngData { _ in }
+        let image = try BugReportImage.sanitized(png)
+        XCTAssertEqual(BookSyncBugReport(draft: draft, attachment: image, video: video).validationError, .invalid)
+        try Data([0]).write(to: video.url)
+        do {
+            try await report.send(id: id, config: config, fileTransport: { _, _ in
+                XCTFail("A changed attachment must not leave the device")
+                throw URLError(.badURL)
+            }, transport: noJSON)
+            XCTFail("Accepted a truncated attachment")
+        } catch let error as BookSyncBugReport.Failure { XCTAssertEqual(error, .invalid) }
+    }
+    #endif
 
     @MainActor func testScreenshotOnlySendsVisibleFieldsAndConfirmsMatchingID() async throws {
         let draft = BugReportDraft(area: .video, description: " \n", version: "1.2 (123)", device: "iPad · iPadOS 26")
@@ -199,6 +323,21 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         func prompts() -> [UIButton] {
             window.subviews.compactMap { $0 as? UIButton }.filter { $0.accessibilityIdentifier == "bug-report-shortcut" }
         }
+        // Wait for UIKit to settle before dismissing or presenting again. Under
+        // load, animation and first-time Photos setup can outlast a fixed sleep.
+        let presenter = try XCTUnwrap(window.rootViewController)
+        func waitForReport(visible: Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while ContinuousClock.now < deadline {
+                let controller = presenter.presentedViewController
+                if BugReportPresenter.shared.presented == visible,
+                   (controller != nil) == visible,
+                   controller?.isBeingPresented != true, controller?.isBeingDismissed != true,
+                   controller?.transitionCoordinator == nil { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("The report presentation did not finish transitioning")
+        }
         defer { BugReportShortcut.shared.hide() }
         window.motionEnded(.motionShake, with: nil)
         XCTAssertEqual(prompts().count, 1)
@@ -213,21 +352,21 @@ nonisolated final class RuntimeRegressionTests: XCTestCase {
         try XCTUnwrap(prompts().first).sendActions(for: .primaryActionTriggered)
         XCTAssertTrue(prompts().isEmpty)
         XCTAssertTrue(BugReportPresenter.shared.presented)
-        try await Task.sleep(for: .milliseconds(650))
+        try await waitForReport(visible: true)
         window.motionEnded(.motionShake, with: nil)
         XCTAssertTrue(prompts().isEmpty)
         BugReportPresenter.shared.close()
-        try await Task.sleep(for: .milliseconds(650))
+        try await waitForReport(visible: false)
         XCTAssertFalse(BugReportPresenter.shared.presented)
 
         // A reader can be closed by its own presenter, bypassing the report's Close button.
         BugReportPresenter.shared.present(in: window)
-        try await Task.sleep(for: .milliseconds(650))
+        try await waitForReport(visible: true)
         var top = try XCTUnwrap(window.rootViewController)
         while let next = top.presentedViewController { top = next }
         XCTAssertTrue(BugReportPresenter.shared.presented)
         top.dismiss(animated: false)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForReport(visible: false)
         XCTAssertFalse(BugReportPresenter.shared.presented)
         window.motionEnded(.motionShake, with: nil)
         XCTAssertEqual(prompts().count, 1)
@@ -1197,6 +1336,113 @@ nonisolated final class SeiunAppearanceTests: XCTestCase {
                 XCTAssertGreaterThan(checkScrollBounds(host.view), 0, "\(name) missing at \(size)")
             }
         }
+    }
+}
+#endif
+
+#if DEBUG
+import AVFoundation
+
+nonisolated final class BugReportVideoTests: XCTestCase {
+    private func directory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func testPortraitExportPreservesSoundAndOrientationWithoutOriginalMetadata() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Generate an export-only clip with sound and add a private title and camera rotation.
+        let asset = AVURLAsset(url: try await VideoPlaybackTests.exportMovie(in: root))
+        let composition = AVMutableComposition()
+        for kind in [AVMediaType.video, .audio] {
+            let tracks = try await asset.loadTracks(withMediaType: kind)
+            let input = try XCTUnwrap(tracks.first)
+            let output = try XCTUnwrap(composition.addMutableTrack(withMediaType: kind, preferredTrackID: kCMPersistentTrackID_Invalid))
+            try output.insertTimeRange(try await input.load(.timeRange), of: input, at: .zero)
+            if kind == .video {
+                output.preferredTransform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 144, ty: 0)
+            }
+        }
+        let title = AVMutableMetadataItem()
+        title.identifier = .quickTimeMetadataTitle
+        title.value = "Synthetic private recording" as NSString
+        let source = root.appendingPathComponent("portrait.mov")
+        let exporter = try XCTUnwrap(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        exporter.metadata = [title]
+        try await exporter.export(to: source, as: .mov)
+        let before = try await AVURLAsset(url: source).load(.commonMetadata)
+        XCTAssertTrue(before.contains { $0.commonKey == .commonKeyTitle })
+
+        let clip = try await BugReportVideo.prepare(source, maximumBytes: 10 * 1_048_576)
+        defer { withExtendedLifetime(clip) {} }
+        XCTAssertEqual(clip.url.pathExtension, "mp4")
+        XCTAssertEqual(clip.duration, 12, accuracy: 0.1)
+        XCTAssertEqual(clip.byteCount, try clip.url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let result = AVURLAsset(url: clip.url)
+        let metadata = try await result.load(.commonMetadata)
+        XCTAssertFalse(metadata.contains { $0.commonKey == .commonKeyTitle })
+        let sound = try await result.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(sound.count, 1)
+        let pictures = try await result.loadTracks(withMediaType: .video)
+        let picture = try XCTUnwrap(pictures.first)
+        let transformed = try await picture.load(.naturalSize).applying(picture.load(.preferredTransform))
+        XCTAssertGreaterThan(abs(transformed.height), abs(transformed.width))
+    }
+
+    func testSilentClipIsDownsizedAndOnlyExportIsRemovedWhenDiscarded() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("large.mp4")
+        try await VideoTestClip.write(to: source, seconds: 2, width: 1920, height: 1080, framesPerSecond: 6)
+        var draft: BugReportVideo? = try await BugReportVideo.prepare(source, maximumBytes: 10 * 1_048_576)
+        let url = try XCTUnwrap(draft?.url)
+        let result = AVURLAsset(url: url)
+        let tracks = try await result.loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(tracks.first).load(.naturalSize)
+        XCTAssertLessThanOrEqual(size.width, 1280)
+        XCTAssertLessThanOrEqual(size.height, 720)
+        let sound = try await result.loadTracks(withMediaType: .audio)
+        XCTAssertTrue(sound.isEmpty)
+        let seconds = try await result.load(.duration).seconds
+        XCTAssertEqual(seconds, 2, accuracy: 0.1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        draft = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testInvalidOversizedAndCancelledSelectionsNeverLeaveAnAttachment() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func exports() throws -> Set<String> {
+            let temp = FileManager.default.temporaryDirectory
+            return Set(try FileManager.default.contentsOfDirectory(atPath: temp.path).filter { $0.hasPrefix("seiun-report-") })
+        }
+        let initial = try exports()
+        let invalid = root.appendingPathComponent("broken.mov")
+        try Data("not a video".utf8).write(to: invalid)
+        do {
+            _ = try await BugReportVideo.prepare(invalid, maximumBytes: 10 * 1_048_576)
+            XCTFail("Invalid video accepted")
+        } catch let failure as BugReportVideo.Failure { XCTAssertEqual(failure, .unreadable) }
+        let source = root.appendingPathComponent("clip.mp4")
+        try await VideoTestClip.write(to: source, seconds: 2, framesPerSecond: 6)
+        do {
+            _ = try await BugReportVideo.prepare(source, maximumBytes: 1024)
+            XCTFail("Oversized video accepted")
+        } catch is BugReportVideo.Failure {}
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await BugReportVideo.prepare(source, maximumBytes: 10 * 1_048_576)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled export accepted")
+        } catch is CancellationError {}
+        XCTAssertEqual(try exports(), initial)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
     }
 }
 #endif

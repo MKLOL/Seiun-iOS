@@ -177,8 +177,12 @@ at `http://127.0.0.1:8765/`. If you already use a different address, check it in
 
 To report a bug privately, shake your iPhone or iPad or take a screenshot, then tap **Report a Bug**
 at the top of the screen. You can also use **Settings → Report a Bug** or the options menu in a book
-or video. Describe the problem and optionally capture the app screen or choose a saved screenshot.
-Tap the preview to check it. With a connected library, you can confirm **Send to Book Sync** in the app.
+or video. Describe the problem and optionally capture the app screen, choose a saved screenshot,
+or select a video from Photos or Files. You can attach one item at a time. Preview the picture
+and any recorded sound before sending. Seiun prepares a compressed MP4 on your device and
+leaves the original alone. The limit is 10 MiB per video, or 40 MiB for Book Sync admins.
+With a connected library, confirm **Send to Book Sync** and keep the private report ID for follow-up.
+If you use the share sheet instead, check the app and recipient you choose.
 You can also open the email draft or share the report through your email app and
 send it to ristachedragos@gmail.com. You can also [open a public issue](https://github.com/MKLOL/Seiun-iOS/issues).
 Leave out library tokens, API keys, passwords and private reading material.

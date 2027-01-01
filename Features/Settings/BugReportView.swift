@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import AVKit
+import CoreTransferable
 import PhotosUI
+import UniformTypeIdentifiers
 import MessageUI
 import SwiftUI
 import UIKit
@@ -68,17 +71,49 @@ struct BugReportDraft {
     }
 }
 
+/// Photos provides a short-lived file. Hold a private copy only while exporting
+/// the reviewed MP4. The original filename and Photos identifiers stay local.
+private nonisolated final class PickedReportMovie: Transferable {
+    let url: URL
+    private init(_ source: URL) throws {
+        let ext = source.pathExtension.lowercased() == "mov" ? "mov" : "mp4"
+        url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+        try FileManager.default.copyItem(at: source, to: url)
+    }
+    deinit { try? FileManager.default.removeItem(at: url) }
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { try PickedReportMovie($0.file) }
+    }
+}
+
+private struct ReportMoviePreview: View {
+    @State private var player: AVPlayer
+    init(_ video: BugReportVideo) {
+        _player = State(initialValue: AVPlayer(url: video.url))
+    }
+    var body: some View {
+        VideoPlayer(player: player).onDisappear { player.pause() }
+    }
+}
+
 struct BugReportView: View {
     private enum CopyItem { case address, template, reportID }
     private enum Sheet: String, Identifiable {
-        case mail, share, preview
+        case mail, share, preview, videoPreview
         var id: String { rawValue }
     }
     let source: BugReportSource?
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var draft: BugReportDraft
     @State private var copied: CopyItem?
     @State private var selection: PhotosPickerItem?
     @State private var attachment: BugReportImage?
+    @State private var video: BugReportVideo?
+    @State private var pickedMovie: PhotosPickerItem?
+    @State private var pickingFile = false
+    @State private var movieFile: URL?
+    private var importingVideo: Bool { pickedMovie != nil || movieFile != nil }
+    private var preparing: Bool { loading || selection != nil || importingVideo }
     @State private var loading = false
     @State private var sheet: Sheet?
     @State private var notice: String?
@@ -113,11 +148,11 @@ struct BugReportView: View {
                     .accessibilityIdentifier("bug-report-message")
             } footer: {
                 if source == nil && !ProcessInfo.processInfo.isiOSAppOnMac {
-                    Text("When you see a problem, give your iPhone or iPad a gentle shake or take a screenshot. Tap Report a Bug at the top of the screen, then capture the app screen or choose your saved screenshot.")
+                    Text("When you see a problem, give your iPhone or iPad a gentle shake or take a screenshot. Tap Report a Bug at the top of the screen, then attach a screenshot or a video.")
                         .accessibilityIdentifier("bug-report-shake-help")
                 }
             }
-            screenshotSection
+            attachmentSection
             if connected { bookSyncSection }
             Section {
                 Button {
@@ -126,7 +161,7 @@ struct BugReportView: View {
                     Label(shareInstead ? "Share report" : "Open email draft",
                           systemImage: shareInstead ? "square.and.arrow.up" : "envelope")
                 }
-                .disabled(loading || selection != nil)
+                .disabled(preparing)
                 .accessibilityIdentifier("bug-report-email")
                 Button {
                     UIPasteboard.general.string = BugReportDraft.recipient
@@ -162,7 +197,7 @@ struct BugReportView: View {
             } header: {
                 Text("Report details")
             } footer: {
-                Text("Seiun includes these details and your selected area. No logs or library files are attached. Copying the report copies text only.")
+                Text("Seiun includes these details and your selected area. Only the attachment you choose is included. No logs are attached. Copying the report copies text only.")
             }
         }
     }
@@ -201,6 +236,29 @@ struct BugReportView: View {
         .onChange(of: draft.area) { edited() }
         .onChange(of: draft.description) { edited() }
         .onChange(of: attachment?.jpeg) { edited() }
+        .onChange(of: video?.url) { edited() }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.movie]) { result in
+            do { movieFile = try result.get() }
+            catch { notice = "Couldn’t open that video. Choose another file." }
+        }
+        .task(id: movieFile) {
+            guard let file = movieFile else { return }
+            defer { movieFile = nil }
+            let granted = file.startAccessingSecurityScopedResource()
+            defer { if granted { file.stopAccessingSecurityScopedResource() } }
+            await prepareVideo { file }
+        }
+        .task(id: pickedMovie) {
+            guard let item = pickedMovie else { return }
+            defer { pickedMovie = nil }
+            var copy: PickedReportMovie?
+            defer { withExtendedLifetime(copy) {} }
+            await prepareVideo {
+                copy = try await item.loadTransferable(type: PickedReportMovie.self)
+                guard let copy else { throw BugReportVideo.Failure.unreadable }
+                return copy.url
+            }
+        }
         .task(id: selection) {
             guard let item = selection else { return }
             loading = true
@@ -216,7 +274,16 @@ struct BugReportView: View {
                 }
                 .interactiveDismissDisabled()
             case .share:
-                BugReportShareSheet(subject: draft.subject, message: draft.body, jpeg: attachment?.jpeg)
+                BugReportShareSheet(subject: draft.subject, message: draft.body, jpeg: attachment?.jpeg, video: video)
+            case .videoPreview:
+                if let video {
+                    NavigationStack {
+                        ReportMoviePreview(video)
+                            .navigationTitle("Video preview")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { Button("Done") { sheet = nil } }
+                    }
+                }
             case .preview:
                 if let attachment {
                     NavigationStack {
@@ -241,7 +308,7 @@ struct BugReportView: View {
     }
 
     @ViewBuilder private var bookSyncSection: some View {
-        let report = BookSyncBugReport(draft: draft, attachment: attachment)
+        let report = BookSyncBugReport(draft: draft, attachment: attachment, video: video)
         Section {
             if let id = delivery.receipt {
                 Label("Sent to Book Sync", systemImage: "checkmark.circle.fill")
@@ -266,7 +333,7 @@ struct BugReportView: View {
                         Label(delivery.failure == nil ? "Send to Book Sync" : "Retry with Book Sync",
                               systemImage: "paperplane")
                     }
-                    .disabled(loading || selection != nil || report.validationError != nil)
+                    .disabled(preparing || report.validationError != nil)
                     .accessibilityIdentifier("bug-report-send")
                     .alert("Send to Book Sync?", isPresented: $confirming) {
                         Button("Cancel", role: .cancel) {}
@@ -282,8 +349,9 @@ struct BugReportView: View {
                         }
                         .accessibilityIdentifier("bug-report-confirm")
                     } message: {
-                        let image = attachment == nil ? "No screenshot attached." : "Includes the screenshot shown above."
-                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(image) Your description and these details go to the Book Sync administrator at dragos.games through your account. Reports expire after 30 days. Check for private information before sending.")
+                        let included = video != nil ? "Includes the selected video and any recorded sound."
+                            : (attachment == nil ? "No attachment." : "Includes the screenshot shown above.")
+                        Text("\(report.area) · Seiun \(report.version)\n\(report.device)\n\n\(included) Your description and these details go to the Book Sync administrator at dragos.games through your account. Reports expire after 30 days. Check for private information before sending.")
                     }
                 }
                 if let failure = delivery.failure {
@@ -313,19 +381,28 @@ struct BugReportView: View {
         }
     }
 
-    @ViewBuilder private var screenshotSection: some View {
+    @ViewBuilder private var attachmentSection: some View {
         Section {
             if let attachment {
                 Button { sheet = .preview } label: {
-                    image(attachment).frame(maxWidth: .infinity, maxHeight: 190)
+                    image(attachment).frame(maxWidth: .infinity, maxHeight: sizeClass == .compact ? 120 : 190)
                 }
                 .accessibilityLabel("Preview screenshot")
                 .accessibilityIdentifier("bug-report-preview")
                 Button("Remove screenshot", role: .destructive) { self.attachment = nil }
                     .accessibilityIdentifier("bug-report-remove")
             }
-            if loading {
-                ProgressView("Preparing screenshot…")
+            if let video {
+                Button { sheet = .videoPreview } label: {
+                    Label("Preview video · \(Int(video.duration.rounded()))s · \(ByteCountFormatter.string(fromByteCount: Int64(video.byteCount), countStyle: .binary))",
+                          systemImage: "play.rectangle")
+                }
+                .accessibilityIdentifier("bug-report-video-preview")
+                Button("Remove video", role: .destructive) { self.video = nil }
+                    .accessibilityIdentifier("bug-report-video-remove")
+            }
+            if preparing {
+                ProgressView(importingVideo ? "Preparing video…" : "Preparing screenshot…")
             } else {
                 if let source {
                     Button {
@@ -344,13 +421,21 @@ struct BugReportView: View {
                     Label("Choose saved screenshot", systemImage: "photo")
                 }
                 .accessibilityIdentifier("bug-report-pick")
+                PhotosPicker(selection: $pickedMovie, matching: .videos) {
+                    Label("Choose video from Photos", systemImage: "video")
+                }
+                .accessibilityIdentifier("bug-report-video-photos")
+                Button { pickingFile = true } label: {
+                    Label("Choose video from Files", systemImage: "folder")
+                }
+                .accessibilityIdentifier("bug-report-video-files")
             }
         } header: {
-            Text("Screenshot (optional)")
+            Text("Attachment (optional)")
         } footer: {
-            Text("Check the image for personal information. For video, choose a saved screenshot if the picture is missing.")
+            Text("Attach one screenshot or video. Check the picture and sound before sending. Compressed video limit is 10 MB, or 40 MB for Book Sync admins.")
         }
-        .disabled(loading || selection != nil)
+        .disabled(preparing)
     }
 
     private func image(_ attachment: BugReportImage) -> some View {
@@ -367,24 +452,42 @@ struct BugReportView: View {
                 try BugReportImage.sanitized(data)
             }.value
             try Task.checkCancellation()
+            video = nil
             attachment = prepared
         } catch {
             if !Task.isCancelled {
-                notice = attachment == nil ? "Couldn’t open that image. Choose another screenshot."
-                    : "Couldn’t open that image. The previous screenshot is still attached."
+                notice = attachment == nil && video == nil ? "Couldn’t open that image. Choose another screenshot."
+                    : "Couldn’t open that image. The previous attachment is still here."
             }
         }
     }
 
+    private func prepareVideo(_ load: () async throws -> URL) async {
+        do {
+            let file = try await load()
+            try Task.checkCancellation()
+            let config = HttpSyncSettingsStore.shared.currentConfig()
+            let limit = await BookSyncBugReport.videoLimit(config: config)
+            let prepared = try await BugReportVideo.prepare(file, maximumBytes: limit)
+            try Task.checkCancellation()
+            attachment = nil
+            video = prepared
+        } catch {
+            guard !Task.isCancelled else { return }
+            let reason = (error as? BugReportVideo.Failure)?.errorDescription ?? "Couldn’t open the video. Try another file."
+            notice = reason + (attachment == nil && video == nil ? "" : " The previous attachment is still here.")
+        }
+    }
+
     private var shareInstead: Bool {
-        !MFMailComposeViewController.canSendMail() && (attachment != nil || (draft.mailURL?.absoluteString.utf8.count ?? 0) > 1800)
+        video != nil || !MFMailComposeViewController.canSendMail() && (attachment != nil || (draft.mailURL?.absoluteString.utf8.count ?? 0) > 1800)
     }
 
     private func send() {
-        if MFMailComposeViewController.canSendMail() {
-            sheet = .mail
-        } else if shareInstead {
+        if shareInstead {
             sheet = .share
+        } else if MFMailComposeViewController.canSendMail() {
+            sheet = .mail
         } else if let url = draft.mailURL {
             // Only this built-in mailto is opened. Imported links remain blocked.
             UIApplication.shared.open(url) { opened in

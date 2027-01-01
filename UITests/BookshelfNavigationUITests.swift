@@ -26,7 +26,11 @@ final class BookshelfNavigationUITests: XCTestCase {
         capture.tap()
         XCTAssertTrue(preview.waitForExistence(timeout: 8))
         #if targetEnvironment(simulator)
+        // Form lazily creates actions as they scroll into view on compact phones.
+        if !send.exists || !send.isHittable { app.swipeUp() }
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
         XCTAssertEqual(send.label, "Share report")
+        if !preview.exists || !preview.isHittable { app.swipeDown() }
         #endif
         preview.tap()
         let done = app.buttons["Done"]
@@ -55,6 +59,8 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["bug-report-shake-help"].exists)
         XCTAssertTrue(app.buttons["bug-report-pick"].exists)
+        XCTAssertTrue(app.buttons["bug-report-video-photos"].exists)
+        XCTAssertTrue(app.buttons["bug-report-video-files"].exists)
         picker.tap()
         app.buttons["Books & EPUB"].firstMatch.tap()
         let address = app.buttons["bug-report-copy-address"]
@@ -93,6 +99,54 @@ final class BookshelfNavigationUITests: XCTestCase {
         }
         #endif
     }
+
+    #if targetEnvironment(simulator)
+    /// Only opt in on a disposable simulator seeded with a non-personal movie.
+    @MainActor func testReportCanPreviewAndRemoveAPhotosVideo() throws {
+        guard ProcessInfo.processInfo.environment["SEIUN_REPORT_TEST_VIDEO"] == "1" else {
+            throw XCTSkip("This test requires a disposable simulator with a seeded video.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
+        app.launchEnvironment["HOSHI_UI_TESTING_ZOOM"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate() }
+        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "IDB Zoom Fixture")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 20))
+        book.tap()
+        let menu = app.buttons["manga-options-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 12))
+        menu.tap()
+        app.buttons["Report a Bug"].firstMatch.tap()
+        let capture = app.buttons["bug-report-capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        capture.tap()
+        let screenshot = app.buttons["bug-report-preview"]
+        XCTAssertTrue(screenshot.waitForExistence(timeout: 8))
+        let choose = app.buttons["bug-report-video-photos"]
+        if !choose.isHittable { app.swipeUp() }
+        choose.tap()
+        let movie = app.images.matching(NSPredicate(format: "label BEGINSWITH[c] 'Video,'")).firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 10))
+        movie.tap()
+        let preview = app.buttons["bug-report-video-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 40))
+        XCTAssertFalse(screenshot.exists)
+        XCTAssertEqual(app.buttons["bug-report-email"].label, "Share report")
+        if !preview.isHittable { app.swipeDown() }
+        preview.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        let remove = app.buttons["bug-report-video-remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(app.buttons["bug-report-email"].label, "Open email draft")
+    }
+    #endif
 
     @MainActor func testCreditsAndBookSyncAccountLinks() throws {
         continueAfterFailure = false

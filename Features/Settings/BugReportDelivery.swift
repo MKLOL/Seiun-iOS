@@ -51,10 +51,12 @@ struct BugReportShareSheet: UIViewControllerRepresentable {
     let subject: String
     let message: String
     let jpeg: Data?
+    let video: BugReportVideo?
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         var items: [Any] = [ReportMessage(subject: subject, text: message, recipient: BugReportDraft.recipient)]
         if let jpeg { items.append(ReportScreenshot(jpeg)) }
+        if let video { items.append(video.url) }
         return UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 

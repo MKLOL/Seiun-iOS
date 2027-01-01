@@ -4,7 +4,7 @@
 
 ### Added
 
-- Shake your iPhone or iPad or take a screenshot, then tap **Report a Bug** to describe the problem without leaving your place. You can preview and remove an optional screenshot. Reporting is also available in Settings and the reader and player menus.
+- Shake your iPhone or iPad or take a screenshot, then tap **Report a Bug** to describe the problem without leaving your place. You can preview and remove a screenshot or a video from Photos or Files before sending. Reporting is also available in Settings and the reader and player menus.
 - **Settings → About → Credits** thanks the original Hoshi Reader author and the sample creators.
 - **Settings → Book Sync** links to the service where you can create an account, get your library token or delete your account and library.
 

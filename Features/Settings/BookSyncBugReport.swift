@@ -13,7 +13,14 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
     // JSONEncoder encodes Data as one base64 string and omits an absent image.
     let screenshotBase64: Data?
 
-    @MainActor init(draft: BugReportDraft, attachment: BugReportImage?) {
+    let video: BugReportVideo?
+    // Only the reviewed fields are in JSON. Video data travels as a separate file part.
+    private enum CodingKeys: CodingKey {
+        case platform, area, version, device, description, screenshotBase64
+    }
+
+    @MainActor init(draft: BugReportDraft, attachment: BugReportImage?, video: BugReportVideo? = nil) {
+        self.video = video
         area = draft.area.rawValue
         version = draft.version
         device = draft.device
@@ -22,7 +29,9 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
     }
 
     var validationError: Failure? {
-        guard !description.isEmpty || screenshotBase64 != nil else { return .empty }
+        guard video == nil || screenshotBase64 == nil else { return .invalid }
+        if let video, !(1...Self.adminVideoLimit).contains(video.byteCount) { return .videoTooLarge }
+        guard !description.isEmpty || screenshotBase64 != nil || video != nil else { return .empty }
         guard description.unicodeScalars.count <= 4_000 else { return .tooLong }
         if let screenshotBase64, !(1...BugReportImage.maximumBytes).contains(screenshotBase64.count) {
             return .tooLarge
@@ -33,14 +42,16 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
     }
 
     enum Failure: Error, Equatable {
-        case empty, tooLong, tooLarge, invalid, connection, conflict, busy, full, unconfirmed
+        case empty, tooLong, tooLarge, videoTooLarge, videoUnavailable, invalid, connection, conflict, busy, full, unconfirmed
 
         var message: String {
             switch self {
-            case .empty: "Add a description or a screenshot."
+            case .empty: "Add a description, screenshot or video."
             case .tooLong: "Shorten the description to 4,000 characters or fewer to use Book Sync."
             case .tooLarge: "Choose a smaller screenshot or remove it and try again."
-            case .invalid: "Book Sync couldn’t accept this report. Check your description and screenshot, or use email."
+            case .videoTooLarge: "That video exceeds your Book Sync limit. Trim it in Photos and try again."
+            case .videoUnavailable: "This server couldn’t accept a video. You can share the report or remove the video and send just the text."
+            case .invalid: "Book Sync couldn’t accept this report. Check your description and attachment, or use email."
             case .connection: "Check your Book Sync connection and try again, or use email below."
             case .conflict: "That report ID is taken. Retry to send with a new ID."
             case .busy: "Too many reports. Wait a while before trying again."
@@ -56,9 +67,30 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
     }
 
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    typealias FileTransport = @Sendable (URLRequest, URL) async throws -> (Data, URLResponse)
+    static let regularVideoLimit = 10 * 1024 * 1024
+    static let adminVideoLimit = 40 * 1024 * 1024
+
+    /// Older servers and offline devices default to the smaller limit. Only the
+    /// service can grant the larger allowance. No media is sent by this query.
+    static func videoLimit(config: HttpSyncConfig, transport: Transport = upload) async -> Int {
+        struct Limits: Decodable { let maxVideoBytes: Int }
+        guard canSend(using: config),
+              let url = URL(string: HttpSyncSettingsStore.defaultBaseURL + "/v1/bug-reports/limits")
+        else { return regularVideoLimit }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await transport(request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+              let limits = try? JSONDecoder().decode(Limits.self, from: data),
+              limits.maxVideoBytes == adminVideoLimit else { return regularVideoLimit }
+        return adminVideoLimit
+    }
+
     private struct Receipt: Decodable { let id: String }
 
-    @concurrent func send(id: String, config: HttpSyncConfig, transport: Transport) async throws {
+    @concurrent func send(id: String, config: HttpSyncConfig, fileTransport: FileTransport = uploadFile,
+                          transport: Transport) async throws {
         if let validationError { throw validationError }
         guard Self.canSend(using: config) else { throw Failure.connection }
         guard id.utf8.count == 16, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
@@ -68,38 +100,84 @@ nonisolated struct BookSyncBugReport: Encodable, Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-        request.httpBody = try encoder.encode(self)
+        let json = try encoder.encode(self)
         try Task.checkCancellation()
-        let (body, response) = try await transport(request)
+        let (body, response): (Data, URLResponse)
+        if let video {
+            let boundary = "Seiun-" + UUID().uuidString
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Self.writeMultipart(to: file, boundary: boundary, json: json, video: video)
+            try Task.checkCancellation()
+            (body, response) = try await fileTransport(request, file)
+        } else {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = json
+            (body, response) = try await transport(request)
+        }
         guard let http = response as? HTTPURLResponse, http.url == url else { throw Failure.unconfirmed }
         switch http.statusCode {
         case 200, 201:
             guard (try? JSONDecoder().decode(Receipt.self, from: body))?.id == id else { throw Failure.unconfirmed }
-        case 400, 422: throw Failure.invalid
+        case 400, 422: throw video == nil ? Failure.invalid : Failure.videoUnavailable
+        case 404, 405, 415, 503: throw video == nil ? Failure.unconfirmed : Failure.videoUnavailable
         case 401, 403: throw Failure.connection
         case 409: throw Failure.conflict
-        case 413: throw Failure.tooLarge
+        case 413: throw video == nil ? Failure.tooLarge : Failure.videoTooLarge
         case 429: throw Failure.busy
         case 507: throw Failure.full
         default: throw Failure.unconfirmed
         }
     }
 
+    // Stream a bounded temporary multipart body to disk. URLSession can then
+    // upload from the file without keeping multiple copies of the video in RAM.
+    private static func writeMultipart(to file: URL, boundary: String, json: Data, video: BugReportVideo) throws {
+        var header = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"report\"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n".utf8)
+        header.append(json)
+        header.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"report.mp4\"\r\nContent-Type: video/mp4\r\n\r\n".utf8))
+        try header.write(to: file, options: [.withoutOverwriting, .completeFileProtection])
+        let output = try FileHandle(forWritingTo: file)
+        defer { try? output.close() }
+        try output.seekToEnd()
+        let input = try FileHandle(forReadingFrom: video.url)
+        defer { try? input.close() }
+        var remaining = video.byteCount
+        while let block = try input.read(upToCount: 256 * 1024), !block.isEmpty {
+            try Task.checkCancellation()
+            remaining -= block.count
+            guard remaining >= 0 else { throw Failure.invalid }
+            try output.write(contentsOf: block)
+        }
+        guard remaining == 0 else { throw Failure.invalid }
+        try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+    }
+
     static func upload(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let session = privateSession()
+        defer { session.invalidateAndCancel() }
+        return try await session.data(for: request)
+    }
+
+    private static func uploadFile(_ request: URLRequest, file: URL) async throws -> (Data, URLResponse) {
+        let session = privateSession(video: true)
+        defer { session.invalidateAndCancel() }
+        return try await session.upload(for: request, fromFile: file)
+    }
+
+    private static func privateSession(video: Bool = false) -> URLSession {
         let options = URLSessionConfiguration.ephemeral
         options.httpCookieStorage = nil
         options.httpShouldSetCookies = false
         options.urlCredentialStorage = nil
         options.urlCache = nil
         options.timeoutIntervalForRequest = 20
-        options.timeoutIntervalForResource = 45
+        options.timeoutIntervalForResource = video ? 300 : 45
         // The sync delegate rejects every redirect, including same-host redirects.
-        let session = URLSession(configuration: options, delegate: PrivateLibraryRequestDelegate(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        return try await session.data(for: request)
+        return URLSession(configuration: options, delegate: PrivateLibraryRequestDelegate(), delegateQueue: nil)
     }
 }
 
