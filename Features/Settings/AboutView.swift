@@ -234,7 +234,7 @@ struct AboutView: View {
                         SettingsLabel("Private library", systemImage: "arrow.triangle.2.circlepath")
                     }
                 } footer: {
-                    Text("Enter a library token to sync books and reading progress. Some libraries also include podcasts.")
+                    Text("Sign in to Book Sync to sync books and reading progress. Some libraries also include podcasts.")
                 }
                 Section {
                     NavigationLink {

@@ -5,6 +5,8 @@ Implements every route the Android and iOS clients use, exactly as documented in
 `docs/HTTP_SYNC_KV.md`, so integration tests on both platforms drive the REAL sync engines
 and the REAL HTTP clients against a REAL server instead of an in-memory fake:
 
+    POST   /v1/login                          sign in to the test library
+    GET    /v1/me                             identify the authenticated fixture
     PUT    /v1/kv/{key}                       upsert opaque bytes (Content-Type preserved)
     GET    /v1/kv/{key}                       bytes + Content-Type / Last-Modified / ETag
     DELETE /v1/kv/{key}                       204 (404 when absent without a condition)
@@ -462,6 +464,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.OK, {"requests": self.store.request_log()})
         # Podcast fixtures use the same authenticated byte store, exercising the production
         # chained background downloader without a feed worker or third-party recordings.
+        if path == "/v1/me":
+            return self._send_json(HTTPStatus.OK, {"username": "reader"})
         if path == "/v1/podcasts/access":
             return self._send_json(HTTPStatus.OK, {"enabled": True})
         if path == "/v1/podcasts":
@@ -496,6 +500,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path, _ = self._route()
+        if path == "/v1/login":
+            if self._injected_failure(path):
+                return
+            body = self._read_json()
+            if body is None:
+                return
+
+            def credentials(value: str) -> dict:
+                def derive(input_bytes: bytes, salt: bytes) -> str:
+                    key = hashlib.pbkdf2_hmac("sha256", input_bytes, salt, 100_000, dklen=32)
+                    return base64.b64encode(key).decode()
+
+                return {"username": "reader", "password": derive(value.encode(), b"reader"),
+                        "tokenProof": derive(hashlib.sha256(value.encode()).hexdigest().encode(), b"book-sync-token:reader")}
+
+            if body == credentials(self.token):
+                return self._send_json(HTTPStatus.OK, {"username": "reader", "useToken": True})
+            if body == credentials(self.token + "-pw"):
+                return self._send_json(HTTPStatus.OK, {"username": "reader", "token": self.token})
+            return self._error(HTTPStatus.UNAUTHORIZED, "invalid credentials")
         if not self._authorized() or self._injected_failure(path):
             return
         if path == "/_test/reset":

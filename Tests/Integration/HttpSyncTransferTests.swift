@@ -94,6 +94,141 @@ nonisolated final class HttpSyncTransferTests: XCTestCase {
         XCTAssertFalse(HttpSyncSettingsStore.canMigrateLegacyToken(savedURL: "https://another.example", hostedAccountEvidence: true))
     }
 
+    func testBookSyncLoginMatchesWebAndKeepsCredentialsOutOfURLs() throws {
+        let base = HttpSyncConfig.hostedBaseURL
+        let request = try BookSyncSignIn.loginRequest(baseURL: base, username: "SeiunReader", password: " あ🍊 ")
+        XCTAssertEqual(request.url?.absoluteString, base + "/v1/login")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        let json = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+        XCTAssertEqual(json, ["username": "SeiunReader", "password": "iTicdhHkqKPXpO3QH6zjnXD9/kfCYXB7TBB+8EkJEu4=",
+                              "tokenProof": "ofIb32Ku7Y7PrKmRfSPtXFRDQnKTQ5h6/qRNQLRUqMA="])
+        let identity = try BookSyncSignIn.identityRequest(.init(baseURL: base, token: "fixture"))
+        XCTAssertEqual(identity.url?.absoluteString, base + "/v1/me")
+        XCTAssertEqual(identity.httpMethod, "GET")
+        XCTAssertEqual(identity.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+        XCTAssertNil(identity.httpBody)
+        for other in ["http://seiun.moe/api/book_sync", "https://seiun.moe.attacker.invalid/api/book_sync",
+                      "https://other@seiun.moe/api/book_sync", base + "?other=1", "http://localhost"] {
+            XCTAssertThrowsError(try BookSyncSignIn.loginRequest(baseURL: other, username: "test", password: "test"))
+            XCTAssertThrowsError(try BookSyncSignIn.identityRequest(.init(baseURL: other, token: "fixture")))
+        }
+    }
+
+    func testBookSyncOldTokenProofRequiresMatchingAuthenticatedUsername() async throws {
+        let base = HttpSyncConfig.hostedBaseURL
+        let reply = BookSyncSignIn.LoginReply(username: "reader", token: nil, useToken: true)
+        let session = try await BookSyncSignIn.resolve(reply, baseURL: base, username: "reader", input: "old-token") { config in
+            XCTAssertEqual(config.token, "old-token")
+            return "reader"
+        }
+        XCTAssertEqual(session.token, "old-token")
+        for (user, input) in [("reader", "old-token"), ("other", "old-token"), ("Reader", "old-token"), ("reader", "bad value")] {
+            do {
+                _ = try await BookSyncSignIn.resolve(reply, baseURL: base, username: user, input: input) { _ in
+                    XCTAssertEqual(user, "reader")
+                    XCTAssertEqual(input, "old-token")
+                    return "Other"
+                }
+                XCTFail("Must refuse a mismatched library")
+            } catch is HttpSyncError {}
+        }
+        let login = BookSyncSignIn.LoginReply(username: "reader", token: "reader.issued", useToken: nil)
+        let issued = try await BookSyncSignIn.resolve(login, baseURL: base, username: "reader", input: "password") { _ in
+            XCTFail("A normal password must never be sent as a bearer")
+            return "reader"
+        }
+        XCTAssertEqual(issued.token, "reader.issued")
+        XCTAssertTrue(BookSyncSignIn.validToken(issued.token))
+        XCTAssertFalse(BookSyncSignIn.validToken("reader.two.dots"))
+    }
+
+    @MainActor func testBookSyncTokenUpgradeIsOncePerAccountAndPreservesOfflineAccess() async throws {
+        let suite = "PrivateAccess.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        func launch() -> HttpSyncSettingsStore {
+            let store = HttpSyncSettingsStore(defaults: defaults)
+            store.baseURL = "http://localhost/\(suite)"
+            return store
+        }
+        let store = launch()
+        defer { try? store.disconnect(); defaults.removePersistentDomain(forName: suite) }
+        try await store.connect("fixture-original") { _ in }
+        store.lastSyncedAt = "2026-12-01"
+        store.syncMode = .automatic
+        let before = store.currentConfig()
+        await store.restoreUsername { _ in throw URLError(.notConnectedToInternet) }
+        XCTAssertNil(store.username)
+        XCTAssertEqual(store.currentConfig(), before)
+        await store.restoreUsername { config in
+            XCTAssertEqual(config, before)
+            await store.restoreUsername { _ in XCTFail("Concurrent duplicate"); return "other" }
+            return "guest:37"
+        }
+        XCTAssertEqual(store.username, "guest:37")
+        XCTAssertEqual(store.currentConfig(), before)
+        XCTAssertEqual(store.lastSyncedAt, "2026-12-01")
+        XCTAssertEqual(store.syncMode, .automatic)
+        let reopened = launch()
+        await reopened.restoreUsername { _ in XCTFail("Lookup repeated after relaunch"); return "other" }
+        XCTAssertEqual(reopened.username, "guest:37")
+        XCTAssertEqual(reopened.currentConfig().account, before.account)
+        try reopened.disconnect()
+        XCTAssertNil(reopened.username)
+        try await reopened.connect("fixture-original") { _ in }
+        await reopened.restoreUsername { _ in "renamed" }
+        XCTAssertEqual(reopened.username, "renamed")
+    }
+
+    @MainActor func testBookSyncLoginStoresOnlyTheVerifiedLibraryAndRejectsLateResponses() async throws {
+        let suite = "PrivateAccess.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let store = HttpSyncSettingsStore(defaults: defaults)
+        store.baseURL = "http://localhost/\(suite)"
+        defer { try? store.disconnect(); defaults.removePersistentDomain(forName: suite) }
+        try await store.signIn(username: " reader ", password: " secret fixture ") { base, user, password in
+            XCTAssertEqual(base, store.baseURL)
+            XCTAssertEqual(user, "reader")
+            XCTAssertEqual(password, " secret fixture ")
+            return .init(username: "reader", token: "verified-fixture-token")
+        }
+        let before = store.currentConfig()
+        XCTAssertEqual(store.username, "reader")
+        XCTAssertEqual(before.token, "verified-fixture-token")
+        store.lastSyncedAt = "cursor"
+        try await store.signIn(username: "reader", password: "verified-fixture-token") { _, _, token in
+            .init(username: "reader", token: token)
+        }
+        XCTAssertEqual(store.currentConfig(), before)
+        XCTAssertEqual(store.lastSyncedAt, "cursor")
+        let stored = String(describing: defaults.persistentDomain(forName: suite))
+        for value in ["secret fixture", "verified-fixture-token", "reader"] { XCTAssertFalse(stored.contains(value)) }
+        do {
+            try await store.signIn(username: "new", password: "bad") { _, _, _ in throw HttpSyncError("Denied") }
+            XCTFail("A rejected login cannot replace the active library")
+        } catch { XCTAssertEqual(store.currentConfig(), before) }
+        do {
+            try await store.signIn(username: "new", password: "bad") { _, _, _ in
+                .init(username: "new", token: "invalid\r\nheader")
+            }
+            XCTFail("A malformed response cannot replace the active library")
+        } catch { XCTAssertEqual(store.currentConfig(), before) }
+        do {
+            try await store.signIn(username: "new", password: "fixture") { _, _, _ in
+                try store.disconnect()
+                return .init(username: "new", token: "late")
+            }
+            XCTFail("A stale login cannot reconnect after disconnect")
+        } catch is CancellationError { XCTAssertFalse(store.isConfigured) }
+        try await store.connect("a") { _ in }
+        await store.restoreUsername { _ in
+            try await store.connect("b") { _ in }
+            try await store.connect("a") { _ in }
+            return "stale"
+        }
+        XCTAssertNil(store.username)
+        await store.restoreUsername { _ in "current" }
+        XCTAssertEqual(store.username, "current")
+    }
+
     @MainActor func testPrivateTokenSurvivesUpdatesButDoesNotSignInAfterReinstall() async throws {
         let suite = "PrivateAccess.\(UUID())", defaults = UserDefaults(suiteName: suite)!
         func launch() -> HttpSyncSettingsStore {

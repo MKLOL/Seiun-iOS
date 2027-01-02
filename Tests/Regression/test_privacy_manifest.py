@@ -147,7 +147,9 @@ class ReaderPrivacyManifestTests(unittest.TestCase):
         notes = checklist.split("## Suggested review notes", 1)[1]
         self.assertIn("No account is required", notes)
         self.assertLessEqual(len(notes.strip().encode("utf-8")), 4000)
-        for instruction in ("separate disposable account", "Regenerate token", "Grammar lessons",
+        self.assertNotRegex(notes, r"(?i)\b(?:regenerate|generate|paste) (?:a |the )?(?:library )?token\b")
+        for instruction in ("separate disposable account", "supplied demo username and password",
+                            "Settings > Book Sync", "tap Sign in", "Grammar lessons",
                             "Translation provider", "AnkiMobile"):
             self.assertIn(instruction, notes)
         self.assertNotRegex(notes, r"(?i)\b(?:Hoshi|Sui)\b")

@@ -193,6 +193,7 @@ def main(journey_movie=None):
             ("ZoomPopupUITests", "testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide"),
             ("ZoomPopupUITests", "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault"),
             ("ZoomPopupUITests", "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider"),
+            ("ZoomPopupUITests", "testBookshelfCloudSyncShowsCompletionAndErrors"),
             ("ZoomPopupUITests", "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack"),
             ("ZoomPopupUITests", "testRapidRepeatedMangaWordTapsKeepLookupResponsive"),
             ("ZoomPopupUITests", "testCancelledCropCannotCarryItsSelectionIntoTheNextPage"),

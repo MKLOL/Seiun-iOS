@@ -121,8 +121,9 @@ Two more features are optional in Settings.
 - Under **About → Private access → Translation provider**, enter your own API key for OpenAI, Anthropic, DeepSeek, Qwen or Kimi
   to translate manga text and images. Seiun asks for your permission before it sends anything.
 - **Book Sync** links to [account creation and deletion](https://seiun.moe/book-sync?tab=sync).
-  Accounts you create include 500 MB. Sign in on the site, copy your library token and paste it
-  into Seiun. Keep it private. Generating a replacement invalidates the old token on every device.
+  Accounts you create include 500 MB. Enter your username and password in **Settings → Book Sync**.
+  A library token also works in the password field. Existing connections stay signed in.
+  Keep the token private. Generating a replacement invalidates the old token on every device.
   Choose **Disconnect this device** to stop syncing here. To delete the account and library,
   sign in on the site, check your username and choose **Delete my account**.
   With an access token for a Book Sync library, your books, reading positions,

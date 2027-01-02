@@ -26,7 +26,10 @@ enum SeiunWebsite: String {
 struct HttpSyncSettingsView: View {
     @State private var store = HttpSyncSettingsStore.shared
     @State private var manager = HttpSyncManager.shared
-    @State private var tokenField = ""
+    @State private var usernameField = ""
+    @State private var passwordField = ""
+    private enum Field { case username, password }
+    @FocusState private var focused: Field?
     @State private var connectionTask: Task<Void, Never>?
     @State private var accessError: String?
     @State private var showErrorDetails = false
@@ -34,11 +37,19 @@ struct HttpSyncSettingsView: View {
     @State private var cleaning = false
     @State private var starting = false
 
+    private var canSignIn: Bool {
+        !usernameField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !passwordField.isEmpty && connectionTask == nil
+    }
+
     var body: some View {
         Form {
             if store.isConfigured {
                 Section {
                     LabeledContent("Server", value: "seiun.moe")
+                    if let username = store.username {
+                        LabeledContent("Username", value: username)
+                    }
                     Button("Disconnect this device", role: .destructive) {
                         do {
                             try store.disconnect()
@@ -50,7 +61,19 @@ struct HttpSyncSettingsView: View {
                 }
             } else {
                 Section {
-                    SecureField("Library token", text: $tokenField)
+                    TextField("Username", text: $usernameField)
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused, equals: .username)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .password }
+                        .disabled(connectionTask != nil)
+                    SecureField("Password", text: $passwordField)
+                        .textContentType(.password)
+                        .focused($focused, equals: .password)
+                        .submitLabel(.go)
+                        .onSubmit { connect() }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .disabled(connectionTask != nil)
@@ -58,18 +81,19 @@ struct HttpSyncSettingsView: View {
                         connect()
                     } label: {
                         HStack {
-                            Text("Connect")
+                            Text("Sign in")
                             if connectionTask != nil { Spacer(); ProgressView() }
                         }
                     }
-                    .disabled(tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connectionTask != nil)
+                    .disabled(!canSignIn)
+                    if let accessError { Text(accessError).foregroundStyle(.red) }
                 } footer: {
-                    Text("Connect to the private library on seiun.moe. Books, reading activity, preferences and translation history, including saved image crops, can sync with other devices using this token.")
+                    Text("Sign in with your Book Sync account. You can also use a library token as your password. Books, reading activity, preferences and translation history, including saved image crops, can sync through seiun.moe.")
                 }
             }
             Section {
                 if !store.isConfigured {
-                    SeiunWebsite.account.link("Create an account or get a token")
+                    SeiunWebsite.account.link("Create an account")
                         .accessibilityIdentifier("book-sync-account")
                 }
                 SeiunWebsite.account.link("Manage or delete account")
@@ -79,14 +103,14 @@ struct HttpSyncSettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     if !store.isConfigured {
-                        Text("New accounts include 500 MB. Sign in on seiun.moe and paste your token above. Anyone with the token can access your library.")
+                        Text("New accounts include 500 MB.")
                     }
                     Text("Disconnecting leaves your library online. To delete an account you created, sign in on the website, check the username and choose Delete my account.")
                         .accessibilityIdentifier("book-sync-deletion-info")
                 }
             }
-            if let accessError { Text(accessError).foregroundStyle(.red) }
             if store.isConfigured {
+                if let accessError { Text(accessError).foregroundStyle(.red) }
                 Section {
                     Label("Reading progress syncs automatically", systemImage: "arrow.triangle.2.circlepath")
                 } footer: {
@@ -149,10 +173,12 @@ struct HttpSyncSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
             connectionTask?.cancel()
+            passwordField = ""
             guard store.isConfigured else { return }
             manager.syncInBackground()
             HttpStatisticsLane.shared.schedule(flush: true)
         }
+        .task(id: store.currentConfig().generation) { await store.restoreUsername() }
         .task(id: store.isConfigured) {
             if store.isConfigured { interrupted = await manager.interruptedDownloadSummary() }
         }
@@ -162,18 +188,21 @@ struct HttpSyncSettingsView: View {
     }
 
     private func connect() {
+        guard canSignIn else { return }
+        focused = nil
         accessError = nil
         connectionTask = Task {
             defer { connectionTask = nil }
             do {
-                try await store.connect(tokenField)
-                tokenField = ""
+                try await store.signIn(username: usernameField, password: passwordField)
+                passwordField = ""
+                usernameField = ""
                 await manager.syncNow()
             } catch is CancellationError {
-            } catch let error as PodcastHTTPError where [401, 403].contains(error.status) {
-                accessError = "The server did not accept this token."
+            } catch let error as HttpSyncError {
+                accessError = error.message
             } catch {
-                accessError = error.localizedDescription
+                accessError = "Could not reach Book Sync. Check your connection and try again."
             }
         }
     }

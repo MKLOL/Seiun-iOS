@@ -34,10 +34,12 @@ final class HttpSyncSettingsStore {
 
     private let defaults: UserDefaults
     /// Keychain-backed computed properties do not automatically participate in Observation.
-    /// Bumping this after a successful paste makes `isConfigured` and the Sync button refresh in
+    /// Bumping this after a successful sign-in makes `isConfigured` and the Sync button refresh in
     /// the same UI transaction.
     private var tokenRevision = 0
     private var connectionGeneration: UInt64 = 0
+    private(set) var username: String?
+    @ObservationIgnored private var pendingIdentity: HttpSyncConfig?
 
     // Debug integration tests exercise the real transport against an isolated fixture server.
     #if DEBUG
@@ -45,6 +47,7 @@ final class HttpSyncSettingsStore {
         didSet {
             guard Self.normalizeBaseURL(oldValue) != Self.normalizeBaseURL(baseURL) else { return }
             cachedToken = nil
+            username = nil
             connectionGeneration &+= 1
             lastSyncedAt = nil
         }
@@ -119,13 +122,16 @@ final class HttpSyncSettingsStore {
         }
         set {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let changed = token != trimmed
+            let previous = currentConfig()
+            let changed = previous.token != trimmed
             if Keychain.set(trimmed.isEmpty ? nil : trimmed, for: credentialKey) {
                 keychainLocked = false
                 defaults.set(!trimmed.isEmpty, forKey: connectedKey)
                 cachedToken = trimmed
                 tokenRevision &+= 1
                 if changed {
+                    username = nil
+                    if previous.isConfigured { Keychain.set(nil, for: usernameKey(previous)) }
                     connectionGeneration &+= 1
                     lastSyncedAt = nil
                     if self === Self.shared { SupportLog.shared.resetForAccountChange() }
@@ -148,7 +154,57 @@ final class HttpSyncSettingsStore {
         self.lastSyncedAt = defaults.string(forKey: Keys.lastSyncedAt)
     }
 
-    /// New tokens enter the active account only after a read-only authenticated request.
+    /// A login returns the same library token that all sync transports and local scopes already use.
+    func signIn(username input: String, password: String,
+                authenticate: (String, String, String) async throws -> BookSyncSignIn.Session = { base, name, password in
+                    try await BookSyncSignIn.login(baseURL: base, username: name, password: password)
+                }) async throws {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !password.isEmpty else { throw HttpSyncError("Enter your username and password.") }
+        let generation = connectionGeneration
+        let session = try await authenticate(baseURL, name, password)
+        guard session.username == name, Self.validUsername(session.username), BookSyncSignIn.validToken(session.token) else {
+            throw HttpSyncError("Book Sync returned an invalid account.")
+        }
+        try activate(session.token, generation: generation)
+        saveUsername(session.username, for: currentConfig())
+    }
+
+    private static func validUsername(_ name: String) -> Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    private func usernameKey(_ config: HttpSyncConfig) -> String {
+        credentialKey + ".username." + config.account
+    }
+
+    private func saveUsername(_ name: String, for config: HttpSyncConfig) {
+        // If protected storage is unavailable, retry on next launch. Never revoke a working login.
+        Keychain.set(name, for: usernameKey(config))
+        username = name
+    }
+
+    /// Older installs already have everything needed to sync. Resolve only the display name,
+    /// once per credential, without touching the connection, cursors or other account state.
+    func restoreUsername(lookup: (HttpSyncConfig) async throws -> String = { config in
+        try await BookSyncSignIn.username(for: config)
+    }) async {
+        guard username == nil else { return }
+        let config = currentConfig()
+        guard config.isConfigured, pendingIdentity != config else { return }
+        if let saved = Keychain.get(usernameKey(config)), Self.validUsername(saved) {
+            username = saved
+            return
+        }
+        pendingIdentity = config
+        defer { if pendingIdentity == config { pendingIdentity = nil } }
+        guard let name = try? await lookup(config), !Task.isCancelled, currentConfig() == config,
+              username == nil, Self.validUsername(name) else { return }
+        saveUsername(name, for: config)
+    }
+
+    /// Legacy migration can still verify an existing token directly.
     func connect(_ input: String, verify: (HttpSyncConfig) async throws -> Void = { config in
         _ = try await PodcastAPI().access(config: config)
     }) async throws {
@@ -156,6 +212,10 @@ final class HttpSyncSettingsStore {
         guard !candidate.isEmpty else { throw HttpSyncError("Enter a library token.") }
         let generation = connectionGeneration
         try await verify(HttpSyncConfig(baseURL: baseURL, token: candidate))
+        try activate(candidate, generation: generation)
+    }
+
+    private func activate(_ candidate: String, generation: UInt64) throws {
         try Task.checkCancellation()
         guard generation == connectionGeneration else { throw CancellationError() }
         let replacing = isConfigured && token != candidate

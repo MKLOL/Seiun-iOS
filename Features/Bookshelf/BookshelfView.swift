@@ -301,7 +301,10 @@ struct BookshelfView: View {
 
     var body: some View {
         tabs
-        .task { await privateLibrary.restoreLegacyAccess() }
+        .task {
+            await privateLibrary.restoreLegacyAccess()
+            await privateLibrary.restoreUsername()
+        }
         .onChange(of: privateLibrary.currentConfig(), initial: true) { old, config in
             if old != config {
                 HttpSyncBackgroundDownloads.shared.restore()

@@ -233,7 +233,7 @@ struct PrivacyPolicyView: View {
                 Text("If you enable a translation provider, it receives the selected text or cropped image and your prompt when you request a translation. Provider keys are kept in the device Keychain. You can remove a key in provider settings.")
             }
             Section("Book Sync accounts") {
-                Text("An optional account at seiun.moe stores your email, username, password hash and sign-up date. The administrator can see your email, username, storage use, last sync and library token. The token gives access to your library.")
+                Text("Seiun sends your username and a value derived from your password or library token to seiun.moe to sign in. The app keeps the username and library token in the Keychain. Existing connections retrieve their username automatically. The service stores your email, username, password hash and sign-up date. The administrator can see your email, username, storage use, last sync and library token. The token gives access to your library.")
                 Text("To remove an account you created, sign in and choose Delete my account. Your online library is deleted with it. Backups may retain data until replaced. Local files stay on your device.")
                 SeiunWebsite.account.link("Delete my account on seiun.moe")
             }

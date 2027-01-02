@@ -108,7 +108,7 @@ Before releasing with **Attach logs**, verify that Other Diagnostic Data in App 
 
 ## Review access checks
 
-- Test the demo login before submission and during review. Use an empty library or cleared examples. Use a disposable signup for the deletion check. Generating a replacement token disconnects clients using the previous one.
+- Test the dedicated demo login in **Settings → Book Sync** before submission and during review. Put the username and password only in Apple’s private sign-in fields. Use an empty library or cleared examples. Use a disposable signup for the deletion check. Generating a replacement token disconnects clients using the previous one.
 - Check each optional feature with the permissions Apple will receive. Arrange restricted access to the translation provider and a cleared example for library-dependent lessons. Keep personal accounts, credentials and personal libraries out of screenshots and public notes.
 - Test the exact signed archive with Production iCloud and the current server. Record its source revision, build number and checksum. Check that the selected screenshots show the current interface and confirm the release option before submitting.
 
@@ -126,7 +126,7 @@ Seiun helps people study Japanese with their own files. No account is required. 
 
 5. The chart button in Books opens Statistics, including optional iCloud sync. A recording’s Back up action uses iCloud when Book Sync is disconnected and the connected library otherwise.
 
-6. For Book Sync, use a clean test library. Go to Settings > Book Sync > Create an account or get a token. Sign in on the website with the supplied login. On the Sync tab choose Generate token. If a previous token is masked, Regenerate token replaces it and disconnects devices using it. Copy the newly displayed token, return to Seiun, paste it into Library token and choose Connect. Video uploads are manual.
+6. For Book Sync, open Settings > Book Sync, enter the supplied demo username and password, then tap Sign in. The account has a separate test library. Video uploads are manual.
 
 7. To test deletion, use a separate disposable account created on the linked website. Sign out of the shared demo first. Open Settings > Book Sync > Manage or delete account. Sign in to the disposable account, verify the username, enter its password under Delete my account and confirm. Deletion removes the online library. Disconnect this device only stops sync on that device.
 

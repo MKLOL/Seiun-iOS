@@ -6,7 +6,7 @@
 
 - Shake your iPhone or iPad or take a screenshot, then tap **Report a Bug** to describe the problem without leaving your place. You can preview and remove a screenshot or a video from Photos or Files before sending. Reporting is also available in Settings and the reader and player menus.
 - **Settings → About → Credits** thanks the original Hoshi Reader author and the sample creators.
-- **Settings → Book Sync** links to the service where you can create an account, get your library token or delete your account and library.
+- **Settings → Book Sync** now accepts your username and password. Your existing library token also works in the password field. Connected devices stay signed in and fill in your username automatically. Account creation and deletion remain available on the linked website.
 
 - **Video**: a new tab plays your own video files with Japanese subtitles you can tap. Tap **+** to add a video and its subtitle file from Files (SRT, ASS, SSA or WebVTT), copied into the app or left on a drive and played from there. Tap a word in a subtitle to pause and look it up; closing the card carries on. Subtitle timing, size and position, playback speed, crop, zoom and your place are remembered for each video. MKV, MP4 and most other formats play. On an iPhone, turn the phone sideways for a full-screen picture. A video opened from Files goes straight to the player. Videos and subtitles stay on the device.
 - **Back up recordings**: a recording’s **More** menu can back it up with its transcript — to your library account when one is connected, otherwise to your own iCloud. Recordings backed up from another device are listed under the ones on this device and can be downloaded. Nothing is sent until you choose it for a recording.

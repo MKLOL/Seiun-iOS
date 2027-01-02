@@ -1277,21 +1277,42 @@ final class ZoomPopupUITests: XCTestCase {
         XCTAssertTrue(privateAccess.waitForExistence(timeout: 5), app.debugDescription)
         privateAccess.tap()
         app.buttons["Private library"].tap()
-        let field = app.secureTextFields["Library token"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        let user = app.textFields["Username"]
+        let field = app.secureTextFields["Password"]
+        let signIn = app.buttons["Sign in"]
+        let disconnect = app.buttons["Disconnect this device"]
+        XCTAssertTrue(user.waitForExistence(timeout: 5))
+        XCTAssertFalse(signIn.isEnabled)
+        user.tap()
+        user.typeText("reader")
+        XCTAssertFalse(signIn.isEnabled)
         field.tap()
         field.typeText("invalid-fixture-token")
-        app.buttons["Connect"].tap()
-        XCTAssertTrue(app.staticTexts["The server did not accept this token."].waitForExistence(timeout: 15))
+        signIn.tap()
+        XCTAssertTrue(app.staticTexts["Check your username and password or library token."].waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["Sync now"].exists)
 
-        field.tap()
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 24))
-        field.typeText(fixtureToken)
-        app.buttons["Connect"].tap()
-        XCTAssertTrue(app.buttons["Disconnect this device"].waitForExistence(timeout: 15))
-        app.buttons["Disconnect this device"].tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        for (index, secret) in [fixtureToken + "-pw", fixtureToken].enumerated() {
+            if index == 1 {
+                user.tap()
+                user.typeText("reader")
+            }
+            field.tap()
+            if index == 0 {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 24))
+            }
+            field.typeText(secret)
+            signIn.tap()
+            XCTAssertTrue(disconnect.waitForExistence(timeout: 15))
+            // SwiftUI exposes LabeledContent as one accessibility element with a label and value.
+            let account = app.descendants(matching: .any).matching(
+                NSPredicate(format: "value == %@ OR label CONTAINS %@", "reader", "reader")
+            ).firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: 5))
+            disconnect.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertFalse(signIn.isEnabled)
+        }
         // Podcasts is everyone's tab now: leaving the library does not take it away.
         XCTAssertTrue(app.hoshiTabButton("Podcasts").exists)
     }

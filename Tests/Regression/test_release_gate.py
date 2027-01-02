@@ -302,6 +302,7 @@ class ReleaseGateTests(unittest.TestCase):
                 "testHistoryWithManyScreenshotsAndPoisonedTimestampSurvives",
                 "testSavedTranslationHidesCopyOnlyForMatchedBubbleByDefault",
                 "testSyncedMangaOffersOfflineTranslationAndCopyWithoutProvider",
+                "testBookshelfCloudSyncShowsCompletionAndErrors",
                 "testDelayedMangaLookupCannotReappearAfterTurningAwayAndBack",
                 "testPinchAndDiagonalPanKeepThePageUntilPinchedBackToFit",
                 "testMangaBackHasOneCircleAndKeepsItsTapTarget",

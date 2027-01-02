@@ -176,6 +176,26 @@ class SyncTestServerContract(unittest.TestCase):
             self.assertIn("error", body)
         self.assertEqual(200, call_json(self.base, "GET", "/_test/health", token=None)[0])
 
+    def test_app_login_and_identity_only_accept_verified_credentials(self):
+        def credentials(secret):
+            def derive(value, salt):
+                return base64.b64encode(hashlib.pbkdf2_hmac("sha256", value.encode(), salt, 100_000, 32)).decode()
+
+            return {"username": "reader", "password": derive(secret, b"reader"),
+                    "tokenProof": derive(hashlib.sha256(secret.encode()).hexdigest(), b"book-sync-token:reader")}
+
+        def login(body):
+            return call_json(self.base, "POST", "/v1/login", body, token=None)
+
+        self.assertEqual(401, login({"username": "reader", "password": TOKEN})[0])
+        self.assertEqual(401, login(dict(credentials(TOKEN), username="other"))[0])
+        self.assertEqual(401, login(dict(credentials(TOKEN), tokenProof="invalid"))[0])
+        self.assertEqual((200, {"username": "reader", "token": TOKEN}), login(credentials(TOKEN + "-pw")))
+        self.assertEqual((200, {"username": "reader", "useToken": True}), login(credentials(TOKEN)))
+        self.assertEqual((200, {"username": "reader"}), call_json(self.base, "GET", "/v1/me"))
+        self.assertEqual(401, call_json(self.base, "GET", "/v1/me", token=None)[0])
+        self.assertEqual(401, call_json(self.base, "GET", "/v1/me", token="wrong")[0])
+
     def test_rejects_invalid_keys_with_400(self):
         for key in ("bad key", "a/../b", "x" * 65, "trailing/", "/leading", "ünïcode"):
             status, _, _ = call(self.base, "PUT", "/v1/kv/" + urllib.request.quote(key, safe="/"),
