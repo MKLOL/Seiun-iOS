@@ -469,6 +469,17 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
+    /// SwiftUI may expose the entire row as a switch even though only the trailing control responds.
+    @MainActor private func tapSettingsSwitch(_ row: XCUIElement) {
+        let control = row.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            row.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -24, dy: 0)).tap()
+        }
+    }
+
     @MainActor func testSessionDictionaryCardWidthToggleRestoresCustomSize() {
         let app = journeyApp()
         touch(app.hoshiTabButton("Settings"), in: app)
@@ -483,21 +494,16 @@ final class BookshelfNavigationUITests: XCTestCase {
             }
             XCTAssertTrue(element.isHittable)
         }
-        func changeWidthMode() {
-            let toggle = full.switches.firstMatch
-            if toggle.exists { toggle.tap() }
-            else { full.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -24, dy: 0)).tap() }
-        }
         XCTAssertTrue(full.waitForExistence(timeout: 8))
         XCTAssertTrue(web.waitForExistence(timeout: 5))
-        if full.value as? String == "1" { changeWidthMode() }
+        if full.value as? String == "1" { tapSettingsSwitch(full) }
         reveal(slider, down: false)
         slider.adjust(toNormalizedSliderPosition: 0)
         let custom = web.frame.width
         XCTAssertGreaterThanOrEqual(custom, 160)
         XCTAssertLessThan(custom, 205, "The slider must actually replace the 240 pt default")
         reveal(full, down: true)
-        changeWidthMode()
+        tapSettingsSwitch(full)
         XCTAssertEqual(full.value as? String, "1")
         let expected = min(app.frame.width - 12, 600)
         XCTAssertEqual(web.frame.width, expected, accuracy: 1, "A saved custom width cannot override full width")
@@ -507,7 +513,7 @@ final class BookshelfNavigationUITests: XCTestCase {
         XCTAssertEqual(web.frame.width, expected, accuracy: 1)
         touch(bar.buttons["Done"], in: app)
         XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
-        changeWidthMode()
+        tapSettingsSwitch(full)
         XCTAssertEqual(web.frame.width, custom, accuracy: 1, "Disabling full width should restore the user's choice")
         let reset = app.buttons["card-reset"]
         reveal(reset, down: false)
@@ -757,7 +763,8 @@ final class BookshelfNavigationUITests: XCTestCase {
         let advanced = app.switches["Advanced"].firstMatch
         reveal(advanced)
         let expand = advanced.value as? String == "0"
-        if expand { advanced.tap() }
+        if expand { tapSettingsSwitch(advanced) }
+        XCTAssertEqual(advanced.value as? String, "1")
         for label in ["Line Height", "Character Spacing", "Paragraph Spacing"] {
             try check(label)
         }
@@ -766,7 +773,8 @@ final class BookshelfNavigationUITests: XCTestCase {
                 if advanced.exists && advanced.isHittable { break }
                 list.swipeDown(velocity: .slow)
             }
-            advanced.tap()
+            tapSettingsSwitch(advanced)
+            XCTAssertEqual(advanced.value as? String, "0")
         }
     }
 
