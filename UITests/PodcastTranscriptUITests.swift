@@ -51,12 +51,21 @@ final class PodcastTranscriptUITests: XCTestCase {
         XCTAssertTrue(wait { player.label == "Pause" })
         tapFixtureWord(in: app, transcript: transcript, player: player)
         capture(app, "podcast-word-lookup-pauses-original")
-        // Drag the exposed margin, not the dictionary card that overlays the list centre.
-        let lines = transcript
-        lines.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.85)).press(forDuration: 0.1,
-            thenDragTo: lines.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)))
+        // A full-width dictionary leaves no usable side margin. Start and end the
+        // drag in the larger visible section of the transcript, above or below it.
+        let viewport = transcript.frame
+        let card = try dictionaryFrame(in: app, excluding: viewport)
+        let above = max(0, card.minY - viewport.minY)
+        let below = max(0, viewport.maxY - card.maxY)
+        let height = min(viewport.height, max(above, below))
+        XCTAssertGreaterThan(height, 60, "A lookup must leave room to scroll the transcript.")
+        let top = above >= below ? 0 : viewport.height - height
+        let origin = transcript.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: viewport.width / 2, dy: top + height * 0.8)).press(forDuration: 0.1,
+            thenDragTo: origin.withOffset(CGVector(dx: viewport.width / 2, dy: top + height * 0.2)))
         let follow = app.buttons["Follow playback"]
         XCTAssertTrue(follow.waitForExistence(timeout: 5))
+        XCTAssertEqual(player.label, "Play", "Manual scrolling must leave playback paused.")
         follow.tap()
         XCTAssertTrue(wait { !follow.exists })
         XCTAssertEqual(player.label, "Play", "Reading away from the active line must not resume audio.")
@@ -136,10 +145,7 @@ final class PodcastTranscriptUITests: XCTestCase {
         tapFixtureWord(in: app, transcript: transcript, player: player)
 
         let viewport = transcript.frame
-        let card = try XCTUnwrap(app.webViews.allElementsBoundByIndex.first {
-            $0.frame != viewport && $0.staticTexts["本"].firstMatch.exists
-        })
-        let frame = card.frame
+        let frame = try dictionaryFrame(in: app, excluding: viewport)
         let expectedWidth = viewport.width >= 600 ? min(600, viewport.width - 12) : viewport.width - 12
         XCTAssertEqual(frame.width, expectedWidth, accuracy: 2, "Exercise the actual full-width setting")
         XCTAssertTrue(slider.exists)
@@ -296,6 +302,13 @@ final class PodcastTranscriptUITests: XCTestCase {
         player.tap()
         XCTAssertTrue(wait { player.label == "Play" })
         XCTAssertGreaterThan(app.sliders["Playback position"].normalizedSliderPosition, 0.03)
+    }
+
+    @MainActor private func dictionaryFrame(in app: XCUIApplication, excluding viewport: CGRect) throws -> CGRect {
+        let card = try XCTUnwrap(app.webViews.allElementsBoundByIndex.first {
+            $0.frame != viewport && $0.staticTexts["本"].firstMatch.exists
+        })
+        return card.frame
     }
 
     @MainActor private func tapFixtureWord(in app: XCUIApplication, transcript: XCUIElement, player: XCUIElement?) {
