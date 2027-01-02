@@ -53,8 +53,11 @@ if [[ "$1" == archive ]]; then
     done
     app="$archive/Products/Applications/Seiun.app"
     mkdir -p "$app"
-    echo device > "$app/Seiun"
-    if [[ "$FAIL_STAGE" == private-code ]]; then echo study-add-selected-anki >> "$app/Seiun"; fi
+    # The iOS Saved Study export includes the shared Anki queue.
+    echo study-add-selected-anki > "$app/Seiun"
+    if [[ "$FAIL_STAGE" == private-code ]]; then echo study-migaku-library >> "$app/Seiun"; fi
+    if [[ "$FAIL_STAGE" == private-window ]]; then echo study-window-reading-options >> "$app/Seiun"; fi
+    if [[ "$FAIL_STAGE" == private-grammar ]]; then echo SeiunMacGrammar >> "$app/Seiun"; fi
     if [[ "$FAIL_STAGE" == private-pack ]]; then mkdir "$app/SeiunMacGrammar"; fi
     for framework in VideoSnapshot VLCKit; do
         [[ "$FAIL_STAGE" != "omit:$framework" ]] || continue
@@ -149,7 +152,7 @@ echo "$2" >> calls
                 self.assertEqual(profile["com.apple.developer.icloud-services"], ["CloudKit"])
 
     def test_mac_study_code_or_resources_block_ios_export(self):
-        for stage in ("private-code", "private-pack"):
+        for stage in ("private-code", "private-window", "private-grammar", "private-pack"):
             with self.subTest(stage=stage):
                 result = self.run_ship("--build-only", fail=stage)
                 self.assertNotEqual(result.returncode, 0)

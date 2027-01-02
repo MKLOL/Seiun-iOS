@@ -184,8 +184,10 @@ if [[ ! -s "$app/Seiun" || -e "$app/SeiunMacGrammar" ]]; then
     echo "error: iOS archive is missing its executable or contains private Mac study resources" >&2
     exit 1
 fi
+# The Anki queue is shared with iOS. Only the offline lesson library and
+# separate study window remain exclusive to the private Mac build.
 # Only a completed search with no matches (status 1) clears the executable.
-if LC_ALL=C grep -aEq 'study-window-reading-options|study-add-selected-anki|SeiunMacGrammar' "$app/Seiun"; then
+if LC_ALL=C grep -aEq 'study-window-reading-options|study-migaku-library|SeiunMacGrammar' "$app/Seiun"; then
     echo "error: iOS archive contains private Mac study code" >&2
     exit 1
 elif [[ $? != 1 ]]; then
