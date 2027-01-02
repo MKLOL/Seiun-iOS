@@ -1525,9 +1525,14 @@ final class VideoPlayerUITests: XCTestCase {
         let translate = app.buttons.matching(identifier: "video-translation")
         XCTAssertTrue(wait(60) { captions.count == 2 && translate.count == 1 && translate.firstMatch.isHittable })
         let button = translate.firstMatch
-        let first = app.staticTexts["I read a book."]
-        let second = app.staticTexts["I study Japanese in the school library."]
-        XCTAssertFalse(first.exists || second.exists)
+        let firstText = "I read a book."
+        let secondText = "I study Japanese in the school library."
+        // The recent-subtitles sidebar keeps both previews visible when browsing
+        // an older cue. Only the detail pane should change as the user navigates.
+        let detail = app.scrollViews["translation-detail"]
+        let first = detail.staticTexts[firstText]
+        let second = detail.staticTexts[secondText]
+        XCTAssertFalse(app.staticTexts[firstText].exists || app.staticTexts[secondText].exists)
         capture(app, "video-overlap-portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(wait { app.frame.width > app.frame.height && button.isHittable })
@@ -1544,6 +1549,13 @@ final class VideoPlayerUITests: XCTestCase {
         XCTAssertFalse(newer.isEnabled)
         older.tap()
         XCTAssertTrue(wait { first.exists && !second.exists && !older.isEnabled })
+        #if !SEIUN_MAC_BUILD
+        let recent = app.scrollViews["recent-subtitles"]
+        if recent.exists {
+            XCTAssertTrue(recent.buttons.allElementsBoundByIndex.contains { ($0.value as? String) == secondText },
+                          "Browsing an earlier cue should preserve the second preview in history.")
+        }
+        #endif
         newer.tap()
         XCTAssertTrue(wait { first.exists && second.exists && !newer.isEnabled },
                       "Returning to the paused moment must restore both overlapping translations")
@@ -1552,7 +1564,8 @@ final class VideoPlayerUITests: XCTestCase {
         app.buttons["translation-return-to-pause"].tap()
         XCTAssertTrue(wait { first.exists && second.exists && !newer.isEnabled })
         app.buttons["video-translation-done"].tap()
-        XCTAssertTrue(wait { button.isHittable && !first.exists && !second.exists })
+        XCTAssertTrue(wait { button.isHittable && !detail.exists &&
+            !app.staticTexts[firstText].exists && !app.staticTexts[secondText].exists })
     }
 
     /// Turning the device resizes the picture. VLC attaches its own view to the surface late, and
