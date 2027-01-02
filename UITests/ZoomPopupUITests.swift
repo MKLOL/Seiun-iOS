@@ -774,6 +774,24 @@ final class ZoomPopupUITests: XCTestCase {
         }
     }
 
+    @MainActor func testFullWidthMangaLookupUsesBottomPlacement() throws {
+        continueAfterFailure = false
+        let app = try launchZoomFixture(chromeFixture: true, lookupFixture: true, fullWidthLookup: true)
+        let bubble = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "猫犬")).firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        bubble.tap()
+        let copy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy bubble text")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.32)).tap()
+        let card = app.webViews.containing(.staticText, identifier: "Fixture cat definition").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        let expected = app.frame.width >= 600 ? min(600, app.frame.width - 12) : app.frame.width - 12
+        XCTAssertEqual(card.frame.width, expected, accuracy: 2)
+        XCTAssertEqual(card.frame.midX, app.frame.midX, accuracy: 2)
+        XCTAssertLessThanOrEqual(card.frame.maxY, app.frame.maxY)
+        XCTAssertGreaterThan(card.frame.maxY, app.frame.maxY - 60)
+    }
+
     func testLowMangaLookupKeepsTranslateAndCopyOnTheOppositeSide() throws {
         continueAfterFailure = false
         let app = try launchZoomFixture(aiStub: true, chromeFixture: true, lookupFixture: true)
@@ -1710,7 +1728,7 @@ final class ZoomPopupUITests: XCTestCase {
         add(attachment)
     }
 
-    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, delayDogLookup: Bool = false, pretranslated: Bool = false, traceStartup: Bool = false) throws -> XCUIApplication {
+    private func launchZoomFixture(aiStub: Bool = false, showCopy: Bool = true, stressHistory: Bool = false, chromeFixture: Bool = false, textSizePreview: Bool = false, lookupFixture: Bool = false, fullWidthLookup: Bool = false, delayDogLookup: Bool = false, pretranslated: Bool = false, traceStartup: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["HOSHI_UI_TESTING"] = "1"
         app.launchArguments += ["-mangaShowCopyButton", showCopy ? "YES" : "NO"]
@@ -1720,7 +1738,13 @@ final class ZoomPopupUITests: XCTestCase {
         if stressHistory { app.launchEnvironment["HOSHI_UI_TESTING_STRESS_HISTORY"] = "1" }
         if chromeFixture { app.launchEnvironment["HOSHI_UI_TESTING_CHROME"] = "1" }
         if textSizePreview { app.launchEnvironment["HOSHI_UI_TESTING_TEXT_SIZE"] = "1" }
-        if lookupFixture { app.launchEnvironment["HOSHI_UI_TESTING_MANGA_LOOKUP"] = "1" }
+        if lookupFixture {
+            app.launchEnvironment["HOSHI_UI_TESTING_MANGA_LOOKUP"] = "1"
+            // Compact side placement and its highlight checks must not inherit a
+            // previous settings or podcast test’s full-width, bottom-aligned card.
+            app.launchArguments += ["-popupFullWidth", fullWidthLookup ? "<true/>" : "<false/>",
+                                    "-dictionaryCardStyle", "none"]
+        }
         if delayDogLookup { app.launchEnvironment["HOSHI_UI_TESTING_DELAY_DOG_LOOKUP"] = "1" }
         if pretranslated {
             app.launchEnvironment["HOSHI_UI_TESTING_MANGA_PRETRANSLATIONS"] = "1"
